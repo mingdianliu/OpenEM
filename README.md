@@ -72,6 +72,14 @@ rather not patch anything, `openem.run(sim)` solves a `Simulation` — or a list
 dict — directly and hands back a real `td.SimulationData`; that path keeps its intermediate files on
 disk and reuses them, which the tutorial explains.
 
+## Website and local interface
+
+[mingdianliu.github.io/OpenEM](https://mingdianliu.github.io/OpenEM/) has an interactive 2-D FDTD explainer that runs in the
+browser, the validation results with every paired number, the scaling and convergence study, and a scene builder that writes
+a ready-to-run script. From a clone, `openem serve` starts the same pages on `127.0.0.1:8765`, where the builder can also run
+the scene on your GPU and plot the result. The local server only accepts its own scene templates with checked numeric
+parameters, and only same-origin requests.
+
 ## What it covers
 
 | | |

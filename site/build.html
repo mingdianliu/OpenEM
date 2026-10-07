@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build a simulation · OpenEM</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  .builder { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 18px; align-items: start; }
+  @media (max-width: 900px) { .builder { grid-template-columns: 1fr; } }
+  .params { display: grid; gap: 12px; }
+  .param label { display: flex; justify-content: space-between; font-size: 14px; color: var(--ink-2); }
+  .param .inputs { display: grid; grid-template-columns: 1fr 90px; gap: 8px; align-items: center; }
+  .codebox { position: relative; }
+  .codebox pre { max-height: 560px; }
+  .codebox .btn { position: absolute; top: 10px; right: 10px; }
+  #preview svg { width: 100%; height: auto; }
+  #field-canvas { width: 100%; border-radius: 8px; border: 1px solid var(--border); image-rendering: auto; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .warn { color: var(--bad); font-weight: 600; font-size: 14px; }
+</style>
+</head>
+<body data-page="build">
+<main class="wrap">
+  <section class="hero">
+    <h1 data-i18n="b.h1">Build a simulation</h1>
+    <p class="lead" data-i18n="b.lead">Pick a scene, set its parameters, and copy a complete script that runs on your own GPU. Served by
+      openem serve, this page can also run it for you and plot the result.</p>
+  </section>
+  <div class="tabs seg" id="tabs" role="tablist">
+    <button type="button" data-t="slab" data-i18n="b.t.slab">Slab</button>
+    <button type="button" data-t="waveguide" data-i18n="b.t.waveguide">Waveguide</button>
+    <button type="button" data-t="sphere" data-i18n="b.t.sphere">Sphere</button>
+  </div>
+  <div class="builder">
+    <div class="card">
+      <p class="small muted" id="t-desc"></p>
+      <div class="params" id="params"></div>
+      <p class="small" style="margin-top:14px"><span data-i18n="b.cells">Estimated cells</span>: <b id="cells">-</b>
+        <span id="cells-warn" class="warn hide" data-i18n="b.toobig">above the 50 M limit of the web interface</span></p>
+      <div id="preview"></div>
+      <p class="small muted" data-i18n="b.preview">Cross-section: grey is the domain, hatched bands are the PML, blue is the
+        structure, the orange line is the source and green marks the monitors.</p>
+    </div>
+    <div>
+      <div class="codebox"><pre><code id="code"></code></pre><button class="btn" id="copy" type="button" data-i18n="b.copy">Copy</button></div>
+      <div class="card" id="local-off" style="margin-top:14px">
+        <b data-i18n="b.run.h">Run it</b>
+        <p class="small muted" data-i18n-html="b.run.off">Save the script and run it with Python on a machine with an NVIDIA GPU, or start the local
+          interface from a clone of the repository and open this page there:</p>
+        <pre><code>git clone https://github.com/mingdianliu/OpenEM
+cd OpenEM &amp;&amp; pip install -e ".[gpu]"
+openem serve</code></pre>
+      </div>
+      <div class="card hide" id="local-on" style="margin-top:14px">
+        <div class="controls"><button class="btn primary" id="run" type="button" data-i18n="b.run.go">Run on this GPU</button>
+          <span class="small muted" id="run-status"></span></div>
+        <div id="out" class="hide">
+          <h3 data-i18n="b.out.spec">Spectra</h3><div id="spec-legend"></div><div id="spec"></div>
+          <h3 data-i18n="b.out.field">Field at the centre wavelength</h3>
+          <div class="controls"><div class="seg"><button type="button" class="on" data-fv="re" data-i18n="b.out.re">Real part</button>
+            <button type="button" data-fv="abs" data-i18n="b.out.abs">Magnitude</button></div><span class="small muted" id="field-info"></span></div>
+          <canvas id="field-canvas"></canvas>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+<script src="assets/common.js"></script>
+<script type="module" src="assets/builder.js"></script>
+</body>
+</html>

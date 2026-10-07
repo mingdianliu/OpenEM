@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How FDTD works · OpenEM</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  .sandbox { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 18px; align-items: start; }
+  @media (max-width: 900px) { .sandbox { grid-template-columns: 1fr; } }
+  #fdtd-canvas { width: 100%; aspect-ratio: 3 / 2; border-radius: var(--radius); border: 1px solid var(--border);
+    display: block; touch-action: none; cursor: crosshair; background: #fff; }
+  .panel { display: grid; gap: 12px; }
+  .panel label { display: grid; gap: 4px; font-size: 14px; color: var(--ink-2); }
+  .panel .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .readout { font-variant-numeric: tabular-nums; font-size: 14px; color: var(--ink-2); }
+  .warn { color: var(--bad); font-size: 14px; font-weight: 600; }
+  .tries { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-top: 14px; }
+  .tries .card { cursor: pointer; }
+  .tries .card:hover { border-color: var(--accent); }
+  .diagram text { font-family: system-ui, sans-serif; }
+  .bars { display: grid; gap: 10px; }
+  .bar { display: grid; grid-template-columns: 200px minmax(0, 1fr) 110px; gap: 10px; align-items: center; font-size: 14px; }
+  .bar .track { height: 14px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
+  .bar .fill { height: 100%; background: var(--accent); border-radius: 4px; }
+  @media (max-width: 640px) { .bar { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body data-page="learn">
+<main class="wrap">
+  <section class="hero">
+    <h1 data-i18n="learn.h1">How FDTD works, in your browser</h1>
+    <p class="lead" data-i18n="learn.lead">The finite-difference time-domain method chops space into a grid and lets light move one
+      small time step at a time. Below is a real, if tiny, two-dimensional FDTD solver running in this page. Play with it
+      first; the text after it explains what you are looking at and why a GPU makes it fast.</p>
+  </section>
+
+  <section>
+    <div class="sandbox">
+      <div>
+        <canvas id="fdtd-canvas" width="960" height="640" aria-label="2-D FDTD simulation"></canvas>
+        <p class="readout"><span data-i18n="learn.step">step</span> <b id="stepcount">0</b> ·
+          <span data-i18n="learn.rate">cell updates per second in this browser:</span> <b id="rate">-</b> M
+          <span id="blowup" class="warn hide" data-i18n="learn.blowup">The field has diverged: the Courant number is above the stability limit.</span></p>
+        <p class="small muted" data-i18n="learn.howto">Colour is the electric field Ez (red positive, blue negative). Grey is
+          dielectric, black is a perfect conductor, the dashed line marks the absorbing layer. Drag on the picture to paint
+          material; hold Shift to erase.</p>
+      </div>
+      <div class="panel card">
+        <label><span data-i18n="learn.preset">Scene</span>
+          <select id="preset">
+            <option value="lens" data-i18n="learn.p.lens">Plane wave through a lens</option>
+            <option value="slab" data-i18n="learn.p.slab">Plane wave on a slab</option>
+            <option value="waveguide" data-i18n="learn.p.waveguide">Point source into a waveguide</option>
+            <option value="slit" data-i18n="learn.p.slit">Double slit</option>
+            <option value="crystal" data-i18n="learn.p.crystal">Photonic crystal with a defect line</option>
+            <option value="empty" data-i18n="learn.p.empty">Point source in vacuum</option>
+          </select></label>
+        <label><span data-i18n="learn.wave">Source signal</span>
+          <select id="wave">
+            <option value="cw" data-i18n="learn.cw">Continuous wave</option>
+            <option value="pulse" data-i18n="learn.pulse">Short pulse</option>
+          </select></label>
+        <label><span><span data-i18n="learn.ppw">Grid points per wavelength</span>: <b id="ppw-v">20</b></span>
+          <input id="ppw" type="range" min="4" max="40" step="1" value="20"></label>
+        <label><span><span data-i18n="learn.courant">Courant number S = c·dt/dx</span>: <b id="courant-v">0.500</b></span>
+          <input id="courant" type="range" min="0.2" max="0.8" step="0.005" value="0.5">
+          <span id="courant-warn" class="warn hide" data-i18n="learn.courantwarn">Above 1/sqrt(2) = 0.707: unstable in 2-D.</span></label>
+        <label><span data-i18n="learn.boundary">Boundary</span>
+          <select id="boundary">
+            <option value="absorb" data-i18n="learn.b.absorb">Absorbing layer</option>
+            <option value="pec" data-i18n="learn.b.pec">Perfect conductor walls</option>
+          </select></label>
+        <label><span data-i18n="learn.speed">Steps per frame</span>
+          <input id="speed" type="range" min="1" max="16" step="1" value="4"></label>
+        <label><span data-i18n="learn.gain">Colour gain</span>
+          <input id="gain" type="range" min="0.2" max="4" step="0.1" value="1"></label>
+        <label><span data-i18n="learn.brush">Paint with</span>
+          <select id="brush">
+            <option value="4" data-i18n="learn.br.4">Dielectric, permittivity 4</option>
+            <option value="2" data-i18n="learn.br.2">Dielectric, permittivity 2</option>
+            <option value="9" data-i18n="learn.br.9">Dielectric, permittivity 9</option>
+            <option value="pec" data-i18n="learn.br.pec">Perfect conductor</option>
+          </select></label>
+        <div class="seg" role="group">
+          <button type="button" data-tool="paint" class="on" data-i18n="learn.tool.paint">Paint</button>
+          <button type="button" data-tool="source" data-i18n="learn.tool.source">Move source</button>
+        </div>
+        <div class="row">
+          <button class="btn primary" id="play" type="button">Pause</button>
+          <button class="btn" id="step1" type="button" data-i18n="learn.stepone">One step</button>
+          <button class="btn" id="reset" type="button" data-i18n="learn.reset">Clear field</button>
+        </div>
+      </div>
+    </div>
+
+    <h3 data-i18n="learn.try">Four things to try</h3>
+    <div class="tries">
+      <div class="card" data-try="courant"><b data-i18n="learn.try1.t">Break the stability limit</b>
+        <p class="small muted" data-i18n="learn.try1.d">Set the Courant number to 0.72. Within a few hundred steps the field grows without bound: the time step is longer than the grid can carry.</p></div>
+      <div class="card" data-try="dispersion"><b data-i18n="learn.try2.t">Too few grid points</b>
+        <p class="small muted" data-i18n="learn.try2.d">With 5 points per wavelength the circular wave turns square-ish: waves along the diagonal travel at a different speed than along the axes. That is numerical dispersion.</p></div>
+      <div class="card" data-try="boundary"><b data-i18n="learn.try3.t">Turn the absorber off</b>
+        <p class="small muted" data-i18n="learn.try3.d">With conducting walls a pulse bounces around forever. A real simulation has to swallow outgoing waves, which is what the absorbing layer is for.</p></div>
+      <div class="card" data-try="crystal"><b data-i18n="learn.try4.t">Guide light with a crystal</b>
+        <p class="small muted" data-i18n="learn.try4.d">A lattice of high-index rods forbids a band of frequencies; leave one row out and light is confined to that line.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2 data-i18n="learn.yee.h">The grid: Yee's staggered cell</h2>
+    <div class="grid cols-2">
+      <figure>
+        <svg class="diagram" viewBox="0 0 360 260" role="img" aria-label="Yee cell">
+          <defs><marker id="arE" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--s1)"/></marker>
+                <marker id="arH" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--s2)"/></marker></defs>
+          <g fill="none" stroke="var(--axis)" stroke-width="1.5">
+            <path d="M70,90 L210,90 L210,230 L70,230 Z"/><path d="M70,90 L130,40 L270,40 L210,90"/>
+            <path d="M270,40 L270,180 L210,230"/><path d="M70,230 L130,180 L270,180" stroke-dasharray="4 4"/><path d="M130,40 L130,180" stroke-dasharray="4 4"/>
+          </g>
+          <g stroke="var(--s1)" stroke-width="2.5" marker-end="url(#arE)">
+            <path d="M115,90 L165,90"/><path d="M88,75 L112,55"/><path d="M70,175 L70,145"/>
+            <path d="M175,40 L225,40"/><path d="M228,75 L252,55"/><path d="M210,175 L210,145"/>
+          </g>
+          <g stroke="var(--s2)" stroke-width="2.5" marker-end="url(#arH)">
+            <path d="M170,65 L170,30"/><path d="M140,160 L175,160"/>
+          </g>
+          <text x="140" y="108" font-size="13" fill="var(--s1)">Ex</text><text x="60" y="62" font-size="13" fill="var(--s1)">Ey</text>
+          <text x="44" y="165" font-size="13" fill="var(--s1)">Ez</text><text x="178" y="32" font-size="13" fill="var(--s2)">Hz</text>
+          <text x="180" y="165" font-size="13" fill="var(--s2)">Hx</text>
+        </svg>
+        <figcaption data-i18n="learn.yee.cap">Electric components sit on the edges of a cell, magnetic components at the centres of its
+          faces. Every H is circled by four E and every E by four H, so each curl is a centred difference: second-order accurate
+          with nothing more than neighbour reads.</figcaption>
+      </figure>
+      <figure>
+        <svg class="diagram" viewBox="0 0 360 200" role="img" aria-label="Leapfrog in time">
+          <line x1="20" y1="100" x2="340" y2="100" stroke="var(--axis)" stroke-width="1.5"/>
+          <g font-size="14" text-anchor="middle">
+            <rect x="30" y="60" width="60" height="34" rx="6" fill="color-mix(in srgb, var(--s1) 18%, transparent)" stroke="var(--s1)"/><text x="60" y="82" fill="var(--ink)">E n</text>
+            <rect x="105" y="106" width="60" height="34" rx="6" fill="color-mix(in srgb, var(--s2) 18%, transparent)" stroke="var(--s2)"/><text x="135" y="128" fill="var(--ink)">H n+1/2</text>
+            <rect x="180" y="60" width="60" height="34" rx="6" fill="color-mix(in srgb, var(--s1) 18%, transparent)" stroke="var(--s1)"/><text x="210" y="82" fill="var(--ink)">E n+1</text>
+            <rect x="255" y="106" width="70" height="34" rx="6" fill="color-mix(in srgb, var(--s2) 18%, transparent)" stroke="var(--s2)"/><text x="290" y="128" fill="var(--ink)">H n+3/2</text>
+          </g>
+          <g fill="none" stroke="var(--ink-2)" stroke-width="1.3"><path d="M90,85 L105,115"/><path d="M165,115 L180,85"/><path d="M240,85 L255,115"/></g>
+          <text x="180" y="180" font-size="13" text-anchor="middle" fill="var(--ink-2)" data-i18n="learn.leap.t">time: E and H leapfrog half a step apart</text>
+        </svg>
+        <figcaption data-i18n="learn.leap.cap">E is updated from the curl of H, then H from the curl of the new E, half a step later.
+          Each update only needs the previous value of the same field and the neighbouring values of the other one, so the
+          whole method keeps just six field arrays, with no history.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section>
+    <h2 data-i18n="learn.bw.h">Why the bottleneck is memory bandwidth</h2>
+    <p data-i18n-html="learn.bw.p1">Updating one cell for one step reads three H and three E components and writes three E
+      (then the same for H): 12 reads and 6 writes of 4-byte floats, <b>72 bytes</b>, for about 36 additions and multiplications.
+      That is 0.5 floating-point operations per byte, while a data-centre GPU can do about 300 per byte it fetches. The arithmetic
+      units sit idle; the speed is set by how fast memory can be streamed.</p>
+    <div class="bars card" id="bw-bars">
+      <div class="bar"><span data-i18n="learn.bw.js">This page (JavaScript, one CPU core)</span><div class="track"><div class="fill" id="bar-js" style="width:0.5%"></div></div><b id="bar-js-v">-</b></div>
+      <div class="bar"><span data-i18n="learn.bw.roof">H800 bandwidth ceiling: 2.80 TB/s / 72 B</span><div class="track"><div class="fill" style="width:100%"></div></div><b>38.9 G/s</b></div>
+    </div>
+    <p class="small muted" data-i18n-html="learn.bw.p2">Units: cell updates per second. On an NVIDIA H800, OpenEM's field-update kernels
+      run at 81% to 115% of that bandwidth ceiling (above 100% because part of the traffic is served from the L2 cache).
+      Everything else in the solver &mdash; symmetry folding, a lean kernel for the interior, batched monitor accumulation &mdash; is
+      about moving fewer of those 72 bytes. The <a href="results.html">results page</a> shows what that buys on real examples.</p>
+  </section>
+
+  <section>
+    <h2 data-i18n="learn.fit.h">Where OpenEM fits</h2>
+    <p data-i18n-html="learn.fit.p">OpenEM takes a Tidy3D <code>Simulation</code> as it is. The Tidy3D client builds the grid, rasterizes
+      the geometry and computes the material arrays; OpenEM does the time stepping, the boundaries, the sources and the monitor
+      readout on your GPU, and hands back a real <code>SimulationData</code>. After <code>openem.install()</code>, an existing
+      script or notebook runs unchanged. The <a href="build.html">builder</a> writes such a script for you.</p>
+  </section>
+</main>
+<script src="assets/common.js"></script>
+<script type="module">
+  import "./assets/learn.js";
+  // Live comparison bar: this page's throughput against the 38.9 G/s ceiling.
+  setInterval(() => {
+    const v = Number(document.getElementById("rate").textContent);
+    if (!v) return;
+    document.getElementById("bar-js").style.width = Math.max(0.4, (v / 38900) * 100) + "%";
+    document.getElementById("bar-js-v").textContent = (v / 1000).toFixed(2) + " G/s";
+  }, 1000);
+</script>
+</body>
+</html>

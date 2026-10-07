@@ -1,0 +1,213 @@
+{
+ "slab": {
+  "params": [
+   {
+    "name": "wavelength",
+    "default": 1.0,
+    "min": 0.3,
+    "max": 3.0,
+    "step": 0.05,
+    "unit": "um",
+    "type": "float"
+   },
+   {
+    "name": "n",
+    "default": 2.0,
+    "min": 1.0,
+    "max": 4.0,
+    "step": 0.05,
+    "unit": "",
+    "type": "float"
+   },
+   {
+    "name": "thickness",
+    "default": 0.3,
+    "min": 0.02,
+    "max": 2.0,
+    "step": 0.01,
+    "unit": "um",
+    "type": "float"
+   },
+   {
+    "name": "dl",
+    "default": 0.02,
+    "min": 0.002,
+    "max": 0.1,
+    "step": 0.001,
+    "unit": "um",
+    "type": "float"
+   },
+   {
+    "name": "subpixel",
+    "default": true,
+    "type": "bool"
+   }
+  ],
+  "code": "import numpy as np\nimport tidy3d as td\n\nwavelength, n_slab, thickness, dl = {wavelength}, {n}, {thickness}, {dl}\nf0 = td.C_0 / wavelength                      # td.C_0 is in um/s, lengths are in um\nfreqs = np.linspace(0.8 * f0, 1.2 * f0, 41)\nperiodic = td.Boundary.periodic()\nsim = td.Simulation(\n    size=(0.5, 0.5, thickness + 3 * wavelength),\n    grid_spec=td.GridSpec.uniform(dl=dl),\n    structures=[td.Structure(geometry=td.Box(size=(td.inf, td.inf, thickness)),\n                             medium=td.Medium(permittivity=n_slab ** 2))],\n    sources=[td.PlaneWave(center=(0, 0, -thickness / 2 - wavelength), size=(td.inf, td.inf, 0),\n                          direction=\"+\", source_time=td.GaussianPulse(freq0=f0, fwidth=0.2 * f0))],\n    monitors=[\n        td.FluxMonitor(center=(0, 0, thickness / 2 + 0.5 * wavelength), size=(td.inf, td.inf, 0),\n                       freqs=list(freqs), name=\"T\"),\n        td.FluxMonitor(center=(0, 0, -thickness / 2 - 1.2 * wavelength), size=(td.inf, td.inf, 0),\n                       freqs=list(freqs), normal_dir=\"-\", name=\"R\"),\n        td.FieldMonitor(center=(0, 0, 0), size=(td.inf, 0, td.inf), freqs=[f0], name=\"field\"),\n    ],\n    run_time=200 / f0, subpixel={subpixel},\n    boundary_spec=td.BoundarySpec(x=periodic, y=periodic, z=td.Boundary.pml()))\n",
+  "tail": "\nimport openem\n\nopenem.install()                              # td.web.run now solves on this machine's GPU\nsim_data = td.web.run(sim, task_name=\"slab\")\nT = np.asarray(sim_data[\"T\"].flux.values, dtype=float)\nR = np.asarray(sim_data[\"R\"].flux.values, dtype=float)\n\n# Thin-film formula for a lossless slab at normal incidence, to compare with.\nlam = td.C_0 / freqs\nr1 = (1 - n_slab) / (1 + n_slab)\nphase = np.exp(4j * np.pi * n_slab * thickness / lam)\nT_exact = 1 - np.abs((r1 - r1 * phase) / (1 - r1 * r1 * phase)) ** 2\ni0 = len(freqs) // 2\nprint(\"T at the centre wavelength: %.4f   (thin-film formula %.4f)\" % (T[i0], T_exact[i0]))\nprint(\"T + R over the band: %.4f to %.4f\" % ((T + R).min(), (T + R).max()))\n",
+  "outputs": {
+   "spectra": [
+    {
+     "monitor": "T",
+     "kind": "flux"
+    },
+    {
+     "monitor": "R",
+     "kind": "flux"
+    }
+   ],
+   "field": {
+    "monitor": "field",
+    "component": "Ex",
+    "axes": [
+     "x",
+     "z"
+    ]
+   }
+  }
+ },
+ "waveguide": {
+  "params": [
+   {
+    "name": "wavelength",
+    "default": 1.55,
+    "min": 1.0,
+    "max": 2.0,
+    "step": 0.01,
+    "unit": "um",
+    "type": "float"
+   },
+   {
+    "name": "eps_core",
+    "default": 12.1,
+    "min": 2.0,
+    "max": 13.0,
+    "step": 0.1,
+    "unit": "",
+    "type": "float"
+   },
+   {
+    "name": "width",
+    "default": 0.5,
+    "min": 0.2,
+    "max": 2.0,
+    "step": 0.01,
+    "unit": "um",
+    "type": "float"
+   },
+   {
+    "name": "height",
+    "default": 0.22,
+    "min": 0.1,
+    "max": 1.0,
+    "step": 0.01,
+    "unit": "um",
+    "type": "float"
+   },
+   {
+    "name": "length",
+    "default": 4.0,
+    "min": 2.0,
+    "max": 30.0,
+    "step": 0.5,
+    "unit": "um",
+    "type": "float"
+   },
+   {
+    "name": "dl",
+    "default": 0.02,
+    "min": 0.005,
+    "max": 0.05,
+    "step": 0.001,
+    "unit": "um",
+    "type": "float"
+   },
+   {
+    "name": "subpixel",
+    "default": true,
+    "type": "bool"
+   }
+  ],
+  "code": "import numpy as np\nimport tidy3d as td\n\nwavelength, eps_core, width, height, length, dl = {wavelength}, {eps_core}, {width}, {height}, {length}, {dl}\nf0 = td.C_0 / wavelength\nfreqs = np.linspace(0.9 * f0, 1.1 * f0, 21)\nplane = dict(size=(0, width + 2 * wavelength / 2, height + 2 * wavelength / 2))\nspec = td.ModeSpec(num_modes=1)\nsim = td.Simulation(\n    size=(length, width + 1.5 * wavelength, height + 1.5 * wavelength),\n    grid_spec=td.GridSpec.uniform(dl=dl),\n    structures=[td.Structure(geometry=td.Box(size=(td.inf, width, height)),\n                             medium=td.Medium(permittivity=eps_core))],\n    sources=[td.ModeSource(center=(-length / 2 + 0.3, 0, 0), **plane, direction=\"+\", mode_index=0,\n                           mode_spec=spec, source_time=td.GaussianPulse(freq0=f0, fwidth=0.1 * f0))],\n    monitors=[\n        td.ModeMonitor(center=(length / 2 - 0.3, 0, 0), **plane, mode_spec=spec, freqs=list(freqs), name=\"out\"),\n        td.FieldMonitor(center=(0, 0, 0), size=(td.inf, td.inf, 0), freqs=[f0], name=\"field\"),\n    ],\n    run_time=max(6e-13, 2.5 * length * 1e-6 * 4.5 / 2.998e8), subpixel={subpixel},\n    boundary_spec=td.BoundarySpec.all_sides(td.PML()))\n",
+  "tail": "\nimport openem\n\nopenem.install()\nsim_data = td.web.run(sim, task_name=\"waveguide\")\namps = sim_data[\"out\"].amps.sel(direction=\"+\", mode_index=0)\npower = np.abs(np.asarray(amps.values)) ** 2\nprint(\"fundamental-mode power at the far end: %.4f to %.4f over the band\" % (power.min(), power.max()))\nprint(\"effective index at the centre wavelength: %.4f\" % float(np.real(sim_data[\"out\"].n_eff.values.ravel()[len(freqs) // 2])))\n",
+  "outputs": {
+   "spectra": [
+    {
+     "monitor": "out",
+     "kind": "mode_power"
+    }
+   ],
+   "field": {
+    "monitor": "field",
+    "component": "Ey",
+    "axes": [
+     "x",
+     "y"
+    ]
+   }
+  }
+ },
+ "sphere": {
+  "params": [
+   {
+    "name": "wavelength",
+    "default": 1.0,
+    "min": 0.3,
+    "max": 3.0,
+    "step": 0.05,
+    "unit": "um",
+    "type": "float"
+   },
+   {
+    "name": "radius",
+    "default": 0.4,
+    "min": 0.05,
+    "max": 1.5,
+    "step": 0.01,
+    "unit": "um",
+    "type": "float"
+   },
+   {
+    "name": "n",
+    "default": 2.0,
+    "min": 1.0,
+    "max": 4.0,
+    "step": 0.05,
+    "unit": "",
+    "type": "float"
+   },
+   {
+    "name": "dl",
+    "default": 0.025,
+    "min": 0.005,
+    "max": 0.1,
+    "step": 0.001,
+    "unit": "um",
+    "type": "float"
+   },
+   {
+    "name": "subpixel",
+    "default": true,
+    "type": "bool"
+   }
+  ],
+  "code": "import numpy as np\nimport tidy3d as td\n\nwavelength, radius, n_sphere, dl = {wavelength}, {radius}, {n}, {dl}\nf0 = td.C_0 / wavelength\nfreqs = np.linspace(0.8 * f0, 1.2 * f0, 21)\ntfsf = 2 * radius + 0.4 * wavelength          # the plane wave is injected inside this box\nbox = tfsf + 0.2 * wavelength                 # scattered power is counted through this box\nside = box + 1.0 * wavelength\nsim = td.Simulation(\n    size=(side, side, side),\n    grid_spec=td.GridSpec.uniform(dl=dl),\n    structures=[td.Structure(geometry=td.Sphere(radius=radius),\n                             medium=td.Medium(permittivity=n_sphere ** 2))],\n    sources=[td.TFSF(center=(0, 0, 0), size=(tfsf, tfsf, tfsf), injection_axis=2, direction=\"+\",\n                     pol_angle=0.0, source_time=td.GaussianPulse(freq0=f0, fwidth=0.2 * f0))],\n    monitors=[\n        td.FluxMonitor(center=(0, 0, 0), size=(box, box, box), freqs=list(freqs), name=\"sca\"),\n        td.FieldMonitor(center=(0, 0, 0), size=(td.inf, 0, td.inf), freqs=[f0], name=\"field\"),\n    ],\n    run_time=300 / f0, subpixel={subpixel},\n    boundary_spec=td.BoundarySpec.all_sides(td.PML()))\n",
+  "tail": "\nimport openem\n\nopenem.install()\nsim_data = td.web.run(sim, task_name=\"sphere\")\nsigma = np.asarray(sim_data[\"sca\"].flux.values, dtype=float)   # the TFSF plane wave carries 1 W/um^2\nprint(\"scattering cross section at the centre wavelength: %.4f um^2\" % sigma[len(freqs) // 2])\nprint(\"geometric cross section: %.4f um^2\" % (np.pi * radius ** 2))\n",
+  "outputs": {
+   "spectra": [
+    {
+     "monitor": "sca",
+     "kind": "flux"
+    }
+   ],
+   "field": {
+    "monitor": "field",
+    "component": "Ex",
+    "axes": [
+     "x",
+     "z"
+    ]
+   }
+  }
+ }
+}

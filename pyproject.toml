@@ -31,6 +31,9 @@ gpu = ["cupy-cuda12x>=13"]
 subpixel = ["tidy3d-extras"]
 dev = ["pytest>=8", "ruff>=0.5"]
 
+[project.scripts]
+openem = "openem.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/mingdianliu/OpenEM"
 
@@ -38,7 +41,7 @@ Homepage = "https://github.com/mingdianliu/OpenEM"
 packages = { find = { include = ["openem*"] } }
 
 [tool.setuptools.package-data]
-openem = ["kernels/*.cu"]
+openem = ["kernels/*.cu", "ui/templates.json"]
 
 [tool.ruff]
 line-length = 110

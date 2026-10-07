@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scaling and convergence · OpenEM</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="scaling">
+<main class="wrap">
+  <section class="hero">
+    <h1 data-i18n="sc.h1">Scaling and convergence</h1>
+    <p class="lead" data-i18n="sc.lead">Two questions, measured on three scenes that have an exact answer. If the domain grows and the
+      grid stays the same, how does the cost grow, and does the result stay put? If the grid gets finer and the domain stays
+      the same, how fast does the cost grow, and does the result converge, and at what rate?</p>
+  </section>
+
+  <div class="grid cols-2">
+    <div class="card"><h3 data-i18n="sc.q1">Bigger domain, same grid</h3><div id="ans1"></div></div>
+    <div class="card"><h3 data-i18n="sc.q2">Same domain, finer grid</h3><div id="ans2"></div></div>
+  </div>
+
+  <h2 data-i18n="sc.scenes.h">The three scenes</h2>
+  <div class="tablewrap"><table>
+    <thead><tr><th data-i18n="sc.col.scene">Scene</th><th data-i18n="sc.col.what">What is measured</th><th data-i18n="sc.col.ref">Exact answer</th></tr></thead>
+    <tbody>
+      <tr><td data-i18n="sc.slab">Slab</td><td data-i18n="sc.slab.what">plane wave on a 0.3 um slab of n = 2: transmission at 1 um</td><td data-i18n="sc.slab.ref">thin-film formula</td></tr>
+      <tr><td data-i18n="sc.sphere">Sphere</td><td data-i18n="sc.sphere.what">TFSF plane wave on a sphere of radius 0.4 um, n = 2: scattering cross section</td><td data-i18n="sc.sphere.ref">Mie series</td></tr>
+      <tr><td data-i18n="sc.wg">Waveguide</td><td data-i18n="sc.wg.what">silicon strip 0.5 x 0.22 um at 1.55 um: effective index from the phase between two mode monitors</td><td data-i18n="sc.wg.ref">mode solver extrapolated to zero grid step</td></tr>
+    </tbody></table></div>
+  <p class="small muted" id="setup"></p>
+
+  <h2 data-i18n="sc.cost.h">Cost per step</h2>
+  <div>
+    <figure><div class="lg"></div><div id="c-step"></div><figcaption data-i18n="sc.cost.cap1">Time per step against the number of cells.
+      The dashed line has slope 1: cost proportional to the cell count. Below about a million cells the GPU is not filled and the
+      time per step stops shrinking.</figcaption></figure>
+    <figure><div class="lg"></div><div id="c-thru"></div><figcaption id="cap-thru" data-i18n="sc.cost.cap2">Throughput in cell updates per
+      second. The top line is the bandwidth ceiling of the card for the simplest 72-byte update.</figcaption></figure>
+  </div>
+
+  <h2 data-i18n="sc.grid.h">Finer grid, same domain</h2>
+  <div>
+    <figure><div class="lg"></div><div id="c-err"></div><figcaption id="cap-err" data-i18n="sc.grid.cap1">Relative error against the exact answer as
+      the grid step is halved. Dashed lines are slope 2 (second order) and slope 1 (first order).</figcaption></figure>
+    <figure><div class="lg"></div><div id="c-time"></div><figcaption id="cap-time" data-i18n="sc.grid.cap2">Total stepping time. Halving the step multiplies
+      the cells by up to 8 in 3-D and the steps by 2 (the Courant condition), so the ideal is 16 times per halving: the dashed line.</figcaption></figure>
+  </div>
+
+  <h2 data-i18n="sc.dom.h">Bigger domain, same grid</h2>
+  <div>
+    <figure><div class="lg"></div><div id="c-steps"></div><figcaption data-i18n="sc.dom.cap1">Time steps to the automatic stop (field
+      decayed to 1e-5), against domain size relative to the smallest. The waveguide is the only scene where the light has to travel
+      further as the domain grows, so it is the only one whose step count grows with it.</figcaption></figure>
+    <figure><div class="lg"></div><div id="c-mem"></div><figcaption id="cap-mem" data-i18n="sc.dom.cap2">Peak device memory against cells.</figcaption></figure>
+  </div>
+  <div class="tablewrap"><table id="t-inv"><thead><tr><th data-i18n="sc.col.scene">Scene</th><th data-i18n="sc.inv.range">Domain range</th>
+    <th data-i18n="sc.inv.values">Result over that range</th><th data-i18n="sc.inv.spread">Spread</th></tr></thead><tbody></tbody></table></div>
+  <div class="callout small" id="note-s6"></div>
+
+  <h2 data-i18n="sc.data.h">Every run</h2>
+  <div class="tablewrap" style="max-height:520px;overflow:auto"><table id="t-all"><thead><tr>
+    <th data-i18n="sc.col.case">Run</th><th data-i18n="sc.col.cells">Cells</th><th data-i18n="sc.col.steps">Steps</th><th>ms/step</th>
+    <th data-i18n="sc.col.thru">G cells/s</th><th data-i18n="sc.col.mem">Memory MB</th><th data-i18n="sc.col.value">Result</th><th data-i18n="sc.col.err">Error</th>
+  </tr></thead><tbody></tbody></table></div>
+</main>
+<script src="assets/common.js"></script>
+<script type="module" src="assets/scaling.js"></script>
+</body>
+</html>

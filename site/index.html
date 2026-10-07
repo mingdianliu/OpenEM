@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenEM · Tidy3D simulations on your own GPU</title>
+<meta name="description" content="OpenEM is an open-source CUDA FDTD solver that runs Tidy3D Simulation objects on one local GPU.">
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  .cta { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
+  .flow svg { width: 100%; height: auto; }
+  .flow text { font-family: system-ui, sans-serif; }
+  .links .card { text-decoration: none; color: inherit; display: block; }
+  .links .card:hover { border-color: var(--accent); }
+  .links .card p { color: var(--ink-2); font-size: 15px; margin: 0; }
+</style>
+</head>
+<body data-page="home">
+<main class="wrap">
+  <section class="hero">
+    <h1 data-i18n="home.h1">Tidy3D simulations, on your own GPU</h1>
+    <p class="lead" data-i18n="home.lead">OpenEM is an open-source FDTD solver written in CUDA. It takes a Tidy3D Simulation as it is,
+      solves it on one local NVIDIA GPU, and hands back a real SimulationData. An existing script or notebook runs unchanged.</p>
+    <div class="cta">
+      <a class="btn primary" href="build.html" data-i18n="home.cta.build">Build a simulation</a>
+      <a class="btn" href="learn.html" data-i18n="home.cta.learn">How FDTD works</a>
+      <a class="btn" href="https://github.com/mingdianliu/OpenEM" data-i18n="home.cta.code">Source code</a>
+    </div>
+  </section>
+
+  <div class="grid cols-4" id="tiles" style="margin-top:20px"></div>
+
+  <h2 data-i18n="home.three.h">Three lines</h2>
+  <div class="grid cols-2">
+    <pre><code>import tidy3d as td
+import openem
+
+openem.install()        # td.web.run now solves on this GPU
+sim_data = td.web.run(sim, task_name="my_sim")
+sim_data["flux"].flux   # a real td.SimulationData</code></pre>
+    <div>
+      <p data-i18n-html="home.three.p1"><code>openem.install()</code> redirects <code>td.web.run</code>, <code>web.Batch</code> and the
+        gradients of tidy3d's autograd interface to the local GPU. Without patching anything, <code>openem.run(sim)</code> does the same
+        for one simulation.</p>
+      <p data-i18n-html="home.three.p2">Install from a clone: <code>pip install -e ".[gpu]"</code>. You need Python 3.10 or newer, an NVIDIA
+        GPU with CUDA 12 and <code>cupy</code>; the kernels compile on first use, so there is no build step.</p>
+    </div>
+  </div>
+
+  <h2 data-i18n="home.flow.h">What runs where</h2>
+  <figure class="flow">
+    <svg viewBox="0 0 900 150" role="img" aria-label="workflow">
+      <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--ink-2)"/></marker></defs>
+      <g font-size="14" text-anchor="middle">
+        <rect x="10" y="40" width="160" height="70" rx="10" style="fill:var(--surface);stroke:var(--axis)"/>
+        <text x="90" y="70" style="fill:var(--ink)" font-weight="600" data-i18n="home.flow.a">Your script</text>
+        <text x="90" y="92" font-size="12" style="fill:var(--muted)" data-i18n="home.flow.a2">td.Simulation</text>
+        <rect x="230" y="40" width="190" height="70" rx="10" style="fill:var(--surface);stroke:var(--s2)"/>
+        <text x="325" y="70" style="fill:var(--ink)" font-weight="600" data-i18n="home.flow.b">Tidy3D client</text>
+        <text x="325" y="92" font-size="12" style="fill:var(--muted)" data-i18n="home.flow.b2">grid, materials, mode profiles</text>
+        <rect x="480" y="40" width="190" height="70" rx="10" style="fill:var(--surface);stroke:var(--s1)"/>
+        <text x="575" y="70" style="fill:var(--ink)" font-weight="600" data-i18n="home.flow.c">OpenEM on your GPU</text>
+        <text x="575" y="92" font-size="12" style="fill:var(--muted)" data-i18n="home.flow.c2">time stepping, boundaries, monitors</text>
+        <rect x="730" y="40" width="160" height="70" rx="10" style="fill:var(--surface);stroke:var(--axis)"/>
+        <text x="810" y="70" style="fill:var(--ink)" font-weight="600" data-i18n="home.flow.d">SimulationData</text>
+        <text x="810" y="92" font-size="12" style="fill:var(--muted)" data-i18n="home.flow.d2">plots and analysis as before</text>
+      </g>
+      <g style="stroke:var(--ink-2)" stroke-width="1.5" fill="none" marker-end="url(#ah)">
+        <path d="M170,75 L226,75"/><path d="M420,75 L476,75"/><path d="M670,75 L726,75"/>
+      </g>
+    </svg>
+    <figcaption data-i18n="home.flow.cap">The discretization comes from the Tidy3D client on purpose: with both solvers fed the same grid and
+      the same material arrays, any difference in the results comes from the solver itself. A grid and material generator of our own
+      is planned.</figcaption>
+  </figure>
+
+  <h2 data-i18n="home.more.h">Look closer</h2>
+  <div class="grid cols-2 links">
+    <a class="card" href="learn.html"><h3 data-i18n="nav.learn">How it works</h3><p data-i18n="home.more.learn">A live 2-D FDTD solver in the
+      page, the Yee grid, and why the speed is set by memory bandwidth.</p></a>
+    <a class="card" href="results.html"><h3 data-i18n="nav.results">Validation</h3><p data-i18n="home.more.results">128 notebooks from the Tidy3D
+      example library compared number by number with the cloud service, and the timing of each.</p></a>
+    <a class="card" href="scaling.html"><h3 data-i18n="nav.scaling">Scaling</h3><p data-i18n="home.more.scaling">How the cost grows with the domain
+      and with the grid, and how fast the results converge to the exact answer.</p></a>
+    <a class="card" href="build.html"><h3 data-i18n="nav.build">Build</h3><p data-i18n="home.more.build">Set up a slab, a waveguide or a
+      scattering sphere and get a script to run, or run it here through openem serve.</p></a>
+  </div>
+
+  <h2 data-i18n="home.lim.h">Good to know</h2>
+  <ul>
+    <li data-i18n="home.lim.1">One GPU, fp32. A simulation has to fit on one card; on an 80 GB card that is a few hundred million cells.</li>
+    <li data-i18n="home.lim.2">Unsupported physics fails with an error instead of being quietly approximated.</li>
+    <li data-i18n="home.lim.3">Subpixel averaging needs tidy3d-extras; without it the materials are staircased.</li>
+    <li data-i18n="home.lim.4">Released under GPL-3.0-or-later.</li>
+  </ul>
+</main>
+<script src="assets/common.js"></script>
+<script type="module">
+  await OE.ready;
+  const t = OE.t;
+  const [rows, perf] = await Promise.all([OE.load("data/comparisons.json"), OE.load("data/performance.json")]);
+  const ok = rows.filter((r) => r.verdict === "agree" || r.verdict === "close").length;
+  const ratios = perf.map((p) => p.stepping_ratio).sort((a, b) => a - b);
+  const med = ratios[Math.floor(ratios.length / 2)];
+  const faster = ratios.filter((r) => r < 1).length;
+  document.getElementById("tiles").innerHTML = [
+    [`${ok} / ${rows.length}`, t("home.tile.agree")],
+    [`${faster} / ${perf.length}`, t("home.tile.faster")],
+    [med.toFixed(2), t("home.tile.median")],
+    ["1", t("home.tile.gpu")],
+  ].map(([v, l]) => `<div class="card stat"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
+</script>
+</body>
+</html>

@@ -1,0 +1,804 @@
+{
+ "hardware": "one NVIDIA H800 (80 GB), cluster job, exclusive use",
+ "code": "OpenEM 0cc2ce2 with the lean launch fix",
+ "subpixel": "off (staircasing) for every run on this page so far",
+ "references": {
+  "slab": "single-layer thin-film formula, normal incidence, n = 2, d = 0.3 um, lambda = 1 um",
+  "sphere": "Mie series, radius 0.4 um, n = 2, lambda = 1 um (cross-checked against miepython)",
+  "waveguide": "Tidy3D mode solver on grids down to 2.5 nm, Richardson-extrapolated to zero step (observed order 0.98): n_eff = 2.356169"
+ },
+ "waveguide_mode_solver": [
+  {
+   "dl": 0.02,
+   "n_eff": 2.4750988371195426,
+   "seconds": 1.6
+  },
+  {
+   "dl": 0.01,
+   "n_eff": 2.416759924952511,
+   "seconds": 0.9
+  },
+  {
+   "dl": 0.005,
+   "n_eff": 2.3868272008781273,
+   "seconds": 3.3
+  },
+  {
+   "dl": 0.0025,
+   "n_eff": 2.37168154396035,
+   "seconds": 15.7
+  }
+ ],
+ "convergence": {
+  "slab": {
+   "dl": [
+    0.05,
+    0.025,
+    0.0125,
+    0.00625,
+    0.003125
+   ],
+   "rel_err": [
+    0.050579378326875195,
+    0.011791249499710284,
+    0.0027797118524595767,
+    0.0006945419909495912,
+    0.00016546100408303225
+   ],
+   "order": [
+    2.101,
+    2.085,
+    2.001,
+    2.07
+   ]
+  },
+  "sphere": {
+   "dl": [
+    0.05,
+    0.025,
+    0.0125,
+    0.00625
+   ],
+   "rel_err": [
+    0.03769392549770698,
+    0.008708826353206444,
+    0.001773417153419754,
+    0.000665242972854327
+   ],
+   "order": [
+    2.114,
+    2.296,
+    1.415
+   ]
+  },
+  "waveguide": {
+   "dl": [
+    0.02,
+    0.01,
+    0.005
+   ],
+   "rel_err": [
+    0.05210732966312417,
+    0.026121219089812762,
+    0.013140647129780773
+   ],
+   "order": [
+    0.996,
+    0.991
+   ]
+  }
+ },
+ "cases": [
+  {
+   "name": "slab_dl0.05_sp0",
+   "scene": "slab",
+   "sweep": "grid",
+   "params": {
+    "scale": 1.0,
+    "dl": 0.05,
+    "subpixel": false
+   },
+   "cells": 12096,
+   "shape": [
+    12,
+    12,
+    84
+   ],
+   "steps": 800,
+   "stepping_s": 0.049,
+   "ms_per_step": 0.06125,
+   "gcells_per_s": 0.197,
+   "peak_mem_mb": 537,
+   "setup_s": 0.101,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 0.7949339720608549,
+   "reference": 0.8372832377076196,
+   "rel_err": 0.050579378326875195
+  },
+  {
+   "name": "slab_dl0.025_sp0",
+   "scene": "slab",
+   "sweep": "grid",
+   "params": {
+    "scale": 1.0,
+    "dl": 0.025,
+    "subpixel": false
+   },
+   "cells": 82944,
+   "shape": [
+    24,
+    24,
+    144
+   ],
+   "steps": 800,
+   "stepping_s": 0.046,
+   "ms_per_step": 0.0575,
+   "gcells_per_s": 1.443,
+   "peak_mem_mb": 557,
+   "setup_s": 0.1,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 0.8274106221498838,
+   "reference": 0.8372832377076196,
+   "rel_err": 0.011791249499710284
+  },
+  {
+   "name": "slab_dl0.0125_sp0",
+   "scene": "slab",
+   "sweep": "grid",
+   "params": {
+    "scale": 1.0,
+    "dl": 0.0125,
+    "subpixel": false
+   },
+   "cells": 608256,
+   "shape": [
+    48,
+    48,
+    264
+   ],
+   "steps": 1600,
+   "stepping_s": 0.093,
+   "ms_per_step": 0.05812,
+   "gcells_per_s": 10.465,
+   "peak_mem_mb": 719,
+   "setup_s": 0.109,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 0.834955831567898,
+   "reference": 0.8372832377076196,
+   "rel_err": 0.0027797118524595767
+  },
+  {
+   "name": "slab_dl0.00625_sp0",
+   "scene": "slab",
+   "sweep": "grid",
+   "params": {
+    "scale": 1.0,
+    "dl": 0.00625,
+    "subpixel": false
+   },
+   "cells": 4644864,
+   "shape": [
+    96,
+    96,
+    504
+   ],
+   "steps": 3200,
+   "stepping_s": 0.718,
+   "ms_per_step": 0.22437,
+   "gcells_per_s": 20.701,
+   "peak_mem_mb": 1565,
+   "setup_s": 0.198,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 0.8367017093407134,
+   "reference": 0.8372832377076196,
+   "rel_err": 0.0006945419909495912
+  },
+  {
+   "name": "slab_dl0.003125_sp0",
+   "scene": "slab",
+   "sweep": "grid",
+   "params": {
+    "scale": 1.0,
+    "dl": 0.003125,
+    "subpixel": false
+   },
+   "cells": 36274176,
+   "shape": [
+    192,
+    192,
+    984
+   ],
+   "steps": 6000,
+   "stepping_s": 10.056,
+   "ms_per_step": 1.676,
+   "gcells_per_s": 21.643,
+   "peak_mem_mb": 8111,
+   "setup_s": 1.554,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 0.8371446999824066,
+   "reference": 0.8372832377076196,
+   "rel_err": 0.00016546100408303225
+  },
+  {
+   "name": "sphere_dl0.05_sp0",
+   "scene": "sphere",
+   "sweep": "grid",
+   "params": {
+    "side": 2.0,
+    "dl": 0.05,
+    "subpixel": false
+   },
+   "cells": 262144,
+   "shape": [
+    64,
+    64,
+    64
+   ],
+   "steps": 1600,
+   "stepping_s": 0.144,
+   "ms_per_step": 0.09,
+   "gcells_per_s": 2.913,
+   "peak_mem_mb": 623,
+   "setup_s": 0.172,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 1.8270415629886902,
+   "reference": 1.8986075339217208,
+   "rel_err": 0.03769392549770698
+  },
+  {
+   "name": "sphere_dl0.025_sp0",
+   "scene": "sphere",
+   "sweep": "grid",
+   "params": {
+    "side": 2.0,
+    "dl": 0.025,
+    "subpixel": false
+   },
+   "cells": 1124864,
+   "shape": [
+    104,
+    104,
+    104
+   ],
+   "steps": 2400,
+   "stepping_s": 0.395,
+   "ms_per_step": 0.16458,
+   "gcells_per_s": 6.835,
+   "peak_mem_mb": 951,
+   "setup_s": 0.303,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 1.882072890595907,
+   "reference": 1.8986075339217208,
+   "rel_err": 0.008708826353206444
+  },
+  {
+   "name": "sphere_dl0.0125_sp0",
+   "scene": "sphere",
+   "sweep": "grid",
+   "params": {
+    "side": 2.0,
+    "dl": 0.0125,
+    "subpixel": false
+   },
+   "cells": 6229504,
+   "shape": [
+    184,
+    184,
+    184
+   ],
+   "steps": 4000,
+   "stepping_s": 1.71,
+   "ms_per_step": 0.4275,
+   "gcells_per_s": 14.572,
+   "peak_mem_mb": 2337,
+   "setup_s": 0.898,
+   "stop": "field_decay<1e-05",
+   "value": 1.895240510753452,
+   "reference": 1.8986075339217208,
+   "rel_err": 0.001773417153419754
+  },
+  {
+   "name": "sphere_dl0.00625_sp0",
+   "scene": "sphere",
+   "sweep": "grid",
+   "params": {
+    "side": 2.0,
+    "dl": 0.00625,
+    "subpixel": false
+   },
+   "cells": 40707584,
+   "shape": [
+    344,
+    344,
+    344
+   ],
+   "steps": 8000,
+   "stepping_s": 18.016,
+   "ms_per_step": 2.252,
+   "gcells_per_s": 18.076,
+   "peak_mem_mb": 10653,
+   "setup_s": 1.715,
+   "stop": "field_decay<1e-05",
+   "value": 1.897344498601571,
+   "reference": 1.8986075339217208,
+   "rel_err": 0.000665242972854327
+  },
+  {
+   "name": "wg_dl0.02_sp0",
+   "scene": "waveguide",
+   "sweep": "grid",
+   "params": {
+    "length": 3.0,
+    "dl": 0.02,
+    "subpixel": false
+   },
+   "cells": 2283750,
+   "shape": [
+    174,
+    125,
+    105
+   ],
+   "steps": 2800,
+   "stepping_s": 0.517,
+   "ms_per_step": 0.18464,
+   "gcells_per_s": 12.368,
+   "peak_mem_mb": 1245,
+   "setup_s": 0.141,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 2.4789422554525933,
+   "reference": 2.356168601397663,
+   "rel_err": 0.05210732966312417,
+   "mode_solver_same_grid": 2.4750988371195426
+  },
+  {
+   "name": "wg_dl0.01_sp0",
+   "scene": "waveguide",
+   "sweep": "grid",
+   "params": {
+    "length": 3.0,
+    "dl": 0.01,
+    "subpixel": false
+   },
+   "cells": 13619664,
+   "shape": [
+    324,
+    226,
+    186
+   ],
+   "steps": 5600,
+   "stepping_s": 4.546,
+   "ms_per_step": 0.81179,
+   "gcells_per_s": 16.777,
+   "peak_mem_mb": 3999,
+   "setup_s": 0.406,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 2.417714597647309,
+   "reference": 2.356168601397663,
+   "rel_err": 0.026121219089812762,
+   "mode_solver_same_grid": 2.416759924952511
+  },
+  {
+   "name": "wg_dl0.005_sp0",
+   "scene": "waveguide",
+   "sweep": "grid",
+   "params": {
+    "length": 3.0,
+    "dl": 0.005,
+    "subpixel": false
+   },
+   "cells": 92941056,
+   "shape": [
+    624,
+    428,
+    348
+   ],
+   "steps": 11200,
+   "stepping_s": 49.315,
+   "ms_per_step": 4.40313,
+   "gcells_per_s": 21.108,
+   "peak_mem_mb": 20841,
+   "setup_s": 1.281,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 2.387130181566899,
+   "reference": 2.356168601397663,
+   "rel_err": 0.013140647129780773,
+   "mode_solver_same_grid": 2.3868272008781273
+  },
+  {
+   "name": "slab_s2",
+   "scene": "slab",
+   "sweep": "domain",
+   "params": {
+    "scale": 2.0,
+    "dl": 0.025,
+    "subpixel": false
+   },
+   "cells": 608256,
+   "shape": [
+    48,
+    48,
+    264
+   ],
+   "steps": 1200,
+   "stepping_s": 0.073,
+   "ms_per_step": 0.06083,
+   "gcells_per_s": 9.999,
+   "peak_mem_mb": 719,
+   "setup_s": 0.105,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 0.827402889848633,
+   "reference": 0.8372832377076196,
+   "rel_err": 0.01180048448842451
+  },
+  {
+   "name": "slab_s3",
+   "scene": "slab",
+   "sweep": "domain",
+   "params": {
+    "scale": 3.0,
+    "dl": 0.025,
+    "subpixel": false
+   },
+   "cells": 1990656,
+   "shape": [
+    72,
+    72,
+    384
+   ],
+   "steps": 1200,
+   "stepping_s": 0.172,
+   "ms_per_step": 0.14333,
+   "gcells_per_s": 13.888,
+   "peak_mem_mb": 895,
+   "setup_s": 0.128,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 0.8274149498308916,
+   "reference": 0.8372832377076196,
+   "rel_err": 0.01178608078163153
+  },
+  {
+   "name": "slab_s4",
+   "scene": "slab",
+   "sweep": "domain",
+   "params": {
+    "scale": 4.0,
+    "dl": 0.025,
+    "subpixel": false
+   },
+   "cells": 4644864,
+   "shape": [
+    96,
+    96,
+    504
+   ],
+   "steps": 1200,
+   "stepping_s": 0.292,
+   "ms_per_step": 0.24333,
+   "gcells_per_s": 19.088,
+   "peak_mem_mb": 1565,
+   "setup_s": 0.215,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 0.8274877146284145,
+   "reference": 0.8372832377076196,
+   "rel_err": 0.011699174948281562
+  },
+  {
+   "name": "slab_s6",
+   "scene": "slab",
+   "sweep": "domain",
+   "params": {
+    "scale": 6.0,
+    "dl": 0.025,
+    "subpixel": false
+   },
+   "cells": 15427584,
+   "shape": [
+    144,
+    144,
+    744
+   ],
+   "steps": 1600,
+   "stepping_s": 1.195,
+   "ms_per_step": 0.74688,
+   "gcells_per_s": 20.656,
+   "peak_mem_mb": 3983,
+   "setup_s": 0.985,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 0.9433994058965155,
+   "reference": 0.8372832377076196,
+   "rel_err": 0.12673867505030814,
+   "note": "staircase_rounding",
+   "note_text": "At this domain size the lower slab face lands on a grid line at -0.15000000000000036 instead of -0.15, so with staircasing the tangential E samples on that face fall outside the slab: 11 cells of permittivity 4 instead of 12, a slab one cell thinner. The thin-film formula gives T = 0.949 for that thickness; the run gives 0.943. Turning the lean interior kernel off reproduces the value bit for bit, so the solver is not involved."
+  },
+  {
+   "name": "slab_s8",
+   "scene": "slab",
+   "sweep": "domain",
+   "params": {
+    "scale": 8.0,
+    "dl": 0.025,
+    "subpixel": false
+   },
+   "cells": 36274176,
+   "shape": [
+    192,
+    192,
+    984
+   ],
+   "steps": 1600,
+   "stepping_s": 2.709,
+   "ms_per_step": 1.69312,
+   "gcells_per_s": 21.424,
+   "peak_mem_mb": 8111,
+   "setup_s": 0.995,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 0.8274934582638532,
+   "reference": 0.8372832377076196,
+   "rel_err": 0.011692315100645738
+  },
+  {
+   "name": "slab_s12",
+   "scene": "slab",
+   "sweep": "domain",
+   "params": {
+    "scale": 12.0,
+    "dl": 0.025,
+    "subpixel": false
+   },
+   "cells": 121430016,
+   "shape": [
+    288,
+    288,
+    1464
+   ],
+   "steps": 2000,
+   "stepping_s": 10.882,
+   "ms_per_step": 5.441,
+   "gcells_per_s": 22.318,
+   "peak_mem_mb": 22761,
+   "setup_s": 2.179,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05 + phasor_converged(remaining\u22486.04e-08<0.001 x3)",
+   "value": 0.8274934850663787,
+   "reference": 0.8372832377076196,
+   "rel_err": 0.011692283089345125
+  },
+  {
+   "name": "sphere_L3",
+   "scene": "sphere",
+   "sweep": "domain",
+   "params": {
+    "side": 3.0,
+    "dl": 0.025,
+    "subpixel": false
+   },
+   "cells": 2985984,
+   "shape": [
+    144,
+    144,
+    144
+   ],
+   "steps": 2400,
+   "stepping_s": 0.664,
+   "ms_per_step": 0.27667,
+   "gcells_per_s": 10.793,
+   "peak_mem_mb": 1473,
+   "setup_s": 0.339,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 1.882062658909087,
+   "reference": 1.8986075339217208,
+   "rel_err": 0.00871421540104135
+  },
+  {
+   "name": "sphere_L4",
+   "scene": "sphere",
+   "sweep": "domain",
+   "params": {
+    "side": 4.0,
+    "dl": 0.025,
+    "subpixel": false
+   },
+   "cells": 6229504,
+   "shape": [
+    184,
+    184,
+    184
+   ],
+   "steps": 2400,
+   "stepping_s": 1.066,
+   "ms_per_step": 0.44417,
+   "gcells_per_s": 14.025,
+   "peak_mem_mb": 2337,
+   "setup_s": 0.442,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 1.8820572647479894,
+   "reference": 1.8986075339217208,
+   "rel_err": 0.008717056515384992
+  },
+  {
+   "name": "sphere_L6",
+   "scene": "sphere",
+   "sweep": "domain",
+   "params": {
+    "side": 6.0,
+    "dl": 0.025,
+    "subpixel": false
+   },
+   "cells": 18399744,
+   "shape": [
+    264,
+    264,
+    264
+   ],
+   "steps": 2400,
+   "stepping_s": 2.816,
+   "ms_per_step": 1.17333,
+   "gcells_per_s": 15.682,
+   "peak_mem_mb": 5497,
+   "setup_s": 1.074,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 1.8820506292134285,
+   "reference": 1.8986075339217208,
+   "rel_err": 0.008720551463362588
+  },
+  {
+   "name": "sphere_L8",
+   "scene": "sphere",
+   "sweep": "domain",
+   "params": {
+    "side": 8.0,
+    "dl": 0.025,
+    "subpixel": false
+   },
+   "cells": 40707584,
+   "shape": [
+    344,
+    344,
+    344
+   ],
+   "steps": 2400,
+   "stepping_s": 5.722,
+   "ms_per_step": 2.38417,
+   "gcells_per_s": 17.074,
+   "peak_mem_mb": 10653,
+   "setup_s": 1.048,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 1.8820469533555841,
+   "reference": 1.8986075339217208,
+   "rel_err": 0.008722487544294881
+  },
+  {
+   "name": "sphere_L12",
+   "scene": "sphere",
+   "sweep": "domain",
+   "params": {
+    "side": 12.0,
+    "dl": 0.025,
+    "subpixel": false
+   },
+   "cells": 128024064,
+   "shape": [
+    504,
+    504,
+    504
+   ],
+   "steps": 2800,
+   "stepping_s": 18.094,
+   "ms_per_step": 6.46214,
+   "gcells_per_s": 19.811,
+   "peak_mem_mb": 28613,
+   "setup_s": 4.066,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 1.882109012646326,
+   "reference": 1.8986075339217208,
+   "rel_err": 0.008689800804337787
+  },
+  {
+   "name": "wg_L6",
+   "scene": "waveguide",
+   "sweep": "domain",
+   "params": {
+    "length": 6.0,
+    "dl": 0.02,
+    "subpixel": false
+   },
+   "cells": 4252500,
+   "shape": [
+    324,
+    125,
+    105
+   ],
+   "steps": 4000,
+   "stepping_s": 1.182,
+   "ms_per_step": 0.2955,
+   "gcells_per_s": 14.391,
+   "peak_mem_mb": 1765,
+   "setup_s": 0.175,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 2.4789446697320767,
+   "reference": 2.356168601397663,
+   "rel_err": 0.05210835432641949,
+   "mode_solver_same_grid": 2.4750988371195426
+  },
+  {
+   "name": "wg_L12",
+   "scene": "waveguide",
+   "sweep": "domain",
+   "params": {
+    "length": 12.0,
+    "dl": 0.02,
+    "subpixel": false
+   },
+   "cells": 8190000,
+   "shape": [
+    624,
+    125,
+    105
+   ],
+   "steps": 6800,
+   "stepping_s": 3.593,
+   "ms_per_step": 0.52838,
+   "gcells_per_s": 15.5,
+   "peak_mem_mb": 2915,
+   "setup_s": 0.253,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 2.478947901414201,
+   "reference": 2.356168601397663,
+   "rel_err": 0.05210972590998198,
+   "mode_solver_same_grid": 2.4750988371195426
+  },
+  {
+   "name": "wg_L24",
+   "scene": "waveguide",
+   "sweep": "domain",
+   "params": {
+    "length": 24.0,
+    "dl": 0.02,
+    "subpixel": false
+   },
+   "cells": 16065000,
+   "shape": [
+    1224,
+    125,
+    105
+   ],
+   "steps": 12400,
+   "stepping_s": 12.361,
+   "ms_per_step": 0.99685,
+   "gcells_per_s": 16.116,
+   "peak_mem_mb": 5113,
+   "setup_s": 0.41,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 2.4789489926222017,
+   "reference": 2.356168601397663,
+   "rel_err": 0.05211018903813003,
+   "mode_solver_same_grid": 2.4750988371195426
+  },
+  {
+   "name": "wg_L48",
+   "scene": "waveguide",
+   "sweep": "domain",
+   "params": {
+    "length": 48.0,
+    "dl": 0.02,
+    "subpixel": false
+   },
+   "cells": 31815000,
+   "shape": [
+    2424,
+    125,
+    105
+   ],
+   "steps": 23200,
+   "stepping_s": 44.709,
+   "ms_per_step": 1.92711,
+   "gcells_per_s": 16.509,
+   "peak_mem_mb": 9525,
+   "setup_s": 0.783,
+   "stop": "field_decay<1e-05 + energy_decay<1e-05",
+   "value": 2.478948696088454,
+   "reference": 2.356168601397663,
+   "rel_err": 0.05211006318391585,
+   "mode_solver_same_grid": 2.4750988371195426
+  }
+ ]
+}
