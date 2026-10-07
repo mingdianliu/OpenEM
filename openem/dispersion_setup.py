@@ -460,18 +460,18 @@ def _lean_side_out(span, boxes, d: Dims) -> dict:
     the six boxes, and the three-segment shell launch."""
     lo, hi = span
     oz = (lo[2] // 32) * 32
-    span = [hi[i] - lo[i] for i in range(3)]
+    ext = [hi[i] - lo[i] for i in range(3)]
     return {
         "o": tuple(np.int32(v) for v in lo),
         "e": tuple(np.int32(v) for v in hi),
         "oz_launch": np.int32(oz), "oz_real": np.int32(lo[2]),
-        "grid": ((hi[2] - oz + 127) // 128, span[1], span[0]),
+        "grid": ((hi[2] - oz + 127) // 128, ext[1], ext[0]),
         "block": (128, 1, 1),
         "boxes": [((((e[2] - o[2]) + 127) // 128, ((e[1] - o[1]) + 1) // 2, e[0] - o[0]),
                    (128, 2, 1),
                    tuple(np.int32(v) for v in (*o, *e)))
                   for o, e in boxes],
-        "segs": _shell_segments(span, d),
+        "segs": _shell_segments((lo, hi), d),
     }
 
 
