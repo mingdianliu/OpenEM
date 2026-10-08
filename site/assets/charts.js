@@ -32,7 +32,7 @@ export function decades(values) {
 /**
  * Log-log (or log-x) frame. Returns {svg, X, Y, plot} where plot is the group to draw into.
  * opts: width, height, margin {l,r,t,b}, x: [lo, hi], y: [lo, hi], ylog (default true),
- * xlabel, ylabel, xtick(v) / ytick(v) formatters.
+ * xlabel, ylabel, xtick(v) / ytick(v) formatters, xticks / yticks (default: one per decade on a log axis).
  */
 export function frame(opts) {
   const W = opts.width ?? 760, H = opts.height ?? 420;
@@ -44,17 +44,15 @@ export function frame(opts) {
   const Y = ylog ? logScale(opts.y[0], opts.y[1], H - m.b, m.t) : linScale(opts.y[0], opts.y[1], H - m.b, m.t);
   const grid = el("g");
   const tickX = opts.xtick || ((v) => (xlog ? sup(Math.round(Math.log10(v))) : String(v)));
-  const xt = xlog
-    ? Array.from({ length: Math.round(Math.log10(opts.x[1]) - Math.log10(opts.x[0])) + 1 }, (_, i) => opts.x[0] * 10 ** i)
-    : opts.xticks;
+  const xt = opts.xticks
+    || (xlog ? Array.from({ length: Math.round(Math.log10(opts.x[1]) - Math.log10(opts.x[0])) + 1 }, (_, i) => opts.x[0] * 10 ** i) : []);
   for (const v of xt) {
     const x = X(v);
     grid.append(el("line", { x1: x, x2: x, y1: m.t, y2: H - m.b, style: "stroke:var(--grid)" }));
     grid.append(el("text", { x, y: H - m.b + 18, "text-anchor": "middle", "font-size": 12, style: "fill:var(--muted)" }, tickX(v)));
   }
-  const yt = ylog
-    ? Array.from({ length: Math.round(Math.log10(opts.y[1]) - Math.log10(opts.y[0])) + 1 }, (_, i) => opts.y[0] * 10 ** i)
-    : opts.yticks;
+  const yt = opts.yticks
+    || (ylog ? Array.from({ length: Math.round(Math.log10(opts.y[1]) - Math.log10(opts.y[0])) + 1 }, (_, i) => opts.y[0] * 10 ** i) : []);
   const tickY = opts.ytick || ((v) => (ylog ? sup(Math.round(Math.log10(v))) : String(v)));
   for (const v of yt) {
     const y = Y(v);
@@ -71,6 +69,13 @@ export function frame(opts) {
 
 export function dot(plot, x, y, r, colorVar, title) {
   const c = el("circle", { cx: x, cy: y, r, style: `fill:var(${colorVar});stroke:var(--surface);stroke-width:1.5;fill-opacity:0.85` });
+  if (title) c.append(el("title", {}, title));
+  plot.append(c);
+  return c;
+}
+
+export function ring(plot, x, y, r, colorVar, title) {
+  const c = el("circle", { cx: x, cy: y, r, style: `fill:var(--surface);stroke:var(${colorVar});stroke-width:2` });
   if (title) c.append(el("title", {}, title));
   plot.append(c);
   return c;

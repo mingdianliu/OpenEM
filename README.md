@@ -9,10 +9,10 @@ tidy3d's autograd interface run on that GPU instead of the cloud; an existing no
 > **The grid and the materials come from Tidy3D.** OpenEM reads a `td.Simulation` and takes the grid,
 > the geometry rasterization and the material arrays **directly from what the Tidy3D client has already
 > computed**. It only does the time stepping, the boundaries, the source injection and the monitor
-> readout. This is deliberate: with both sides fed the same discretization, a difference in the results
-> can only come from the solver itself — otherwise you cannot tell a modelling difference from a solver
-> difference. A grid and material generator of our own is planned for later, and is not part of this
-> release.
+> readout. This is deliberate: with both sides fed the same discretization (with subpixel averaging on,
+> the default; see Limitations for staircasing), a difference in the results can only come from the
+> solver itself — otherwise you cannot tell a modelling difference from a solver difference. A grid and
+> material generator of our own is planned for later, and is not part of this release.
 
 ## Install
 
@@ -118,6 +118,13 @@ quietly substituting something else.
 - **No grid and no material generation** — both come from the Tidy3D client, as described at the top.
   Subpixel averaging needs `tidy3d-extras`; where it is unavailable the scene builder falls back to
   staircasing and prints that it did.
+- **With subpixel averaging off, a field sample lying exactly on an interface is assigned differently
+  from the cloud.** OpenEM rasterizes such simulations with tidy3d's point sampling (it pins the client's
+  local-subpixel switch off, so the result does not depend on whether `tidy3d-extras` is installed); the
+  cloud solver assigns the sample to the structure. For a 0.3 µm slab whose faces sit exactly on a 25 nm
+  grid that gives T = 0.827 in OpenEM and 0.720 on the cloud (the thin-film value is 0.837); built with
+  the cloud's assignment, OpenEM gives 0.7201. With subpixel averaging on, the Tidy3D default, the two
+  agree to 1e-4.
 - **Fail closed.** Unsupported physics raises `NotImplementedError`. There is no silent degradation,
   because a silent fallback makes every later discrepancy impossible to attribute.
 - **One known source of non-determinism.** The adjoint source of a flux objective is a
