@@ -1208,8 +1208,9 @@ def _time_loop(P: StepPlan, S: SimpleNamespace, use_shutoff: bool) -> tuple[int,
     if _st_timer:
         _st_ev1.record()
         _st_ev1.synchronize()
-        _st_ms = cp.cuda.get_elapsed_time(_st_ev0, _st_ev1) / max(n_total, 1)
-        print(f"STEPTIME|{_st_ms:.6f}|{n_total}", flush=True)
+        # Divide by the steps actually run: with early termination that is fewer than n_total.
+        _st_ms = cp.cuda.get_elapsed_time(_st_ev0, _st_ev1) / max(n + 1, 1)
+        print(f"STEPTIME|{_st_ms:.6f}|{n + 1}", flush=True)
     return n + 1, triggered
 
 
