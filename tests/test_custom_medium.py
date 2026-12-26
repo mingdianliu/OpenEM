@@ -73,6 +73,22 @@ CASES = {
 PERCELL = {"CustomLorentz per-cell coefficients", "CustomAnisotropic zz dispersion"}
 
 
+def _weights(sim, coord_key: str):
+    """The medium columns of one field component and their weights per cell, as the scene
+    builder gets them: with tidy3d's own subpixel switch set from the simulation, which the
+    builder does before anything else. Left at its default, tidy3d takes the permittivity from
+    tidy3d-extras wherever that is installed: the weights are then off 0 and 1 by 2e-6 and the
+    cells on the upper faces of the box count as inside, so these tests would depend on whether
+    a scene was built earlier in the same process."""
+    from openem.scene import subpixel
+    from openem.scene import weights as W
+
+    with subpixel.local_subpixel(bool(sim.subpixel)):
+        meds = W.media_columns(sim, "xyz".index(coord_key[1]))
+        freqs = W.fit_frequencies(sim, len(meds))
+        return meds, W.decompose_full(sim, coord_key, freqs, meds)
+
+
 @pytest.mark.parametrize("name", list(CASES))
 def test_custom_media_build_from_object(name):
     """Build the tables straight from the in-memory sim object, which is the path openem_run
@@ -92,13 +108,8 @@ def test_percell_weights_are_geometric_fills(name):
     the box is aligned with the grid, so every cell is either pure or empty and the weight can
     only be 0 or 1.
     """
-    from openem.scene import weights as W
-
     sim = _sim(CASES[name]())
-    ck = "Ez" if "zz" in name else "Ex"
-    meds = W.media_columns(sim, "xyz".index(ck[1]))
-    freqs = W.fit_frequencies(sim, len(meds))
-    w, mix, harm, _ = W.decompose_full(sim, ck, freqs, meds)
+    _meds, (w, mix, harm, _) = _weights(sim, "Ez" if "zz" in name else "Ex")
 
     assert mix is None and not harm.any(), "an aligned grid with subpixel=False has no interface cells"
     assert float(w.min()) >= 0.0, f"negative geometric fill fraction {w.min():.3e}"
@@ -118,9 +129,7 @@ def test_percell_pole_scale_matches_the_coefficient_array():
     from openem.scene import weights as W
 
     sim = _sim(CASES["CustomLorentz per-cell coefficients"]())
-    meds = W.media_columns(sim, 0)
-    freqs = W.fit_frequencies(sim, len(meds))
-    w, _mix, _harm, ps = W.decompose_full(sim, "Ex", freqs, meds)
+    meds, (w, _mix, _harm, ps) = _weights(sim, "Ex")
     assert ps is not None, "the per-cell path has to produce pole_scale"
 
     pc = W.percell_indices(meds)

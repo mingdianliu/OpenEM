@@ -1,0 +1,325 @@
+{
+ "overall": [
+  {
+   "arm": "gpt-6.3-astra",
+   "request": "detailed",
+   "episodes": 12,
+   "task solved": "12/12",
+   "valid setup": "12/12",
+   "valid at once": "12/12",
+   "asked first": "0/12",
+   "questions right": "-",
+   "target reached": "-",
+   "tuning runs": "-",
+   "mesh check right": "12/12",
+   "charts right": "-",
+   "model calls": "6",
+   "model time (s)": "57"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "request": "rough",
+   "episodes": 12,
+   "task solved": "12/12",
+   "valid setup": "12/12",
+   "valid at once": "12/12",
+   "asked first": "12/12",
+   "questions right": "-",
+   "target reached": "-",
+   "tuning runs": "-",
+   "mesh check right": "12/12",
+   "charts right": "-",
+   "model calls": "7",
+   "model time (s)": "65"
+  },
+  {
+   "arm": "opus-5.5",
+   "request": "detailed",
+   "episodes": 12,
+   "task solved": "12/12",
+   "valid setup": "12/12",
+   "valid at once": "9/12",
+   "asked first": "0/12",
+   "questions right": "-",
+   "target reached": "-",
+   "tuning runs": "-",
+   "mesh check right": "12/12",
+   "charts right": "-",
+   "model calls": "8",
+   "model time (s)": "81"
+  },
+  {
+   "arm": "opus-5.5",
+   "request": "rough",
+   "episodes": 12,
+   "task solved": "12/12",
+   "valid setup": "12/12",
+   "valid at once": "9/12",
+   "asked first": "9/12",
+   "questions right": "-",
+   "target reached": "-",
+   "tuning runs": "-",
+   "mesh check right": "12/12",
+   "charts right": "-",
+   "model calls": "8",
+   "model time (s)": "106"
+  }
+ ],
+ "tasks solved": [
+  {
+   "task": "patch_line_fed",
+   "gpt-6.3-astra, detailed": "3/3",
+   "gpt-6.3-astra, rough": "3/3",
+   "opus-5.5, detailed": "3/3",
+   "opus-5.5, rough": "3/3"
+  },
+  {
+   "task": "pifa",
+   "gpt-6.3-astra, detailed": "3/3",
+   "gpt-6.3-astra, rough": "3/3",
+   "opus-5.5, detailed": "3/3",
+   "opus-5.5, rough": "3/3"
+  },
+  {
+   "task": "transformer",
+   "gpt-6.3-astra, detailed": "3/3",
+   "gpt-6.3-astra, rough": "3/3",
+   "opus-5.5, detailed": "3/3",
+   "opus-5.5, rough": "3/3"
+  },
+  {
+   "task": "round_cavity",
+   "gpt-6.3-astra, detailed": "3/3",
+   "gpt-6.3-astra, rough": "3/3",
+   "opus-5.5, detailed": "3/3",
+   "opus-5.5, rough": "3/3"
+  }
+ ],
+ "difference from the reference run": [
+  {
+   "task": "patch_line_fed",
+   "quantity": "match",
+   "arm": "gpt-6.3-astra",
+   "reference": "-20.23",
+   "runs": 6,
+   "median difference": "-0.341",
+   "largest difference": "-0.370",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "patch_line_fed",
+   "quantity": "match",
+   "arm": "opus-5.5",
+   "reference": "-20.23",
+   "runs": 6,
+   "median difference": "-0.414",
+   "largest difference": "-2.142",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "patch_line_fed",
+   "quantity": "resonance",
+   "arm": "gpt-6.3-astra",
+   "reference": "7.592",
+   "runs": 6,
+   "median difference": "+0.08 %",
+   "largest difference": "+0.14 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "patch_line_fed",
+   "quantity": "resonance",
+   "arm": "opus-5.5",
+   "reference": "7.592",
+   "runs": 6,
+   "median difference": "+0.09 %",
+   "largest difference": "+0.11 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "pifa",
+   "quantity": "directivity",
+   "arm": "gpt-6.3-astra",
+   "reference": "3.967",
+   "runs": 6,
+   "median difference": "+0.02 %",
+   "largest difference": "+0.15 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "pifa",
+   "quantity": "directivity",
+   "arm": "opus-5.5",
+   "reference": "3.967",
+   "runs": 6,
+   "median difference": "-0.14 %",
+   "largest difference": "-0.35 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "pifa",
+   "quantity": "match",
+   "arm": "gpt-6.3-astra",
+   "reference": "-25.93",
+   "runs": 6,
+   "median difference": "-3.629",
+   "largest difference": "-4.429",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "pifa",
+   "quantity": "match",
+   "arm": "opus-5.5",
+   "reference": "-25.93",
+   "runs": 6,
+   "median difference": "+3.778",
+   "largest difference": "-13.162",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "pifa",
+   "quantity": "resonance",
+   "arm": "gpt-6.3-astra",
+   "reference": "2.22",
+   "runs": 6,
+   "median difference": "+0.51 %",
+   "largest difference": "-1.11 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "pifa",
+   "quantity": "resonance",
+   "arm": "opus-5.5",
+   "reference": "2.22",
+   "runs": 6,
+   "median difference": "+1.06 %",
+   "largest difference": "+1.20 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "round_cavity",
+   "quantity": "first mode",
+   "arm": "gpt-6.3-astra",
+   "reference": "3.094",
+   "runs": 6,
+   "median difference": "-0.90 %",
+   "largest difference": "-1.16 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "round_cavity",
+   "quantity": "first mode",
+   "arm": "opus-5.5",
+   "reference": "3.094",
+   "runs": 6,
+   "median difference": "-1.25 %",
+   "largest difference": "-1.25 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "round_cavity",
+   "quantity": "second mode",
+   "arm": "gpt-6.3-astra",
+   "reference": "4.93",
+   "runs": 6,
+   "median difference": "-1.20 %",
+   "largest difference": "-1.47 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "round_cavity",
+   "quantity": "second mode",
+   "arm": "opus-5.5",
+   "reference": "4.93",
+   "runs": 6,
+   "median difference": "-1.60 %",
+   "largest difference": "-1.60 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "transformer",
+   "quantity": "band edge",
+   "arm": "gpt-6.3-astra",
+   "reference": "5.95",
+   "runs": 6,
+   "median difference": "-1.49 %",
+   "largest difference": "-1.87 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "transformer",
+   "quantity": "band edge",
+   "arm": "opus-5.5",
+   "reference": "5.95",
+   "runs": 6,
+   "median difference": "-2.75 %",
+   "largest difference": "-3.21 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "transformer",
+   "quantity": "low end",
+   "arm": "gpt-6.3-astra",
+   "reference": "-10.66",
+   "runs": 6,
+   "median difference": "+0.36 %",
+   "largest difference": "+0.61 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "transformer",
+   "quantity": "low end",
+   "arm": "opus-5.5",
+   "reference": "-10.66",
+   "runs": 6,
+   "median difference": "-0.39 %",
+   "largest difference": "-0.74 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "transformer",
+   "quantity": "match",
+   "arm": "gpt-6.3-astra",
+   "reference": "-25.21",
+   "runs": 6,
+   "median difference": "+1.406",
+   "largest difference": "+1.705",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "transformer",
+   "quantity": "match",
+   "arm": "opus-5.5",
+   "reference": "-25.21",
+   "runs": 6,
+   "median difference": "+2.252",
+   "largest difference": "+2.508",
+   "within tolerance": "6/6"
+  }
+ ],
+ "episodes that failed": [],
+ "usage (sums)": [
+  {
+   "arm": "gpt-6.3-astra",
+   "episodes": 24,
+   "model calls": "162",
+   "seconds": "1,457",
+   "input tokens": "2,269,816",
+   "cache read input tokens": "-",
+   "cache creation input tokens": "-",
+   "output tokens": "36,067",
+   "cost usd": "-"
+  },
+  {
+   "arm": "opus-5.5",
+   "episodes": 24,
+   "model calls": "191",
+   "seconds": "2,250",
+   "input tokens": "486",
+   "cache read input tokens": "461,465",
+   "cache creation input tokens": "1,658,378",
+   "output tokens": "196,177",
+   "cost usd": "17.28"
+  }
+ ]
+}

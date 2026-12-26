@@ -1,0 +1,39 @@
+{
+ "case": "coax_resonance",
+ "conductivity": 100000.0,
+ "options": {
+  "cells": [
+   72,
+   32
+  ]
+ },
+ "cells": 199692,
+ "grid": [
+  86,
+  86,
+  27
+ ],
+ "time_steps": 239305,
+ "seconds": 16.04,
+ "surface_resistance_ohm": 0.48669344111683344,
+ "q": 88.85419883281325,
+ "q_closed_form": 85.97779651979403,
+ "q_relative_error": 0.033455175980894314,
+ "resonance_hz": 5858241881.576679,
+ "resonance_closed_form_hz": 5995849160.0,
+ "speed_over_c": 0.9770495763400224,
+ "fit_misfit": 0.00102485981480935,
+ "static_field": {
+  "impedance_ohm": 50.92847569502435,
+  "impedance_closed_form_ohm": 50.00853782789291,
+  "speed_over_c": 0.977630690432342,
+  "inductance_ratio": 1.0416976739142285,
+  "capacitance_ratio": 1.0044045052249744,
+  "resistance_inner_ratio": 0.97668714307529,
+  "resistance_outer_ratio": 1.0030911796607656,
+  "alpha_np_per_m": 0.7065990213631647,
+  "alpha_relative_error": -0.03310464502091526,
+  "resonance_hz": 5858436025.8909855,
+  "q": 88.8716008428554
+ }
+}

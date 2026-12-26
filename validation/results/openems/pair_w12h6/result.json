@@ -1,0 +1,34 @@
+{
+ "solver": "openems",
+ "version": "0.37.0",
+ "engine": "multithreaded",
+ "end": 1e-06,
+ "case": "coupled",
+ "options": {
+  "width": 2.0,
+  "gap": 0.4,
+  "thickness": 0.794,
+  "permittivity": 2.2,
+  "cells_w": 12,
+  "cells_h": 6
+ },
+ "grid": [
+  75,
+  80,
+  29
+ ],
+ "impedances": [
+  50.0,
+  50.0,
+  50.0,
+  50.0
+ ],
+ "port_capacitance_f": [
+  5.029817798601037e-14,
+  5.029817798601037e-14,
+  5.029817798601037e-14,
+  5.029817798601037e-14
+ ],
+ "seconds": 12.58,
+ "cells": 174000
+}

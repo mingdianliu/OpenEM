@@ -11,8 +11,10 @@ tidy3d's autograd interface run on that GPU instead of the cloud; an existing no
 > computed**. It only does the time stepping, the boundaries, the source injection and the monitor
 > readout. This is deliberate: with both sides fed the same discretization (with subpixel averaging on,
 > the default; see Limitations for staircasing), a difference in the results can only come from the
-> solver itself — otherwise you cannot tell a modelling difference from a solver difference. A grid and
-> material generator of our own is planned for later, and is not part of this release.
+> solver itself — otherwise you cannot tell a modelling difference from a solver difference. OpenEM also
+> has a grid generator and a subpixel averaging of its own: they serve simulations written as a plain
+> description (see [Chat interface, ports and mesher](#chat-interface-ports-and-mesher)), and the
+> averaging takes over when Tidy3D's add-on for it is not installed.
 
 ## Install
 
@@ -26,7 +28,9 @@ Requirements: Python ≥ 3.10, `tidy3d` ≥ 2.8, NumPy, SciPy, and an NVIDIA GPU
 plus `cupy-cuda12x` ≥ 13 (that is what the `gpu` extra pulls in). The CUDA kernels are compiled by
 cupy on first use, so there is no build step and no `nvcc` needed at install time. On a machine
 without a GPU the package still imports and the tests that do not need CUDA still run (that is the
-configuration CI uses), but nothing can be solved.
+configuration CI uses). There, `OPENEM_ENGINE=cpu` selects a numpy solver that covers part of the
+problems (lumped ports, dipoles and normally incident plane waves in non-dispersive media) and is
+far slower; everything else needs the GPU. See [`docs/chat.md`](docs/chat.md).
 
 ## 30 seconds
 
@@ -80,13 +84,70 @@ a ready-to-run script. From a clone, `openem serve` starts the same pages on `12
 the scene on your GPU and plot the result. The local server only accepts its own scene templates with checked numeric
 parameters, and only same-origin requests.
 
+## Chat interface, ports and mesher
+
+`openem serve` also opens a chat page (`/chat.html`) for the whole loop on one machine:
+
+1. **Describe.** You say what you want to simulate — "a patch antenna at 2.45 GHz on 1.6 mm FR-4" — and a
+   language model asks for what is missing and writes a *simulation description*: plain JSON with the
+   objects, materials, ports or sources, domain, boundaries and mesh settings.
+2. **Check the mesh.** OpenEM meshes the description and draws the model with its grid lines in three
+   cut planes, with the cell counts, the smallest and largest cells and the time step.
+3. **Run.** One button solves it on the machine: on its GPU, or with `OPENEM_ENGINE=cpu` on the
+   CPU (minutes instead of seconds for an antenna).
+4. **Ask.** S-parameters, input impedance, port voltages, fields and, when the description asks for
+   them, radiation patterns with gain and efficiency are plotted. A second chat answers questions
+   about them (resonances, −10 dB bandwidth, impedance at a frequency, what changed since the run
+   before) from the numbers of the run, and draws the curves you ask to see, of one run or of two
+   runs in one chart.
+5. **Tune.** Tell the first chat where a result should be. It reads the last run, changes the
+   dimensions, says what it changed and why, and asks you to run again.
+
+Projects, runs and conversations are folders under `./openem_projects` (`openem serve --data` moves
+them). Nothing leaves the machine except the chat messages sent to the language model you configure,
+through the chat-completions interface that most providers and local model servers offer:
+
+| variable | |
+|---|---|
+| `OPENEM_LLM_MODEL` | name of the model. Without it the two chat boxes are off; the patch antenna form, the built-in example and the description editor still work |
+| `OPENEM_LLM_BASE_URL` | address of the interface; default `https://api.openai.com/v1` |
+| `OPENEM_LLM_API_KEY` | the key, sent as a bearer token and never written to disk; leave it unset for a local model server |
+| `OPENEM_LLM_PROVIDER` | `api` (the default) is the interface above. `codex` asks the Codex command-line tool instead, which uses its own login (`codex login`) and needs no key. `command` runs the command line in `OPENEM_LLM_COMMAND` once per answer. `OPENEM_LLM_MODEL` is optional for the last two |
+
+The model cannot touch the machine. It can only call ten tools — set or read the description, design a
+patch antenna from the textbook formulas, read finished runs (the summary, a curve, a point on a
+curve, a cut of a radiation pattern, the power through a surface), and draw a chart of curves in the
+conversation, of one run or of two runs to compare — and the description it writes is
+data that OpenEM validates, never code that is executed. It cannot start a run. The Codex tool can do
+more on its own (run commands, read files, browse), so OpenEM starts it with all of that switched off and
+throws away an answer in which it used any of it; [`docs/chat.md`](docs/chat.md) lists what is switched off.
+
+The pieces behind the page also work on their own from Python:
+
+- **Lumped ports** (`openem.rf`): a voltage source with a series resistance across the gap between two
+  conductors, which is how a microstrip line or a patch antenna is fed. `rf.solve` returns
+  S-parameters, input impedance and VSWR and writes Touchstone files; `rf.solve_together` drives
+  several ports in one run, each with a delay of its own, which is how an antenna array is fed.
+- **A mesher** (`openem.mesh`, `openem.scene.meshing`): grid lines on every interface, a given number of
+  cells per wavelength in each material, a least number of cells across thin layers, neighbouring
+  cells that differ by at most a factor of 1.4, and grid lines placed around the edges of thin
+  conducting sheets so that a strip acts as wide as it is drawn.
+- **Far field** (`openem.farfield`): radiation pattern, directivity, gain and radiation efficiency
+  from the field on a box around the structure, with image theory for a ground plane.
+- **Subpixel averaging** (`openem.mixing`): the permittivity of a cell cut by an interface, computed by
+  OpenEM itself. It is used when `tidy3d-extras` is not installed or not licensed, and
+  `OPENEM_SUBPIXEL=native` selects it in any case.
+
+[`docs/chat.md`](docs/chat.md) describes the page, the description format and these pieces.
+
 ## What it covers
 
 | | |
 |---|---|
-| **Media** | `Medium` (with `conductivity`), anything that reduces to `PoleResidue` (`Lorentz`, `Drude`, `Sellmeier`, `Debye`, and their `Custom*` spatially varying forms), `CustomMedium`, `AnisotropicMedium` (diagonal), `FullyAnisotropicMedium` (full tensor, staircased), `PECMedium` on structures, `Medium2D` through the client's volumetric equivalent, and time-modulated media (`modulation_spec`) |
+| **Media** | `Medium` (with `conductivity`), anything that reduces to `PoleResidue` (`Lorentz`, `Drude`, `Sellmeier`, `Debye`, and their `Custom*` spatially varying forms), `CustomMedium`, `AnisotropicMedium` (diagonal), `FullyAnisotropicMedium` (full tensor, staircased), `PECMedium` on structures, `LossyMetalMedium` (a perfect conductor whose surfaces lose power with the surface resistance of the middle of its band), `Medium2D` through the client's volumetric equivalent, and time-modulated media (`modulation_spec`) |
 | **Boundaries** | `PML` / `StablePML` (CPML), `Absorber`, `Periodic`, `BlochBoundary`, `PECBoundary`, `PMCBoundary`, and mirror `symmetry` planes |
 | **Sources** | `PlaneWave` (normal and oblique), `ModeSource`, `PointDipole`, `UniformCurrentSource`, `GaussianBeam`, `TFSF`, `CustomFieldSource`, `CustomCurrentSource` |
+| **Ports** | lumped ports (`openem.rf.LumpedPort`): S-parameters, input impedance, Touchstone export |
 | **Monitors** | `FluxMonitor` (plane or box), `FluxTimeMonitor`, `FieldMonitor`, `FieldTimeMonitor`, `ModeMonitor`, `ModeSolverMonitor`, `PermittivityMonitor`, `DiffractionMonitor`, and field projection monitors (angle domain and k-space) |
 | **Gradients** | the discrete adjoint behind tidy3d's autograd interface: permittivity, `CustomMedium` pixels, and geometry parameters of `Box` / `Cylinder` / `PolySlab` / `GeometryGroup` |
 
@@ -94,6 +155,8 @@ Everything outside this list fails closed — the scene builder raises `NotImple
 quietly substituting something else.
 
 ## Validation
+
+**Optical examples, against the cloud solver.**
 
 - **128 notebooks** from the Tidy3D example library, each run end to end and compared number by number
   and figure by figure with the reference output: **99 agree**, **11 agree within a wider band**, and
@@ -110,14 +173,145 @@ quietly substituting something else.
 - What "agree" means, and the band behind each verdict: the table at the top of
   [`docs/validation.md`](docs/validation.md).
 
+**Lines, circuits and antennas, against closed forms, a measurement and a second solver.**
+[`validation/`](validation/README.md) holds 179 simulations of microwave structures, written in the
+description format of the chat interface and meshed by OpenEM itself. All of them together take
+about twenty-five minutes on one GPU.
+
+- **Microstrip lines.** The characteristic impedance of a 50 Ω line is 0.92 % from the closed form
+  with four cells across the strip and 0.26 % with 24 (13.3 % and 2.5 % without the mesh rule for the
+  edges of conducting sheets). The effective permittivity is within 1.0 % on three boards, and the
+  attenuation of a lossy line within 6 %.
+- **Coupled lines.** The odd-mode impedance is 1.40 % from a static solution of the cross section
+  with six cells across the strip (15.1 % without the mesh rule for the gap between the strips).
+- **A coplanar line.** With gaps of 0.1 to 0.4 mm between the strip and the two sheets beside it,
+  the impedance of a coplanar line over a ground plane is within 1.3 % of a static solution of
+  its cross section on 8 to 24 cells across the strip, and its effective permittivity within
+  1.0 %.
+- **A stripline.** The impedance of a 50 Ω stripline is within 0.4 % of a static solution of its
+  cross section on 6 to 24 cells across the strip with as many cells across each of its two
+  layers, and 0.7 to 2.1 % low with half as many. On every one of these meshes it is within
+  0.002 % of the static field on the grid lines of the run: what is left is the mesh, not the
+  solver.
+- **Circuits and antennas.** The line-fed patch of Sheen et al. resonates at 7.592 GHz; the
+  measurement in the paper is 7.5 GHz. A strip dipole and a monopole have a directivity of 2.149 and
+  5.159 dBi, against 2.102 and 5.112 dBi from thin-wire theory, and a radiation efficiency of 0.998.
+- **A line through a via.** A 50 Ω line changes sides of its ground plane through a via, from 1 to
+  20 GHz. From cells of 0.2 mm around the via to cells of 0.025 mm the S-parameters move by 0.021.
+  The power the ports do not get back leaves through a closed box around the model within 0.44 %
+  of the available power, once the power is counted that the resistive sheets of the two ports
+  take beyond their voltage (0.8 % at 10 GHz, 2.3 % at 20 GHz). A round via drawn in the steps of
+  the grid converges slowly; a square post of 0.85 times its diameter does not.
+- **Conductors of a real metal.** With walls of copper, the attenuation of a rectangular
+  waveguide is within 0.8 % of the closed form from 8 to 12 GHz and the quality factor of a
+  cavity within 0.2 %, for the surface resistance of the middle of the band. A cylindrical
+  cavity, whose side wall the grid draws in steps, is within 0.8 % in two modes with 30 to 120
+  cells across its diameter. The attenuation of a coaxial line comes out 5.0 % low with 36
+  cells across its hole and 2.4 % low with 72. That is the line as the steps draw it, with a
+  higher impedance and a rod that loses less: the static fields of its cross section on the
+  same grid give the resonance and the quality factor of a shorted section of it within 0.02 %
+  of the solver's.
+  On a 50 Ω
+  microstrip line the loss in the ground plane is within 6.4 % of that of the line as it is
+  built. The loss in the strip hangs on its two rims, where the thickness of the foil stops the
+  current: with the thickness of the foil given (35 µm) it is within 3.3 % on 6 to 24 cells
+  across the strip, and the conductors of the whole line within 4.0 %. Two such lines 0.4 mm
+  apart, whose rims face each other across two to six cells, are within 4 % of the pair as it
+  is built in the even mode and within 2.4 % in the odd mode. The conductors of a coplanar line
+  over a ground plane, whose strip faces a sheet across 0.1 to 0.4 mm on either side, are within
+  3.7 % together, though the sheets alone lose up to 11 % too little. A stripline of that foil
+  loses within 0.9 % of what the line with a strip 35 µm thick loses on a metre: the conductors
+  of the simulation have up to 6.1 % more resistance and the line 4.8 % more impedance, because
+  a sheet has no thickness in the field. As a sheet without thickness the strip of the
+  microstrip line loses 30 to 43 % too little (see Limitations).
+- **A second solver.** Thirty-three of the cases were solved again by
+  [openEMS](https://www.openems.de), an FDTD code written independently, on the same grid lines.
+  The resonances of the antennas agree within 0.05 %, their directivities within 0.02 dB, and the
+  complex S-parameters of all thirty-three within 0.0001 to 0.064 over the band.
+- **An array with every element driven.** The patch set 2 × 2 to 16 × 16 times on one board, all
+  ports driven in one run and steered by delays (`rf.solve_together`). The gain stays within
+  0.16 dB of a uniformly lit aperture of the same size. openEMS gives the same gain within
+  0.008 dB and the same active reflection in the band of the element within 0.017. With 256
+  ports and 28 million cells the time loop takes 21 s on one H800 and the whole run 73 to
+  110 s; for the same simulated time the fastest processor engine of openEMS on 60 cores takes
+  8 times as long.
+
+**The assistant, measured.** [`evaluation/`](evaluation/README.md) lets a scripted user give the
+assistant of the chat interface thirty tasks (nine antennas, twelve lines and circuits, five
+plane-wave problems, four waveguides and cavities) in a detailed and a rough wording, and grades
+every step by program against the files of the run. With two language models (GPT-6.3 Astra and
+Opus 5.5) and three repeats, 360 episodes:
+
+- The task is solved in 353. Every question about the results is answered right (1,044 of
+  1,044), every design is tuned to its target (72 of 72) and every chart shows the curves asked
+  for (419 of 419).
+- Told the goal without the facts, the assistant asks for them first in 52 of 66 episodes. Without
+  the tool that reads finished runs, no design reaches its target (0 of 36). Without the mesh
+  warnings, one model still solves the three tasks whose default mesh fails in 18 of 18 episodes,
+  the other in 13 of 18.
+- The episodes that went wrong exposed gaps in OpenEM itself, which are closed. A ground plane
+  listed before its substrate was lost; a run of millions of time steps was refused; the summary
+  of a run lacked the transmission and gave the lowest reflection only at a sample of the sweep;
+  and nothing warned when two metal edges lay closer together than the cells could hold, which
+  cost one model all six of its vias. With that warning both models solve the via in 12 of 12.
+- Run again on all thirty tasks after these changes (1,014 more episodes), both models solve
+  the task in 180 of 180 episodes with every aid. Without the mesh warnings one model solves
+  179 of 180 and the other 167; without the answer the interface gives to a description, 90 of
+  90 and 82 of 90. All but one of the lost episodes are vias, quarter-wave sections and round
+  cavities, whose default mesh is too coarse. Never given the facts on nineteen of the tasks,
+  the assistant asks for them first in 96 of 114 episodes.
+- Asked for a Python script against OpenEM in place of the interface (180 more episodes), the
+  models write one that builds and runs at the first attempt in 175, and the task is solved in
+  176; the four misses are mesh choices, an edge correction that a script turned off and a via
+  without cells across its lines. So the interface is not what gets these models to a valid
+  setup. It is what asks for missing facts, reads the results, tunes the design and warns about
+  the mesh, and it lets a server take a request without executing code that a model wrote.
+
+## Speed
+
+[`benchmarks/`](benchmarks/README.md) times the time loop alone on five canonical problems from one
+million to 216 million cells, for OpenEM and four other open-source FDTD codes on the same
+machine: [FDTDX](https://github.com/ymahlau/fdtdx), [gprMax](https://github.com/gprMax/gprMax) and
+openEMS on the GPU, openEMS and [Meep](https://github.com/NanoComp/meep) on 60 processor cores. In
+million cell updates per second, on one NVIDIA H800:
+
+- **OpenEM** does 26,000 to 28,000 in an empty box and 19,000 to 25,000 with an absorber, materials
+  and monitors, on grids of 16 million cells and more. Its best is 62 % and 49 % to 56 % of what the
+  memory bandwidth of the card (3.22 TB/s, measured) allows for a plain field update; a kernel
+  that does that update and nothing else reaches 89 %.
+- **No GPU solver is the fastest everywhere.** At 216 million cells gprMax leads in the empty box
+  (31,000 against OpenEM's 27,400) and, by 3 %, with an absorber. OpenEM leads with a dispersive
+  medium and with frequency-domain monitors, which gprMax does not have.
+- **Against gprMax**, from 3.4 million cells on: 0.92 to 1.34 times its cell updates with an
+  absorber (ahead up to 43 million cells, level at 64 million, behind above), 1.7 to 1.9 times
+  with a dispersive medium and 0.78 to 0.88 in an empty box. At one million cells with an
+  absorber OpenEM does three times its updates.
+- **Against FDTDX**, from 3.4 million cells on: 1.1 to 1.6 times its cell updates, and 1.9 to 2.4
+  times with a dispersive medium. At one million cells FDTDX is ahead in three of the five problems.
+- **Against the GPU engine of openEMS**, from 3.4 million cells on: 1.04 to 1.24 times with an
+  absorber and materials, 0.91 to 1.13 with monitors, and 0.85 to 1.04 in an empty box, where openEMS
+  is ahead at eight of nine sizes.
+- **Against 60 processor cores**: five to seven times the cell updates of the fastest open engine
+  there (the new processor engine of openEMS), 16 to 65 times those of its established engine and 46
+  to 76 times those of Meep, which computes in double precision.
+- **OpenEM's own optimizations**, switched off and on one by one, are together worth a factor of 1.7
+  to 2.3 wherever there is an absorber and 1.09 in an empty box; the results do not change by a bit.
+
+The comparison is of throughput, not of time to a result, and it has things that go against
+OpenEM: on these grids the setup is longer than that of the other solvers (see Limitations). The
+runners, every record and how to read them are in [`benchmarks/README.md`](benchmarks/README.md).
+
 ## Limitations
 
 - **One GPU.** No multi-GPU and no multi-node. A simulation has to fit on a single card;
   `install()` refuses anything above 80 M cells by default, and `install(max_cells=...)` moves that
   ceiling.
-- **No grid and no material generation** — both come from the Tidy3D client, as described at the top.
-  Subpixel averaging needs `tidy3d-extras`; where it is unavailable the scene builder falls back to
-  staircasing and prints that it did.
+- **For a `td.Simulation`, the grid comes from the Tidy3D client**, as described at the top, and so do
+  the materials when `tidy3d-extras` is installed and licensed. Without it OpenEM averages the
+  permittivity itself (`OPENEM_SUBPIXEL=extras` or `native` forces either one). The two agree closely
+  but not bit for bit: on the waveguide of the tutorial the effective index is 2.3900 with the add-on
+  and 2.3884 with OpenEM's averaging, against 2.5775 staircased. OpenEM's averaging does not handle
+  media that vary in space; there the scene builder falls back to staircasing and prints that it did.
 - **With subpixel averaging off, a field sample lying exactly on an interface is assigned differently
   from the cloud.** OpenEM rasterizes such simulations with tidy3d's point sampling (it pins the client's
   local-subpixel switch off, so the result does not depend on whether `tidy3d-extras` is installed); the
@@ -132,6 +326,81 @@ quietly substituting something else.
   accumulates with `atomicAdd`, and float addition is not associative, so the arrival order changes the
   last bits. Gradients of that kind can only be compared to a tolerance (measured 4e-7 to 3.7e-6
   relative over five runs). Mode-objective gradients, and all forward data, are bitwise reproducible.
+- **In a simulation description, a loss tangent holds at the middle of the band, unless the
+  description says `"loss": "wideband"`.** By default the loss of a dielectric is simulated as
+  the conductivity that gives the loss tangent there; at another frequency the material acts
+  as a loss tangent of the given value times (middle frequency ÷ frequency). The builder warns
+  when a band is wider than a factor of two and names the loss tangent that acts at its two
+  ends. With `"loss": "wideband"` the loss tangent holds from one end of the band to the other
+  within 1 %: a line on FR4 is then within 5 % of the closed form from 1 to 10 GHz, where the
+  conductivity makes it lose 5.4 times too much at 1 GHz, and a stripline in that board, whose
+  wave is a plane wave with a known attenuation, is within 0.5 %. The permittivity of such a board
+  falls slowly with the frequency, as it must (4.50 at 1 GHz, 4.36 at 10 GHz for 4.4 at the
+  middle), and the board no longer conducts at zero frequency. The assistant of the chat
+  interface does not choose the option by itself. A `td.Simulation` can carry a dispersive
+  medium instead.
+- **A real metal is a perfect conductor with a surface resistance.** A `LossyMetalMedium`, or a
+  material of a simulation description with a conductivity of 10⁴ S/m or more, occupies the same
+  cells as a perfect conductor, and each of its surfaces loses power with the surface resistance
+  √(π f μ0 / σ) of the middle of the band (for a `LossyMetalMedium`, the real part of Tidy3D's
+  surface impedance there, which knows the roughness and the thickness the medium may carry). The
+  real one grows as the root of the frequency: over 8 to 12 GHz the model loses 12 % too much at
+  the low end and 9 % too little at the high end. The reactance of the surface is left out. With
+  `"loss": "wideband"` in a description the surfaces carry the surface impedance √(j ω μ0 / σ) over
+  the band instead, resistance and reactance: a waveguide is then within 0.8 % from 8 to 12 GHz,
+  and the quality factors of nine modes between two plates within 0.3 % from 1.1 to 9.9 GHz. That
+  is the impedance of a smooth conductor several skin depths thick; a foil thinner than about three
+  skin depths at the low end of the band loses more there, and the builder warns. A foil that thin
+  with 4 Ω per square or more is a film that lets part of the field through: a sheet of 50 Ω per
+  square passes 21 % of the field of a wave that meets it head on; the model keeps the two sides of
+  the sheet apart, and the builder says so. At the rim of a sheet the current crowds closer to the
+  edge than the grid resolves, and what stops it there is the thickness of the foil. A metal that
+  carries one (`thickness` of the `LossyMetalMedium`, or of the material in a description) loses at
+  the rims of its sheets as a foil with a square end does: the conductors of a 50 Ω microstrip line
+  then come out 2 to 4 % too high, and 5 to 6 % for 70 µm of foil or a strip under a millimetre
+  wide, because the foil is taken as thin against the strip. Two rims that face each other across
+  a gap are taken one by one, which is as good with two cells or more across the gap (two coupled
+  lines 0.4 mm apart: within 4 %). With a gap of 0.2 mm, less than six times the foil, the
+  strips lose up to 4.7 % too little in the odd mode, and the walls of the foil on the gap, which
+  a sheet has not, give that mode 5 to 6 % less impedance in air than the simulation has. With a
+  single cell across the gap neither rim gets its loss and the odd mode loses 40 % too little; the
+  mesh gives such a gap two cells or more by itself. In a coplanar line over a ground plane the
+  same walls draw the return current from the ground plane to the sheets beside the strip: with
+  gaps of 0.1 to 0.4 mm the sheets of the simulation lose up to 11 % too little and its ground
+  plane 10 to 31 % too much, 3.7 % too little at most in the sum, and the line has 3 to 13 % more
+  impedance in air than the foil. In a stripline the strip of the simulation has up to 6.9 % more
+  resistance than a strip 35 µm thick, and the line 4.8 % more impedance: the two nearly cancel
+  in the attenuation (within 0.9 %), and the impedance stays too high. Without a thickness the
+  strip of the microstrip
+  line loses 30 to 43 % too little and the conductors of the whole line 20 to 29 %; the builder
+  warns. A foil drawn with its thickness, as a box one or two cells thick, does no better (34 to 45
+  % too little in the strip), has 2 to 8 % less impedance than the sheet and a time step two to six
+  times shorter; the builder says to draw a sheet with a `thickness`. A rim that crosses the grid
+  in steps keeps the loss of its faces alone. A wall that does not follow the grid is drawn in
+  steps, and only the side of a cylinder along a grid axis is corrected for them: the stepped part
+  of a sphere, a cone or a slanted side of a polygon loses between 17 % too little and 27 % too
+  much, depending on the direction of the current. A round conductor drawn in steps also has a
+  higher inductance than the smooth one: a coaxial line with 36 cells across its hole has an
+  impedance 3.7 % too high and a wave 3.8 % too slow, with 72 cells 1.8 % and 2.2 %. A wall named
+  `pec` in the boundaries has no loss, and neither has a metal sheet that lies on the upper of the
+  two walls across it, where the wall holds the field; the builder warns. A plane that is to lose
+  power lies on the lower wall, or a cell or more inside the domain.
+- **Setting up a large grid takes long.** Turning the Tidy3D objects of a simulation into material
+  arrays is done on the processor, once for a simulation: about a minute for 216 million cells of
+  non-dispersive media and several minutes with a dispersive medium (`benchmarks/README.md`).
+- **A run of millions of time steps can grow slowly in the absorbing layers.** In a domain with
+  absorbing layers on all six sides and no conductivity in it, what is left of the field after
+  the pulse stops falling after 0.3 to 0.6 million time steps and then grows, its energy by 2.5
+  to 4.8 × 10⁻⁶ per step in three trials (air, a board of 4.4, and that board with its loss held
+  over the band); in the board that is more than six orders of magnitude in four million steps.
+  A closed box does not grow, and neither does the board with its loss as a conductivity. The
+  runs of the validation set with absorbing layers take up to 767,000 steps; the longer
+  ones, up to 3.6 million, are closed cavities. The same frequency shift in every layer, a
+  hundredth of the lowest angular frequency of the band, removed the growth in a trial of four
+  million steps; it is not in the solver, because it changes every result a little. That layers
+  without such a shift let the field grow over long times, and that the shift ends it, is known
+  (Bécache, Petropoulos and Gedney, IEEE Trans. Antennas Propag. 52, 1335-1342, 2004); the
+  growth described there is linear in time, the one seen here is exponential.
 - fp32 throughout.
 - Code comments and docstrings are English; the pages under `docs/` are still Chinese.
 
@@ -140,10 +409,14 @@ quietly substituting something else.
 | | |
 |---|---|
 | [`docs/tutorial.md`](docs/tutorial.md) | three worked steps: slab transmission against the analytic formula, a waveguide mode source and mode monitor, a gradient through autograd |
+| [`docs/chat.md`](docs/chat.md) | the chat interface of `openem serve`, the simulation description format, lumped ports, the mesher, OpenEM's own subpixel averaging, running without a GPU and sharing one machine behind a site's sign-in |
 | [`docs/architecture.md`](docs/architecture.md) | directory tree, one line per module, and the import boundaries the tests lock down |
 | [`docs/validation.md`](docs/validation.md) | the 128-notebook comparison, one row per notebook |
 | [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 6,003 paired numbers and 1,125 figures, one page and one JSON file per notebook |
 | [`docs/performance.md`](docs/performance.md) | per-example timing against the reference implementation |
+| [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS |
+| [`evaluation/README.md`](evaluation/README.md) | the assistant of the chat interface measured on 30 tasks with two language models |
+| [`benchmarks/README.md`](benchmarks/README.md) | throughput against FDTDX, gprMax, openEMS and Meep, and against the memory bandwidth of the card |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | the rule for changing solver code: the golden set must stay bit for bit identical |
 
 ## License and citation

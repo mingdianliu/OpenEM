@@ -1,0 +1,641 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mingdian Liu
+"""What the chat interface does with a simulation description: draw it with its mesh, run it on
+this machine, and read the results back.
+
+- :func:`preview` gives the page what it needs to draw the objects, the ports and the grid lines,
+  with the numbers a person checks before a run;
+- :func:`run` solves the description and writes the results into a folder;
+- :func:`results`, :func:`overview` and :func:`curve` read that folder: the first for the page,
+  the other two for the questions of the results chat.
+
+Lengths go to the page in the unit of the description, frequencies in hertz.
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import time
+
+import numpy as np
+
+__all__ = ["RunStopped", "curve", "feature", "flux", "overview", "pattern", "preview",
+           "results", "run"]
+
+FIELD_MAX = 240            # longest side of a field image kept for the page
+TIME_MAX = 800             # samples of a port voltage kept for the page
+CURVE_MAX = 41             # values of a curve handed to the language model at once
+PLOT_MAX = 400             # points of a curve drawn in the conversation
+
+
+class RunStopped(Exception):
+    """Raised by the ``progress`` function of :func:`run` to end the run there. It is not a
+    RuntimeError on purpose: the solver's own retries after a divergence catch those."""
+
+
+def preview(description: dict) -> dict:
+    """The drawing data of a description and its mesh.
+
+    Raises:
+        openem.spec.SpecError: the description cannot be built; the message says why.
+    """
+    from openem import spec as sp
+    from openem.scene import meshing
+
+    built = sp.build(description)
+    d, k = built.spec, built.scale
+    lines = [np.asarray(x) / k for x in meshing.domain_lines(built.sim)]
+    full = [np.asarray(built.sim.grid.boundaries.to_dict[a]) / k for a in "xyz"]
+    rep = meshing.describe(built.sim)
+    objects = []
+    for i, o in enumerate(d["objects"]):
+        lo, hi = sp.bounds(o)
+        item = {key: value for key, value in o.items() if key != "material"}
+        item.update(name=o.get("name", f"object {i + 1}"), material=sp.material_label(o["material"]),
+                    metal=sp.is_metal(o["material"], d), lo=lo.tolist(), hi=hi.tolist())
+        objects.append(item)
+    boxes = {r["name"]: r for r in built.far_fields}
+    monitors = []
+    for mon in d["monitors"]:
+        box = boxes.get(mon["name"])
+        if box is not None:                    # the surface that records the fields for the pattern
+            lo, hi = np.asarray(box["low"]) / k, np.asarray(box["high"]) / k
+            mon = {**mon, "center": (0.5 * (lo + hi)).tolist(), "size": (hi - lo).tolist()}
+        monitors.append(mon)
+    return {
+        "description": d,
+        "unit": d["unit"],
+        "lines": {a: np.round(x, 9).tolist() for a, x in zip("xyz", lines)},
+        "absorber": {a: [float(x[0] - f[0]), float(f[-1] - x[-1])]
+                     for a, x, f in zip("xyz", lines, full)},
+        "objects": objects,
+        "ports": d["ports"], "sources": d["sources"], "monitors": monitors,
+        "report": {
+            "cells": rep["cells"], "total_cells": rep["total_cells"],
+            "total_cells_with_absorber": rep["total_cells_with_absorber"],
+            "min_step": [v / k for v in rep["min_step"]],
+            "max_step": [v / k for v in rep["max_step"]],
+            "max_ratio": [float(v) for v in rep["max_ratio"]],
+            "smallest_cell": rep["smallest_cell"] / k,
+            "time_step": rep["time_step"], "time_steps": rep["time_steps"],
+            "frequency": [float(built.freqs.min()), float(built.freqs.max())],
+            "runs": max(1, len(built.drive))},
+        "notes": built.notes, "warnings": built.warnings}
+
+
+# ---------------------------------------------------------------------------------------------
+# Running
+# ---------------------------------------------------------------------------------------------
+
+def _thin(a: np.ndarray, axes, limit: int) -> tuple[np.ndarray, int]:
+    step = max(1, int(np.ceil(max(a.shape[ax] for ax in axes) / limit)))
+    index = [slice(None)] * a.ndim
+    for ax in axes:
+        index[ax] = slice(None, None, step)
+    return a[tuple(index)], step
+
+
+def _far_fields(built, run_name: str, data, ports, saved: list, arrays: dict) -> None:
+    """The radiation patterns of one run, for the page and for the results chat."""
+    from openem import farfield
+
+    for record in built.far_fields:
+        patterns = farfield.from_data(data, record)
+        key = f"{len(saved):03d}"
+        rows = []
+        for freq, pat in zip(record["freqs"], patterns):
+            available = accepted = None
+            if ports is not None and run_name in ports.v:
+                available = ports.power_available(run_name)
+                s = ports.s_param(run_name, run_name)
+                refl = np.interp(freq, ports.freqs, s.real) + 1j * np.interp(freq, ports.freqs, s.imag)
+                accepted = available * (1.0 - abs(refl) ** 2)
+            rows.append(farfield.summary(pat, freq, available, accepted))
+        arrays[f"{key}_theta"] = np.degrees(patterns[0].theta)
+        arrays[f"{key}_phi"] = np.degrees(patterns[0].phi)
+        arrays[f"{key}_d"] = np.stack([p.directivity for p in patterns]).astype(np.float32)
+        saved.append({"key": key, "run": run_name, "monitor": record["name"],
+                      "type": "far_field", "summary": rows,
+                      "ground": [["xyz"[w[0]], w[2]] for w in record["walls"]]})
+
+
+def _monitor_data(built, sims: dict, folder: pathlib.Path, ports=None) -> list[dict]:
+    """Save what the monitors of the description recorded; returns one entry per saved array."""
+    saved, arrays = [], {}
+    for run_name, data in sims.items():
+        _far_fields(built, run_name, data, ports, saved, arrays)
+        for mon in built.spec["monitors"]:
+            if mon["type"] == "far_field":
+                continue
+            md = data[mon["name"]]
+            key = f"{len(saved):03d}"
+            entry = {"key": key, "run": run_name, "monitor": mon["name"], "type": mon["type"]}
+            if mon["type"] == "flux":
+                arrays[f"{key}_f"] = np.asarray(md.flux.f.values, dtype=np.float64)
+                arrays[f"{key}_v"] = np.asarray(md.flux.values, dtype=np.float64).ravel()
+                saved.append(entry)
+                continue
+            flat = [i for i, s in enumerate(mon["size"]) if s == 0]
+            comps = [c for c in ("Ex", "Ey", "Ez") if getattr(md, c, None) is not None]
+            parts = [np.asarray(getattr(md, c).values) for c in comps]
+            if len(flat) != 1 or not parts or len({p.shape for p in parts}) != 1:
+                continue                       # a box, or components on different points
+            normal = flat[0]
+            first = getattr(md, comps[0])
+            axes = [a for a in range(3) if a != normal]
+            mag = np.sqrt(sum(np.abs(p) ** 2 for p in parts)).take(0, axis=normal)
+            mag, step = _thin(mag, (0, 1), FIELD_MAX)
+            arrays[f"{key}_abs"] = mag.astype(np.float32)                    # (n1, n2, nf)
+            arrays[f"{key}_f"] = np.asarray(first.f.values, dtype=np.float64)
+            for n, a in enumerate(axes):
+                arrays[f"{key}_c{n}"] = (np.asarray(getattr(first, "xyz"[a]).values)[::step]
+                                         / built.scale)
+            entry.update(axes="".join("xyz"[a] for a in axes))
+            saved.append(entry)
+    if saved:
+        with open(folder / "monitors.npz", "wb") as fh:
+            np.savez_compressed(fh, **arrays)
+    (folder / "monitors.json").write_text(json.dumps(saved, indent=1))
+    return saved
+
+
+def run(description: dict, folder, progress=lambda phase, step=None, steps=None: None) -> dict:
+    """Solve a description on this machine and write the results into ``folder``.
+
+    Files written: ``description.json`` (the description with every default filled in),
+    ``setup.json`` (what the builder noted and warned of), ``ports.npz`` and a Touchstone file
+    when the simulation has ports, ``monitors.npz`` and ``monitors.json`` for its monitors, and
+    the solver's own working files under ``work/``.
+
+    Args:
+        progress: Called as ``progress(phase)`` with a few words whenever the run moves on to
+            its next part, and as ``progress(phase, step, steps)`` while the numpy solver runs
+            (every few hundred time steps; ``steps`` is the most it can take, the run usually
+            ends earlier). It may raise :class:`RunStopped` to end the run.
+
+    Returns:
+        ``{"cells", "time_steps", "seconds"}``.
+    """
+    from openem import spec as sp
+
+    folder = pathlib.Path(folder)
+    progress("meshing")
+    built = sp.build(description)
+    (folder / "description.json").write_text(json.dumps(built.spec, indent=1))
+    (folder / "setup.json").write_text(json.dumps(
+        {"notes": built.notes, "warnings": built.warnings}, indent=1))
+    return run_built(built, folder, progress)
+
+
+def run_built(built, folder, progress=lambda phase, step=None, steps=None: None) -> dict:
+    """Solve what a description stands for and write the results into ``folder``: the second
+    half of :func:`run`, for a caller that has an :class:`openem.spec.Built` of its own.
+
+    Of ``built.spec`` only the list ``monitors`` is read (name, type and size of the flux and
+    field monitors of ``built.sim`` that are to be saved).
+    """
+    from openem import rf
+    from openem.nb import backend, solve_worker
+
+    folder = pathlib.Path(folder)
+    backend.WORK_DIR = folder / "work"
+    out = {"cells": int(np.prod(built.sim.grid.num_cells)),
+           "time_steps": int(built.sim.num_time_steps)}
+    t0 = time.time()
+    phase = ["solving"]
+    ports = None
+    solve_worker.on_progress = lambda step, steps: progress(phase[0], int(step), int(steps))
+    try:
+        if built.ports:
+            def one(sim, task_name, verbose):
+                phase[0] = f"solving, port {task_name.split('-', 1)[1]} driven"
+                progress(phase[0])
+                return backend.run(sim, task_name=task_name, verbose=verbose)
+
+            data = rf.solve(built.sim, built.ports, built.freqs, drive=built.drive,
+                            task_name="port", verbose=False, run=one)
+            data.save(folder / "ports.npz")
+            if not np.any(np.isnan(data.s)) and np.allclose(data.impedances, data.impedances[0]):
+                data.to_touchstone(folder / f"result.s{len(built.ports)}p")
+            sims, ports = data.sim_data, data
+        else:
+            progress(phase[0])
+            sims = {"": backend.run(built.sim, task_name="run", verbose=False)}
+    finally:
+        solve_worker.on_progress = None
+    out["seconds"] = round(time.time() - t0, 2)
+    progress("saving")
+    _monitor_data(built, sims, folder, ports)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
+# Reading results
+# ---------------------------------------------------------------------------------------------
+
+def _ports(folder):
+    from openem import rf
+
+    path = pathlib.Path(folder) / "ports.npz"
+    return rf.PortData.load(path) if path.exists() else None
+
+
+def _finite(x) -> float | None:
+    """``x`` as a float, or None when it is missing or not a number (JSON has no NaN)."""
+    return float(x) if x is not None and np.isfinite(x) else None
+
+
+def _db(s) -> np.ndarray:
+    return 20.0 * np.log10(np.maximum(np.abs(s), 1e-15))
+
+
+def results(folder) -> dict:
+    """Everything of a finished run that the page plots, as plain lists."""
+    from openem import rf
+
+    folder = pathlib.Path(folder)
+    out = {"description": json.loads((folder / "description.json").read_text()),
+           "files": sorted(p.name for p in folder.iterdir()
+                           if p.suffix in (".npz",) or p.name.startswith("result.s")),
+           "fields": [], "flux": [], "far_fields": []}
+    data = _ports(folder)
+    if data is not None:
+        out["freq"] = data.freqs.tolist()
+        out["ports"] = [{"name": p.name, "impedance": float(p.impedance)} for p in data.ports]
+        out["driven"] = list(data.v)
+        out["s"], out["z_in"], out["resonances"], out["voltage"] = [], {}, {}, {}
+        for inp in data.v:
+            for outp in data.names:
+                s = data.s_param(outp, inp)
+                out["s"].append({"out": outp, "in": inp, "db": np.round(_db(s), 4).tolist(),
+                                 "phase": np.round(np.degrees(np.angle(s)), 3).tolist()})
+            z = data.z_in(inp)
+            out["z_in"][inp] = {"re": np.round(z.real, 4).tolist(),
+                                "im": np.round(z.imag, 4).tolist()}
+            out["resonances"][inp] = rf.resonances(data.freqs, data.s_param(inp, inp))
+            t, v = data.voltage_time[inp]
+            step = max(1, int(np.ceil(t.size / TIME_MAX)))
+            out["voltage"][inp] = {"t": t[::step].tolist(), "tail": data.tail[inp],
+                                   "truncation": _finite(data.truncation.get(inp)),
+                                   "decayed": bool(data.decayed.get(inp, False)),
+                                   "v": [np.asarray(row[::step], dtype=float).tolist()
+                                         for row in v]}
+    listing = folder / "monitors.json"
+    if listing.exists() and (folder / "monitors.npz").exists():
+        with np.load(folder / "monitors.npz", allow_pickle=False) as z:
+            for e in json.loads(listing.read_text()):
+                k = e["key"]
+                if e["type"] == "flux":
+                    out["flux"].append({**e, "freq": z[f"{k}_f"].tolist(),
+                                        "value": z[f"{k}_v"].tolist()})
+                elif e["type"] == "far_field":
+                    out["far_fields"].append({**e, "cuts": _cuts(z[f"{k}_theta"], z[f"{k}_phi"],
+                                                                 z[f"{k}_d"])})
+                else:
+                    out["fields"].append({
+                        **e, "freq": z[f"{k}_f"].tolist(),
+                        "coords": [z[f"{k}_c0"].tolist(), z[f"{k}_c1"].tolist()],
+                        "abs": np.moveaxis(z[f"{k}_abs"], -1, 0).round(6).tolist()})
+    return out
+
+
+def _cuts(theta, phi, directivity) -> dict:
+    """The three principal cuts of the patterns of a far-field monitor, in dBi: one list per
+    frequency for each plane, against the angles of :meth:`openem.farfield.Pattern.cut`."""
+    from openem import farfield
+
+    out = {}
+    for plane in ("xz", "yz", "xy"):
+        rows = []
+        for d in directivity:
+            pat = farfield.Pattern.__new__(farfield.Pattern)
+            pat.theta, pat.phi = np.radians(theta), np.radians(phi)
+            pat.intensity, pat.radiated_power = d.astype(np.float64), 4.0 * np.pi
+            angle, values = pat.cut(plane)
+            rows.append(np.round(10.0 * np.log10(np.maximum(values, 1e-6)), 2).tolist())
+        out[plane] = {"angle_deg": np.round(angle, 3).tolist(), "dbi": rows}
+    return out
+
+
+def pattern(folder, monitor: str | None = None, plane: str = "xz", frequency_hz=None,
+            run: str | None = None, step_deg: float = 15.0) -> dict:
+    """One cut of a radiation pattern, for the results chat.
+
+    Args:
+        monitor: Name of the far-field monitor; by default the first one.
+        plane: ``"xz"`` or ``"yz"`` (through the +z axis; the angle is measured from +z towards
+            +x or +y, from -180 to 180 degrees) or ``"xy"`` (the angle is measured from +x
+            towards +y, from 0 to 360 degrees).
+        frequency_hz: The frequency; the nearest recorded one is used.
+        run: The driven port of the run; by default the first one.
+        step_deg: Spacing of the returned angles; a multiple of 3 degrees.
+    """
+    folder = pathlib.Path(folder)
+    listing = folder / "monitors.json"
+    entries = [e for e in (json.loads(listing.read_text()) if listing.exists() else [])
+               if e["type"] == "far_field"]
+    if not entries:
+        raise ValueError("this run recorded no far field: add a far_field monitor and run again")
+    names = sorted({e["monitor"] for e in entries})
+    picked = [e for e in entries if (monitor is None or e["monitor"] == monitor)
+              and (run is None or e["run"] == run)]
+    if not picked:
+        raise ValueError(f"no far-field monitor {monitor!r} of run {run!r}; the monitors are "
+                         f"{names} and the runs {sorted({e['run'] for e in entries})}")
+    if plane not in ("xz", "yz", "xy"):
+        raise ValueError("plane must be xz, yz or xy")
+    e = picked[0]
+    freqs = [row["frequency_hz"] for row in e["summary"]]
+    n = 0 if frequency_hz is None else int(np.argmin(np.abs(np.array(freqs) - float(frequency_hz))))
+    with np.load(folder / "monitors.npz", allow_pickle=False) as z:
+        cut = _cuts(z[f"{e['key']}_theta"], z[f"{e['key']}_phi"], z[f"{e['key']}_d"][n:n + 1])[plane]
+    stride = max(1, int(round(step_deg / 3.0)))
+    return {"monitor": e["monitor"], "run": e["run"], "plane": plane, "frequency_hz": freqs[n],
+            "angle_deg": cut["angle_deg"][::stride], "directivity_dbi": cut["dbi"][0][::stride],
+            "summary": e["summary"][n]}
+
+
+def _refine(f, y, k: int, in_db: bool = False) -> tuple[float, float]:
+    """The extremum at sample ``k``, refined by the parabola through it and its two neighbours.
+
+    With ``in_db`` the values are in dB and the parabola is laid through the powers: at a zero
+    of a transmission the power is a parabola in frequency, so the position comes out exact.
+    Returns the frequency and the value (the sample itself when it is no extremum between its
+    neighbours, or lies at an end).
+    """
+    freq, value = float(f[k]), float(y[k])
+    if not 0 < k < len(f) - 1:
+        return freq, value
+    a, b, c = (10.0 ** (np.array([y[k - 1], y[k], y[k + 1]]) / 10.0) if in_db
+               else (y[k - 1], y[k], y[k + 1]))
+    den = a - 2.0 * b + c
+    if den == 0 or (b - a) * (b - c) < 0:
+        return freq, value
+    t = float(np.clip(0.5 * (a - c) / den, -0.5, 0.5))
+    freq = float(f[k] + t * (f[k + 1] - f[k] if t >= 0 else f[k] - f[k - 1]))
+    top = float(b - 0.25 * (a - c) * t)
+    if not in_db:
+        value = top
+    elif top > 0:
+        value = float(10.0 * np.log10(top))
+    return freq, value
+
+
+def feature(folder, quantity: str, port: str, other_port: str | None = None, f_min=None,
+            f_max=None, kind: str = "minimum", level: float | None = None) -> dict:
+    """Where a port quantity is lowest, highest, or passes a level within a frequency range.
+
+    Unlike :func:`curve` it looks at every frequency of the sweep, and it interpolates: an
+    extremum by a parabola through the three points around it (:func:`_refine`), a crossing
+    linearly.
+
+    Args:
+        quantity: ``"s_db"``, ``"resistance"``, ``"reactance"`` or ``"vswr"``; the ports as in
+            :func:`curve`.
+        kind: ``"minimum"``, ``"maximum"`` or ``"crossing"`` (needs ``level``).
+    """
+    data = _ports(folder)
+    if data is None:
+        raise ValueError("this run has no ports")
+    if port not in data.v:
+        raise ValueError(f"port {port!r} was not driven; driven ports: {list(data.v)}")
+    out_port = port if other_port is None else other_port
+    if out_port not in data.names:
+        raise ValueError(f"no port {out_port!r}; the ports are {data.names}")
+    f = data.freqs
+    if quantity == "s_db":
+        y = _db(data.s_param(out_port, port))
+    elif quantity in ("resistance", "reactance"):
+        z = data.z_in(port)
+        y = z.real if quantity == "resistance" else z.imag
+    elif quantity == "vswr":
+        g = np.abs(data.s_param(port, port))
+        y = (1 + g) / np.maximum(1 - g, 1e-12)
+    else:
+        raise ValueError("quantity must be s_db, resistance, reactance or vswr")
+    lo = float(f.min()) if f_min is None else float(f_min)
+    hi = float(f.max()) if f_max is None else float(f_max)
+    pick = np.where((f >= lo) & (f <= hi))[0]
+    if pick.size < 2:
+        raise ValueError(f"fewer than two frequencies of the sweep ({f.min():g} to {f.max():g} "
+                         "Hz) lie in this range")
+    out = {"quantity": quantity, "kind": kind, "range_hz": [float(f[pick[0]]), float(f[pick[-1]])]}
+    if kind in ("minimum", "maximum"):
+        sign = 1.0 if kind == "minimum" else -1.0
+        k = int(pick[np.argmin(sign * y[pick])])
+        inside = pick[0] < k < pick[-1]
+        at, value = _refine(f, y, k, quantity == "s_db") if inside else (float(f[k]), float(y[k]))
+        out.update(frequency_hz=at, value=value, at_an_end_of_the_range=not inside)
+    elif kind == "crossing":
+        if level is None:
+            raise ValueError("a crossing needs a level")
+        d = y[pick] - float(level)
+        side = np.sign(d)
+        for i in range(1, side.size):          # a sample exactly on the level counts with the
+            if side[i] == 0:                   # side before it, so the crossing is still found
+                side[i] = side[i - 1]
+        found = []
+        for i in np.where(side[:-1] * side[1:] < 0)[0][:20]:
+            t = d[i] / (d[i] - d[i + 1])
+            found.append({"frequency_hz": float(f[pick[i]] + t * (f[pick[i + 1]] - f[pick[i]])),
+                          "direction": "rising" if d[i + 1] > d[i] else "falling"})
+        out.update(level=float(level), crossings=found)
+    else:
+        raise ValueError("kind must be minimum, maximum or crossing")
+    return out
+
+
+def flux(folder, monitor: str | None = None, f_min=None, f_max=None, points: int = 21) -> dict:
+    """The flux through a monitor at evenly spaced frequencies of a range, for the results chat.
+
+    Args:
+        monitor: Name of the flux monitor; by default the first one.
+        f_min, f_max: The range in Hz; by default everything recorded.
+        points: Number of frequencies, at most 41.
+    """
+    folder = pathlib.Path(folder)
+    listing = folder / "monitors.json"
+    entries = [e for e in (json.loads(listing.read_text()) if listing.exists() else [])
+               if e["type"] == "flux"]
+    names = [e["monitor"] for e in entries]
+    if not entries:
+        raise ValueError("this run recorded no flux: add a flux monitor and run again")
+    picked = [e for e in entries if monitor is None or e["monitor"] == monitor]
+    if not picked:
+        raise ValueError(f"no flux monitor {monitor!r}; the flux monitors are {names}")
+    e = picked[0]
+    with np.load(folder / "monitors.npz", allow_pickle=False) as z:
+        f, v = z[f"{e['key']}_f"], z[f"{e['key']}_v"]
+    order = np.argsort(f)
+    f, v = f[order], v[order]
+    lo = float(f[0]) if f_min is None else max(float(f_min), float(f[0]))
+    hi = float(f[-1]) if f_max is None else min(float(f_max), float(f[-1]))
+    if not hi >= lo:
+        raise ValueError(f"the monitor holds {f[0]:.6g} to {f[-1]:.6g} Hz")
+    at = np.linspace(lo, hi, max(1, min(int(points), 41)) if hi > lo else 1)
+    return {"monitor": e["monitor"], "frequency_hz": at.tolist(),
+            "flux_w": np.interp(at, f, v).tolist(),
+            "note": "power through the monitor along its positive axis, in watts; a wave that "
+                    "travels the other way counts negative"}
+
+
+#: A minimum of a transmission curve counts as a notch when it lies this far below the highest
+#: value of the curve, in dB; and the overview lists at most this many of them.
+NOTCH_DEPTH_DB = 10.0
+NOTCHES_MAX = 5
+
+
+def _transmission(freqs, s) -> dict:
+    """What passes from a driven port to another one, in a few numbers: the highest and the
+    lowest value over the sweep, and the notches (the minima that lie well below the highest
+    value), each refined between the samples by a parabola."""
+    f = np.asarray(freqs, dtype=np.float64)
+    db = _db(s)
+
+    def at(k):
+        freq, level = _refine(f, db, k, in_db=True)
+        return {"frequency_hz": freq, "s_db": level}
+
+    top = int(np.argmax(db))
+    out = {"highest": at(top), "lowest": at(int(np.argmin(db)))}
+    dips = [k for k in range(1, f.size - 1)
+            if db[k] <= db[k - 1] and db[k] < db[k + 1] and db[k] <= db[top] - NOTCH_DEPTH_DB]
+    deepest = sorted(sorted(dips, key=lambda k: db[k])[:NOTCHES_MAX])
+    if deepest:
+        out["notches"] = [at(k) for k in deepest]
+    return out
+
+
+def overview(folder) -> dict:
+    """The few numbers that sum up a run: what the results chat reads first."""
+    from openem import rf
+
+    folder = pathlib.Path(folder)
+    out = {}
+    setup = folder / "setup.json"
+    if setup.exists():                         # what the model simplifies, in the builder's words
+        out["setup"] = {k: v for k, v in json.loads(setup.read_text()).items() if v}
+    data = _ports(folder)
+    if data is not None:
+        out["frequency_range_hz"] = [float(data.freqs.min()), float(data.freqs.max())]
+        out["frequency_points"] = int(data.freqs.size)
+        out["ports"] = [{"name": p.name, "impedance_ohm": float(p.impedance),
+                         "driven": p.name in data.v} for p in data.ports]
+        out["driven"] = {}
+        for name in data.v:
+            s = data.s_param(name, name)
+            # the minimum between the samples, like the dips and the transmission below: two
+            # runs whose minima lie within one step of the sweep still differ here
+            f_low, db_low = _refine(data.freqs, _db(s), int(np.argmin(np.abs(s))), in_db=True)
+            z = data.z_in(name)
+            z_low = [float(np.interp(f_low, data.freqs, part)) for part in (z.real, z.imag)]
+            entry = {
+                "lowest_reflection": {"frequency_hz": f_low, "s_db": db_low,
+                                      "input_impedance_ohm": z_low},
+                "dips_of_the_reflection": rf.resonances(data.freqs, s),
+                "voltage_left_at_the_end": data.tail[name],
+                "s_error_from_ending_early": _finite(data.truncation.get(name)),
+                "run_ended_by": ("field decay to the shutoff level"
+                                 if data.decayed.get(name, False) else "run time")}
+            note = rf.truncation_note(data.truncation.get(name, float("nan")),
+                                      bool(data.decayed.get(name, False)))
+            if note:
+                entry["warning"] = note
+            others = [p.name for p in data.ports if p.name != name]
+            if others:
+                entry["transmission_to"] = {other: _transmission(data.freqs,
+                                                                 data.s_param(other, name))
+                                            for other in others}
+            out["driven"][name] = entry
+    listing = folder / "monitors.json"
+    if listing.exists():
+        out["monitors"] = [{k: e[k] for k in ("monitor", "type", "run", "summary", "ground")
+                            if k in e} for e in json.loads(listing.read_text())]
+    return out
+
+
+def _sweep(folder, port: str, other_port: str | None, f_min, f_max):
+    """The port data of a run, the port a wave leaves through, and the part of the sweep that
+    a request means; it raises ``ValueError`` in words for a request the run cannot answer."""
+    data = _ports(folder)
+    if data is None:
+        raise ValueError("this run has no ports")
+    if port not in data.v:
+        raise ValueError(f"port {port!r} was not driven; driven ports: {list(data.v)}")
+    out_port = port if other_port is None else other_port
+    if out_port not in data.names:
+        raise ValueError(f"no port {out_port!r}; the ports are {data.names}")
+    f = data.freqs
+    lo = float(f.min()) if f_min is None else max(float(f_min), float(f.min()))
+    hi = float(f.max()) if f_max is None else min(float(f_max), float(f.max()))
+    if not hi >= lo:
+        raise ValueError(f"the range lies outside the sweep, {f.min():g} to {f.max():g} Hz")
+    return data, out_port, lo, hi
+
+
+def _quantity(data, quantity: str, port: str, out_port: str, at: np.ndarray) -> dict:
+    """A port quantity at the frequencies ``at``, interpolated in the sweep."""
+    f = data.freqs
+
+    def sample(values):
+        return np.interp(at, f, values.real) + 1j * np.interp(at, f, values.imag)
+
+    if quantity == "s_db":
+        return {"s_db": _db(sample(data.s_param(out_port, port)))}
+    if quantity == "s_phase_deg":
+        return {"s_phase_deg": np.degrees(np.angle(sample(data.s_param(out_port, port))))}
+    if quantity in ("impedance", "resistance", "reactance"):
+        z = sample(data.z_in(port))
+        both = {"resistance_ohm": z.real, "reactance_ohm": z.imag}
+        return both if quantity == "impedance" else {f"{quantity}_ohm": both[f"{quantity}_ohm"]}
+    if quantity == "vswr":
+        g = np.abs(sample(data.s_param(port, port)))
+        return {"vswr": (1 + g) / np.maximum(1 - g, 1e-12)}
+    raise ValueError("quantity must be s_db, s_phase_deg, impedance or vswr")
+
+
+def curve(folder, quantity: str, port: str, other_port: str | None = None, f_min=None,
+          f_max=None, points: int = 21) -> dict:
+    """Values of one port quantity over a frequency range, at evenly spaced frequencies.
+
+    Args:
+        quantity: ``"s_db"`` and ``"s_phase_deg"`` (the wave leaving ``other_port``, by default
+            ``port`` itself, for a wave entering the driven ``port``), ``"impedance"`` (input
+            impedance of the driven ``port``, real and imaginary part in ohms) or ``"vswr"``.
+        f_min, f_max: The range in hertz; by default the whole sweep.
+        points: How many frequencies, at most 41.
+    """
+    if quantity not in ("s_db", "s_phase_deg", "impedance", "vswr"):
+        raise ValueError("quantity must be s_db, s_phase_deg, impedance or vswr")
+    data, out_port, lo, hi = _sweep(folder, port, other_port, f_min, f_max)
+    at = np.linspace(lo, hi, int(np.clip(points, 1, CURVE_MAX)) if hi > lo else 1)
+    digits = 2 if quantity == "s_phase_deg" else 3
+    return {"frequency_hz": at.tolist(),
+            **{name: np.round(values, digits).tolist()
+               for name, values in _quantity(data, quantity, port, out_port, at).items()}}
+
+
+#: The curves a chart of the conversation can show.
+PLOT_QUANTITIES = ("s_db", "s_phase_deg", "resistance", "reactance", "vswr")
+
+
+def series(folder, quantity: str, port: str, other_port: str | None = None, f_min=None,
+           f_max=None) -> dict:
+    """One port quantity at the frequencies of the sweep within a range, for a chart.
+
+    Args:
+        quantity: One of :data:`PLOT_QUANTITIES`; see :func:`curve` for the ports.
+
+    Returns:
+        ``{"frequency_hz", "values"}``, at most :data:`PLOT_MAX` points.
+    """
+    if quantity not in PLOT_QUANTITIES:
+        raise ValueError(f"quantity must be one of {', '.join(PLOT_QUANTITIES)}")
+    data, out_port, lo, hi = _sweep(folder, port, other_port, f_min, f_max)
+    inside = data.freqs[(data.freqs >= lo) & (data.freqs <= hi)]
+    at = np.unique(np.concatenate([[lo], inside, [hi]]))
+    if at.size > PLOT_MAX:
+        at = np.linspace(lo, hi, PLOT_MAX)
+    (values,) = _quantity(data, quantity, port, out_port, at).values()
+    return {"frequency_hz": at.tolist(), "values": np.round(values, 4).tolist()}

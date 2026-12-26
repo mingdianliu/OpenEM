@@ -116,7 +116,7 @@ def test_kernel_count_and_complex_variants(kernels):
     names = kernels.names
     # 37 + 4 (update_e_ade_lean / update_e_lut_shell / update_h_lean / update_h_shell:
     # the interior/boundary-shell split, measured)
-    assert len(names) == 59, names  # +4: sample_time_batch(P27), dft_*_sub(P33),
+    assert len(names) == 62, names  # +4: sample_time_batch(P27), dft_*_sub(P33),
                                     #     absorb_batch(P36)
                                     # +2: update_he_fused / update_e_lut_edge
                                     #     (P41 H/E fusion, off by default, measured)
@@ -124,6 +124,12 @@ def test_kernel_count_and_complex_variants(kernels):
                                     #     (complex injection on a single oblique TF/SF face)
                                     # +3: dispersion_step[_dec[_we]]_p2
                                     #     (P48 2-pole bucket, float2 fast path)
+                                    # +1: surface_loss_h
+                                    #     (the surface resistance of real metals)
+                                    # +2: surface_wide_h / surface_wide_e
+                                    #     (the surface impedance of a metal over a band)
+    for _n in ("surface_loss_h", "surface_wide_h", "surface_wide_e"):
+        assert _n in names, _n
     assert "absorb_batch" in names
     assert "dft_phase_table" in names
     assert "dispersion_step" in names

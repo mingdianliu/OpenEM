@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat · OpenEM</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  main.wrap { max-width: 1500px; }
+  .hero { padding-block: 16px 0; }
+  .hero h1 { font-size: clamp(20px, 2.2vw, 26px); margin-bottom: 4px; }
+  .hero p.lead { font-size: 15px; max-width: none; margin: 0; }
+  #off { margin-top: 14px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin: 10px 0 14px; }
+  .bar select { min-width: 240px; max-width: 100%; }
+  .bar .grow { flex: 1; }
+  .pill { font-size: 13px; padding: 3px 10px; border-radius: 999px; background: var(--surface-2); color: var(--ink-2); }
+  .pill.on { background: color-mix(in srgb, var(--good) 16%, transparent); color: var(--ink); }
+  .studio { display: grid; grid-template-columns: minmax(320px, 430px) minmax(0, 1fr); gap: 16px; align-items: start; }
+  @media (max-width: 980px) { .studio { grid-template-columns: 1fr; } }
+  .studio.busy > section { opacity: .55; pointer-events: none; }
+  .chatcol { display: flex; flex-direction: column; gap: 10px; position: sticky; top: 68px; height: calc(100vh - 84px); min-height: 420px; }
+  @media (max-width: 980px) { .chatcol { position: static; height: 70vh; } }
+  .log { flex: 1; min-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 2px; }
+  .msg { max-width: 92%; padding: 9px 13px; border-radius: 12px; font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
+  .msg p { margin: 0 0 8px; } .msg p:last-child, .msg ul:last-child, .msg ol:last-child { margin-bottom: 0; }
+  .msg ul, .msg ol { margin: 0 0 8px; padding-left: 20px; }
+  .msg pre { font-size: 12.5px; padding: 8px 10px; margin: 0 0 8px; white-space: pre; }
+  .msg .tablewrap { margin: 0 0 8px; } .msg table { font-size: 14px; } .msg th, .msg td { padding: 4px 10px; }
+  .msg.user { align-self: flex-end; background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
+  .msg.assistant { align-self: flex-start; background: var(--surface-2); border-bottom-left-radius: 4px; }
+  .msg.tool { align-self: flex-start; font-size: 13px; color: var(--ink-2); padding: 0 4px; }
+  .msg.tool.bad { color: var(--bad); }
+  figure.chatplot { align-self: stretch; margin: 0; padding: 10px 12px; font-size: 13px; }
+  .msg.wait { align-self: flex-start; color: var(--ink-2); font-style: italic; background: none; padding: 0 4px; }
+  .empty { color: var(--ink-2); font-size: 14px; margin: auto 0; text-align: center; padding: 18px 8px; }
+  .starters { display: flex; flex-wrap: wrap; gap: 6px; }
+  .starters .btn { font-size: 13px; padding: 5px 10px; }
+  #chat-form { display: flex; gap: 8px; align-items: flex-end; }
+  #chat-input { flex: 1; font: inherit; font-size: 15px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--ink); resize: vertical; min-height: 44px; max-height: 220px; }
+  .note { font-size: 13px; color: var(--ink-2); margin: 0; }
+  .note.bad, .bad { color: var(--bad); }
+  .workbar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 10px; }
+  .workbar .grow { flex: 1; }
+  .viewbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 8px; }
+  .viewbar label { font-size: 14px; color: var(--ink-2); display: inline-flex; gap: 8px; align-items: center; }
+  .viewbar input[type="range"] { width: 200px; }
+  .canvasbox { position: relative; }
+  #mesh-canvas { width: 100%; height: clamp(320px, calc(100vh - 400px), 720px); display: block; border: 1px solid var(--border);
+    border-radius: 8px; background: var(--surface-2); touch-action: none; cursor: grab; }
+  .zoomhint { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 5px 12px; border-radius: 999px;
+    background: var(--ink); color: var(--bg); font-size: 13px; opacity: 0; transition: opacity .25s; pointer-events: none; white-space: nowrap; }
+  .zoomhint.on { opacity: .88; }
+  #mesh-canvas.drag { cursor: grabbing; }
+  #mesh-hover { min-height: 22px; font-variant-numeric: tabular-nums; }
+  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font-size: 14px; margin: 10px 0; }
+  .kv dt { color: var(--ink-2); } .kv dd { margin: 0; font-variant-numeric: tabular-nums; }
+  details.form { margin-top: 12px; border-top: 1px solid var(--grid); padding-top: 10px; }
+  details.form summary { cursor: pointer; font-weight: 600; font-size: 15px; }
+  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 12px; margin: 10px 0; }
+  .fields label { font-size: 13px; color: var(--ink-2); display: grid; gap: 3px; }
+  .fields input { width: 100%; }
+  #json-text { width: 100%; min-height: 460px; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--code); color: var(--ink); resize: vertical; }
+  .plots { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 14px; }
+  .plots figure { margin: 0; }
+  .polars { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+  .polars figure { margin: 0; }
+  .polar { width: 100%; max-width: 340px; display: block; margin: 0 auto; }
+  .fieldimg { width: 100%; border-radius: 8px; border: 1px solid var(--border); image-rendering: auto; display: block; }
+  ul.plain { margin: 6px 0; padding-left: 20px; font-size: 14px; }
+  #res-out h3 { margin: 22px 0 8px; font-size: 17px; }
+</style>
+</head>
+<body data-page="chat">
+<main class="wrap">
+  <section class="hero">
+    <h1 data-i18n="c.h1">Describe a simulation, check the mesh, run it, ask about the results</h1>
+    <p class="lead" data-i18n="c.lead">Tell the assistant what you want to simulate. It writes the description, OpenEM meshes it for
+      you to check, and one button runs it on the GPU of this machine. Everything stays on this machine's disk.</p>
+  </section>
+
+  <div class="card hide" id="off">
+    <b data-i18n="c.off.h">This page works from the local interface</b>
+    <p class="small muted" data-i18n="c.off.p">Simulations run on your own GPU, so the page has to be served by OpenEM on that machine.
+      Clone the repository, start the interface and open the address it prints:</p>
+    <pre><code>git clone https://github.com/mingdianliu/OpenEM
+cd OpenEM &amp;&amp; pip install -e ".[gpu]"
+export OPENEM_LLM_MODEL=&lt;model name&gt;        # turns the chat on; see the README for the other two settings
+openem serve</code></pre>
+  </div>
+
+  <div id="app" class="hide">
+    <div class="bar">
+      <label class="small muted" for="project" data-i18n="c.project">Project</label>
+      <select id="project"></select>
+      <button class="btn" id="new" type="button" data-i18n="c.new">New</button>
+      <button class="btn" id="delete" type="button" data-i18n="c.delete">Delete</button>
+      <span class="grow"></span>
+      <span class="pill" id="model-pill"></span>
+    </div>
+
+    <div class="studio">
+      <section class="card chatcol">
+        <div class="seg" id="chat-tabs">
+          <button type="button" class="on" data-c="setup" data-i18n="c.chat.setup">Set up</button>
+          <button type="button" data-c="results" data-i18n="c.chat.results">Results</button>
+        </div>
+        <div class="log" id="chat-log" aria-live="polite"></div>
+        <div class="starters" id="starters"></div>
+        <form id="chat-form">
+          <textarea id="chat-input" rows="2" data-i18n-attr="placeholder:c.chat.placeholder"
+            placeholder="Describe what you want to simulate"></textarea>
+          <button class="btn primary" id="send" type="submit" data-i18n="c.chat.send">Send</button>
+        </form>
+        <p class="note" id="chat-note"></p>
+      </section>
+
+      <section>
+        <div class="workbar">
+          <div class="seg" id="work-tabs">
+            <button type="button" class="on" data-w="mesh" data-i18n="c.tab.mesh">Model and mesh</button>
+            <button type="button" data-w="json" data-i18n="c.tab.json">Description</button>
+            <button type="button" data-w="results" data-i18n="c.tab.results">Results</button>
+          </div>
+          <span class="grow"></span>
+          <span class="note" id="run-status"></span>
+          <button class="btn primary" id="run" type="button" disabled data-i18n="c.run.go">Run on this machine</button>
+        </div>
+
+        <div class="card" id="w-mesh">
+          <p class="note bad hide" id="mesh-error"></p>
+          <div id="mesh-empty" class="empty" data-i18n="c.mesh.empty">Nothing to show yet. Describe a simulation in the chat, or start
+            from the patch antenna form below.</div>
+          <div id="mesh-body" class="hide">
+            <div class="viewbar">
+              <div class="seg" id="planes">
+                <button type="button" class="on" data-p="xy">xy</button>
+                <button type="button" data-p="xz">xz</button>
+                <button type="button" data-p="yz">yz</button>
+              </div>
+              <label><span id="slice-label"></span><input type="range" id="slice" min="0" max="0" step="1"></label>
+              <label><input type="checkbox" id="show-grid" checked><span data-i18n="c.mesh.lines">Grid lines</span></label>
+              <span class="seg">
+                <button type="button" id="zoom-out" data-i18n-attr="aria-label:c.mesh.out" aria-label="Zoom out">−</button>
+                <button type="button" id="zoom-in" data-i18n-attr="aria-label:c.mesh.in" aria-label="Zoom in">+</button>
+                <button type="button" id="fit" data-i18n="c.mesh.fit">Whole view</button>
+              </span>
+            </div>
+            <div class="canvasbox">
+              <canvas id="mesh-canvas"></canvas>
+              <span class="zoomhint" id="zoom-hint"></span>
+            </div>
+            <p class="note" id="mesh-hover"></p>
+            <div class="legend" id="mesh-legend"></div>
+            <p class="note" data-i18n="c.mesh.help">Drag to move; pinch, or hold Ctrl (⌘ on a Mac) and scroll, to zoom; double-click for the
+              whole view. The slider moves the cut through the model; it stops on every grid line and half way between two of them.</p>
+            <div class="callout hide" id="mesh-warn"></div>
+            <dl class="kv" id="mesh-stats"></dl>
+            <ul class="plain muted" id="mesh-notes"></ul>
+          </div>
+          <details class="form" id="patch-form">
+            <summary data-i18n="c.patch.h">Start from a microstrip patch antenna</summary>
+            <p class="note" data-i18n="c.patch.p">Give the resonance frequency and the substrate. The patch, the board and the feed point
+              come from the standard design formulas; the simulation then shows where the resonance really is.</p>
+            <div class="fields">
+              <label><span data-i18n="c.patch.f">Frequency (GHz)</span><input type="number" id="pf" value="2.45" step="any" min="0.01"></label>
+              <label><span data-i18n="c.patch.er">Relative permittivity</span><input type="number" id="per" value="4.4" step="any" min="1"></label>
+              <label><span data-i18n="c.patch.h_mm">Substrate thickness (mm)</span><input type="number" id="ph" value="1.6" step="any" min="0.001"></label>
+              <label><span data-i18n="c.patch.tan">Loss tangent</span><input type="number" id="ptan" value="0.02" step="any" min="0"></label>
+            </div>
+            <div class="controls">
+              <button class="btn" id="patch-go" type="button" data-i18n="c.patch.go">Design</button>
+              <button class="btn" id="example-go" type="button" data-i18n="c.example.go">Load the line-fed patch from the literature</button>
+              <span class="note" id="patch-note"></span>
+            </div>
+          </details>
+        </div>
+
+        <div class="card hide" id="w-json">
+          <p class="note" data-i18n="c.json.p">The simulation as plain data. The assistant writes this; you can edit it and apply the change.
+            It is checked and meshed again each time.</p>
+          <textarea id="json-text" spellcheck="false"></textarea>
+          <div class="controls">
+            <button class="btn primary" id="json-apply" type="button" data-i18n="c.json.apply">Apply</button>
+            <span class="note" id="json-note"></span>
+          </div>
+        </div>
+
+        <div class="card hide" id="w-results">
+          <div id="res-empty" class="empty" data-i18n="c.res.empty">No run yet. Check the mesh and press Run.</div>
+          <div id="res-body" class="hide">
+            <div class="viewbar">
+              <label><span data-i18n="c.res.run">Run</span><select id="run-select"></select></label>
+              <span class="note" id="res-status"></span>
+              <button class="btn hide" id="run-stop" type="button" data-i18n="c.run.stop">Stop</button>
+            </div>
+            <div id="res-out"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</main>
+<script src="assets/common.js"></script>
+<script type="module" src="assets/chat.js"></script>
+</body>
+</html>

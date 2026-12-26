@@ -1,0 +1,27 @@
+{
+ "solver": "openems",
+ "version": "0.37.0",
+ "engine": "multithreaded",
+ "end": 1e-06,
+ "case": "microstrip",
+ "options": {
+  "width": 1.5,
+  "thickness": 0.635,
+  "permittivity": 9.8
+ },
+ "grid": [
+  60,
+  178,
+  23
+ ],
+ "impedances": [
+  50.0,
+  50.0
+ ],
+ "port_capacitance_f": [
+  1.0058082356506678e-13,
+  1.0058082356506758e-13
+ ],
+ "seconds": 14.07,
+ "cells": 245640
+}

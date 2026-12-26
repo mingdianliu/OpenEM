@@ -4,15 +4,21 @@
 
 Timing of one step (standard leapfrog; it matches the launch order in ``_step_body``)::
 
+    surface      the loss on conducting faces at one frequency (surface_loss_h), unless a
+                 face is stiff
     update_h     advance E^n to H^{n+1/2} (or update_h_absorb / update_he_fused / lean variant)
     inject_h     magnetic dipoles, plane wave Ex_inc(n·dt), TFSF H correction, mode source H side
     absorb(H)    absorber decay of the H family (launched on its own when not fused into
                  update_h)
+    surface(H)   the loss on conducting faces over a band, or at one frequency with a stiff
+                 face (surface_wide_h), on the H of before and after the whole H step
     disp_pre     two-pass path only: advance the polarization to P_half with E^n, write the
                  history term
     update_e     after mix_pre / modulate_coeffs / tensor_dot, advance H^{n+1/2} to E^{n+1}
     inject_e     plane wave Hy_inc((n+½)·dt), TFSF E correction, mode source E side, electric
                  dipoles
+    surface(E)   the edges on the rim of a foil over a band (surface_wide_e): their E from the
+                 current the update and the injections left in them
     disp_post    after mix_post: complete P^{n+1} with E^{n+1}; the fused path does post(n) and
                  pre(n+1) in one pass (dispersion_step*), and the last step falls back to a
                  plain post
@@ -45,6 +51,8 @@ from openem.device_tables import (
     _mix_table,
     _plane_wave_tables,
     _step_clock,
+    _surface_loss_table,
+    _surface_wide_tables,
 )
 from openem.grid import cyclic_axes
 from openem.fusion import (
@@ -449,6 +457,8 @@ def run(
     P.plane_src = _plane_source(sc)
     P.tfsf = _tfsf_box(sc, n_total)
     P.update(_dipole_tables(sc, n_total, P.dims))                       # dip dip_h g_dip g_dip_h
+    P.surface = _surface_loss_table(sc, P.dims)
+    P.wide_faces, P.wide_edges = _surface_wide_tables(sc, P.dims)
     P.mons, P.fmons, P.tmons, P.ftmons, P.dftab = _monitor_buffers(
         sc, P.dims, n_total, batch_cap=_dft_batch_cap(use_shutoff))
     P.update(_dual_volumes_eps(sc, P.dims, gpu=knobs.env("INIT_GPU") != "0"))   # vols eps_dev
@@ -545,6 +555,8 @@ def _bind_kernels(P: StepPlan) -> None:
     P.ke_edge = k["update_e_lut_edge"]
     P.kdip = k["inject_dipole"]
     P.kdip_h = k["inject_dipole_h"]
+    P.ksurface = k["surface_loss_h"]
+    P.kwide_h, P.kwide_e = k["surface_wide_h"], k["surface_wide_e"]
     P.kbox = k["accumulate_dft_box"]
     P.ktab = k["dft_phase_table"]
     P.kabsb = k["absorb_batch"] if P.absb else None
@@ -689,6 +701,9 @@ def _plan_hefuse(P: StepPlan) -> None:
     _FNI = int(knobs.env("HE_NI"))
     P.hefuse = (P.ke_lut is not None and P.lean is None
                 and knobs.env("HE_FUSE") == "1"
+                # a conductor loss stepped after the curl has a kernel between the two
+                # (surface_wide_h)
+                and P.wide_faces is None and P.wide_edges is None
                 and _no_h_source(P.plane_src, P.tfsf, P.mode_srcs, P.dip_h)
                 and _plain_step(P.absb, P.abs_slabs, P.disp, P.mix, P.mod, P.ten)
                 and nx >= 2 * _FNI and _plain_neighbors(nxt, prv, (nx, ny, nz)))
@@ -874,9 +889,15 @@ def _sample_time(P: StepPlan) -> None:
 
 
 def _launch_h_phase(P: StepPlan) -> None:
-    """H half step: update_h (one of four paths) -> H-side source injection (magnetic dipoles,
-    plane wave, TFSF, mode sources) -> absorber decay of the H family (already done inside
-    update_h_absorb when fused)."""
+    """H half step: the loss on conducting faces -> update_h (one of four paths) -> H-side
+    source injection (magnetic dipoles, plane wave, TFSF, mode sources) -> absorber decay of
+    the H family (already done inside update_h_absorb when fused) -> the loss on conducting
+    faces that is stepped after the curl, which takes the H of before and after the whole
+    step."""
+    if P.surface is not None:
+        sf = P.surface
+        P.ksurface(sf["launch"][0], sf["launch"][1],
+                   (P.hx, P.hy, P.hz, sf["flat"], sf["comp"], sf["g"], sf["n"]))
     if P.hefuse:
         # H and E in one pass, then fill in the ring of cells whose neighbors are unavailable
         P.khe_f(P.g_hef, P.b_hef, P.args_hef)
@@ -915,6 +936,11 @@ def _launch_h_phase(P: StepPlan) -> None:
                             side="h", step=P.stepdev, n32=P.n32)
     if not P.hfuse:     # when fused, already done inside update_h_absorb
         _launch_absorb(P.kabs3, P.absb, P.abs_slabs, P.h_arr, 0, P.n32)
+    if P.wide_faces is not None:
+        w = P.wide_faces
+        P.kwide_h(w["launch"][0], w["launch"][1],
+                  (P.hx, P.hy, P.hz, w["flat"], w["comp"], w["scale"], w["am1"], w["step"],
+                   w["terms"], w["prev"], w["total"], w["nterm"], w["n"]))
 
 
 def _launch_e_phase(P: StepPlan) -> None:
@@ -1024,10 +1050,19 @@ def _launch_disp_post(P: StepPlan, last: bool) -> None:
 
 
 def _launch_post_e(P: StepPlan, last: bool) -> None:
-    """E-side wrap-up: the D->E conversion of mix, the dispersion post, the second tensor pass,
-    the absorber decay of the E family, all placed after every E-side injection (for the reasons
-    see the comments on each part)."""
+    """E-side wrap-up: the edges on the rim of a foil whose loss follows the frequency, the
+    D->E conversion of mix, the dispersion post, the second tensor pass, the absorber decay of
+    the E family, all placed after every E-side injection (for the reasons see the comments on
+    each part)."""
     mix, ten = P.mix, P.ten
+    # These edges hold their current now, the curl of H with what the sources added to it
+    # (ca = 0, cb = 1): their E is made from it here, after every E-side injection.
+    if P.wide_edges is not None:
+        w = P.wide_edges
+        P.kwide_e(w["launch"][0], w["launch"][1],
+                  (P.ex, P.ey, P.ez, w["flat"], w["comp"], w["scale"], w["q"], w["am1"],
+                   w["step"], w["terms"], w["prev"], w["last"], w["total"], w["nterm"],
+                   w["n"]))
     # D form: in those cells the E array currently holds "stretched curl + source term"; convert
     # it into the real E. Placed **after** source injection so that current sources enter the D
     # update automatically (see the note on ca/cb).

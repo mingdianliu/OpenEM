@@ -1,0 +1,114 @@
+{
+ "case": "patch_array",
+ "elements": [
+  1,
+  1
+ ],
+ "pitch_mm": 28.0,
+ "scan_deg": [
+  0.0,
+  0.0
+ ],
+ "options": {
+  "far_ghz": [
+   7.6,
+   7.65
+  ]
+ },
+ "cells": 299970,
+ "grid": [
+  101,
+  99,
+  30
+ ],
+ "ports": 1,
+ "record_every": 1,
+ "time_steps": 47719,
+ "steps_run": 5600,
+ "stopped": "field_decay<1e-06 + energy_decay<1e-06",
+ "tail": 0.00018355622074045418,
+ "seconds": {
+  "description": 0.51,
+  "run": 4.08,
+  "scene": 0.54,
+  "solve": 2.7,
+  "time_loop": 0.34,
+  "far_field": 16.98
+ },
+ "centre_element": "1_1",
+ "centre_resonance_hz": 7601392331.617333,
+ "centre_level_db": -22.485031134773003,
+ "far": [
+  {
+   "frequency_hz": 7600000000.0,
+   "aperture_dbi": 8.015117054122623,
+   "accepted_over_available": 0.9943571710403967,
+   "active_reflection_db": {
+    "centre": -22.485031134773003,
+    "best": -22.485031134773003,
+    "median": -22.485031134773003,
+    "worst": -22.485031134773003
+   },
+   "cuts": {
+    "xz": {
+     "peak_deg": 0.1,
+     "gain_dbi": 7.34229444038812,
+     "beamwidth_deg": 97.93618702816917,
+     "sidelobe_db": null
+    },
+    "yz": {
+     "peak_deg": 1.45,
+     "gain_dbi": 7.346719647968214,
+     "beamwidth_deg": 76.27093401148184,
+     "sidelobe_db": null
+    }
+   },
+   "realized": {
+    "xz": 7.3177185414002555,
+    "yz": 7.32214374898035
+   },
+   "gain_dbi": 7.346719647968214,
+   "realized_gain_dbi": 7.32214374898035,
+   "peak_plane": "yz",
+   "peak_deg": 1.45,
+   "directivity_dbi": 7.372588045172321,
+   "radiation_efficiency": 0.9940614972019389
+  },
+  {
+   "frequency_hz": 7650000000.0,
+   "aperture_dbi": 8.072073911579148,
+   "accepted_over_available": 0.9724369895010212,
+   "active_reflection_db": {
+    "centre": -15.596733494752044,
+    "best": -15.596733494752044,
+    "median": -15.596733494752044,
+    "worst": -15.596733494752044
+   },
+   "cuts": {
+    "xz": {
+     "peak_deg": 0.25,
+     "gain_dbi": 7.316373424762089,
+     "beamwidth_deg": 98.23205704341203,
+     "sidelobe_db": null
+    },
+    "yz": {
+     "peak_deg": 1.6,
+     "gain_dbi": 7.3216475255836935,
+     "beamwidth_deg": 76.7211273212381,
+     "sidelobe_db": null
+    }
+   },
+   "realized": {
+    "xz": 7.194988126296655,
+    "yz": 7.200262227118258
+   },
+   "gain_dbi": 7.3216475255836935,
+   "realized_gain_dbi": 7.200262227118258,
+   "peak_plane": "yz",
+   "peak_deg": 1.6,
+   "directivity_dbi": 7.340535626262047,
+   "radiation_efficiency": 0.9956601493271064
+  }
+ ],
+ "summed": null
+}

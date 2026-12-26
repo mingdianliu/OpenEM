@@ -160,12 +160,9 @@
       units sit idle; the speed is set by how fast memory can be streamed.</p>
     <div class="bars card" id="bw-bars">
       <div class="bar"><span data-i18n="learn.bw.js">This page (JavaScript, one CPU core)</span><div class="track"><div class="fill" id="bar-js" style="width:0.5%"></div></div><b id="bar-js-v">-</b></div>
-      <div class="bar"><span data-i18n="learn.bw.roof">H800 bandwidth ceiling: 2.80 TB/s / 72 B</span><div class="track"><div class="fill" style="width:100%"></div></div><b>38.9 G/s</b></div>
+      <div class="bar"><span data-i18n="learn.bw.roof">H800 bandwidth ceiling: 3.22 TB/s / 72 B</span><div class="track"><div class="fill" style="width:100%"></div></div><b>44.8 G/s</b></div>
     </div>
-    <p class="small muted" data-i18n-html="learn.bw.p2">Units: cell updates per second. On an NVIDIA H800, OpenEM's field-update kernels
-      run at 81% to 115% of that bandwidth ceiling (above 100% because part of the traffic is served from the L2 cache).
-      Everything else in the solver &mdash; symmetry folding, a lean kernel for the interior, batched monitor accumulation &mdash; is
-      about moving fewer of those 72 bytes. The <a href="results.html">results page</a> shows what that buys on real examples.</p>
+    <p class="small muted" data-i18n-html="learn.bw.p2">Units: cell updates per second. The bandwidth is the one that <code>benchmarks/stream.py</code> measures on an NVIDIA H800. OpenEM reaches 49% to 62% of this ceiling there, depending on what the problem holds; the rest is the traffic on top of those 72 bytes: the absorber, the material coefficients, the monitors. Much of the solver is about keeping that traffic small &mdash; symmetry folding, absorber fields that are updated only inside the absorber, a small table of update coefficients, batched monitor accumulation. The <a href="results.html">results page</a> shows what that buys on real examples.</p>
   </section>
 
   <section>
@@ -179,11 +176,11 @@
 <script src="assets/common.js"></script>
 <script type="module">
   import "./assets/learn.js";
-  // Live comparison bar: this page's throughput against the 38.9 G/s ceiling.
+  // Live comparison bar: this page's throughput against the 44.8 G/s ceiling.
   setInterval(() => {
     const v = Number(document.getElementById("rate").textContent);
     if (!v) return;
-    document.getElementById("bar-js").style.width = Math.max(0.4, (v / 38900) * 100) + "%";
+    document.getElementById("bar-js").style.width = Math.max(0.4, (v / 44800) * 100) + "%";
     document.getElementById("bar-js-v").textContent = (v / 1000).toFixed(2) + " G/s";
   }, 1000);
 </script>

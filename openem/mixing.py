@@ -1,0 +1,1020 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mingdian Liu
+"""Effective permittivity of a stack of shapes on the Yee grid (subpixel averaging).
+
+Every field component takes the permittivity averaged over its own volume
+(:mod:`openem.raster`):
+
+    eps = (1 - beta) * sum_m v_m eps_m  +  beta / sum_m (v_m / eps_m)
+
+``v_m`` is the part of the volume in which medium ``m`` is the visible one: a later shape covers
+an earlier one, and the background is under all of them. ``beta`` in [0, 1] is the squared
+projection of the surface normal on the component axis. With beta = 0 this is the arithmetic
+mean, which is right for a field parallel to the interface; with beta = 1 it is the harmonic mean,
+right for a field perpendicular to it.
+
+The fractions and beta depend on the geometry only. :func:`mix` computes them once per component
+and :meth:`Mix.epsilon` evaluates them for any set of medium values (another frequency, for
+instance).
+
+A medium can be staircased instead (a metal: the two means have no meaning for a permittivity
+with a negative real part). A cell that holds such a medium next to anything else is not averaged
+at all: it takes the medium found at the position of the field component.
+
+How a cell is handled depends on what cuts its volume:
+
+- nothing: the cell is pure, the top-most shape that contains it (or the background);
+- one shape: the fraction is exact (see the routines of :mod:`openem.raster`) and the normal comes
+  from the shape;
+- several shapes that are axis-aligned boxes inside the cell (stacked layers, a ridge on a
+  substrate): the visible fractions are exact, by inclusion and exclusion of the boxes;
+- anything else (a curved surface meeting another shape inside one cell): the volume is sampled.
+
+Two things happen at the ends of the grid (see :class:`Lattice`). On a periodic axis the volume on
+the first grid line continues at the far end of the domain. Towards an absorbing layer the geometry
+can be frozen: beyond a given grid line every shape is replaced by its cross-section at that line,
+so that the medium does not change along the normal of the layer.
+
+Pure numpy; lengths are in the unit of the grid edges.
+"""
+
+from __future__ import annotations
+
+import itertools
+from dataclasses import dataclass
+
+import numpy as np
+
+from openem import raster
+from openem.raster import Volumes, transverse
+
+__all__ = ["Box", "Cylinder", "Lattice", "Layer", "Mix", "Prism", "Sampled", "Sphere", "mix"]
+
+#: A fraction closer than this to 0 or 1 is taken as 0 or 1.
+TOL = 1e-9
+
+#: Cells handled per block (bounds the temporaries of the fraction routines).
+BLOCK = 100_000
+
+#: Cells classified per slab of the index window of a shape.
+SLAB = 2_000_000
+
+#: At most this many boxes in one cell go through inclusion and exclusion (2**k terms); a cell
+#: with more is sampled.
+MAX_BOXES = 4
+
+
+# ---------------------------------------------------------------------------------------------
+# The averaging volumes of one field component
+# ---------------------------------------------------------------------------------------------
+
+@dataclass
+class _Stretch:
+    """A run of indices along one axis whose volumes see the same variant of the geometry."""
+
+    start: int                 # first lattice index
+    coord: np.ndarray          # where the volumes are
+    minus: np.ndarray          # their half sizes towards the low and the high side
+    plus: np.ndarray
+    node: np.ndarray           # where the field component is (differs for a wrapped volume)
+    share: np.ndarray          # part of the whole volume that is held, along this axis
+    side: np.ndarray           # -1 / +1 where only the lower / upper half is held, else 0
+    cut: float | None = None   # the coordinate the geometry is frozen at
+
+
+@dataclass
+class _Zone:
+    """A block of the lattice whose volumes, or halves of volumes, see one variant of the
+    geometry."""
+
+    lat: "Lattice"
+    start: tuple
+    share: list
+    side: list
+    cuts: list                 # (axis, coordinate) pairs
+
+    @property
+    def whole(self) -> bool:
+        return not self.cuts and all((s == 0).all() for s in self.side)
+
+    def layers(self, layers: list) -> list:
+        """The stack as this zone sees it."""
+        if not self.cuts:
+            return layers
+        out = []
+        for layer in layers:
+            shapes = [layer.shape]
+            for d, value in self.cuts:
+                shapes = [piece for shape in shapes for piece in shape.sliced(d, value)]
+            out.extend(Layer(shape, layer.medium) for shape in shapes)
+        return out
+
+
+class Lattice:
+    """The averaging volumes of one field component on a rectilinear grid.
+
+    The component along ``axis`` sits at the cell centre along its own axis and on the grid lines
+    along the other two; index ``j`` along such an axis is grid line ``j`` (the last grid line
+    belongs to the next period, or to the boundary, and has no volume).
+
+    Args:
+        edges: three arrays of grid lines.
+        axis: the component axis.
+        periodic: per axis. The grid repeats along a periodic axis: the lower half of the volume
+            on its first grid line is the last half cell of the domain. On any other axis that
+            half reaches into a mirror image of the first cell.
+        clip: per axis ``(lo, hi)``, grid line indices or None. Below line ``lo`` and above line
+            ``hi`` the geometry is frozen: every shape is replaced there by its cross-section at
+            that line, extruded outwards. A pair that leaves nothing in between is ignored.
+    """
+
+    def __init__(self, edges, axis: int, periodic=(False, False, False), clip=None):
+        self.axis = int(axis)
+        self.edges = [np.asarray(e, dtype=np.float64) for e in edges]
+        self.shape = tuple(e.size - 1 for e in self.edges)
+        self.periodic = tuple(bool(p) for p in periodic)
+        self.clip = []
+        for d in range(3):
+            lo, hi = (None, None) if clip is None or self.periodic[d] else clip[d]
+            n = self.shape[d]
+            lo = None if lo is None or not 0 < lo < n else int(lo)
+            hi = None if hi is None or not 0 < hi < n else int(hi)
+            if lo is not None and hi is not None and lo >= hi:
+                lo = hi = None
+            self.clip.append((lo, hi))
+        self.coord, self.minus, self.plus = [], [], []
+        for d in range(3):
+            e = self.edges[d]
+            dl = np.diff(e)
+            if d == self.axis:
+                self.coord.append(0.5 * (e[1:] + e[:-1]))
+                self.minus.append(0.5 * dl)
+                self.plus.append(0.5 * dl)
+            else:
+                below = np.roll(dl, 1)
+                if not self.periodic[d]:
+                    below[0] = dl[0]
+                self.coord.append(e[:-1].copy())
+                self.minus.append(0.5 * below)
+                self.plus.append(0.5 * dl)
+        self.node = self.coord
+
+    @classmethod
+    def _of(cls, axis: int, parts: list) -> "Lattice":
+        lat = cls.__new__(cls)
+        lat.axis = axis
+        lat.coord = [p.coord for p in parts]
+        lat.minus = [p.minus for p in parts]
+        lat.plus = [p.plus for p in parts]
+        lat.node = [p.node for p in parts]
+        lat.shape = tuple(p.coord.size for p in parts)
+        return lat
+
+    @property
+    def size(self) -> int:
+        return int(np.prod(self.shape))
+
+    def span(self, d: int) -> tuple[np.ndarray, np.ndarray]:
+        """Lower and upper end of the volumes along axis ``d``, per index."""
+        return self.coord[d] - self.minus[d], self.coord[d] + self.plus[d]
+
+    def window(self, lo, hi) -> tuple[slice, slice, slice]:
+        """The index ranges whose volumes can overlap the box ``[lo, hi]``."""
+        out = []
+        for d in range(3):
+            lo_b, hi_b = self.span(d)
+            i0 = int(np.searchsorted(hi_b, lo[d], side="right"))
+            i1 = int(np.searchsorted(lo_b, hi[d], side="left"))
+            out.append(slice(i0, max(i0, i1)))
+        return tuple(out)
+
+    def volumes(self, i, j, k) -> Volumes:
+        idx = (np.asarray(i), np.asarray(j), np.asarray(k))
+        a = self.axis
+        u, v = transverse(a)
+        center = np.stack([self.coord[d][idx[d]] for d in range(3)], axis=1)
+        return Volumes(a, center, self.plus[a][idx[a]],
+                       np.stack([self.minus[u][idx[u]], self.minus[v][idx[v]]], axis=1),
+                       np.stack([self.plus[u][idx[u]], self.plus[v][idx[v]]], axis=1))
+
+    def seams(self, d: int) -> list[int]:
+        """The grid lines of a transverse axis whose volumes are held in two halves."""
+        if d == self.axis:
+            return []
+        if self.periodic[d]:
+            return [0]
+        return [c for c in self.clip[d] if c is not None]
+
+    def _stretch(self, d: int, i0: int, i1: int, cut=None, lower=True, upper=True) -> _Stretch:
+        """Indices ``i0 .. i1 - 1`` of axis ``d``; ``lower=False`` drops the lower half of the
+        first volume, ``upper=False`` the upper half of the last one."""
+        minus, plus = self.minus[d][i0:i1].copy(), self.plus[d][i0:i1].copy()
+        share, side = np.ones(i1 - i0), np.zeros(i1 - i0, dtype=np.int8)
+        whole = minus + plus
+        if not lower:
+            share[0], side[0], minus[0] = plus[0] / whole[0], 1, 0.0
+        if not upper:
+            share[-1], side[-1], plus[-1] = minus[-1] / whole[-1], -1, 0.0
+        coord = self.coord[d][i0:i1]
+        return _Stretch(i0, coord, minus, plus, coord, share, side, cut)
+
+    def _stretches(self, d: int) -> list[_Stretch]:
+        n, e = self.shape[d], self.edges[d]
+        lo, hi = self.clip[d]
+        if d == self.axis:
+            # centres: a cell is on one side of a frozen line or on the other
+            first, last = (0 if lo is None else lo), (n if hi is None else hi)
+            out = [self._stretch(d, first, last)]
+            if lo is not None:
+                out.append(self._stretch(d, 0, lo, cut=e[lo]))
+            if hi is not None:
+                out.append(self._stretch(d, hi, n, cut=e[hi]))
+            return out
+        if self.periodic[d]:
+            half = self.minus[d][0]
+            whole = half + self.plus[d][0]
+            far = _Stretch(0, e[-1:].copy(), np.array([half]), np.zeros(1), e[:1].copy(),
+                           np.array([half / whole]), np.array([-1], dtype=np.int8))
+            return [self._stretch(d, 0, n, lower=False), far]
+        first, last = (0 if lo is None else lo), (n - 1 if hi is None else hi)
+        out = [self._stretch(d, first, last + 1, lower=lo is None, upper=hi is None)]
+        if lo is not None:
+            out.append(self._stretch(d, 0, lo + 1, cut=e[lo], upper=False))
+        if hi is not None:
+            out.append(self._stretch(d, hi, n, cut=e[hi], lower=False))
+        return out
+
+    def zones(self) -> list[_Zone]:
+        """The blocks of the lattice that see one variant of the geometry each. A volume on a
+        seam (see :meth:`seams`) is held by two of them, half each."""
+        out = []
+        for parts in itertools.product(*(self._stretches(d) for d in range(3))):
+            if any(p.coord.size == 0 for p in parts):
+                continue
+            out.append(_Zone(Lattice._of(self.axis, list(parts)), tuple(p.start for p in parts),
+                             [p.share for p in parts], [p.side for p in parts],
+                             [(d, p.cut) for d, p in enumerate(parts) if p.cut is not None]))
+        return out
+
+
+# ---------------------------------------------------------------------------------------------
+# Shapes
+# ---------------------------------------------------------------------------------------------
+
+def _squares(vec: np.ndarray) -> np.ndarray:
+    """Squared direction cosines of the rows of ``vec``; a zero row gives 1/3 each."""
+    sq = vec * vec
+    tot = sq.sum(axis=1, keepdims=True)
+    return np.where(tot > 0, sq / np.where(tot > 0, tot, 1.0), 1.0 / 3.0)
+
+
+def _slab(d: int, lo_d: float, hi_d: float) -> tuple[np.ndarray, np.ndarray]:
+    lo, hi = np.full(3, -np.inf), np.full(3, np.inf)
+    lo[d], hi[d] = lo_d, hi_d
+    return lo, hi
+
+
+def _interval_relation(lo_b, hi_b, lo: float, hi: float) -> np.ndarray:
+    """+1 where ``[lo_b, hi_b]`` lies inside ``[lo, hi]``, -1 where it lies outside, else 0."""
+    out = np.zeros(np.broadcast(lo_b, hi_b).shape, dtype=np.int8)
+    out[(lo_b >= lo) & (hi_b <= hi)] = 1
+    out[(hi_b <= lo) | (lo_b >= hi)] = -1
+    return out
+
+
+def _combine(*rel) -> np.ndarray:
+    """Relation of an intersection: inside all of them, outside any of them, else undecided."""
+    rel = np.broadcast_arrays(*rel)
+    out = np.zeros(rel[0].shape, dtype=np.int8)
+    inside = np.ones(rel[0].shape, dtype=bool)
+    for r in rel:
+        inside &= r > 0
+        out[r < 0] = -1
+    out[inside] = 1
+    return out
+
+
+class Box:
+    """The axis-aligned box ``[lo, hi]``; infinite bounds are allowed."""
+
+    def __init__(self, lo, hi):
+        self.lo = np.asarray(lo, dtype=np.float64)
+        self.hi = np.asarray(hi, dtype=np.float64)
+        self.flat_box = (self.lo, self.hi)
+
+    def relation(self, lo_b, hi_b) -> np.ndarray:
+        return _combine(*[_interval_relation(lo_b[d], hi_b[d], self.lo[d], self.hi[d])
+                          for d in range(3)])
+
+    def measure(self, vol: Volumes):
+        f = raster.box_fraction(vol, self.lo, self.hi)
+        q = np.zeros((vol.n, 3))
+        part = np.flatnonzero((f > TOL) & (f < 1 - TOL))
+        if part.size:
+            sub = vol.take(part)
+            # how much of the volume the pair of faces across each axis leaves outside
+            w = np.stack([1.0 - raster.box_fraction(sub, *_slab(d, self.lo[d], self.hi[d]))
+                          for d in range(3)], axis=1)
+            q[part] = _squares(w)
+        return f, q, np.ones(vol.n, dtype=bool)
+
+    def inside(self, x, y, z) -> np.ndarray:
+        r = (x, y, z)
+        out = np.ones(np.broadcast(x, y, z).shape, dtype=bool)
+        for d in range(3):
+            out &= (r[d] >= self.lo[d]) & (r[d] <= self.hi[d])
+        return out
+
+    def sliced(self, d: int, value: float) -> list:
+        """The cross-section at ``coordinate d = value``, extruded along ``d`` without end."""
+        if not self.lo[d] <= value <= self.hi[d]:
+            return []
+        lo, hi = self.lo.copy(), self.hi.copy()
+        lo[d], hi[d] = -np.inf, np.inf
+        return [Box(lo, hi)]
+
+
+class Sphere:
+    def __init__(self, center, radius: float):
+        self.center = np.asarray(center, dtype=np.float64)
+        self.radius = float(radius)
+        self.lo, self.hi = self.center - self.radius, self.center + self.radius
+        self.flat_box = None
+
+    def relation(self, lo_b, hi_b) -> np.ndarray:
+        far2, near2 = 0.0, 0.0
+        for d in range(3):
+            c = self.center[d]
+            far2 = far2 + np.maximum(np.abs(lo_b[d] - c), np.abs(hi_b[d] - c)) ** 2
+            near2 = near2 + np.maximum(np.maximum(lo_b[d] - c, c - hi_b[d]), 0.0) ** 2
+        out = np.zeros(np.shape(far2), dtype=np.int8)
+        out[far2 <= self.radius ** 2] = 1
+        out[near2 >= self.radius ** 2] = -1
+        return out
+
+    def measure(self, vol: Volumes):
+        f = raster.sphere_fraction(vol, self.center, self.radius)
+        return f, _squares(vol.center - self.center), np.zeros(vol.n, dtype=bool)
+
+    def inside(self, x, y, z) -> np.ndarray:
+        c = self.center
+        return (x - c[0]) ** 2 + (y - c[1]) ** 2 + (z - c[2]) ** 2 <= self.radius ** 2
+
+    def sliced(self, d: int, value: float) -> list:
+        h2 = self.radius ** 2 - (value - self.center[d]) ** 2
+        return [Cylinder(self.center, np.sqrt(h2), d, -np.inf, np.inf)] if h2 > 0 else []
+
+
+class _Extruded:
+    """A cross-section extruded along a coordinate axis from ``lo_w`` to ``hi_w``.
+
+    A subclass gives the cross-section: ``_section_relation``, ``_fraction``, ``_section_inside``,
+    and either ``_side_normal`` or the whole of ``_wall``.
+    """
+
+    def _setup(self, axis: int, lo_w: float, hi_w: float, lo_pq, hi_pq) -> None:
+        self.axis = int(axis)
+        self.lo_w, self.hi_w = float(lo_w), float(hi_w)
+        p, q = transverse(self.axis)
+        self.lo, self.hi = np.empty(3), np.empty(3)
+        self.lo[[p, q]], self.hi[[p, q]] = lo_pq, hi_pq
+        self.lo[self.axis], self.hi[self.axis] = self.lo_w, self.hi_w
+        # where the side wall does not cut a cell, the shape is this slab inside the cell
+        self.flat_box = _slab(self.axis, self.lo_w, self.hi_w)
+
+    def relation(self, lo_b, hi_b) -> np.ndarray:
+        w = self.axis
+        p, q = transverse(w)
+        return _combine(self._section_relation(lo_b[p], hi_b[p], lo_b[q], hi_b[q]),
+                        _interval_relation(lo_b[w], hi_b[w], self.lo_w, self.hi_w))
+
+    def measure(self, vol: Volumes):
+        w = self.axis
+        p, q = transverse(w)
+        lo_b, hi_b = vol.bounds()
+        f = np.zeros(vol.n)
+        dirs = np.zeros((vol.n, 3))
+        flat = np.zeros(vol.n, dtype=bool)
+        section = self._section_relation(lo_b[:, p], hi_b[:, p], lo_b[:, q], hi_b[:, q])
+        # the cross-section covers the whole volume: there the shape is the slab between its ends
+        idx = np.flatnonzero(section > 0)
+        if idx.size:
+            f[idx] = raster.box_fraction(vol.take(idx), *self.flat_box)
+            dirs[idx, w] = 1.0
+            flat[idx] = True
+        # the side wall cuts the volume
+        idx = np.flatnonzero(section == 0)
+        if idx.size:
+            sub = vol.take(idx)
+            f_wall, side = self._wall(sub, lo_b[idx], hi_b[idx])
+            f_cut = f_wall.copy()
+            cut_cap = np.zeros(idx.size)
+            # ... and so does an end of the extrusion
+            ends = np.flatnonzero((lo_b[idx, w] < self.lo_w) | (hi_b[idx, w] > self.hi_w))
+            if ends.size:
+                rim = sub.take(ends)
+                f_cut[ends] = self._fraction(rim, self.lo_w, self.hi_w)
+                cut_cap[ends] = 1.0 - raster.box_fraction(rim, *self.flat_box)
+            f[idx] = f_cut
+            vec = np.zeros((idx.size, 3))
+            vec[:, p], vec[:, q] = side[:, 0], side[:, 1]
+            vec[:, w] = cut_cap
+            dirs[idx] = _squares(vec)
+            flat[idx] = 1.0 - f_wall <= TOL
+        return f, dirs, flat
+
+    def _wall(self, vol: Volumes, lo_b, hi_b):
+        """Fraction of each volume inside the cross-section extruded without end, and ``(n, 2)``:
+        the normal of the side wall there times the part of the volume the wall cuts off.
+        ``lo_b``, ``hi_b`` bound the volumes."""
+        p, q = transverse(self.axis)
+        f = self._fraction(vol, -np.inf, np.inf)
+        return f, (1.0 - f)[:, None] * self._side_normal(vol.center[:, p], vol.center[:, q])
+
+    def inside(self, x, y, z) -> np.ndarray:
+        r = [np.asarray(c) for c in (x, y, z)]
+        w = self.axis
+        p, q = transverse(w)
+        # the cross-section is looked at once for a whole column of points along the extrusion
+        section = self._section_inside(*np.broadcast_arrays(r[p], r[q]))
+        return section & (r[w] >= self.lo_w) & (r[w] <= self.hi_w)
+
+
+class Cylinder(_Extruded):
+    """A circular cylinder along the coordinate axis ``axis``; ``center`` needs only its two
+    transverse coordinates to be meaningful."""
+
+    def __init__(self, center, radius: float, axis: int, lo_w: float, hi_w: float):
+        self.center = np.asarray(center, dtype=np.float64)
+        self.radius = float(radius)
+        p, q = transverse(axis)
+        c2 = self.center[[p, q]]
+        self._setup(axis, lo_w, hi_w, c2 - self.radius, c2 + self.radius)
+
+    def _section_relation(self, lo_p, hi_p, lo_q, hi_q) -> np.ndarray:
+        p, q = transverse(self.axis)
+        cp, cq = self.center[p], self.center[q]
+        far2 = (np.maximum(np.abs(lo_p - cp), np.abs(hi_p - cp)) ** 2
+                + np.maximum(np.abs(lo_q - cq), np.abs(hi_q - cq)) ** 2)
+        near2 = (np.maximum(np.maximum(lo_p - cp, cp - hi_p), 0.0) ** 2
+                 + np.maximum(np.maximum(lo_q - cq, cq - hi_q), 0.0) ** 2)
+        out = np.zeros(far2.shape, dtype=np.int8)
+        out[far2 <= self.radius ** 2] = 1
+        out[near2 >= self.radius ** 2] = -1
+        return out
+
+    def _fraction(self, vol, lo_w, hi_w):
+        return raster.cylinder_fraction(vol, self.center, self.radius, self.axis, lo_w, hi_w)
+
+    def _side_normal(self, p_coord, q_coord):
+        p, q = transverse(self.axis)
+        d = np.stack([p_coord - self.center[p], q_coord - self.center[q]], axis=1)
+        norm = np.linalg.norm(d, axis=1, keepdims=True)
+        return np.where(norm > 0, d / np.where(norm > 0, norm, 1.0), np.sqrt(0.5))
+
+    def _section_inside(self, p_coord, q_coord):
+        p, q = transverse(self.axis)
+        return ((p_coord - self.center[p]) ** 2 + (q_coord - self.center[q]) ** 2
+                <= self.radius ** 2)
+
+    def sliced(self, d: int, value: float) -> list:
+        w = self.axis
+        if d == w:
+            if not self.lo_w <= value <= self.hi_w:
+                return []
+            return [Cylinder(self.center, self.radius, w, -np.inf, np.inf)]
+        h2 = self.radius ** 2 - (value - self.center[d]) ** 2
+        if h2 <= 0:
+            return []
+        t = 3 - d - w                                            # the circle becomes a strip
+        lo, hi = np.full(3, -np.inf), np.full(3, np.inf)
+        lo[t], hi[t] = self.center[t] - np.sqrt(h2), self.center[t] + np.sqrt(h2)
+        lo[w], hi[w] = self.lo_w, self.hi_w
+        return [Box(lo, hi)]
+
+
+class Prism(_Extruded):
+    """A simple polygon extruded along the coordinate axis ``axis``. ``vertices`` are ``(nv, 2)``
+    in the two transverse axes, in increasing order, in either orientation."""
+
+    def __init__(self, vertices, axis: int, lo_w: float, hi_w: float):
+        self.vertices = np.asarray(vertices, dtype=np.float64)
+        if self.vertices.ndim != 2 or self.vertices.shape[1] != 2 or len(self.vertices) < 3:
+            raise ValueError("a prism needs at least three (p, q) vertices")
+        self._setup(axis, lo_w, hi_w, self.vertices.min(axis=0), self.vertices.max(axis=0))
+
+    def _section_relation(self, lo_p, hi_p, lo_q, hi_q) -> np.ndarray:
+        lo_p, hi_p, lo_q, hi_q = np.broadcast_arrays(lo_p, hi_p, lo_q, hi_q)
+        # the section does not depend on the position along the extrusion axis: classify one layer
+        w = self.axis
+        index = [slice(None)] * lo_p.ndim
+        if lo_p.ndim == 3:
+            index[w] = slice(0, 1)
+        index = tuple(index)
+        area = raster.polygon_rect_area(self.vertices, lo_p[index], hi_p[index], lo_q[index],
+                                        hi_q[index])
+        full = (hi_p[index] - lo_p[index]) * (hi_q[index] - lo_q[index])
+        layer = np.zeros(area.shape, dtype=np.int8)
+        layer[area >= full * (1 - TOL)] = 1
+        layer[area <= 0.0] = -1
+        return np.broadcast_to(layer, lo_p.shape)
+
+    def _fraction(self, vol, lo_w, hi_w):
+        return raster.polyslab_fraction(vol, self.vertices, self.axis, lo_w, hi_w)
+
+    def _wall(self, vol: Volumes, lo_b, hi_b):
+        p, q = transverse(self.axis)
+        row, normal, level = raster.polygon_edges_through(self.vertices, lo_b[:, p], hi_b[:, p],
+                                                          lo_b[:, q], hi_b[:, q])
+        # the part of the volume on the polygon's side of every edge that passes through it
+        sub = vol.take(row)
+        plane = np.zeros((row.size, 3))
+        plane[:, p], plane[:, q] = normal[:, 0], normal[:, 1]
+        g = (raster.halfspace_fraction(sub, plane, level - np.sum(plane * sub.center, axis=1))
+             if row.size else np.zeros(0))
+        count = np.bincount(row, minlength=vol.n)
+        f = np.empty(vol.n)
+        side = np.zeros((vol.n, 2))
+        # one straight edge: the volume holds a half space, which is exact and needs no slices
+        one = count[row] == 1
+        f[row[one]] = g[one]
+        side[row[one]] = (1.0 - g[one])[:, None] * np.abs(normal[one])
+        rest = np.flatnonzero(count != 1)
+        if rest.size:
+            f[rest] = self._fraction(vol.take(rest), -np.inf, np.inf)
+        # a vertex or several edges: the wall cuts off what the slices say, and its direction is
+        # that of the edges together, each weighing in with what its line cuts off the volume, as
+        # the faces of a box do (where the polygon is hollow: with what its line leaves)
+        many = ~one
+        lo_g, hi_g = np.ones(vol.n), np.zeros(vol.n)
+        np.minimum.at(lo_g, row[many], g[many])
+        np.maximum.at(hi_g, row[many], g[many])
+        hollow = f > 0.5 * (lo_g + hi_g)
+        weight = np.where(hollow[row[many]], g[many], 1.0 - g[many])
+        square = np.zeros((vol.n, 2))
+        np.add.at(square, row[many], (weight[:, None] * normal[many]) ** 2)
+        total = np.sqrt(square.sum(axis=1))
+        blend = np.flatnonzero((count > 1) & (total > 0))
+        side[blend] = ((1.0 - f[blend]) / total[blend])[:, None] * np.sqrt(square[blend])
+        # no edge through the volume itself (one passes its corner): the nearest edge
+        lost = np.flatnonzero(~np.any(side > 0, axis=1) & (f > TOL) & (f < 1 - TOL))
+        if lost.size:
+            center = vol.center[lost][:, [p, q]]
+            reach = np.maximum(center - lo_b[lost][:, [p, q]], hi_b[lost][:, [p, q]] - center)
+            side[lost] = (1.0 - f[lost])[:, None] * np.abs(raster.polygon_edge_normal(
+                self.vertices, center[:, 0], center[:, 1], reach.max(axis=1)))
+        return f, side
+
+    def _section_inside(self, p_coord, q_coord):
+        return raster.polygon_contains(self.vertices, p_coord, q_coord)
+
+    def sliced(self, d: int, value: float) -> list:
+        w = self.axis
+        if d == w:
+            if not self.lo_w <= value <= self.hi_w:
+                return []
+            return [Prism(self.vertices, w, -np.inf, np.inf)]
+        p, q = transverse(w)
+        t = q if d == p else p
+        cross = raster.polygon_crossings(self.vertices, 0 if d == p else 1, value)
+        out = []
+        for t1, t2 in zip(cross[0::2], cross[1::2]):
+            if t2 > t1:
+                lo, hi = np.full(3, -np.inf), np.full(3, np.inf)
+                lo[t], hi[t] = t1, t2
+                lo[w], hi[w] = self.lo_w, self.hi_w
+                out.append(Box(lo, hi))
+        return out
+
+
+class Sampled:
+    """Any shape that can only say whether a point is inside it.
+
+    The fallback for shapes with no dedicated routine. A cell counts as cut when the corners and
+    the centre of its volume do not agree, and its fraction is sampled (a few per cent of the
+    volume in accuracy); a feature thinner than a cell can slip between the points.
+
+    Args:
+        inside: ``inside(x, y, z) -> bool array`` for arrays of equal shape.
+        lo, hi: bounding box.
+    """
+
+    def __init__(self, inside, lo, hi):
+        self._inside = inside
+        self.lo = np.asarray(lo, dtype=np.float64)
+        self.hi = np.asarray(hi, dtype=np.float64)
+        self.flat_box = None
+
+    def relation(self, lo_b, hi_b) -> np.ndarray:
+        lo_b = np.broadcast_arrays(*lo_b)
+        hi_b = np.broadcast_arrays(*hi_b)
+        mid = [0.5 * (a + b) for a, b in zip(lo_b, hi_b)]
+        count = self.inside(*mid).astype(np.int8)
+        for pick in itertools.product((0, 1), repeat=3):
+            pt = [hi_b[d] if pick[d] else lo_b[d] for d in range(3)]
+            count = count + self.inside(*pt)
+        out = np.zeros(count.shape, dtype=np.int8)
+        out[count == 9] = 1
+        out[count == 0] = -1
+        return out
+
+    def measure(self, vol: Volumes):
+        f, moment = raster.sampled_fraction(vol, self.inside)
+        lo, hi = vol.bounds()
+        # the first moment of the shape points across the interface; per unit length, not per
+        # half size of the volume
+        return f, _squares(moment / (0.5 * (hi - lo))), np.zeros(vol.n, dtype=bool)
+
+    def inside(self, x, y, z) -> np.ndarray:
+        x, y, z = np.broadcast_arrays(x, y, z)
+        return np.asarray(self._inside(x, y, z), dtype=bool)
+
+    def sliced(self, d: int, value: float) -> list:
+        if not self.lo[d] <= value <= self.hi[d]:
+            return []
+        inside = self._inside
+
+        def frozen(x, y, z):
+            r = [x, y, z]
+            r[d] = np.full(np.shape(r[d]), value)
+            return inside(*r)
+
+        lo, hi = self.lo.copy(), self.hi.copy()
+        lo[d], hi[d] = -np.inf, np.inf
+        return [Sampled(frozen, lo, hi)]
+
+
+# ---------------------------------------------------------------------------------------------
+# The stack
+# ---------------------------------------------------------------------------------------------
+
+@dataclass
+class Layer:
+    """One shape of the stack.
+
+    Attributes:
+        shape: one of the shapes above.
+        medium: index of its medium, 1 or larger (0 is the background).
+    """
+
+    shape: object
+    medium: int
+
+
+@dataclass
+class Mix:
+    """Which media fill the volume of every cell of one field component.
+
+    Attributes:
+        axis: the component axis.
+        top: ``(nx, ny, nz)`` medium index of the cells that hold one medium only.
+        cells: ``(m,)`` flat indices of the cells that hold more than one.
+        frac: ``(m, n_media)`` visible volume fraction of every medium in those cells.
+        beta: ``(m,)`` weight of the harmonic mean in those cells.
+        sampled: how many of those cells were sampled rather than computed exactly.
+        volumetric: use the arithmetic mean everywhere (beta = 0).
+    """
+
+    axis: int
+    top: np.ndarray
+    cells: np.ndarray
+    frac: np.ndarray
+    beta: np.ndarray
+    sampled: int = 0
+    volumetric: bool = False
+
+    def epsilon(self, values, volumetric: bool | None = None) -> np.ndarray:
+        """The effective permittivity, ``(nx, ny, nz)`` complex.
+
+        Args:
+            values: ``(n_media,)`` permittivity of every medium for this component; index 0 is
+                the background.
+            volumetric: use the arithmetic mean everywhere (beta = 0); by default what the
+                ``volumetric`` attribute says.
+        """
+        values = np.asarray(values, dtype=np.complex128)
+        out = values[self.top]
+        if self.cells.size:
+            arith = self.frac @ values
+            if self.volumetric if volumetric is None else volumetric:
+                mixed = arith
+            else:
+                harm = 1.0 / (self.frac @ (1.0 / values))
+                mixed = (1.0 - self.beta) * arith + self.beta * harm
+            out.reshape(-1)[self.cells] = mixed
+        return out
+
+
+def _grid_arrays(arrays, win) -> list[np.ndarray]:
+    """Per-axis arrays cut to the window and shaped to broadcast over it."""
+    out = []
+    for d in range(3):
+        shape = [1, 1, 1]
+        shape[d] = -1
+        out.append(arrays[d][win[d]].reshape(shape))
+    return out
+
+
+def _collect(lat: Lattice, layers: list[Layer]):
+    """First pass: the pure cells, and one entry per (cell, shape) where a shape cuts a cell."""
+    most = max((layer.medium for layer in layers), default=0)
+    top = np.zeros(lat.shape, dtype=np.int16 if most < 2 ** 15 else np.int32)
+    cover = np.full(lat.shape, -1, dtype=np.int32)       # the last layer that filled the cell
+    spans = [lat.span(d) for d in range(3)]
+    lo_all, hi_all = [s[0] for s in spans], [s[1] for s in spans]
+    entries = []                                          # (cell, layer, f, q, flat)
+    for s, layer in enumerate(layers):
+        shape = layer.shape
+        win = lat.window(shape.lo, shape.hi)
+        if any(w.stop <= w.start for w in win):
+            continue
+        per_slab = max(1, SLAB // max(1, (win[1].stop - win[1].start)
+                                      * (win[2].stop - win[2].start)))
+        for i0 in range(win[0].start, win[0].stop, per_slab):
+            sub = (slice(i0, min(i0 + per_slab, win[0].stop)), win[1], win[2])
+            dims = tuple(w.stop - w.start for w in sub)
+            rel = np.broadcast_to(shape.relation(_grid_arrays(lo_all, sub),
+                                                 _grid_arrays(hi_all, sub)), dims)
+            full = rel > 0
+            cand = np.argwhere(rel == 0)
+            for b0 in range(0, len(cand), BLOCK):
+                blk = cand[b0:b0 + BLOCK]
+                i, j, k = (blk[:, d] + sub[d].start for d in range(3))
+                f, q, flat = shape.measure(lat.volumes(i, j, k))
+                whole = f >= 1 - TOL
+                if whole.any():
+                    full[blk[whole, 0], blk[whole, 1], blk[whole, 2]] = True
+                part = (f > TOL) & ~whole
+                if part.any():
+                    cell = np.ravel_multi_index((i[part], j[part], k[part]), lat.shape)
+                    entries.append((cell, np.full(cell.size, s, dtype=np.int32), f[part],
+                                    q[part], flat[part]))
+            top[sub][full] = layer.medium
+            cover[sub][full] = s
+    return top, cover, entries
+
+
+def _visible_boxes(vol: Volumes, boxes: list[tuple[np.ndarray, np.ndarray]]) -> list[np.ndarray]:
+    """Visible fraction of each of several boxes in every volume, the later covering the earlier:
+    inclusion and exclusion of the intersections with the later ones. ``boxes`` hold ``(n, 3)``
+    lower and upper bounds."""
+    k = len(boxes)
+    out = []
+    for j in range(k):
+        later = range(j + 1, k)
+        total = np.zeros(vol.n)
+        for size in range(0, k - j):
+            for pick in itertools.combinations(later, size):
+                lo, hi = boxes[j]
+                for i in pick:
+                    lo, hi = np.maximum(lo, boxes[i][0]), np.minimum(hi, boxes[i][1])
+                total += (-1.0) ** size * raster.box_fraction(vol, lo, hi)
+        out.append(np.clip(total, 0.0, 1.0))
+    return out
+
+
+def mix(lat: Lattice, layers: list[Layer], n_media: int | None = None, staircased=()) -> Mix:
+    """Visible volume fractions and the weight of the harmonic mean for one field component.
+
+    Args:
+        layers: the shapes, the later covering the earlier.
+        n_media: number of media, the background included; by default the largest index plus one.
+        staircased: indices of the media that are not averaged (0 is the background). A cell in
+            which one of them is visible next to anything else, or whose field component lies in
+            a shape of one of them, takes the medium at the position of the field component: the
+            last shape that holds that position, or the background.
+    """
+    if n_media is None:
+        n_media = 1 + max((layer.medium for layer in layers), default=0)
+    zones = lat.zones()
+    if len(zones) == 1 and zones[0].whole:
+        top, cells, frac, dirs, sampled = _mix_zone(lat, layers, n_media)
+    else:
+        top, cells, frac, dirs, sampled = _merge(lat, zones, layers, n_media)
+    flagged = np.zeros(n_media, dtype=bool)
+    flagged[[int(m) for m in staircased]] = True
+    if flagged.any():
+        mask = np.zeros(lat.shape, dtype=bool)
+        mask.reshape(-1)[cells[frac[:, flagged].sum(axis=1) > TOL]] = True
+        blocks = []
+        for zone in zones:
+            index = tuple(slice(zone.start[d], zone.start[d] + zone.lat.shape[d])
+                          for d in range(3))
+            stack = zone.layers(layers)
+            # a staircased shape also takes the positions that lie in it (a sheet has no volume);
+            # a cell that holds nothing but a staircased medium is right as it is
+            for layer in stack:
+                win = zone.lat.window(layer.shape.lo, layer.shape.hi)
+                if not flagged[layer.medium] or any(w.stop <= w.start for w in win):
+                    continue
+                x, y, z = _grid_arrays(zone.lat.node, win)
+                inside = np.broadcast_to(layer.shape.inside(x, y, z),
+                                         tuple(w.stop - w.start for w in win))
+                mask[index][win] |= inside & ~flagged[top[index][win]]
+            blocks.append((zone, index, stack))
+        for zone, index, stack in blocks:
+            # a volume on a seam is held by two zones: the one with its upper half sets it
+            own = mask[index]
+            for d in range(3):
+                shape = [1, 1, 1]
+                shape[d] = -1
+                own = own & (zone.side[d] >= 0).reshape(shape)
+            _node_media(zone.lat, stack, own, top[index])
+        keep = ~mask.reshape(-1)[cells]
+        cells, frac, dirs = cells[keep], frac[keep], dirs[keep]
+    return Mix(lat.axis, top, cells, frac, dirs[:, lat.axis], sampled)
+
+
+def _node_media(lat: Lattice, layers: list[Layer], mask: np.ndarray, out: np.ndarray) -> None:
+    """For the cells marked in ``mask``, write into ``out`` the medium at the position of the
+    field component: the last shape that holds it, or the background."""
+    if not mask.any():
+        return
+    out[mask] = 0
+    for layer in layers:
+        win = lat.window(layer.shape.lo, layer.shape.hi)
+        if any(w.stop <= w.start for w in win):
+            continue
+        ijk = np.argwhere(mask[win])
+        if not len(ijk):
+            continue
+        x, y, z = (lat.node[d][win[d]][ijk[:, d]] for d in range(3))
+        hold = ijk[np.asarray(layer.shape.inside(x, y, z), dtype=bool)]
+        out[win][hold[:, 0], hold[:, 1], hold[:, 2]] = layer.medium
+
+
+def _merge(lat: Lattice, zones: list[_Zone], layers: list[Layer], n_media: int):
+    """Mix every zone and put the halves of the volumes on the seams together.
+
+    A volume held in halves takes the fractions of its halves, weighted by their share of it. Its
+    normal is that of the interfaces inside the halves and, where two halves differ in what they
+    hold, of the plane between them.
+    """
+    a = lat.axis
+    most = max((layer.medium for layer in layers), default=0)
+    top = np.zeros(lat.shape, dtype=np.int16 if most < 2 ** 15 else np.int32)
+    seam = np.zeros(lat.shape, dtype=bool)
+    seam_axes = [d for d in transverse(a) if lat.seams(d)]
+    for d in seam_axes:
+        index = [slice(None)] * 3
+        index[d] = lat.seams(d)
+        seam[tuple(index)] = True
+    seam_cells = np.flatnonzero(seam)
+    total = np.zeros((seam_cells.size, n_media))              # sum of share * fraction
+    vec = np.zeros((seam_cells.size, 3))                      # sum of weight * squared cosines
+    halves = {d: np.zeros((2, seam_cells.size, n_media)) for d in seam_axes}
+    cells, frac, dirs, sampled = [], [], [], 0
+    for zone in zones:
+        z_top, z_cells, z_frac, z_dirs, count = _mix_zone(zone.lat, zone.layers(layers), n_media)
+        sampled += count
+        dims = zone.lat.shape
+        index = tuple(slice(zone.start[d], zone.start[d] + dims[d]) for d in range(3))
+        on_seam = np.zeros(dims, dtype=bool)
+        for d in seam_axes:
+            shape = [1, 1, 1]
+            shape[d] = -1
+            on_seam |= (zone.side[d] != 0).reshape(shape)
+        np.copyto(top[index], z_top, where=~on_seam)
+        where = np.unravel_index(z_cells, dims)
+        z_global = np.ravel_multi_index(tuple(where[d] + zone.start[d] for d in range(3)),
+                                        lat.shape)
+        split = on_seam.reshape(-1)[z_cells]
+        cells.append(z_global[~split])
+        frac.append(z_frac[~split])
+        dirs.append(z_dirs[~split])
+        loc = np.argwhere(on_seam)                            # every half held here, in order
+        if not len(loc):
+            continue
+        rows = np.searchsorted(seam_cells, np.ravel_multi_index(
+            tuple(loc[:, d] + zone.start[d] for d in range(3)), lat.shape))
+        share = np.ones(len(loc))
+        for d in seam_axes:
+            share *= zone.share[d][loc[:, d]]
+        f = np.zeros((len(loc), n_media))
+        f[np.arange(len(loc)), z_top[tuple(loc.T)]] = 1.0     # a half that holds one medium
+        q = np.zeros((len(loc), 3))
+        if split.any():
+            pos = np.searchsorted(np.ravel_multi_index(tuple(loc.T), dims), z_cells[split])
+            f[pos], q[pos] = z_frac[split], z_dirs[split]
+        np.add.at(total, rows, share[:, None] * f)
+        np.add.at(vec, rows, (share * np.sum(f * (1.0 - f), axis=1))[:, None] * q)
+        for d in seam_axes:
+            side = zone.side[d][loc[:, d]]
+            for half, sign in ((0, -1), (1, 1)):
+                pick = side == sign
+                np.add.at(halves[d][half], rows[pick], share[pick, None] * f[pick])
+    if seam_cells.size:
+        total /= total.sum(axis=1, keepdims=True)
+        for d in seam_axes:
+            w_lo, w_hi = halves[d][0].sum(axis=1), halves[d][1].sum(axis=1)
+            both = (w_lo > 0) & (w_hi > 0)
+            differ = np.zeros(seam_cells.size)
+            differ[both] = 0.5 * np.abs(halves[d][0][both] / w_lo[both, None]
+                                        - halves[d][1][both] / w_hi[both, None]).sum(axis=1)
+            vec[:, d] += 2.0 * w_lo * w_hi * differ
+        top.reshape(-1)[seam_cells] = total.argmax(axis=1)
+        mixed = total.max(axis=1) < 1 - TOL
+        norm = vec[mixed].sum(axis=1, keepdims=True)
+        cells.append(seam_cells[mixed])
+        frac.append(total[mixed])
+        dirs.append(np.where(norm > 0, vec[mixed] / np.where(norm > 0, norm, 1.0), 1.0 / 3.0))
+    cells = np.concatenate(cells)
+    order = np.argsort(cells, kind="stable")
+    return (top, cells[order].astype(np.int64), np.concatenate(frac)[order],
+            np.concatenate(dirs)[order], sampled)
+
+
+def _mix_zone(lat: Lattice, layers: list[Layer], n_media: int):
+    """One block of volumes against one stack: ``(top, cells, frac, dirs, sampled)`` as in
+    :class:`Mix`, with the squared direction cosines of the normal in place of ``beta``."""
+    top, cover, entries = _collect(lat, layers)
+    empty = (top, np.zeros(0, dtype=np.int64), np.zeros((0, n_media)), np.zeros((0, 3)), 0)
+    if not entries:
+        return empty
+    cell = np.concatenate([e[0] for e in entries])
+    layer_of = np.concatenate([e[1] for e in entries])
+    frac_of = np.concatenate([e[2] for e in entries])
+    dirs_of = np.concatenate([e[3] for e in entries])
+    flat_of = np.concatenate([e[4] for e in entries])
+    # an entry under a later shape that fills the whole cell is not visible
+    keep = layer_of > cover.reshape(-1)[cell]
+    if not keep.any():
+        return empty
+    order = np.lexsort((layer_of[keep], cell[keep]))
+    cell, layer_of, frac_of, dirs_of, flat_of = (x[keep][order] for x in
+                                                 (cell, layer_of, frac_of, dirs_of, flat_of))
+    cells, start, count = np.unique(cell, return_index=True, return_counts=True)
+    medium_of = np.array([layer.medium for layer in layers], dtype=np.int64)
+    # the box each shape reduces to inside a cell it cuts with flat faces only (nan: it has none)
+    flat_lo = np.full((len(layers), 3), np.nan)
+    flat_hi = np.full((len(layers), 3), np.nan)
+    for s, layer in enumerate(layers):
+        if layer.shape.flat_box is not None:
+            flat_lo[s], flat_hi[s] = layer.shape.flat_box
+    base = top.reshape(-1)[cells]                         # the medium under every visible entry
+    rows = np.arange(cells.size)
+    frac = np.zeros((cells.size, n_media))
+    dirs = np.zeros((cells.size, 3))
+    sampled = 0
+
+    one = count == 1
+    e = start[one]
+    np.add.at(frac, (rows[one], base[one]), 1.0 - frac_of[e])
+    np.add.at(frac, (rows[one], medium_of[layer_of[e]]), frac_of[e])
+    dirs[one] = dirs_of[e]
+
+    for k in np.unique(count[~one]):
+        sel = rows[count == k]
+        ent = start[sel][:, None] + np.arange(k)[None, :]           # (cells, k) entry indices
+        # direction: the entries weighted by how much of an interface each one makes
+        weight = frac_of[ent] * (1.0 - frac_of[ent])
+        dirs[sel] = (np.einsum("ck,ckd->cd", weight, dirs_of[ent])
+                     / weight.sum(axis=1, keepdims=True))
+        exact = flat_of[ent].all(axis=1) if k <= MAX_BOXES else np.zeros(sel.size, dtype=bool)
+        idx = np.unravel_index(cells[sel], lat.shape)
+        if exact.any():
+            rows_x, ent_x = sel[exact], ent[exact]
+            vol = lat.volumes(*(i[exact] for i in idx))
+            boxes = [(flat_lo[layer_of[ent_x[:, j]]], flat_hi[layer_of[ent_x[:, j]]])
+                     for j in range(k)]
+            seen = _visible_boxes(vol, boxes)
+            for j in range(k):
+                np.add.at(frac, (rows_x, medium_of[layer_of[ent_x[:, j]]]), seen[j])
+            np.add.at(frac, (rows_x, base[rows_x]), np.clip(1.0 - sum(seen), 0.0, 1.0))
+        rest = ~exact
+        if rest.any():
+            rows_s, ent_s = sel[rest], ent[rest]
+            sampled += rows_s.size
+            combos, which = np.unique(layer_of[ent_s], axis=0, return_inverse=True)
+            which = np.asarray(which).reshape(-1)
+            for c, combo in enumerate(combos):
+                here = np.flatnonzero(which == c)
+                for b0 in range(0, here.size, BLOCK // 16):
+                    blk = here[b0:b0 + BLOCK // 16]
+                    r = rows_s[blk]
+                    vol = lat.volumes(*(i[rest][blk] for i in idx))
+                    pts, wts = raster.sample_points(vol)
+                    hit = [layers[s].shape.inside(pts[..., 0], pts[..., 1], pts[..., 2])
+                           for s in combo]
+                    exact_f = frac_of[ent_s[blk]]                 # (cells, k), each one alone
+                    if k == 2:
+                        # both fractions are known exactly; only their overlap is sampled
+                        both = np.sum(wts * (hit[0] & hit[1]), axis=1)
+                        seen = [np.clip(exact_f[:, 0] - both, 0.0, 1.0), exact_f[:, 1]]
+                    else:
+                        # the top-most shape is covered by nothing: its fraction is exact, and
+                        # the sampled shares of what is under it are scaled to the rest
+                        on_top = np.full(wts.shape, -1)
+                        for j in range(k):
+                            on_top[hit[j]] = j
+                        seen = [np.sum(wts * (on_top == j), axis=1) for j in range(k)]
+                        under = 1.0 - seen[-1]
+                        scale = np.where(under > 0, (1.0 - exact_f[:, -1])
+                                         / np.where(under > 0, under, 1.0), 0.0)
+                        seen = [x * scale for x in seen[:-1]] + [exact_f[:, -1]]
+                    for j in range(k):
+                        np.add.at(frac, (r, medium_of[combo[j]]), seen[j])
+                    np.add.at(frac, (r, base[r]), np.clip(1.0 - sum(seen), 0.0, 1.0))
+    frac /= frac.sum(axis=1, keepdims=True)
+    # a cell whose shapes all hold the medium underneath is not mixed, but keeping it is harmless
+    return top, cells.astype(np.int64), frac, dirs, sampled

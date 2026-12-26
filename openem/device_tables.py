@@ -18,6 +18,7 @@ import numpy as np
 from openem import cpml
 from openem.coeffs import (
     _apply_pec,
+    _apply_rim_edges,
     _curl_passthrough,
     _e_coeffs,
     _psi_alloc,
@@ -214,8 +215,9 @@ def _e_coeff_tables(sc: Scene, tabs, d: Dims) -> dict:
         }
 
     # PEC cells: E is identically 0 (staircasing). ``ca=cb=0`` makes update_e write E back to
-    # 0 on every step;
+    # 0 on every step; the edges on the rim of a foil keep a small cb, their resistance
     _apply_pec(sc, ca, cb, d)
+    _apply_rim_edges(sc, ca, cb, d)
     return {"ch": ch, "ca": ca, "cb": cb, "ten": ten}
 
 
@@ -315,6 +317,58 @@ def _mix_table(sc: Scene, d: Dims) -> dict | None:
         "dte": np.float32(sc.dt / cpml.EPSILON_0),
         "launch": grid_1d(mm.n_entry),
     }
+
+
+def _surface_loss_table(sc: Scene, d: Dims) -> dict | None:
+    """The cells next to lossy conducting faces and their decrement per step, for
+    ``surface_loss_h`` (kernels/surface.cu); None when every conductor is perfect, and when
+    their loss is stepped after the curl (:func:`_surface_wide_tables`)."""
+    if not sc.any_surface_loss or sc.surface_loss.after_curl(sc.dt):
+        return None
+    loss = sc.surface_loss
+    return {
+        "n": np.int32(loss.n_entry),
+        "flat": cp.asarray(_repitch_cells(loss.cell, d.ny, d.nz, d.nzp)),
+        "comp": cp.asarray(np.ascontiguousarray(loss.comp, dtype=np.int32)),
+        "g": _f32(loss.factors(sc.dt)),
+        "launch": grid_1d(loss.n_entry),
+    }
+
+
+def _surface_wide_tables(sc: Scene, d: Dims) -> tuple[dict | None, dict | None]:
+    """``(faces, edges)`` of a conductor loss that is stepped after the curl
+    (:class:`openem.model.SurfaceLoss` with relaxation terms, or of one frequency with stiff
+    faces): the arguments of ``surface_wide_h`` and ``surface_wide_e`` (kernels/surface.cu)
+    with their state, zero at the start. Either is None when the scene has no such entry;
+    the edges of a table of one frequency are in ca and cb."""
+    loss = sc.surface_loss
+    if loss is None or not loss.after_curl(sc.dt):
+        return None, None
+
+    def table(cell, comp, scale, am1, step, total):
+        n, nterm = int(comp.size), int(am1.size)
+        room = max(nterm, 1)                       # a table without terms still has arrays
+        return {
+            "n": np.int32(n), "nterm": np.int32(nterm), "total": np.float32(total),
+            "flat": cp.asarray(_repitch_cells(np.ascontiguousarray(cell, np.int64),
+                                              d.ny, d.nz, d.nzp)),
+            "comp": cp.asarray(np.ascontiguousarray(comp, dtype=np.int32)),
+            "scale": _f32(scale), "am1": _f32(am1 if nterm else np.zeros(1)),
+            "step": _f32(step if nterm else np.zeros(1)),
+            "terms": cp.zeros(n * room, cp.float32), "prev": cp.zeros(n, cp.float32),
+            "last": cp.zeros(n, cp.float32), "launch": grid_1d(n),
+        }
+
+    faces = edges = None
+    if loss.n_entry:
+        am1, b, scale, total = loss.h_terms(sc.dt)
+        faces = table(loss.cell, loss.comp, scale, am1, b, total)
+    if loss.n_edge and loss.wide:
+        am1, step, now, scale, q = loss.edge_terms(sc.dt, sc.rim_eps())
+        # for an edge "total" is the resistance within one step over its scale
+        edges = table(loss.edge_cell, loss.edge_comp, scale, am1, step, now)
+        edges["q"] = _f32(q)
+    return faces, edges
 
 
 def _dual_volumes_eps(sc: Scene, d: Dims, gpu: bool) -> dict:

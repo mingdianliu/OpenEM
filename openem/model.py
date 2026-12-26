@@ -11,6 +11,7 @@ necessarily installable. ``tests/test_no_tidy3d_leak.py`` locks this down.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -854,6 +855,181 @@ class ProjectionMonitor:
     normal_dirs: tuple[str, ...]
 
 
+#: Above this ``edge_ohm eps0 eps / dt`` an edge on a rim conducts so little within a step that
+#: its update at one frequency takes the permittivity at the edge into account
+#: (:meth:`SurfaceLoss.edge_coeffs`). Metal foils are two orders of magnitude below it; left
+#: out, a strip line ran away between 0.44 and 1.5.
+RIM_STIFF = 0.1
+
+#: Above this ``sigma dt / (2 mu0)`` on any of its faces, a table of one frequency steps the
+#: faces at the end of the H update, where the curl gets its share of the loss too
+#: (:meth:`SurfaceLoss.after_curl`). The decrement before the curl stands for a permeability
+#: lower by one over one plus that number; the time step of a grid leaves room for 0.02 of
+#: that. Metals are below 1e-3; a film of a thousand ohm per square is above one.
+FACE_STIFF = 0.02
+
+
+@dataclass(frozen=True)
+class SurfaceLoss:
+    """Ohmic loss on the faces of conductors with a finite conductivity.
+
+    The conductor itself stays a perfect conductor in the E update (its cells are in the PEC
+    masks). The loss sits where the surface current is read off, in the tangential H half a cell
+    from the face: with the surface resistance ``Rs`` (ohm per square), the Leontovich condition
+    ``E_t = Rs n x H`` in the update of that H component is a magnetic conductivity ``Rs / d``,
+    with ``d`` the size of the cell normal to the face. See :mod:`openem.scene.surface`.
+
+    The rim of a sheet that stands for a foil loses more than its faces show on the grid, and
+    part of that sits on the conducting edge along the rim itself as a resistance per length
+    ``R``: its E is ``R`` times its current instead of zero. The current is the curl of H there
+    times the area of the dual face of the edge, so the E update of that edge writes
+    ``E = edge_ohm * curl H`` (:meth:`edge_coeffs`, which also keeps the update stable for a
+    film that hardly conducts). See :mod:`openem.scene.rim`.
+
+    The H components take their loss as a decrement before the curl is added
+    (:meth:`factors`), or, once a face is stiff, at the end of the H update with the curl
+    taking its share (:meth:`after_curl`).
+
+    These are resistances, right at one frequency. With relaxation terms (``rates``,
+    ``weights``: those of :func:`openem.wideband.inverse_root`, whose sum is ``(j w)^(-1/2)``
+    over a band) the table follows the surface impedance of a good conductor,
+    ``sqrt(j w mu0 / sigma)``, over that band: ``sigma`` and ``edge_ohm`` are then its
+    resistance at the angular frequency ``omega``, and every entry stands for
+
+        sigma * sqrt(2 j w / omega)    =  sigma * (1 + j) * sqrt(w / omega)
+
+    a resistance that grows as the square root of the frequency with a reactance of the same
+    size. On an H component that is a magnetic susceptibility ``K sum_k c_k / (j w + p_k)``
+    with ``K = sigma sqrt(2 / omega) / mu0`` (:meth:`h_terms`); on an edge of a rim, an
+    impedance ``C j w sum_k c_k / (j w + p_k)`` with ``C = edge_ohm sqrt(2 / omega)``, beside
+    the permittivity at the edge (:meth:`edge_terms`).
+
+    Attributes:
+        comp: ``(n_entry,)`` component, 0/1/2 -> Hx/Hy/Hz.
+        cell: ``(n_entry,)`` flat cell index ``(i*ny + j)*nz + k``; a pair (comp, cell) appears
+            once.
+        sigma: ``(n_entry,)`` magnetic conductivity [ohm/m], above 0.
+        edge_comp: ``(n_edge,)`` component of the edges on a rim, 0/1/2 -> Ex/Ey/Ez.
+        edge_cell: ``(n_edge,)`` their flat cell index; each is a cell of the PEC masks.
+        edge_ohm: ``(n_edge,)`` their resistance per length times the area of their dual face
+            [ohm m], above 0.
+        rates: ``(n_term,)`` relaxation rates ``p_k`` [rad/s]; empty for a table of one
+            frequency.
+        weights: ``(n_term,)`` their weights ``c_k`` [(rad/s)^(1/2)], above 0.
+        omega: the angular frequency [rad/s] at which ``sigma`` and ``edge_ohm`` hold; 0 for a
+            table of one frequency.
+    """
+
+    comp: np.ndarray
+    cell: np.ndarray
+    sigma: np.ndarray
+    edge_comp: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int32))
+    edge_cell: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    edge_ohm: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    rates: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    weights: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    omega: float = 0.0
+
+    def __post_init__(self):
+        if self.rates.size != self.weights.size:
+            raise ValueError("a rate and a weight per relaxation term")
+        if self.rates.size and not self.omega > 0.0:
+            raise ValueError("relaxation terms need the frequency at which the table holds")
+
+    @property
+    def n_entry(self) -> int:
+        return int(self.comp.size)
+
+    @property
+    def n_edge(self) -> int:
+        return int(self.edge_comp.size)
+
+    @property
+    def wide(self) -> bool:
+        """Whether the table follows the frequency over a band (it has relaxation terms)."""
+        return self.rates.size > 0
+
+    def after_curl(self, dt: float) -> bool:
+        """Whether the faces are stepped at the end of the H update, from the H of before it
+        (:meth:`h_terms`), and not by a decrement before the curl (:meth:`factors`): a table
+        over a band always, a table of one frequency when one of its faces is stiff
+        (:data:`FACE_STIFF`)."""
+        if self.wide:
+            return True
+        return self.n_entry > 0 and float(np.max(self.sigma)) * dt / (2.0 * cpml.MU_0) > FACE_STIFF
+
+    def factors(self, dt: float) -> np.ndarray:
+        """``g`` with ``H -= g H`` once per step, before the curl is added: the time-centred
+        update of the loss term, ``(1 - a) / (1 + a)`` with ``a = sigma dt / (2 mu0)``, as a
+        decrement. Double precision. For a table of one frequency whose faces are not stiff:
+        the curl that follows is not divided by ``1 + a``."""
+        a = np.asarray(self.sigma, dtype=np.float64) * dt / (2.0 * cpml.MU_0)
+        return 2.0 * a / (1.0 + a)
+
+    def edge_coeffs(self, dt: float, eps) -> tuple[np.ndarray, np.ndarray]:
+        """``(ca, cb)`` of the edges on a rim in ``E' = ca E + cb curl H``, in double
+        precision; ``eps`` is the relative permittivity at each edge (:meth:`Scene.rim_eps`).
+        For a table of one frequency.
+
+        A metal edge is ``E = edge_ohm curl H``: ``(0, edge_ohm)``. That leaves out what the
+        permittivity at the edge takes of the current, and with it the update runs away once
+        the resistance is large against that share, ``h = edge_ohm eps0 eps / dt`` of the
+        order of one: copper foil has ``h`` of the order of 1e-4, a film of a thousand ohm
+        per square reaches ten. Above :data:`RIM_STIFF` the edge therefore charges its
+        permittivity too, ``E' = E + (dt / (eps0 eps)) (curl H - E' / edge_ohm)``, which is
+        ``(h, edge_ohm) / (1 + h)`` and stable whatever the resistance."""
+        ohm = np.asarray(self.edge_ohm, dtype=np.float64)
+        h = ohm * cpml.EPSILON_0 * np.asarray(eps, dtype=np.float64) / dt
+        stiff = h > RIM_STIFF
+        return np.where(stiff, h / (1.0 + h), 0.0), np.where(stiff, ohm / (1.0 + h), ohm)
+
+    def _steps(self, dt: float) -> tuple[np.ndarray, np.ndarray]:
+        """Per relaxation term ``(am1, half)``: a term ``dX/dt = -p X + s`` steps by the
+        trapezoidal rule as ``X' = (1 + am1) X + half (s' + s)``."""
+        p = np.asarray(self.rates, dtype=np.float64)
+        return -p * dt / (1.0 + 0.5 * p * dt), 0.5 * dt / (1.0 + 0.5 * p * dt)
+
+    def h_terms(self, dt: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+        """``(am1, b, scale, total)`` of the step of the H components at the end of the H
+        update, in double precision. With ``H*`` what the update made of ``H``,
+
+            H' = H* - [g (H* + H) + sum_k am1_k M_k] / (1 + g),    g = scale_e total
+
+        Over a band, term ``k`` of entry ``e`` obeys ``dM/dt = -p_k M + scale_e c_k H`` and
+        steps as ``M' = (1 + am1_k) M + scale_e b_k (H' + H)``; Faraday's law then reads
+        ``mu0 d(H + sum_k M_k)/dt = -curl E``, and ``total`` is the sum of ``b``. A table of
+        one frequency has no terms, ``scale = sigma dt / (2 mu0)`` and ``total = 1``: the
+        update of the magnetic conductivity centred in time, curl included
+        (kernels/surface.cu)."""
+        sigma = np.asarray(self.sigma, dtype=np.float64)
+        if not self.wide:
+            none = np.zeros(0, dtype=np.float64)
+            return none, none, sigma * dt / (2.0 * cpml.MU_0), 1.0
+        am1, half = self._steps(dt)
+        b = half * np.asarray(self.weights, dtype=np.float64)
+        return am1, b, sigma * math.sqrt(2.0 / self.omega) / cpml.MU_0, float(b.sum())
+
+    def edge_terms(self, dt: float, eps) -> tuple:
+        """``(am1, d, now, scale, q)`` of the edges on a rim, in double precision; ``eps`` is
+        the relative permittivity at each edge (:meth:`Scene.rim_eps`).
+
+        Of the current ``I`` of an edge (the curl of H there) the conductor takes ``J``, and
+        the rest charges the permittivity at the edge: ``E' = E + cb0 (I - J)`` with
+        ``cb0 = dt / (eps0 eps)``. Over the step the conductor holds the mean of the two:
+        ``(E' + E) / 2 = scale_e (S J - sum_k psi_k)``, where ``S = sum_k c_k`` and term ``k``
+        obeys ``d psi/dt = -p_k psi + c_k p_k J`` and steps as
+        ``psi' = (1 + am1_k) psi + d_k (J' + J)``. Within one step the conductor is the
+        resistance ``scale_e now``, ``now = S - sum_k d_k``; ``q`` is twice that over ``cb0``,
+        small for a metal (kernels/surface.cu)."""
+        am1, half = self._steps(dt)
+        c = np.asarray(self.weights, dtype=np.float64)
+        d = half * c * np.asarray(self.rates, dtype=np.float64)
+        now = float(c.sum() - d.sum())
+        scale = np.asarray(self.edge_ohm, dtype=np.float64) * math.sqrt(2.0 / self.omega)
+        q = 2.0 * scale * now * cpml.EPSILON_0 * np.asarray(eps, dtype=np.float64) / dt
+        return am1, d, now, scale, q
+
+
 @dataclass(frozen=True)
 class Scene:
     """Everything the solver takes as input. Pure numpy, no tidy3d objects."""
@@ -885,6 +1061,10 @@ class Scene:
     pec_ex: np.ndarray | None = None
     pec_ey: np.ndarray | None = None
     pec_ez: np.ndarray | None = None
+
+    #: Loss on the faces of conductors with a finite conductivity. ``None`` means every
+    #: conductor is perfect, and then the solvers never run the step that applies it.
+    surface_loss: SurfaceLoss | None = None
 
     #: Dispersion pole data (E form). ``None`` means nothing in the domain is dispersive.
     dispersion: Dispersion | None = None
@@ -929,6 +1109,17 @@ class Scene:
     @property
     def shape(self) -> tuple[int, int, int]:
         return self.grid.shape
+
+    def rim_eps(self) -> np.ndarray:
+        """``(n_edge,)`` relative permittivity at the edges on a rim of ``surface_loss``, at
+        least one: what their E would be updated with if they did not conduct. (They are
+        cells of a perfect conductor, where the scene usually holds one.)"""
+        loss = self.surface_loss
+        out = np.ones(loss.n_edge, dtype=np.float64)
+        for c, eps in enumerate((self.eps_ex, self.eps_ey, self.eps_ez)):
+            pick = loss.edge_comp == c
+            out[pick] = np.asarray(eps, dtype=np.float64).reshape(-1)[loss.edge_cell[pick]]
+        return np.maximum(out, 1.0)
 
     def eps_box(self, mon: PermittivityMonitor) -> tuple[np.ndarray, ...]:
         """``(eps_xx, eps_yy, eps_zz)`` sliced to the monitor box, at their Yee positions.
@@ -981,6 +1172,11 @@ class Scene:
         return self.pec_ex is not None
 
     @property
+    def any_surface_loss(self) -> bool:
+        """Whether a conductor loses power on its faces."""
+        return self.surface_loss is not None and self.surface_loss.n_entry > 0
+
+    @property
     def num_cells_cloud(self) -> int:
         """The convention behind "computational grid points" in Tidy3D's log: on a symmetric
         axis its solver computes only half the domain and adds one ghost layer at each end,
@@ -1014,7 +1210,7 @@ def homogeneous(sc: Scene) -> Scene:
     at = (0, 0, src.plane_index)
     const = np.full(sc.eps_ex.shape, float(sc.eps_ex[at]), dtype=np.float64)
     out = replace(sc, eps_ex=const, eps_ey=const.copy(), eps_ez=const.copy(),
-                  pec_ex=None, pec_ey=None, pec_ez=None,
+                  pec_ex=None, pec_ey=None, pec_ez=None, surface_loss=None,
                   dispersion=_homogeneous_dispersion(sc, at))
     if sc.sigma_ex is not None:
         sig = np.full(sc.eps_ex.shape, float(sc.sigma_ex[at]), dtype=np.float64)
@@ -1043,7 +1239,7 @@ def lossless(sc: Scene) -> Scene:
         raise NotImplementedError(
             "lossless() does not support scenes with a σ tensor yet: clearing only the scalar σ "
             "would silently leave the tensor loss behind")
-    out = replace(sc, sigma_ex=None, sigma_ey=None, sigma_ez=None)
+    out = replace(sc, sigma_ex=None, sigma_ey=None, sigma_ez=None, surface_loss=None)
     if sc.sigma_ex is None or not sc.sources:
         return out                       # already lossless, or no plane wave source
     from openem.scene import sources as _sources

@@ -47,7 +47,7 @@ RESULTS_DIR = pathlib.Path(_r) if _r else None
 #: directory.
 CACHE_DIR = pathlib.Path(os.environ.get("OPENEM_CACHE_DIR", ".openem_cache"))
 
-from openem import normalize, serialize
+from openem import knobs, normalize, serialize
 from openem import flux as flux_mod
 from openem import grid as grid_mod
 from openem.grid import YEE_ON_EDGE
@@ -340,13 +340,27 @@ def _traced_run(sim, task_name, verbose):
     reach ``_run_tidy3d``, so they carry no tracer when they come back here and there is no
     recursion.
     """
-    from openem.nb import autograd_hook as _ah
     if isinstance(sim, dict):
         sims = list(sim.values())
     elif isinstance(sim, (list, tuple)):
         sims = list(sim)
     else:
         sims = [sim]
+    if knobs.env("ENGINE") != "gpu":
+        # The hook module loads the GPU solver, which a machine that runs the numpy solver may
+        # not have, so the question it asks (autograd_hook._has_tracers) is asked here directly.
+        def _traced(s):
+            try:
+                return bool(s._strip_traced_fields())
+            except Exception:
+                return False
+
+        if any(_traced(s) for s in sims if s is not None):
+            raise NotImplementedError(
+                "a simulation carrying autograd tracers needs the GPU solver: gradients are not "
+                f"available with OPENEM_ENGINE={knobs.env('ENGINE')}")
+        return None
+    from openem.nb import autograd_hook as _ah
     if not any(_ah._has_tracers(s) for s in sims if s is not None):
         return None
     if _ah._STATE.get("autograd_run") is None:
@@ -509,8 +523,15 @@ def _mode_simulation_data(msim, verbose):
     from tidy3d.components.mode.data.sim_data import ModeSimulationData
     # The cache skeleton is shared with scene/modes (modes.disk_cached); the key algorithm is
     # unchanged (an msim- prefix plus sha1(_sim_cache_key)[:20])
-    key = "msim-" + _hl.sha1(_sim_cache_key(msim).encode()).hexdigest()[:20]
-    return scene_mod.modes.disk_cached(key, msim.run_local, ModeSimulationData.from_file,
+    # (plus, with OpenEM's own subpixel averaging, its version: see modes.averaging_tag)
+    tag = scene_mod.modes.averaging_tag(msim)
+    key = "msim-" + _hl.sha1((_sim_cache_key(msim) + tag).encode()).hexdigest()[:20]
+
+    def _solve():
+        with scene_mod.modes.own_eps():
+            return msim.run_local()
+
+    return scene_mod.modes.disk_cached(key, _solve, ModeSimulationData.from_file,
                                        default_dir=CACHE_DIR / "modes", miss_note="solved locally and written to disk")
 
 
@@ -531,13 +552,21 @@ def _mode_solver_data(sim, verbose):
         from tidy3d.plugins.mode.mode_solver import ModeSolverData
         # The cache skeleton is shared with scene/modes (modes.disk_cached); the key algorithm is
         # unchanged (sha1(_sim_cache_key)[:20])
-        key = _hl.sha1(_sim_cache_key(sim).encode()).hexdigest()[:20]
-        return scene_mod.modes.disk_cached(key, lambda: sim.data, ModeSolverData.from_file,
+        # (plus, with OpenEM's own subpixel averaging, its version: see modes.averaging_tag)
+        tag = scene_mod.modes.averaging_tag(sim)
+        key = _hl.sha1((_sim_cache_key(sim) + tag).encode()).hexdigest()[:20]
+
+        def _solve():
+            with scene_mod.modes.own_eps():
+                return sim.data
+
+        return scene_mod.modes.disk_cached(key, _solve, ModeSolverData.from_file,
                                            default_dir=CACHE_DIR / "modes", miss_note="solved locally and written to disk")
     except Exception as exc:
         print(f"[openem] the mode cache is unavailable ({type(exc).__name__}: "
               f"{str(exc)[:80]}); solving directly")
-    return sim.data
+    with scene_mod.modes.own_eps():
+        return sim.data
 
 
 def _cached_simdata(sim, task_name, verbose):
@@ -1510,7 +1539,8 @@ def _mode_solver_monitor_data(sim, mon):
                         freqs=list(np.atleast_1d(np.asarray(mon.freqs, dtype=float))), direction=mon.direction,
                         colocate=bool(getattr(mon, "colocate", True)))
         from openem.scene.modes import _memo_eps as _me
-        with _me(ms.simulation):
+        from openem.scene.modes import own_eps as _own
+        with _me(ms.simulation), _own():
             msd = ms.solve()
         try:
             return msd.updated_copy(monitor=mon)

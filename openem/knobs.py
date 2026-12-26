@@ -36,6 +36,15 @@ import os
 
 #: name -> (default, category, purpose)
 KNOBS: dict[str, tuple[str | None, str, str]] = {
+    # ---- which solver ----
+    "ENGINE": ("gpu", "policy", ("which time loop runs a scene: gpu (the CUDA solver) or cpu (the "
+                                 "numpy solver in cpu_solver.py, for a machine without a GPU; it "
+                                 "covers part of the features and refuses the rest, and agrees "
+                                 "with the GPU to single-precision rounding, not bit for bit)")),
+    # ---- materials ----
+    "SUBPIXEL": ("auto", "policy", ("who computes the subpixel-averaged permittivity: auto (the "
+                                    "tidy3d-extras add-on where it is installed and licensed, "
+                                    "OpenEM's own averaging elsewhere), extras, native")),
     # ---- absorber ----
     "ABS_1D": ("1", "perf", ("P50: when same-axis slabs do not overlap, premultiply six 1D decay "
                              "profiles and the slab loop disappears")),
@@ -53,7 +62,9 @@ KNOBS: dict[str, tuple[str | None, str, str]] = {
     "DISP_P2_GPU_MIN": ("15000000", "perf", "P53 size threshold (entry count)"),
     "CACB_LUT": ("1", "perf", "P18: lossless deduplication of update_e's (ca, cb) into a lookup table"),
     # ---- interior / boundary shell split ----
-    "LEAN": ("1", "perf", "P25b: lean interior kernel plus boundary shell"),
+    "LEAN": ("0", "perf", ("P25b: lean interior kernel plus boundary shell (measured 8 to 25% "
+                           "slower than the P38 psi-skip path alone on benchmarks/, off by "
+                           "default, guarded by test_lean_launch)")),
     "LEAN_MINZ": ("32", "perf", "P25b: lower bound on the z extent of the interior"),
     "LEAN_MINFRAC": ("0.70", "perf", ("P25b: lower bound on the interior fraction "
                                       "(calibrated by measurement)")),

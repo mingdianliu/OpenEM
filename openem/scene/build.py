@@ -15,7 +15,9 @@ import tidy3d as td
 
 from openem.grid import unravel_cells
 from openem.model import Scene
-from openem.scene import boundaries, dispersion, media, modulation, monitors, sources
+from openem.scene import (
+    boundaries, dispersion, media, modulation, monitors, ports, sources, surface, wideband,
+)
 from openem.scene.poles import any_dispersive
 
 
@@ -245,15 +247,44 @@ def from_simulation(sim: td.Simulation) -> Scene:
     return _build(sim)
 
 
+def _loss_over_the_band(sim: td.Simulation, grid, mats: Materials, port_plan) -> Materials:
+    """The materials with the loss tangents that ``sim`` marks held over its band
+    (:mod:`openem.scene.wideband`); the ones that came in when it asks for nothing of the kind."""
+    if wideband.band(sim) is None:
+        return mats
+    if mats.disp is not None or mats.mod is not None or mats.tensor is not None:
+        raise NotImplementedError(
+            "losses that hold over a band (attrs['openem']['loss_band']) together with a "
+            "dispersive, time-varying or fully anisotropic medium are not supported yet")
+    eps, sigma, disp = wideband.dielectric(
+        sim, grid, mats.eps, mats.sigma, mats.pec,
+        skip=ports.cells(grid, port_plan) if port_plan is not None else None)
+    return mats._replace(eps=eps, sigma=sigma, disp=disp)
+
+
 def _build(sim: td.Simulation) -> Scene:
     grid = boundaries.build_grid(sim)
-    mats = _materials(sim, grid)
+    plain = _materials(sim, grid)
+    port_plan = ports.plan(sim)
+    mats = _loss_over_the_band(sim, grid, plain, port_plan)
     eps, sigma = mats.eps, mats.sigma
     disp_cells, disp_any, disp_cell_arr = _dispersive_cell_sets(mats.disp,
                                                                 mats.disp_mix)
-    pml = boundaries.build_pml(sim, grid, eps["ez"], disp_cell_arr)
+    # The absorbing layers are told about the poles of dispersive media, which need a remedy
+    # there (boundaries.PML_DISP_ALPHA), but not about the relaxation terms of a loss tangent:
+    # those are passive and overdamped, and the remedy would cost the absorption at the low
+    # frequencies of a structure that is small against the wavelength.
+    pml = boundaries.build_pml(sim, grid, eps["ez"],
+                               disp_cell_arr if mats.disp is plain.disp else None)
     srcs = sources.build(sim, grid,
-                         sources.MediaTables(eps, sigma, disp_cells, disp_any))
+                         sources.MediaTables(eps, sigma, disp_cells, disp_any),
+                         skip=port_plan.skip_sources if port_plan is not None else frozenset(),
+                         allow_empty=port_plan is not None and port_plan.drive is not None)
+    if port_plan is not None:
+        # Lumped ports: a resistor on the cells of every port and a current source on the cells of
+        # the driven one. The port source goes first: it is the one the readout normalizes by.
+        sigma, port_dipoles = ports.apply(sim, grid, mats, sigma, port_plan)
+        srcs.dipoles[:0] = port_dipoles
     # Absorber = a lossy layer with graded conductivity: σ is folded into the E update coefficients.
     #
     # **It must come after the sources.** A source computes the incident-wave impedance from the σ
@@ -282,6 +313,7 @@ def _build(sim: td.Simulation) -> Scene:
         pec_ex=mats.pec["ex"] if mats.pec is not None else None,
         pec_ey=mats.pec["ey"] if mats.pec is not None else None,
         pec_ez=mats.pec["ez"] if mats.pec is not None else None,
+        surface_loss=surface.build(sim, grid, mats.pec),
         dispersion=mats.disp,
         dispersion_mix=mats.disp_mix,
         modulation=mats.mod,

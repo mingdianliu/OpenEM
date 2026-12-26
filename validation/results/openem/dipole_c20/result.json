@@ -1,0 +1,40 @@
+{
+ "case": "dipole",
+ "options": {
+  "cells_per_wavelength": 20
+ },
+ "cells": 151956,
+ "time_steps": 115251,
+ "seconds": 0.69,
+ "resonance_hz": 981909222.1470321,
+ "resistance_at_resonance_ohm": 74.39260854735478,
+ "far_field_hz": [
+  900000000.0,
+  1000000000.0,
+  1100000000.0
+ ],
+ "directivity_dbi": [
+  2.0716817183494083,
+  2.154000505420048,
+  2.2487559271585904
+ ],
+ "directivity_theory_dbi": [
+  2.0329980518624113,
+  2.1018960963797113,
+  2.1804658502915224
+ ],
+ "directivity_error_db": [
+  0.03868366648699695,
+  0.05210440904033664,
+  0.068290076867068
+ ],
+ "radiation_efficiency": [
+  0.9983302254488267,
+  0.9985774482799292,
+  0.9965863167382908
+ ],
+ "peak_theta_deg": 90.0,
+ "beamwidth_xz_deg": 78.08105207596992,
+ "pattern_shape_max_deviation": 0.012659674516353803,
+ "azimuth_ripple_db": 0.005570193286985159
+}

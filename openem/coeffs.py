@@ -159,6 +159,32 @@ def _apply_pec(sc, ca, cb, d: Dims) -> None:
         cb[c].ravel()[dev] = np.float32(0.0)
 
 
+def _apply_rim_edges(sc, ca, cb, d: Dims) -> None:
+    """The conducting edges on the rim of a foil (:class:`openem.model.SurfaceLoss`): their E is
+    their resistance per length times their current, which is ``cb = edge_ohm`` with ``ca = 0``
+    in the update of E, or what :meth:`~openem.model.SurfaceLoss.edge_coeffs` makes of an edge
+    that hardly conducts (modifies ``ca`` and ``cb`` in place). Where the loss follows the
+    frequency the update passes the current straight out, ``cb = 1``, and ``surface_wide_e``
+    makes the E of the edge from it (kernels/surface.cu). They are cells of the PEC masks, so
+    this runs after :func:`_apply_pec`; with no such edge it does nothing."""
+    loss = sc.surface_loss
+    if loss is None or not loss.n_edge:
+        return
+    nx, ny, nz, nzp = d
+    ones = np.ones(loss.n_edge)
+    rim = (0.0 * ones, ones) if loss.wide else loss.edge_coeffs(sc.dt, sc.rim_eps())
+    for c in range(3):
+        pick = loss.edge_comp == c
+        if not pick.any():
+            continue
+        dev = cp.asarray(_repitch_cells(np.ascontiguousarray(loss.edge_cell[pick], np.int64),
+                                        ny, nz, nzp).astype(np.int64))
+        if bool(cp.any(ca[c].ravel()[dev] != 0)) or bool(cp.any(cb[c].ravel()[dev] != 0)):
+            raise ValueError(f"an edge on a rim (E{'xyz'[c]}) is not a perfectly conducting cell")
+        ca[c].ravel()[dev] = cp.asarray(rim[0][pick].astype(np.float32))
+        cb[c].ravel()[dev] = cp.asarray(rim[1][pick].astype(np.float32))
+
+
 def _curl_passthrough(tab, ca, cb, d: Dims) -> None:
     """Set ``ca/cb`` of these cells to 0/1, so update_e passes the stretched curl straight out."""
     ny, nz, nzp = d.ny, d.nz, d.nzp

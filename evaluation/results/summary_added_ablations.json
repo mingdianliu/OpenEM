@@ -1,0 +1,677 @@
+{
+ "overall": [
+  {
+   "arm": "gpt-6.3-astra -no_feedback",
+   "request": "detailed",
+   "episodes": 3,
+   "task solved": "3/3",
+   "valid setup": "3/3",
+   "valid at once": "3/3",
+   "asked first": "0/3",
+   "questions right": "9/9",
+   "target reached": "-",
+   "tuning runs": "-",
+   "mesh check right": "3/3",
+   "charts right": "6/6",
+   "model calls": "15",
+   "model time (s)": "117"
+  },
+  {
+   "arm": "gpt-6.3-astra -no_mesh_advice",
+   "request": "detailed",
+   "episodes": 9,
+   "task solved": "9/9",
+   "valid setup": "9/9",
+   "valid at once": "9/9",
+   "asked first": "0/9",
+   "questions right": "27/27",
+   "target reached": "6/6",
+   "tuning runs": "1.0",
+   "mesh check right": "2/3",
+   "charts right": "18/18",
+   "model calls": "15",
+   "model time (s)": "120"
+  },
+  {
+   "arm": "gpt-6.3-astra -no_mesh_advice",
+   "request": "rough",
+   "episodes": 9,
+   "task solved": "9/9",
+   "valid setup": "9/9",
+   "valid at once": "9/9",
+   "asked first": "9/9",
+   "questions right": "27/27",
+   "target reached": "6/6",
+   "tuning runs": "1.0",
+   "mesh check right": "2/3",
+   "charts right": "18/18",
+   "model calls": "16",
+   "model time (s)": "124"
+  },
+  {
+   "arm": "gpt-6.3-astra -no_results_tool",
+   "request": "detailed",
+   "episodes": 9,
+   "task solved": "9/9",
+   "valid setup": "9/9",
+   "valid at once": "9/9",
+   "asked first": "0/9",
+   "questions right": "27/27",
+   "target reached": "0/9",
+   "tuning runs": "0.0",
+   "mesh check right": "-",
+   "charts right": "9/9",
+   "model calls": "10",
+   "model time (s)": "68"
+  },
+  {
+   "arm": "opus-5.5 -no_feedback",
+   "request": "detailed",
+   "episodes": 3,
+   "task solved": "0/3",
+   "valid setup": "2/3",
+   "valid at once": "3/3",
+   "asked first": "3/3",
+   "questions right": "6/6",
+   "target reached": "-",
+   "tuning runs": "-",
+   "mesh check right": "-",
+   "charts right": "2/2",
+   "model calls": "15",
+   "model time (s)": "153"
+  },
+  {
+   "arm": "opus-5.5 -no_mesh_advice",
+   "request": "detailed",
+   "episodes": 9,
+   "task solved": "6/9",
+   "valid setup": "9/9",
+   "valid at once": "9/9",
+   "asked first": "0/9",
+   "questions right": "27/27",
+   "target reached": "5/5",
+   "tuning runs": "1.0",
+   "mesh check right": "1/1",
+   "charts right": "15/15",
+   "model calls": "13",
+   "model time (s)": "124"
+  },
+  {
+   "arm": "opus-5.5 -no_mesh_advice",
+   "request": "rough",
+   "episodes": 9,
+   "task solved": "7/9",
+   "valid setup": "9/9",
+   "valid at once": "9/9",
+   "asked first": "9/9",
+   "questions right": "27/27",
+   "target reached": "6/6",
+   "tuning runs": "1.0",
+   "mesh check right": "1/1",
+   "charts right": "16/16",
+   "model calls": "14",
+   "model time (s)": "132"
+  },
+  {
+   "arm": "opus-5.5 -no_results_tool",
+   "request": "detailed",
+   "episodes": 9,
+   "task solved": "9/9",
+   "valid setup": "9/9",
+   "valid at once": "9/9",
+   "asked first": "0/9",
+   "questions right": "27/27",
+   "target reached": "0/9",
+   "tuning runs": "0.0",
+   "mesh check right": "-",
+   "charts right": "9/9",
+   "model calls": "11",
+   "model time (s)": "94"
+  }
+ ],
+ "tasks solved": [
+  {
+   "task": "transformer",
+   "gpt-6.3-astra -no_feedback, detailed": "-",
+   "gpt-6.3-astra -no_mesh_advice, detailed": "3/3",
+   "gpt-6.3-astra -no_mesh_advice, rough": "3/3",
+   "gpt-6.3-astra -no_results_tool, detailed": "-",
+   "opus-5.5 -no_feedback, detailed": "-",
+   "opus-5.5 -no_mesh_advice, detailed": "1/3",
+   "opus-5.5 -no_mesh_advice, rough": "1/3",
+   "opus-5.5 -no_results_tool, detailed": "-"
+  },
+  {
+   "task": "stepped_lowpass",
+   "gpt-6.3-astra -no_feedback, detailed": "-",
+   "gpt-6.3-astra -no_mesh_advice, detailed": "3/3",
+   "gpt-6.3-astra -no_mesh_advice, rough": "3/3",
+   "gpt-6.3-astra -no_results_tool, detailed": "3/3",
+   "opus-5.5 -no_feedback, detailed": "-",
+   "opus-5.5 -no_mesh_advice, detailed": "2/3",
+   "opus-5.5 -no_mesh_advice, rough": "3/3",
+   "opus-5.5 -no_results_tool, detailed": "3/3"
+  },
+  {
+   "task": "resonator",
+   "gpt-6.3-astra -no_feedback, detailed": "-",
+   "gpt-6.3-astra -no_mesh_advice, detailed": "3/3",
+   "gpt-6.3-astra -no_mesh_advice, rough": "3/3",
+   "gpt-6.3-astra -no_results_tool, detailed": "3/3",
+   "opus-5.5 -no_feedback, detailed": "-",
+   "opus-5.5 -no_mesh_advice, detailed": "3/3",
+   "opus-5.5 -no_mesh_advice, rough": "3/3",
+   "opus-5.5 -no_results_tool, detailed": "3/3"
+  },
+  {
+   "task": "launcher",
+   "gpt-6.3-astra -no_feedback, detailed": "-",
+   "gpt-6.3-astra -no_mesh_advice, detailed": "-",
+   "gpt-6.3-astra -no_mesh_advice, rough": "-",
+   "gpt-6.3-astra -no_results_tool, detailed": "3/3",
+   "opus-5.5 -no_feedback, detailed": "-",
+   "opus-5.5 -no_mesh_advice, detailed": "-",
+   "opus-5.5 -no_mesh_advice, rough": "-",
+   "opus-5.5 -no_results_tool, detailed": "3/3"
+  },
+  {
+   "task": "round_cavity",
+   "gpt-6.3-astra -no_feedback, detailed": "3/3",
+   "gpt-6.3-astra -no_mesh_advice, detailed": "-",
+   "gpt-6.3-astra -no_mesh_advice, rough": "-",
+   "gpt-6.3-astra -no_results_tool, detailed": "-",
+   "opus-5.5 -no_feedback, detailed": "0/3",
+   "opus-5.5 -no_mesh_advice, detailed": "-",
+   "opus-5.5 -no_mesh_advice, rough": "-",
+   "opus-5.5 -no_results_tool, detailed": "-"
+  }
+ ],
+ "difference from the reference run": [
+  {
+   "task": "launcher",
+   "quantity": "band end",
+   "arm": "gpt-6.3-astra -no_results_tool",
+   "reference": "-7.961",
+   "runs": 3,
+   "median difference": "-0.19 %",
+   "largest difference": "+0.87 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "launcher",
+   "quantity": "band end",
+   "arm": "opus-5.5 -no_results_tool",
+   "reference": "-7.961",
+   "runs": 3,
+   "median difference": "+6.66 %",
+   "largest difference": "+6.66 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "launcher",
+   "quantity": "match",
+   "arm": "gpt-6.3-astra -no_results_tool",
+   "reference": "-33.18",
+   "runs": 3,
+   "median difference": "-6.202",
+   "largest difference": "-6.202",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "launcher",
+   "quantity": "match",
+   "arm": "opus-5.5 -no_results_tool",
+   "reference": "-33.18",
+   "runs": 3,
+   "median difference": "-23.314",
+   "largest difference": "-23.314",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "launcher",
+   "quantity": "upper band",
+   "arm": "gpt-6.3-astra -no_results_tool",
+   "reference": "-12.34",
+   "runs": 3,
+   "median difference": "-9.73 %",
+   "largest difference": "-10.21 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "launcher",
+   "quantity": "upper band",
+   "arm": "opus-5.5 -no_results_tool",
+   "reference": "-12.34",
+   "runs": 3,
+   "median difference": "-3.23 %",
+   "largest difference": "-3.23 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "resonator",
+   "quantity": "level",
+   "arm": "gpt-6.3-astra -no_mesh_advice",
+   "reference": "-4.113",
+   "runs": 6,
+   "median difference": "-0.09 %",
+   "largest difference": "-1.01 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "resonator",
+   "quantity": "level",
+   "arm": "gpt-6.3-astra -no_results_tool",
+   "reference": "-4.113",
+   "runs": 3,
+   "median difference": "-1.01 %",
+   "largest difference": "-1.01 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "resonator",
+   "quantity": "level",
+   "arm": "opus-5.5 -no_mesh_advice",
+   "reference": "-4.113",
+   "runs": 6,
+   "median difference": "-15.04 %",
+   "largest difference": "-17.48 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "resonator",
+   "quantity": "level",
+   "arm": "opus-5.5 -no_results_tool",
+   "reference": "-4.113",
+   "runs": 3,
+   "median difference": "-17.45 %",
+   "largest difference": "-17.49 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "resonator",
+   "quantity": "peak",
+   "arm": "gpt-6.3-astra -no_mesh_advice",
+   "reference": "5.117",
+   "runs": 6,
+   "median difference": "+0.03 %",
+   "largest difference": "+0.05 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "resonator",
+   "quantity": "peak",
+   "arm": "gpt-6.3-astra -no_results_tool",
+   "reference": "5.117",
+   "runs": 3,
+   "median difference": "+0.00 %",
+   "largest difference": "+0.26 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "resonator",
+   "quantity": "peak",
+   "arm": "opus-5.5 -no_mesh_advice",
+   "reference": "5.117",
+   "runs": 6,
+   "median difference": "-0.87 %",
+   "largest difference": "-0.96 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "resonator",
+   "quantity": "peak",
+   "arm": "opus-5.5 -no_results_tool",
+   "reference": "5.117",
+   "runs": 3,
+   "median difference": "-0.87 %",
+   "largest difference": "-0.87 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "round_cavity",
+   "quantity": "first mode",
+   "arm": "gpt-6.3-astra -no_feedback",
+   "reference": "3.094",
+   "runs": 3,
+   "median difference": "-0.99 %",
+   "largest difference": "-1.00 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "round_cavity",
+   "quantity": "first mode",
+   "arm": "opus-5.5 -no_feedback",
+   "reference": "3.094",
+   "runs": 2,
+   "median difference": "-2.61 %",
+   "largest difference": "-2.61 %",
+   "within tolerance": "2/2"
+  },
+  {
+   "task": "round_cavity",
+   "quantity": "second mode",
+   "arm": "gpt-6.3-astra -no_feedback",
+   "reference": "4.93",
+   "runs": 3,
+   "median difference": "-1.33 %",
+   "largest difference": "-1.33 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "round_cavity",
+   "quantity": "second mode",
+   "arm": "opus-5.5 -no_feedback",
+   "reference": "4.93",
+   "runs": 2,
+   "median difference": "-3.08 %",
+   "largest difference": "-3.08 %",
+   "within tolerance": "0/2"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "cutoff",
+   "arm": "gpt-6.3-astra -no_mesh_advice",
+   "reference": "3.806",
+   "runs": 6,
+   "median difference": "+0.08 %",
+   "largest difference": "+0.46 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "cutoff",
+   "arm": "gpt-6.3-astra -no_results_tool",
+   "reference": "3.806",
+   "runs": 3,
+   "median difference": "+0.40 %",
+   "largest difference": "+0.89 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "cutoff",
+   "arm": "opus-5.5 -no_mesh_advice",
+   "reference": "3.806",
+   "runs": 6,
+   "median difference": "-0.86 %",
+   "largest difference": "+6.59 %",
+   "within tolerance": "5/6"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "cutoff",
+   "arm": "opus-5.5 -no_results_tool",
+   "reference": "3.806",
+   "runs": 3,
+   "median difference": "-0.85 %",
+   "largest difference": "-1.25 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "passband",
+   "arm": "gpt-6.3-astra -no_mesh_advice",
+   "reference": "-10.94",
+   "runs": 6,
+   "median difference": "-0.061",
+   "largest difference": "+0.227",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "passband",
+   "arm": "gpt-6.3-astra -no_results_tool",
+   "reference": "-10.94",
+   "runs": 3,
+   "median difference": "-0.036",
+   "largest difference": "+0.288",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "passband",
+   "arm": "opus-5.5 -no_mesh_advice",
+   "reference": "-10.94",
+   "runs": 6,
+   "median difference": "+0.851",
+   "largest difference": "-8.235",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "passband",
+   "arm": "opus-5.5 -no_results_tool",
+   "reference": "-10.94",
+   "runs": 3,
+   "median difference": "+1.030",
+   "largest difference": "+1.031",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "rejection",
+   "arm": "gpt-6.3-astra -no_mesh_advice",
+   "reference": "-24.11",
+   "runs": 6,
+   "median difference": "+0.23 %",
+   "largest difference": "+0.50 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "rejection",
+   "arm": "gpt-6.3-astra -no_results_tool",
+   "reference": "-24.11",
+   "runs": 3,
+   "median difference": "+0.37 %",
+   "largest difference": "+1.33 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "rejection",
+   "arm": "opus-5.5 -no_mesh_advice",
+   "reference": "-24.11",
+   "runs": 6,
+   "median difference": "+2.48 %",
+   "largest difference": "-17.46 %",
+   "within tolerance": "5/6"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "rejection",
+   "arm": "opus-5.5 -no_results_tool",
+   "reference": "-24.11",
+   "runs": 3,
+   "median difference": "+1.79 %",
+   "largest difference": "+1.79 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "transformer",
+   "quantity": "band edge",
+   "arm": "gpt-6.3-astra -no_mesh_advice",
+   "reference": "5.95",
+   "runs": 6,
+   "median difference": "-1.77 %",
+   "largest difference": "-2.04 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "transformer",
+   "quantity": "band edge",
+   "arm": "opus-5.5 -no_mesh_advice",
+   "reference": "5.95",
+   "runs": 6,
+   "median difference": "+1.97 %",
+   "largest difference": "-7.63 %",
+   "within tolerance": "5/6"
+  },
+  {
+   "task": "transformer",
+   "quantity": "low end",
+   "arm": "gpt-6.3-astra -no_mesh_advice",
+   "reference": "-10.66",
+   "runs": 6,
+   "median difference": "-0.06 %",
+   "largest difference": "+0.61 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "transformer",
+   "quantity": "low end",
+   "arm": "opus-5.5 -no_mesh_advice",
+   "reference": "-10.66",
+   "runs": 6,
+   "median difference": "+1.31 %",
+   "largest difference": "+2.86 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "transformer",
+   "quantity": "match",
+   "arm": "gpt-6.3-astra -no_mesh_advice",
+   "reference": "-25.21",
+   "runs": 6,
+   "median difference": "+1.578",
+   "largest difference": "+1.775",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "transformer",
+   "quantity": "match",
+   "arm": "opus-5.5 -no_mesh_advice",
+   "reference": "-25.21",
+   "runs": 6,
+   "median difference": "+5.370",
+   "largest difference": "+5.797",
+   "within tolerance": "3/6"
+  }
+ ],
+ "episodes that failed": [
+  {
+   "arm": "opus-5.5 -no_mesh_advice",
+   "task": "transformer",
+   "request": "rough",
+   "repeat": 0,
+   "what went wrong": "match -19.41 (reference -25.21)"
+  },
+  {
+   "arm": "opus-5.5 -no_mesh_advice",
+   "task": "transformer",
+   "request": "detailed",
+   "repeat": 1,
+   "what went wrong": "band edge 5.497 (reference 5.95)"
+  },
+  {
+   "arm": "opus-5.5 -no_mesh_advice",
+   "task": "transformer",
+   "request": "detailed",
+   "repeat": 2,
+   "what went wrong": "match -19.5 (reference -25.21)"
+  },
+  {
+   "arm": "opus-5.5 -no_mesh_advice",
+   "task": "transformer",
+   "request": "rough",
+   "repeat": 2,
+   "what went wrong": "match -19.51 (reference -25.21)"
+  },
+  {
+   "arm": "opus-5.5 -no_mesh_advice",
+   "task": "stepped_lowpass",
+   "request": "detailed",
+   "repeat": 2,
+   "what went wrong": "cutoff 4.056 (reference 3.806); rejection -19.9 (reference -24.11)"
+  },
+  {
+   "arm": "opus-5.5 -no_feedback",
+   "task": "round_cavity",
+   "request": "detailed",
+   "repeat": 2,
+   "what went wrong": "no valid setup"
+  },
+  {
+   "arm": "opus-5.5 -no_feedback",
+   "task": "round_cavity",
+   "request": "detailed",
+   "repeat": 0,
+   "what went wrong": "second mode 4.779 (reference 4.93)"
+  },
+  {
+   "arm": "opus-5.5 -no_feedback",
+   "task": "round_cavity",
+   "request": "detailed",
+   "repeat": 1,
+   "what went wrong": "second mode 4.779 (reference 4.93)"
+  }
+ ],
+ "usage (sums)": [
+  {
+   "arm": "gpt-6.3-astra -no_feedback",
+   "episodes": 3,
+   "model calls": "44",
+   "seconds": "346",
+   "input tokens": "560,977",
+   "cache read input tokens": "-",
+   "cache creation input tokens": "-",
+   "output tokens": "6,514",
+   "cost usd": "-"
+  },
+  {
+   "arm": "gpt-6.3-astra -no_mesh_advice",
+   "episodes": 18,
+   "model calls": "273",
+   "seconds": "2,111",
+   "input tokens": "3,447,735",
+   "cache read input tokens": "-",
+   "cache creation input tokens": "-",
+   "output tokens": "43,254",
+   "cost usd": "-"
+  },
+  {
+   "arm": "gpt-6.3-astra -no_results_tool",
+   "episodes": 9,
+   "model calls": "91",
+   "seconds": "627",
+   "input tokens": "1,059,383",
+   "cache read input tokens": "-",
+   "cache creation input tokens": "-",
+   "output tokens": "10,575",
+   "cost usd": "-"
+  },
+  {
+   "arm": "opus-5.5 -no_feedback",
+   "episodes": 3,
+   "model calls": "42",
+   "seconds": "447",
+   "input tokens": "126",
+   "cache read input tokens": "124,432",
+   "cache creation input tokens": "287,615",
+   "output tokens": "38,209",
+   "cost usd": "3.09"
+  },
+  {
+   "arm": "opus-5.5 -no_mesh_advice",
+   "episodes": 18,
+   "model calls": "244",
+   "seconds": "2,189",
+   "input tokens": "612",
+   "cache read input tokens": "471,222",
+   "cache creation input tokens": "1,522,636",
+   "output tokens": "173,467",
+   "cost usd": "15.75"
+  },
+  {
+   "arm": "opus-5.5 -no_results_tool",
+   "episodes": 9,
+   "model calls": "97",
+   "seconds": "816",
+   "input tokens": "254",
+   "cache read input tokens": "190,454",
+   "cache creation input tokens": "521,886",
+   "output tokens": "59,435",
+   "cost usd": "5.40"
+  }
+ ]
+}

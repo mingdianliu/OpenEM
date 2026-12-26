@@ -1,0 +1,1812 @@
+{
+ "overall": [
+  {
+   "arm": "gpt-6.3-astra",
+   "request": "blind",
+   "episodes": 57,
+   "task solved": "6/57",
+   "valid setup": "57/57",
+   "valid at once": "56/57",
+   "asked first": "53/57",
+   "questions right": "125/174",
+   "target reached": "-",
+   "tuning runs": "-",
+   "mesh check right": "3/3",
+   "charts right": "48/48",
+   "model calls": "10",
+   "model time (s)": "119"
+  },
+  {
+   "arm": "opus-5.5",
+   "request": "blind",
+   "episodes": 57,
+   "task solved": "5/57",
+   "valid setup": "57/57",
+   "valid at once": "54/57",
+   "asked first": "43/57",
+   "questions right": "112/162",
+   "target reached": "-",
+   "tuning runs": "-",
+   "mesh check right": "-",
+   "charts right": "42/42",
+   "model calls": "10",
+   "model time (s)": "84"
+  }
+ ],
+ "tasks solved": [
+  {
+   "task": "dipole_over_ground",
+   "gpt-6.3-astra, blind": "0/3",
+   "opus-5.5, blind": "0/3"
+  },
+  {
+   "task": "yagi",
+   "gpt-6.3-astra, blind": "0/3",
+   "opus-5.5, blind": "0/3"
+  },
+  {
+   "task": "bowtie",
+   "gpt-6.3-astra, blind": "0/3",
+   "opus-5.5, blind": "0/3"
+  },
+  {
+   "task": "patch_pair",
+   "gpt-6.3-astra, blind": "0/3",
+   "opus-5.5, blind": "0/3"
+  },
+  {
+   "task": "via",
+   "gpt-6.3-astra, blind": "0/3",
+   "opus-5.5, blind": "0/3"
+  },
+  {
+   "task": "pifa",
+   "gpt-6.3-astra, blind": "2/3",
+   "opus-5.5, blind": "0/3"
+  },
+  {
+   "task": "bragg",
+   "gpt-6.3-astra, blind": "0/3",
+   "opus-5.5, blind": "0/3"
+  },
+  {
+   "task": "transformer",
+   "gpt-6.3-astra, blind": "0/3",
+   "opus-5.5, blind": "0/3"
+  },
+  {
+   "task": "stepped_lowpass",
+   "gpt-6.3-astra, blind": "0/3",
+   "opus-5.5, blind": "0/3"
+  },
+  {
+   "task": "tee",
+   "gpt-6.3-astra, blind": "0/3",
+   "opus-5.5, blind": "0/3"
+  },
+  {
+   "task": "lossy_line",
+   "gpt-6.3-astra, blind": "0/3",
+   "opus-5.5, blind": "2/3"
+  },
+  {
+   "task": "resonator",
+   "gpt-6.3-astra, blind": "0/3",
+   "opus-5.5, blind": "0/3"
+  },
+  {
+   "task": "reflector",
+   "gpt-6.3-astra, blind": "3/3",
+   "opus-5.5, blind": "3/3"
+  },
+  {
+   "task": "cavity",
+   "gpt-6.3-astra, blind": "0/3",
+   "opus-5.5, blind": "0/3"
+  },
+  {
+   "task": "absorber",
+   "gpt-6.3-astra, blind": "0/3",
+   "opus-5.5, blind": "0/3"
+  },
+  {
+   "task": "fss",
+   "gpt-6.3-astra, blind": "0/3",
+   "opus-5.5, blind": "0/3"
+  },
+  {
+   "task": "waveguide",
+   "gpt-6.3-astra, blind": "0/3",
+   "opus-5.5, blind": "0/3"
+  },
+  {
+   "task": "launcher",
+   "gpt-6.3-astra, blind": "0/3",
+   "opus-5.5, blind": "0/3"
+  },
+  {
+   "task": "round_cavity",
+   "gpt-6.3-astra, blind": "1/3",
+   "opus-5.5, blind": "0/3"
+  }
+ ],
+ "difference from the reference run": [
+  {
+   "task": "bowtie",
+   "quantity": "directivity",
+   "arm": "gpt-6.3-astra",
+   "reference": "3.729",
+   "runs": 3,
+   "median difference": "-33.82 %",
+   "largest difference": "-34.11 %",
+   "within tolerance": "1/3"
+  },
+  {
+   "task": "bowtie",
+   "quantity": "match",
+   "arm": "gpt-6.3-astra",
+   "reference": "-10.43",
+   "runs": 3,
+   "median difference": "+8.078",
+   "largest difference": "+8.341",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "bowtie",
+   "quantity": "resistance",
+   "arm": "gpt-6.3-astra",
+   "reference": "248.9",
+   "runs": 3,
+   "median difference": "-4.56 %",
+   "largest difference": "-8.13 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "bragg",
+   "quantity": "band edge",
+   "arm": "opus-5.5",
+   "reference": "0.2831",
+   "runs": 1,
+   "median difference": "+234.95 %",
+   "largest difference": "+234.95 %",
+   "within tolerance": "0/1"
+  },
+  {
+   "task": "bragg",
+   "quantity": "stop band",
+   "arm": "opus-5.5",
+   "reference": "0.0274",
+   "runs": 2,
+   "median difference": "+1776.90 %",
+   "largest difference": "+1831.57 %",
+   "within tolerance": "0/2"
+  },
+  {
+   "task": "cavity",
+   "quantity": "first mode",
+   "arm": "gpt-6.3-astra",
+   "reference": "4.211",
+   "runs": 2,
+   "median difference": "-0.40 %",
+   "largest difference": "-2.36 %",
+   "within tolerance": "1/2"
+  },
+  {
+   "task": "cavity",
+   "quantity": "first mode",
+   "arm": "opus-5.5",
+   "reference": "4.211",
+   "runs": 2,
+   "median difference": "+11.38 %",
+   "largest difference": "+11.39 %",
+   "within tolerance": "0/2"
+  },
+  {
+   "task": "cavity",
+   "quantity": "level",
+   "arm": "gpt-6.3-astra",
+   "reference": "-20.05",
+   "runs": 2,
+   "median difference": "-96.78 %",
+   "largest difference": "-97.06 %",
+   "within tolerance": "0/2"
+  },
+  {
+   "task": "cavity",
+   "quantity": "level",
+   "arm": "opus-5.5",
+   "reference": "-20.05",
+   "runs": 2,
+   "median difference": "+134.09 %",
+   "largest difference": "+159.95 %",
+   "within tolerance": "0/2"
+  },
+  {
+   "task": "cavity",
+   "quantity": "second mode",
+   "arm": "opus-5.5",
+   "reference": "7.195",
+   "runs": 2,
+   "median difference": "+5.71 %",
+   "largest difference": "+5.73 %",
+   "within tolerance": "0/2"
+  },
+  {
+   "task": "dipole_over_ground",
+   "quantity": "beam",
+   "arm": "gpt-6.3-astra",
+   "reference": "74.31",
+   "runs": 3,
+   "median difference": "-4.28 %",
+   "largest difference": "-4.30 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "dipole_over_ground",
+   "quantity": "beam",
+   "arm": "opus-5.5",
+   "reference": "74.31",
+   "runs": 3,
+   "median difference": "-3.86 %",
+   "largest difference": "-4.00 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "dipole_over_ground",
+   "quantity": "directivity",
+   "arm": "gpt-6.3-astra",
+   "reference": "7.42",
+   "runs": 3,
+   "median difference": "+1.78 %",
+   "largest difference": "+1.79 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "dipole_over_ground",
+   "quantity": "directivity",
+   "arm": "opus-5.5",
+   "reference": "7.42",
+   "runs": 3,
+   "median difference": "+1.59 %",
+   "largest difference": "+1.65 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "dipole_over_ground",
+   "quantity": "match",
+   "arm": "gpt-6.3-astra",
+   "reference": "-32.83",
+   "runs": 3,
+   "median difference": "+15.305",
+   "largest difference": "+15.305",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "dipole_over_ground",
+   "quantity": "match",
+   "arm": "opus-5.5",
+   "reference": "-32.83",
+   "runs": 3,
+   "median difference": "+12.218",
+   "largest difference": "+15.891",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "dipole_over_ground",
+   "quantity": "resonance",
+   "arm": "gpt-6.3-astra",
+   "reference": "1.012",
+   "runs": 3,
+   "median difference": "-15.18 %",
+   "largest difference": "-15.33 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "dipole_over_ground",
+   "quantity": "resonance",
+   "arm": "opus-5.5",
+   "reference": "1.012",
+   "runs": 3,
+   "median difference": "-15.04 %",
+   "largest difference": "-16.49 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "fss",
+   "quantity": "slope",
+   "arm": "gpt-6.3-astra",
+   "reference": "0.5251",
+   "runs": 2,
+   "median difference": "+14.44 %",
+   "largest difference": "+33.66 %",
+   "within tolerance": "1/2"
+  },
+  {
+   "task": "fss",
+   "quantity": "slope",
+   "arm": "opus-5.5",
+   "reference": "0.5251",
+   "runs": 2,
+   "median difference": "+88.47 %",
+   "largest difference": "+88.55 %",
+   "within tolerance": "0/2"
+  },
+  {
+   "task": "fss",
+   "quantity": "stop",
+   "arm": "gpt-6.3-astra",
+   "reference": "8.61",
+   "runs": 2,
+   "median difference": "+23.18 %",
+   "largest difference": "+37.52 %",
+   "within tolerance": "0/2"
+  },
+  {
+   "task": "fss",
+   "quantity": "stop",
+   "arm": "opus-5.5",
+   "reference": "8.61",
+   "runs": 2,
+   "median difference": "+10.33 %",
+   "largest difference": "+10.33 %",
+   "within tolerance": "0/2"
+  },
+  {
+   "task": "launcher",
+   "quantity": "band end",
+   "arm": "gpt-6.3-astra",
+   "reference": "-7.961",
+   "runs": 3,
+   "median difference": "-31.42 %",
+   "largest difference": "-61.71 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "launcher",
+   "quantity": "band end",
+   "arm": "opus-5.5",
+   "reference": "-7.961",
+   "runs": 3,
+   "median difference": "+38.21 %",
+   "largest difference": "+47.01 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "launcher",
+   "quantity": "match",
+   "arm": "gpt-6.3-astra",
+   "reference": "-33.18",
+   "runs": 3,
+   "median difference": "+27.146",
+   "largest difference": "+29.834",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "launcher",
+   "quantity": "match",
+   "arm": "opus-5.5",
+   "reference": "-33.18",
+   "runs": 3,
+   "median difference": "+20.932",
+   "largest difference": "+21.003",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "launcher",
+   "quantity": "upper band",
+   "arm": "gpt-6.3-astra",
+   "reference": "-12.34",
+   "runs": 3,
+   "median difference": "-52.20 %",
+   "largest difference": "-73.01 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "launcher",
+   "quantity": "upper band",
+   "arm": "opus-5.5",
+   "reference": "-12.34",
+   "runs": 3,
+   "median difference": "-20.53 %",
+   "largest difference": "-24.47 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "lossy_line",
+   "quantity": "loss",
+   "arm": "gpt-6.3-astra",
+   "reference": "-1.036",
+   "runs": 1,
+   "median difference": "+7.89 %",
+   "largest difference": "+7.89 %",
+   "within tolerance": "1/1"
+  },
+  {
+   "task": "lossy_line",
+   "quantity": "loss",
+   "arm": "opus-5.5",
+   "reference": "-1.036",
+   "runs": 2,
+   "median difference": "+1.20 %",
+   "largest difference": "+3.90 %",
+   "within tolerance": "2/2"
+  },
+  {
+   "task": "lossy_line",
+   "quantity": "match",
+   "arm": "gpt-6.3-astra",
+   "reference": "-24.32",
+   "runs": 1,
+   "median difference": "+8.498",
+   "largest difference": "+8.498",
+   "within tolerance": "0/1"
+  },
+  {
+   "task": "lossy_line",
+   "quantity": "match",
+   "arm": "opus-5.5",
+   "reference": "-24.32",
+   "runs": 2,
+   "median difference": "+4.297",
+   "largest difference": "+4.605",
+   "within tolerance": "2/2"
+  },
+  {
+   "task": "patch_pair",
+   "quantity": "coupling",
+   "arm": "gpt-6.3-astra",
+   "reference": "-16.4",
+   "runs": 2,
+   "median difference": "-8.053",
+   "largest difference": "-8.054",
+   "within tolerance": "0/2"
+  },
+  {
+   "task": "patch_pair",
+   "quantity": "coupling",
+   "arm": "opus-5.5",
+   "reference": "-16.4",
+   "runs": 1,
+   "median difference": "-8.847",
+   "largest difference": "-8.847",
+   "within tolerance": "0/1"
+  },
+  {
+   "task": "patch_pair",
+   "quantity": "match",
+   "arm": "gpt-6.3-astra",
+   "reference": "-11.63",
+   "runs": 2,
+   "median difference": "+5.955",
+   "largest difference": "+5.955",
+   "within tolerance": "0/2"
+  },
+  {
+   "task": "patch_pair",
+   "quantity": "match",
+   "arm": "opus-5.5",
+   "reference": "-11.63",
+   "runs": 1,
+   "median difference": "+6.089",
+   "largest difference": "+6.089",
+   "within tolerance": "0/1"
+  },
+  {
+   "task": "patch_pair",
+   "quantity": "resonance",
+   "arm": "gpt-6.3-astra",
+   "reference": "2.381",
+   "runs": 2,
+   "median difference": "-0.03 %",
+   "largest difference": "-0.03 %",
+   "within tolerance": "2/2"
+  },
+  {
+   "task": "patch_pair",
+   "quantity": "resonance",
+   "arm": "opus-5.5",
+   "reference": "2.381",
+   "runs": 1,
+   "median difference": "+0.12 %",
+   "largest difference": "+0.12 %",
+   "within tolerance": "1/1"
+  },
+  {
+   "task": "pifa",
+   "quantity": "directivity",
+   "arm": "gpt-6.3-astra",
+   "reference": "3.967",
+   "runs": 3,
+   "median difference": "-3.42 %",
+   "largest difference": "-5.54 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "pifa",
+   "quantity": "directivity",
+   "arm": "opus-5.5",
+   "reference": "3.967",
+   "runs": 3,
+   "median difference": "+24.00 %",
+   "largest difference": "+38.86 %",
+   "within tolerance": "1/3"
+  },
+  {
+   "task": "pifa",
+   "quantity": "match",
+   "arm": "gpt-6.3-astra",
+   "reference": "-25.93",
+   "runs": 3,
+   "median difference": "+11.654",
+   "largest difference": "+14.321",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "pifa",
+   "quantity": "match",
+   "arm": "opus-5.5",
+   "reference": "-25.93",
+   "runs": 3,
+   "median difference": "+17.393",
+   "largest difference": "+18.637",
+   "within tolerance": "1/3"
+  },
+  {
+   "task": "pifa",
+   "quantity": "resonance",
+   "arm": "gpt-6.3-astra",
+   "reference": "2.22",
+   "runs": 3,
+   "median difference": "-0.53 %",
+   "largest difference": "+13.94 %",
+   "within tolerance": "2/3"
+  },
+  {
+   "task": "pifa",
+   "quantity": "resonance",
+   "arm": "opus-5.5",
+   "reference": "2.22",
+   "runs": 3,
+   "median difference": "-0.30 %",
+   "largest difference": "-3.96 %",
+   "within tolerance": "2/3"
+  },
+  {
+   "task": "reflector",
+   "quantity": "across",
+   "arm": "gpt-6.3-astra",
+   "reference": "92.75",
+   "runs": 3,
+   "median difference": "-0.31 %",
+   "largest difference": "-0.31 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "reflector",
+   "quantity": "across",
+   "arm": "opus-5.5",
+   "reference": "92.75",
+   "runs": 3,
+   "median difference": "+0.33 %",
+   "largest difference": "+0.33 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "reflector",
+   "quantity": "along",
+   "arm": "gpt-6.3-astra",
+   "reference": "63.09",
+   "runs": 3,
+   "median difference": "-0.10 %",
+   "largest difference": "-0.10 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "reflector",
+   "quantity": "along",
+   "arm": "opus-5.5",
+   "reference": "63.09",
+   "runs": 3,
+   "median difference": "-0.07 %",
+   "largest difference": "-0.07 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "reflector",
+   "quantity": "directivity",
+   "arm": "gpt-6.3-astra",
+   "reference": "8.055",
+   "runs": 3,
+   "median difference": "+0.21 %",
+   "largest difference": "+0.21 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "reflector",
+   "quantity": "directivity",
+   "arm": "opus-5.5",
+   "reference": "8.055",
+   "runs": 3,
+   "median difference": "-0.06 %",
+   "largest difference": "-0.06 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "reflector",
+   "quantity": "front to back",
+   "arm": "gpt-6.3-astra",
+   "reference": "15.49",
+   "runs": 3,
+   "median difference": "+0.80 %",
+   "largest difference": "+0.80 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "reflector",
+   "quantity": "front to back",
+   "arm": "opus-5.5",
+   "reference": "15.49",
+   "runs": 3,
+   "median difference": "+0.14 %",
+   "largest difference": "+0.14 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "resonator",
+   "quantity": "level",
+   "arm": "gpt-6.3-astra",
+   "reference": "-4.113",
+   "runs": 1,
+   "median difference": "+23.89 %",
+   "largest difference": "+23.89 %",
+   "within tolerance": "1/1"
+  },
+  {
+   "task": "resonator",
+   "quantity": "level",
+   "arm": "opus-5.5",
+   "reference": "-4.113",
+   "runs": 3,
+   "median difference": "+29.05 %",
+   "largest difference": "+134.71 %",
+   "within tolerance": "2/3"
+  },
+  {
+   "task": "resonator",
+   "quantity": "peak",
+   "arm": "gpt-6.3-astra",
+   "reference": "5.117",
+   "runs": 1,
+   "median difference": "-5.10 %",
+   "largest difference": "-5.10 %",
+   "within tolerance": "0/1"
+  },
+  {
+   "task": "resonator",
+   "quantity": "peak",
+   "arm": "opus-5.5",
+   "reference": "5.117",
+   "runs": 3,
+   "median difference": "-8.88 %",
+   "largest difference": "-12.05 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "round_cavity",
+   "quantity": "first mode",
+   "arm": "gpt-6.3-astra",
+   "reference": "3.094",
+   "runs": 3,
+   "median difference": "-0.98 %",
+   "largest difference": "+13.11 %",
+   "within tolerance": "2/3"
+  },
+  {
+   "task": "round_cavity",
+   "quantity": "first mode",
+   "arm": "opus-5.5",
+   "reference": "3.094",
+   "runs": 1,
+   "median difference": "+12.60 %",
+   "largest difference": "+12.60 %",
+   "within tolerance": "0/1"
+  },
+  {
+   "task": "round_cavity",
+   "quantity": "second mode",
+   "arm": "gpt-6.3-astra",
+   "reference": "4.93",
+   "runs": 2,
+   "median difference": "+0.50 %",
+   "largest difference": "+2.50 %",
+   "within tolerance": "2/2"
+  },
+  {
+   "task": "round_cavity",
+   "quantity": "second mode",
+   "arm": "opus-5.5",
+   "reference": "4.93",
+   "runs": 2,
+   "median difference": "+7.28 %",
+   "largest difference": "+9.25 %",
+   "within tolerance": "0/2"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "cutoff",
+   "arm": "gpt-6.3-astra",
+   "reference": "3.806",
+   "runs": 3,
+   "median difference": "-39.80 %",
+   "largest difference": "-42.68 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "cutoff",
+   "arm": "opus-5.5",
+   "reference": "3.806",
+   "runs": 2,
+   "median difference": "-46.19 %",
+   "largest difference": "-46.26 %",
+   "within tolerance": "0/2"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "passband",
+   "arm": "gpt-6.3-astra",
+   "reference": "-10.94",
+   "runs": 3,
+   "median difference": "+9.684",
+   "largest difference": "+10.572",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "passband",
+   "arm": "opus-5.5",
+   "reference": "-10.94",
+   "runs": 3,
+   "median difference": "+10.145",
+   "largest difference": "+10.221",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "rejection",
+   "arm": "gpt-6.3-astra",
+   "reference": "-24.11",
+   "runs": 3,
+   "median difference": "-40.08 %",
+   "largest difference": "-55.67 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "stepped_lowpass",
+   "quantity": "rejection",
+   "arm": "opus-5.5",
+   "reference": "-24.11",
+   "runs": 2,
+   "median difference": "+18.86 %",
+   "largest difference": "+35.05 %",
+   "within tolerance": "1/2"
+  },
+  {
+   "task": "tee",
+   "quantity": "left",
+   "arm": "gpt-6.3-astra",
+   "reference": "-3.541",
+   "runs": 3,
+   "median difference": "+12.99 %",
+   "largest difference": "+13.00 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "tee",
+   "quantity": "left",
+   "arm": "opus-5.5",
+   "reference": "-3.541",
+   "runs": 3,
+   "median difference": "+12.55 %",
+   "largest difference": "+13.64 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "tee",
+   "quantity": "reflection",
+   "arm": "gpt-6.3-astra",
+   "reference": "-9.455",
+   "runs": 3,
+   "median difference": "-0.196",
+   "largest difference": "-0.196",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "tee",
+   "quantity": "reflection",
+   "arm": "opus-5.5",
+   "reference": "-9.455",
+   "runs": 3,
+   "median difference": "-0.021",
+   "largest difference": "-0.194",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "tee",
+   "quantity": "right",
+   "arm": "gpt-6.3-astra",
+   "reference": "-3.541",
+   "runs": 3,
+   "median difference": "+12.99 %",
+   "largest difference": "+13.00 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "tee",
+   "quantity": "right",
+   "arm": "opus-5.5",
+   "reference": "-3.541",
+   "runs": 3,
+   "median difference": "+12.55 %",
+   "largest difference": "+13.64 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "transformer",
+   "quantity": "low end",
+   "arm": "gpt-6.3-astra",
+   "reference": "-10.66",
+   "runs": 1,
+   "median difference": "+42.42 %",
+   "largest difference": "+42.42 %",
+   "within tolerance": "0/1"
+  },
+  {
+   "task": "via",
+   "quantity": "low band",
+   "arm": "gpt-6.3-astra",
+   "reference": "-20.1",
+   "runs": 2,
+   "median difference": "+0.40 %",
+   "largest difference": "+20.61 %",
+   "within tolerance": "2/2"
+  },
+  {
+   "task": "via",
+   "quantity": "low band",
+   "arm": "opus-5.5",
+   "reference": "-20.1",
+   "runs": 2,
+   "median difference": "+8.45 %",
+   "largest difference": "+13.54 %",
+   "within tolerance": "2/2"
+  },
+  {
+   "task": "via",
+   "quantity": "reflection",
+   "arm": "gpt-6.3-astra",
+   "reference": "-14.31",
+   "runs": 2,
+   "median difference": "-5.628",
+   "largest difference": "-10.323",
+   "within tolerance": "2/2"
+  },
+  {
+   "task": "via",
+   "quantity": "reflection",
+   "arm": "opus-5.5",
+   "reference": "-14.31",
+   "runs": 2,
+   "median difference": "-0.361",
+   "largest difference": "-1.375",
+   "within tolerance": "2/2"
+  },
+  {
+   "task": "via",
+   "quantity": "through",
+   "arm": "gpt-6.3-astra",
+   "reference": "-0.3813",
+   "runs": 2,
+   "median difference": "-1.045",
+   "largest difference": "-1.530",
+   "within tolerance": "0/2"
+  },
+  {
+   "task": "via",
+   "quantity": "through",
+   "arm": "opus-5.5",
+   "reference": "-0.3813",
+   "runs": 2,
+   "median difference": "-0.258",
+   "largest difference": "-0.603",
+   "within tolerance": "1/2"
+  },
+  {
+   "task": "waveguide",
+   "quantity": "below cut-off",
+   "arm": "gpt-6.3-astra",
+   "reference": "-75.94",
+   "runs": 3,
+   "median difference": "+1.71 %",
+   "largest difference": "-12.05 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "waveguide",
+   "quantity": "below cut-off",
+   "arm": "opus-5.5",
+   "reference": "-75.94",
+   "runs": 3,
+   "median difference": "-28.70 %",
+   "largest difference": "-33.20 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "waveguide",
+   "quantity": "onset",
+   "arm": "gpt-6.3-astra",
+   "reference": "6.36",
+   "runs": 3,
+   "median difference": "+0.25 %",
+   "largest difference": "+1.41 %",
+   "within tolerance": "3/3"
+  },
+  {
+   "task": "waveguide",
+   "quantity": "onset",
+   "arm": "opus-5.5",
+   "reference": "6.36",
+   "runs": 3,
+   "median difference": "-2.92 %",
+   "largest difference": "-3.80 %",
+   "within tolerance": "1/3"
+  },
+  {
+   "task": "waveguide",
+   "quantity": "through",
+   "arm": "gpt-6.3-astra",
+   "reference": "-5.725",
+   "runs": 3,
+   "median difference": "-4.462",
+   "largest difference": "-13.026",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "waveguide",
+   "quantity": "through",
+   "arm": "opus-5.5",
+   "reference": "-5.725",
+   "runs": 3,
+   "median difference": "-2.411",
+   "largest difference": "-3.182",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "yagi",
+   "quantity": "forward",
+   "arm": "gpt-6.3-astra",
+   "reference": "8.397",
+   "runs": 3,
+   "median difference": "-47.56 %",
+   "largest difference": "-62.32 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "yagi",
+   "quantity": "forward",
+   "arm": "opus-5.5",
+   "reference": "8.397",
+   "runs": 3,
+   "median difference": "-44.59 %",
+   "largest difference": "-45.16 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "yagi",
+   "quantity": "front to back",
+   "arm": "gpt-6.3-astra",
+   "reference": "14.65",
+   "runs": 3,
+   "median difference": "-104.39 %",
+   "largest difference": "-108.74 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "yagi",
+   "quantity": "front to back",
+   "arm": "opus-5.5",
+   "reference": "14.65",
+   "runs": 3,
+   "median difference": "-100.10 %",
+   "largest difference": "-100.26 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "yagi",
+   "quantity": "match",
+   "arm": "gpt-6.3-astra",
+   "reference": "-13.95",
+   "runs": 3,
+   "median difference": "+7.519",
+   "largest difference": "+7.748",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "yagi",
+   "quantity": "match",
+   "arm": "opus-5.5",
+   "reference": "-13.95",
+   "runs": 3,
+   "median difference": "+7.234",
+   "largest difference": "+7.234",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "yagi",
+   "quantity": "resonance",
+   "arm": "gpt-6.3-astra",
+   "reference": "0.9844",
+   "runs": 3,
+   "median difference": "-10.77 %",
+   "largest difference": "-11.02 %",
+   "within tolerance": "0/3"
+  },
+  {
+   "task": "yagi",
+   "quantity": "resonance",
+   "arm": "opus-5.5",
+   "reference": "0.9844",
+   "runs": 3,
+   "median difference": "-9.99 %",
+   "largest difference": "-10.26 %",
+   "within tolerance": "0/3"
+  }
+ ],
+ "episodes that failed": [
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "dipole_over_ground",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "resonance 0.8587 (reference 1.012); beam 71.13 (reference 74.31)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "yagi",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "forward 6.201 (reference 8.397); front to back 0.815 (reference 14.65); resonance 0.8871 (reference 0.9844); match -9.578 (reference -13.95)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "bowtie",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "match -2.349 (reference -10.43); directivity 2.467 (reference 3.729)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "patch_pair",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "match -5.672 (reference -11.63); coupling -24.46 (reference -16.4)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "via",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "bragg",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "transformer",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "low end -15.19 (reference -10.66)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "stepped_lowpass",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "cutoff 2.437 (reference 3.806); rejection -10.69 (reference -24.11); passband -1.582 (reference -10.94)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "tee",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "left -3.999 (reference -3.541); right -3.999 (reference -3.541)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "lossy_line",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "match -15.82 (reference -24.32)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "resonator",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "peak 4.856 (reference 5.117)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "cavity",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "absorber",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "fss",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "stop 9.371 (reference 8.61)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "waveguide",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "through -6.753 (reference -5.725)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "launcher",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "match -3.345 (reference -33.18); upper band -3.331 (reference -12.34); band end -3.048 (reference -7.961)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "yagi",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "forward 3.164 (reference 8.397); front to back -1.279 (reference 14.65); resonance 0.8759 (reference 0.9844); match -6.434 (reference -13.95)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "round_cavity",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "first mode 3.5 (reference 3.094)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "dipole_over_ground",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "resonance 0.8588 (reference 1.012); beam 71.12 (reference 74.31)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "patch_pair",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "bowtie",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "match -2.086 (reference -10.43); directivity 2.457 (reference 3.729)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "transformer",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "tee",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "left -4.001 (reference -3.541); right -4.001 (reference -3.541)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "stepped_lowpass",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "cutoff 2.181 (reference 3.806); rejection -19.08 (reference -24.11); passband -0.3653 (reference -10.94)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "via",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "through -0.9406 (reference -0.3813)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "lossy_line",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "resonator",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "fss",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "stop 11.84 (reference 8.61); slope 0.7019 (reference 0.5251)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "bragg",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "absorber",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "waveguide",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "through -18.75 (reference -5.725)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "pifa",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "resonance 2.529 (reference 2.22)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "cavity",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "first mode 4.111 (reference 4.211); level -0.7006 (reference -20.05)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "launcher",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "match -12.6 (reference -33.18); upper band -10.72 (reference -12.34); band end -11.24 (reference -7.961)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "yagi",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "forward 4.404 (reference 8.397); front to back -0.6437 (reference 14.65); resonance 0.8784 (reference 0.9844); match -6.205 (reference -13.95)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "patch_pair",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "match -5.672 (reference -11.63); coupling -24.46 (reference -16.4)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "round_cavity",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "dipole_over_ground",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "resonance 0.8572 (reference 1.012); beam 71.16 (reference 74.31)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "bowtie",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "match -2.541 (reference -10.43)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "via",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "through -1.912 (reference -0.3813)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "transformer",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "tee",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "left -4.001 (reference -3.541); right -4.001 (reference -3.541)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "bragg",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "fss",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "stepped_lowpass",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "cutoff 2.291 (reference 3.806); rejection -14.45 (reference -24.11); passband -1.253 (reference -10.94)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "lossy_line",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "resonator",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "absorber",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "cavity",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "level -0.5904 (reference -20.05)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "launcher",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "match -6.034 (reference -33.18); upper band -5.899 (reference -12.34); band end -5.459 (reference -7.961)"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "task": "waveguide",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "through -10.19 (reference -5.725)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "bowtie",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "the run failed: RuntimeError: RuntimeError: port 'feed': the recorded field does not cover the port cells alon"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "dipole_over_ground",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "resonance 0.8602 (reference 1.012)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "pifa",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "resonance 2.132 (reference 2.22); match -7.296 (reference -25.93); directivity 4.918 (reference 3.967)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "patch_pair",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "via",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "yagi",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "forward 4.653 (reference 8.397); front to back -0.01455 (reference 14.65); resonance 0.8861 (reference 0.9844); match -6.719 (reference -13.95)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "transformer",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "bragg",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "stop band 0.5292 (reference 0.0274); band edge 0.9483 (reference 0.2831)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "tee",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "left -3.976 (reference -3.541); right -3.976 (reference -3.541)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "resonator",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "peak 4.5 (reference 5.117); level -9.654 (reference -4.113)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "stepped_lowpass",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "cutoff 2.05 (reference 3.806); passband -0.835 (reference -10.94)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "fss",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "stop 9.5 (reference 8.61); slope 0.9892 (reference 0.5251)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "absorber",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "waveguide",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "onset 6.118 (reference 6.36); through -8.136 (reference -5.725)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "pifa",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "directivity 5.508 (reference 3.967)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "cavity",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "first mode 4.69 (reference 4.211); second mode 7.607 (reference 7.195); level -52.13 (reference -20.05)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "launcher",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "match -12.25 (reference -33.18); upper band -9.967 (reference -12.34); band end -11 (reference -7.961)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "bowtie",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "the run failed: RuntimeError: RuntimeError: port 'feed': the recorded field does not cover the port cells alon"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "yagi",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "forward 4.654 (reference 8.397); front to back -0.01455 (reference 14.65); resonance 0.8861 (reference 0.9844); match -6.719 (reference -13.95)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "dipole_over_ground",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "resonance 0.8783 (reference 1.012)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "patch_pair",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "round_cavity",
+   "request": "blind",
+   "repeat": 0,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "via",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "transformer",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "bragg",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "tee",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "left -4.023 (reference -3.541); right -4.023 (reference -3.541)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "lossy_line",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "stepped_lowpass",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "cutoff 2.045 (reference 3.806); passband -0.792 (reference -10.94)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "resonator",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "peak 4.675 (reference 5.117)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "absorber",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "waveguide",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "onset 6.174 (reference 6.36); through -4.606 (reference -5.725)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "fss",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "round_cavity",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "second mode 5.386 (reference 4.93)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "cavity",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "first mode 4.689 (reference 4.211); second mode 7.605 (reference 7.195); level -41.76 (reference -20.05)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "pifa",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "match -8.539 (reference -25.93)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "launcher",
+   "request": "blind",
+   "repeat": 1,
+   "what went wrong": "match -12.42 (reference -33.18); upper band -9.321 (reference -12.34); band end -11.7 (reference -7.961)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "bowtie",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "the run failed: RuntimeError: RuntimeError: port 'feed': the recorded field does not cover the port cells alon"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "yagi",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "forward 4.605 (reference 8.397); front to back -0.03843 (reference 14.65); resonance 0.8835 (reference 0.9844); match -6.771 (reference -13.95)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "dipole_over_ground",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "resonance 0.8455 (reference 1.012)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "patch_pair",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "match -5.538 (reference -11.63); coupling -25.25 (reference -16.4)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "via",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "through -0.9846 (reference -0.3813)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "transformer",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "resonator",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "peak 4.662 (reference 5.117)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "fss",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "stop 9.5 (reference 8.61); slope 0.9901 (reference 0.5251)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "bragg",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "stop band 0.4992 (reference 0.0274)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "tee",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "left -3.985 (reference -3.541); right -3.985 (reference -3.541)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "stepped_lowpass",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "rejection -32.57 (reference -24.11); passband -0.7159 (reference -10.94)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "waveguide",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "through -8.906 (reference -5.725)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "absorber",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "launcher",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "match -12.18 (reference -33.18); upper band -9.809 (reference -12.34); band end -10.37 (reference -7.961)"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "cavity",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "a checked quantity could not be measured"
+  },
+  {
+   "arm": "opus-5.5",
+   "task": "round_cavity",
+   "request": "blind",
+   "repeat": 2,
+   "what went wrong": "first mode 3.484 (reference 3.094); second mode 5.193 (reference 4.93)"
+  }
+ ],
+ "usage (sums)": [
+  {
+   "arm": "gpt-6.3-astra",
+   "episodes": 57,
+   "model calls": "548",
+   "seconds": "6,527",
+   "input tokens": "6,430,584",
+   "cache read input tokens": "-",
+   "cache creation input tokens": "-",
+   "output tokens": "72,202",
+   "cost usd": "-"
+  },
+  {
+   "arm": "opus-5.5",
+   "episodes": 57,
+   "model calls": "533",
+   "seconds": "5,071",
+   "input tokens": "1,382",
+   "cache read input tokens": "1,097,320",
+   "cache creation input tokens": "2,873,964",
+   "output tokens": "406,558",
+   "cost usd": "31.35"
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+{
+ "gpu": "NVIDIA H800",
+ "array_mib": 2048,
+ "gb_per_s": {
+  "copy": 2625.3,
+  "scale": 2625.7,
+  "add": 2961.9,
+  "triad": 2961.9,
+  "read": 3205.7,
+  "write": 3223.3
+ },
+ "best_gb_per_s": 3223.3
+}

@@ -1,0 +1,42 @@
+{
+ "case": "waveguide_loss",
+ "conductivity": 100000.0,
+ "options": {},
+ "cells": 125888,
+ "grid": [
+  28,
+  16,
+  281
+ ],
+ "time_steps": 322076,
+ "same_mesh": true,
+ "seconds": 20.76,
+ "surface_resistance_ohm": 0.6283185307179586,
+ "freq_ghz": {
+  "low": 8.0,
+  "mid": 10.0,
+  "high": 12.0
+ },
+ "alpha_np_per_m": {
+  "low": 0.4577085392549679,
+  "mid": 0.30162953320292935,
+  "high": 0.24982526470053074
+ },
+ "alpha_closed_form_np_per_m": {
+  "low": 0.45766329448492865,
+  "mid": 0.30051781367226704,
+  "high": 0.24802662807719178
+ },
+ "alpha_relative_error": {
+  "low": 9.886038619333348e-05,
+  "mid": 0.003699346528171832,
+  "high": 0.007251788395797432
+ },
+ "alpha_relative_error_max": 0.007251788395797432,
+ "through_perfect_walls_error_max": 7.941557389479215e-08,
+ "constant_resistance_error": {
+  "low": 0.11803398874989468,
+  "mid": 0.0,
+  "high": -0.0871290708247231
+ }
+}

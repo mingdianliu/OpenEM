@@ -172,9 +172,10 @@ def test_subpixel_supported_with_extras(sc):
     assert len(np.unique(np.round(off.eps_ex, 6))) == 3
 
 
-def test_subpixel_fails_closed_without_extras():
-    """Without tidy3d-extras, subpixel=True has to raise and **must not** fall back silently to
-    point sampling.
+def test_subpixel_without_extras_is_averaged_or_refused():
+    """Without tidy3d-extras, subpixel=True **must not** turn into point sampling silently:
+    OpenEM averages the permittivity itself (``scene/geometry.py``), and where the add-on is
+    demanded (``OPENEM_SUBPIXEL=extras``) the build is refused.
 
     This one matters: tidy3d defaults to ``use_local_subpixel=None`` and does not even print a
     warning when extras is unavailable (``quiet=(preference is None)`` in ``packaging.py:327``).
@@ -186,23 +187,32 @@ def test_subpixel_fails_closed_without_extras():
     if not os.path.exists(SIM_JSON):
         pytest.skip(f"archive missing: {SIM_JSON}")
     code = (
+        "import sys\n"
+        "sys.modules['tidy3d_extras'] = None    # from here on the add-on cannot be imported\n"
+        "import numpy as np\n"
         "import tidy3d as td\n"
         "from openem import scene\n"
         f"sim = td.Simulation.from_file({SIM_JSON!r}).updated_copy(subpixel=td.SubpixelSpec())\n"
-        "try:\n"
-        "    scene.from_simulation(sim)\n"
-        "except NotImplementedError as e:\n"
-        "    assert 'tidy3d-extras' in str(e), str(e)\n"
-        "    print('OK')\n"
+        "if sys.argv[1] == 'extras':\n"
+        "    try:\n"
+        "        scene.from_simulation(sim)\n"
+        "    except NotImplementedError as e:\n"
+        "        assert 'tidy3d-extras' in str(e), str(e)\n"
+        "    else:\n"
+        "        raise SystemExit('no extras, yet no error: it may have fallen back to point sampling')\n"
         "else:\n"
-        "    raise SystemExit('no extras, yet no error: it may have fallen back to point sampling')\n"
+        "    sub = scene.from_simulation(sim)\n"
+        "    # the same evidence of averaging as in the test above\n"
+        "    assert float(np.max(np.abs(sub.eps_ex - sub.eps_ez))) > 0, 'no anisotropy'\n"
+        "    assert len(np.unique(np.round(sub.eps_ex, 6))) > 3, 'pure values only'\n"
+        "print('OK')\n"
     )
-    # PYTHONPATH keeps only the repo root plus nb_pylibs (tidy3d lives there; the job environment
-    # has no system-wide tidy3d) and leaves extras out
     root = str(pathlib.Path(__file__).resolve().parent.parent)
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([root, str(pathlib.Path(root).parent / "nb_pylibs")])}
-    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
-    assert r.returncode == 0, f"stdout={r.stdout}\nstderr={r.stderr[-600:]}"
+    for choice in ("auto", "extras"):
+        env = {**os.environ, "OPENEM_SUBPIXEL": choice, "OPENEM_EPS_CACHE": "",
+               "PYTHONPATH": os.pathsep.join([root, os.environ.get("PYTHONPATH", "")])}
+        r = subprocess.run([sys.executable, "-c", code, choice], capture_output=True, text=True, env=env)
+        assert r.returncode == 0 and "OK" in r.stdout, f"{choice}: stdout={r.stdout}\nstderr={r.stderr[-600:]}"
 
 
 def test_time_modulated_media_not_silently_ignored():

@@ -7,9 +7,10 @@ pip install -e ".[dev]"
 pytest tests -q -p no:randomly
 ```
 
-没有 GPU 的机器上，依赖 CUDA 的用例会自动跳过 —— 纯 CPU 跑下来是 316 项里 168 通过、148 跳过，
-**一条都不该失败**。跳过这么多是正常的：求解器主体要 CUDA，另有一批用例要 tidy3d-extras
-（Flexcompute 的附加包，提供亚格平均后的 ε）。带 GPU 时全量约 375 项。
+没有 GPU 的机器上，依赖 CUDA 的用例会自动跳过 —— 纯 CPU 跑下来是 554 项里 423 通过、131 跳过，
+**一条都不该失败**。跳过这么多是正常的：求解器主体要 CUDA，另有一批用例要读外部的参考数据
+（`OPENEM_TABLEA`），还有一条要拿 tidy3d-extras（Flexcompute 的附加包）做对照。没装 tidy3d-extras 时，
+subpixel 平均由 OpenEM 自己来算，相关的用例照常运行。带 GPU 时，要 CUDA 的那些也会运行。
 
 ## 改动求解器代码的规矩
 

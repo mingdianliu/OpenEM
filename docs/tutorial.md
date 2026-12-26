@@ -15,8 +15,7 @@ openem.install()      # 之后 td.web.run / web.Batch / autograd 的 grad 都落
 
 **下面的数字是在什么环境上跑的**：单张 NVIDIA H800、tidy3d 2.12.0、cupy 13.3.0，并且装了
 `tidy3d-extras`（客户端能做 subpixel 平均）。换硬件末位会有差异。**没装 `tidy3d-extras` 时，
-OpenEM 拿不到平均后的 ε 张量，会打印一行提示并退回阶梯化**，第二步的有效折射率会明显不同——
-具体差多少那一节里给了。
+ε 由 OpenEM 自己的 subpixel 平均给出**，数字和下面的会有小的出入——差多少，第二步那一节里给了。
 
 ---
 
@@ -196,9 +195,10 @@ n_eff (f0)        : mode0 2.3900   mode1 1.3080
   0.9988，是带边的正常衰减。这个数同时说明模式源的注入幅值和模式分解的口径是一致的。
 - **一阶模是 1e-19。** 源只注入 mode0，直波导不会把功率耦合到高阶模，剩下的就是数值零。
 - **模式分解与坡印廷通量对得上。** 总通量 0.9994，`|amp0|²/通量 = 1.0000`。
-- **没装 `tidy3d-extras` 的话数字会变。** 同一段代码在退回阶梯化的环境里给 n_eff mode0 =
-  **2.5775**、`|amp+|²` = 0.9996。波导厚 0.22 µm 在 `dl=0.05` 的网格上只有 4.4 格，阶梯化会把
-  芯层算胖，n_eff 因此偏高。这不是求解器的自由度：ε 数组是 Tidy3D 客户端给的，OpenEM 只是照单用。
+- **没装 `tidy3d-extras` 的话数字会略有不同。** 这时 ε 由 OpenEM 自己的 subpixel 平均给出，同一段
+  代码的 n_eff mode0 = **2.3884**（装了是 2.3900；网格加密一倍后，两边分别是 2.3794 和 2.3787）。
+  如果把 subpixel 平均关掉（`subpixel=False`），阶梯化给出的是 **2.5775**：波导厚 0.22 µm，在
+  `dl=0.05` 的网格上只有 4.4 格，阶梯化把芯层算胖了，n_eff 因此偏高。
 
 ---
 
@@ -293,9 +293,11 @@ CustomCurrentSource / CustomFieldSource / ModeSource / GaussianBeam / TFSF，收
 为什么这么设计：静默降级会让后面所有的偏差都归不到因——你分不清一个 8% 的差异是求解器的问题，
 还是某处悄悄换了个近似。宁可停下。README 的「支持范围」表列了全部支持项，表外的都会这样停。
 
-有两种情况会**降级但打印出来**，不是报错：拿不到 `tidy3d-extras` 时退回阶梯化
-（`[openem] subpixel ... 退回 subpixel=False 重建`），以及 `LossyMetalMedium` 按 PEC 阶梯化处理。
-两条都会在 stdout 上说明。
+有两种情况会**降级但打印出来**，不是报错：没装 `tidy3d-extras`、OpenEM 自己的 subpixel 平均又处理
+不了的材料（比如随位置变化的介质）退回阶梯化（`[openem] the builder does not support subpixel
+with this medium combination ...; rebuilding with subpixel=False`），以及 `LossyMetalMedium`：它在网格上
+按理想导体阶梯化处理，表面的损耗按频段中点的表面电阻算（不随频率变，见 README 的「已知的限制」）。
+前一条会在 stdout 上说明。
 
 `install()` 默认还有一道闸门：超过 8000 万格的仿真直接拒绝，防止误提巨型场景。真要跑大的，
 用 `openem.install(max_cells=...)` 抬高上限。

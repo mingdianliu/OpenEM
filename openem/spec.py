@@ -1,0 +1,1565 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mingdian Liu
+"""A simulation described in plain data, the form a person or a chat assistant writes::
+
+    {
+      "title": "patch antenna",
+      "unit": "mm",
+      "frequency": {"min": 4, "max": 12, "unit": "GHz", "points": 161},
+      "materials": {"board": {"permittivity": 2.2}},
+      "objects": [
+        {"name": "substrate", "shape": "box", "center": [0, 0, 0.397],
+         "size": [30, 40, 0.794], "material": "board"},
+        {"name": "ground", "shape": "box", "center": [0, 0, 0], "size": [30, 40, 0],
+         "material": "pec"},
+        {"name": "patch", "shape": "box", "center": [0, 4, 0.794], "size": [12.45, 16, 0],
+         "material": "pec"}
+      ],
+      "ports": [{"name": "feed", "center": [0, -12, 0.397], "size": [2.46, 0, 0.794],
+                 "voltage_axis": "z", "impedance": 50}],
+      "domain": {"padding": 8},
+      "boundaries": {"x": "pml", "y": "pml", "z": "pml"},
+      "mesh": {"cells_per_wavelength": 20, "min_cells": {"substrate": [0, 0, 3]}}
+    }
+
+:func:`normalize` checks such a description and fills in the defaults; it needs nothing but
+Python, and its error messages name the entry at fault, so that whoever wrote the description
+(a person or a language model) can correct it. :func:`build` turns a description into the Tidy3D
+simulation, the ports and the frequencies that OpenEM runs, on a grid placed by OpenEM's own mesh
+generator.
+
+Lengths are in the unit named by ``unit``. Objects are listed in the order they are placed: where
+two overlap, the later one wins. A box may have no thickness along one axis when it is made of a
+metal: that is a sheet. A sheet on the surface of an object stays metal whichever of the two is
+listed first (:func:`placing_order`), and the surface of a block of metal stays where it is drawn
+under an object that is cut into the block or lies on it (:func:`faces_on_metal`).
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from openem import mesh, wideband
+from openem.ports import ATTRS_KEY
+
+__all__ = ["GUIDE", "Built", "SpecError", "bounds", "build", "faces_on_metal", "frequencies",
+           "is_metal", "material_label", "normalize", "placing_order", "properties",
+           "surface_resistance"]
+
+#: The format in words, for people and for the language model of the chat interface.
+GUIDE = """\
+A description is one JSON object. Every length is in the unit named by "unit".
+
+title        text
+unit         "nm", "um", "mm" (default), "cm" or "m"
+frequency    {"min": 2, "max": 12, "unit": "GHz", "points": 201}; unit is Hz, kHz, MHz, GHz
+             (default) or THz. Or, instead, the free-space wavelength in the length unit:
+wavelength   {"min": 1.5, "max": 1.6, "points": 11}
+materials    {"board": {"permittivity": 4.4, "loss_tangent": 0.02}}; a material has a relative
+             permittivity (1 or more) and optionally a loss_tangent or a conductivity in S/m.
+             "air" and "pec" (perfect conductor) always exist. A material can also be written in
+             place of its name.
+background   the material around the objects, default "air"
+objects      a list; where two overlap, the later one wins.
+             {"name": "substrate", "shape": "box", "center": [x, y, z], "size": [sx, sy, sz],
+              "material": "board"}
+             {"shape": "cylinder", "center": [x, y, z], "radius": r, "length": l, "axis": "z",
+              "material": ...}
+             {"shape": "sphere", "center": [x, y, z], "radius": r, "material": ...}
+             {"shape": "polygon", "vertices": [[u, v], ...], "axis": "z", "range": [low, high],
+              "material": ...}  the vertices lie in the plane across the axis: [x, y] for axis
+              z, [x, z] for axis y, [y, z] for axis x; "range" is the extent along the axis.
+             A box of a metal may have size 0 along one axis: a sheet, the usual way to write a
+             ground plane, a patch or a strip.
+ports        lumped ports: a voltage source with a series resistance between two conductors.
+             {"name": "feed", "center": [x, y, z], "size": [sx, sy, sz], "voltage_axis": "z",
+              "impedance": 50}
+             The size along voltage_axis is the gap between the two conductors and the port has
+             to span it exactly, for example from the ground plane to the strip above it. The
+             other two sizes may be 0 (a wire) or the width of the strip.
+drive        the ports to excite, one run each: a name, a list of names or "all". Default: the
+             first port. Driving all ports gives the full S-matrix.
+sources      instead of ports, for scattering and optics:
+             {"type": "plane_wave", "axis": "z", "direction": "+", "position": z0,
+              "polarization": "x"}
+             {"type": "dipole", "center": [x, y, z], "polarization": "z"}
+monitors     {"name": "cut", "type": "field", "center": [x, y, z], "size": [sx, 0, sz],
+              "frequencies": [f1, f2]}  the field on a plane (one size 0) or in a box, at
+              frequencies of the band in its unit (default: the middle of the band)
+             {"name": "through", "type": "flux", "center": [x, y, z], "size": [sx, sy, 0]}
+             {"name": "pattern", "type": "far_field", "frequencies": [f1]}  the radiation into
+              open space at up to 8 frequencies of the band (default: the middle of the band):
+              directivity, gain, radiation efficiency, beamwidths and pattern cuts. It takes no
+              center or size: it encloses all objects. There has to be air between the objects
+              and the absorber on every open side; a "pec" wall acts as an unbounded ground
+              plane.
+domain       {"padding": "auto"}  (default) a quarter wavelength of air around everything;
+             {"padding": 10}; {"padding": [[x_low, x_high], [y_low, y_high], [z_low, z_high]]};
+             or {"center": [x, y, z], "size": [sx, sy, sz]}
+boundaries   {"x": "pml", "y": "pml", "z": ["pec", "pml"]}  per axis "pml" (open space, the
+             default), "pec" (electric wall), "pmc" (magnetic wall) or "periodic"; a pair gives
+             the low side and the high side.
+mesh         {"cells_per_wavelength": 20, "min_cells": {"substrate": [0, 0, 3]},
+              "max_cells": 50000000}  min_cells asks for a least number of cells across a named
+              object along x, y and z (0 asks for nothing). Layers that are thin against the
+              wavelength need it: three cells or more across a substrate, and more under a
+              narrow strip: the cells between a strip and its ground plane should be no thicker
+              than a sixth of the strip width (a warning names the numbers). At the free edge of a
+              "pec" sheet the grid line sits a third of a cell inside the sheet, which lets the
+              sheet act with its true size; "edge_correction": false puts a line on the edge.
+              A gap between two "pec" sheets of one plane (two coupled lines, a slot) gets
+              cells of its own that keep its two edges where they are drawn; nothing has to be
+              set for it. "gap_cells" asks for a number of cells across it instead (2 or more;
+              0 leaves the gap to the other rules). Cells across a gap cannot be thinner than
+              the cells across the substrate under it, so refine the substrate first; a warning
+              names the number.
+run          {"time": "auto", "shutoff": 1e-6}  time in seconds; the run stops earlier once the
+             energy of the field has decayed to the shutoff level, as a fraction of its peak.
+             At 1e-6 the S-parameters of the two built-in antennas are within 0.002 of those of
+             a ten times longer decay; at the 1e-5 that Tidy3D uses by default, within 0.008.
+"""
+
+#: Default of ``run.shutoff``.
+SHUTOFF = 1e-6
+#: Micrometres (the length unit of a Tidy3D simulation) per unit of length.
+LENGTH = {"nm": 1e-3, "um": 1.0, "mm": 1e3, "cm": 1e4, "m": 1e6}
+#: Hertz per unit of frequency.
+FREQUENCY = {"Hz": 1.0, "kHz": 1e3, "MHz": 1e6, "GHz": 1e9, "THz": 1e12}
+C0 = 299_792_458.0                       # m/s
+EPS0 = 8.8541878128e-12                  # F/m
+MU0 = 4e-7 * math.pi                     # H/m
+BOUNDARIES = ("pml", "pec", "pmc", "periodic")
+BUILTIN_MATERIALS = {"air": {"permittivity": 1.0}, "vacuum": {"permittivity": 1.0},
+                     "pec": {"pec": True}}
+#: A conductivity above this (S/m) makes a material a metal: it may be a sheet. Such a metal is
+#: a perfect conductor on the grid, and its faces lose power with the surface resistance its
+#: conductivity gives at the middle of the band (:mod:`openem.scene.surface`).
+METAL_SIGMA = 1e4
+#: The loss at the rim of a foil is worked out for a foil several skin depths thick: below this
+#: many skin depths at the low end of the band the builder warns.
+FOIL_DEPTHS = 3.0
+#: A foil that thin with this many ohm per square or more lets through a share of the field
+#: worth a word: two per cent of a wave that meets it head on, 2 Rs / (2 Rs + 377 ohm).
+FILM_OHM = 4.0
+#: A foil thicker than this part of the width of its narrowest sheet is not thin against it, and
+#: the builder warns: the loss at the rim is that of a thin foil.
+FOIL_WIDTH = 0.05
+#: A box of metal thinner than FOIL_WIDTH of its next size that the grid gives no more cells
+#: across than this is a foil drawn with its thickness, and the builder says to draw a sheet.
+FOIL_CELLS = 2
+
+
+FAR_FIELD_FREQUENCIES = 8      # most frequencies of one far_field monitor
+# A loss tangent is simulated as the conductivity that gives it at the middle of the band, so the
+# loss is right there and off towards the edges. In a band wider than this ratio of its highest
+# to its lowest frequency (the loss tangent at the low edge is then more than half too large),
+# the builder warns and says what the material acts as at the two edges.
+LOSS_BAND = 2.0
+#: What "loss" may be. "narrowband", the default: every loss is right at the middle of the band
+#: (above). "wideband": the losses follow the frequency over the whole band, at the price of a
+#: few more values per lossy cell in every time step: a loss tangent stays what it is
+#: (:mod:`openem.wideband`, :mod:`openem.scene.wideband`), and the faces of a metal carry its
+#: surface impedance, a resistance that grows as the square root of the frequency
+#: (:mod:`openem.scene.surface`).
+LOSS_MODELS = ("narrowband", "wideband")
+
+
+class SpecError(ValueError):
+    """A description that cannot be turned into a simulation. The message names the entry."""
+
+
+# ---------------------------------------------------------------------------------------------
+# Checking
+# ---------------------------------------------------------------------------------------------
+
+def _keys(d, path: str, allowed, required=()) -> dict:
+    if not isinstance(d, dict):
+        raise SpecError(f"{path} must be an object with the entries {sorted(allowed)}")
+    extra = sorted(set(d) - set(allowed))
+    if extra:
+        raise SpecError(f"{path} has unknown entries {extra}; allowed are {sorted(allowed)}")
+    missing = [k for k in required if k not in d]
+    if missing:
+        raise SpecError(f"{path} lacks the entries {missing}")
+    return d
+
+
+def _num(v, path: str, low=None, above=None) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        raise SpecError(f"{path} must be a number, got {v!r}")
+    if low is not None and v < low:
+        raise SpecError(f"{path} must be at least {low}, got {v}")
+    if above is not None and not v > above:
+        raise SpecError(f"{path} must be greater than {above}, got {v}")
+    return float(v)
+
+
+def _vec(v, path: str, n: int = 3, low=None) -> list:
+    if not isinstance(v, (list, tuple)) or len(v) != n:
+        raise SpecError(f"{path} must be a list of {n} numbers, got {v!r}")
+    return [_num(x, f"{path}[{i}]", low=low) for i, x in enumerate(v)]
+
+
+def _choice(v, path: str, options) -> str:
+    options = list(options)
+    if not isinstance(v, str) or v not in options:
+        raise SpecError(f"{path} must be one of {options}, got {v!r}")
+    return v
+
+
+def _name(v, path: str) -> str:
+    if not isinstance(v, str) or not v.strip():
+        raise SpecError(f"{path} must be a non-empty text")
+    return v.strip()
+
+
+def _material(v, path: str, known: dict):
+    """A material: the name of a known one, or its properties."""
+    if isinstance(v, str):
+        if v not in known:
+            raise SpecError(f"{path}: unknown material {v!r}; known are {sorted(known)}. Define "
+                            "it under \"materials\" or give its properties in place of the name")
+        return v
+    _keys(v, path, ("permittivity", "conductivity", "loss_tangent", "pec", "thickness"))
+    if v.get("pec"):
+        if set(v) - {"pec"}:
+            raise SpecError(f"{path}: a perfect conductor takes no other property")
+        return {"pec": True}
+    out = {"permittivity": _num(v.get("permittivity", 1.0), f"{path}.permittivity", low=1.0)}
+    if "conductivity" in v and "loss_tangent" in v:
+        raise SpecError(f"{path}: give the conductivity (S/m) or the loss tangent, not both")
+    if "conductivity" in v:
+        out["conductivity"] = _num(v["conductivity"], f"{path}.conductivity", low=0.0)
+    if "loss_tangent" in v:
+        out["loss_tangent"] = _num(v["loss_tangent"], f"{path}.loss_tangent", low=0.0)
+    if "thickness" in v:
+        if out.get("conductivity", 0.0) < METAL_SIGMA:
+            raise SpecError(f"{path}.thickness is the thickness of the foil that a sheet of a "
+                            f"metal stands for: it goes with a conductivity of {METAL_SIGMA:g} "
+                            "S/m or more")
+        out["thickness"] = _num(v["thickness"], f"{path}.thickness", above=0.0)
+    return out
+
+
+def _metal(mat, known: dict) -> bool:
+    props = known[mat] if isinstance(mat, str) else mat
+    return bool(props.get("pec")) or props.get("conductivity", 0.0) >= METAL_SIGMA
+
+
+def _band(spec: dict) -> dict:
+    """The frequency band, given as frequencies or as free-space wavelengths."""
+    if ("frequency" in spec) == ("wavelength" in spec):
+        raise SpecError("give the band once: either \"frequency\" {min, max, unit, points} or "
+                        "\"wavelength\" {min, max, points} in the length unit")
+    key = "frequency" if "frequency" in spec else "wavelength"
+    b = _keys(spec[key], key, ("min", "max", "unit", "points"), ("min", "max"))
+    lo, hi = _num(b["min"], f"{key}.min", above=0.0), _num(b["max"], f"{key}.max", above=0.0)
+    if hi < lo:
+        raise SpecError(f"{key}.max must not be below {key}.min")
+    points = b.get("points", 101 if hi > lo else 1)
+    if isinstance(points, bool) or not isinstance(points, int) or not 1 <= points <= 20001:
+        raise SpecError(f"{key}.points must be a whole number between 1 and 20001")
+    if hi == lo and points != 1:
+        raise SpecError(f"{key}: a single frequency takes points = 1")
+    out = {"min": lo, "max": hi, "points": points}
+    if key == "frequency":
+        out["unit"] = _choice(b.get("unit", "GHz"), "frequency.unit", FREQUENCY)
+    elif "unit" in b:
+        raise SpecError("wavelength takes no unit of its own: it is in the length unit")
+    return out
+
+
+def _object(o, path: str, known: dict) -> dict:
+    if not isinstance(o, dict) or "shape" not in o:
+        raise SpecError(f"{path} must be an object with a \"shape\": box, cylinder, sphere or "
+                        "polygon")
+    shape = _choice(o["shape"], f"{path}.shape", ("box", "cylinder", "sphere", "polygon"))
+    common = ("name", "shape", "material")
+    out = {"shape": shape}
+    if shape == "box":
+        _keys(o, path, common + ("center", "size"), ("center", "size", "material"))
+        out["center"], out["size"] = _vec(o["center"], f"{path}.center"), _vec(
+            o["size"], f"{path}.size", low=0.0)
+    elif shape == "cylinder":
+        _keys(o, path, common + ("center", "radius", "length", "axis"),
+              ("center", "radius", "length", "material"))
+        out["center"] = _vec(o["center"], f"{path}.center")
+        out["radius"] = _num(o["radius"], f"{path}.radius", above=0.0)
+        out["length"] = _num(o["length"], f"{path}.length", above=0.0)
+        out["axis"] = _choice(o.get("axis", "z"), f"{path}.axis", "xyz")
+    elif shape == "sphere":
+        _keys(o, path, common + ("center", "radius"), ("center", "radius", "material"))
+        out["center"] = _vec(o["center"], f"{path}.center")
+        out["radius"] = _num(o["radius"], f"{path}.radius", above=0.0)
+    else:
+        _keys(o, path, common + ("vertices", "axis", "range"), ("vertices", "range", "material"))
+        verts = o["vertices"]
+        if not isinstance(verts, (list, tuple)) or len(verts) < 3:
+            raise SpecError(f"{path}.vertices must list at least three [u, v] points")
+        out["vertices"] = [_vec(p, f"{path}.vertices[{i}]", n=2) for i, p in enumerate(verts)]
+        out["axis"] = _choice(o.get("axis", "z"), f"{path}.axis", "xyz")
+        out["range"] = _vec(o["range"], f"{path}.range", n=2)
+        if not out["range"][1] > out["range"][0]:
+            raise SpecError(f"{path}.range must run from the lower to the higher end")
+    out["material"] = _material(o["material"], f"{path}.material", known)
+    if shape == "box":
+        flat = [i for i, s in enumerate(out["size"]) if s == 0]
+        if len(flat) > 1:
+            raise SpecError(f"{path}.size: at most one of the three sizes may be zero")
+        if flat and not _metal(out["material"], known):
+            raise SpecError(f"{path}: only a metal can be a sheet without thickness; give "
+                            f"{'xyz'[flat[0]]} a size, or use the material \"pec\"")
+    if "name" in o:
+        out["name"] = _name(o["name"], f"{path}.name")
+    return out
+
+
+def _sides(v, path: str) -> list:
+    """Two boundary names, for the low and the high side of an axis."""
+    pair = [v, v] if isinstance(v, str) else v
+    if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+        raise SpecError(f"{path} must be one of {list(BOUNDARIES)} or a pair [low side, high side]")
+    pair = [_choice(b, f"{path}[{i}]", BOUNDARIES) for i, b in enumerate(pair)]
+    if ("periodic" in pair) and pair[0] != pair[1]:
+        raise SpecError(f"{path}: a periodic axis is periodic on both sides")
+    return pair
+
+
+def normalize(spec: dict) -> dict:
+    """The description with every default filled in, after checking all of it.
+
+    Raises:
+        SpecError: something is missing, misspelt or out of range; the message says what.
+    """
+    _keys(spec, "the description",
+          ("title", "unit", "frequency", "wavelength", "loss", "background", "materials",
+           "objects", "ports", "drive", "sources", "monitors", "domain", "boundaries", "mesh",
+           "run"),
+          ("objects",))
+    out: dict = {"title": str(spec.get("title", "simulation"))[:200],
+                 "unit": _choice(spec.get("unit", "mm"), "unit", LENGTH)}
+    out["frequency" if "frequency" in spec else "wavelength"] = _band(spec)
+    # the default is left out, so that a description without the entry stays as it was
+    if _choice(spec.get("loss", LOSS_MODELS[0]), "loss", LOSS_MODELS) != LOSS_MODELS[0]:
+        out["loss"] = spec["loss"]
+
+    known = copy.deepcopy(BUILTIN_MATERIALS)
+    mats = spec.get("materials", {})
+    if not isinstance(mats, dict):
+        raise SpecError("materials must be an object: {name: {permittivity, ...}}")
+    for name, props in mats.items():
+        _name(name, "a material name")
+        if isinstance(props, str):
+            raise SpecError(f"materials.{name} must give properties, not another name")
+        known[name] = _material(props, f"materials.{name}", known)
+    out["materials"] = {k: v for k, v in known.items() if k not in BUILTIN_MATERIALS}
+    out["background"] = _material(spec.get("background", "air"), "background", known)
+    if _metal(out["background"], known):
+        raise SpecError("the background cannot be a metal. For a hollow in metal, list a block "
+                        "of the metal as an object and the hollow after it; for a box with "
+                        'conducting walls, set the boundaries to "pec"')
+
+    objs = spec["objects"]
+    if not isinstance(objs, (list, tuple)) or not objs:
+        raise SpecError("objects must list at least one object")
+    out["objects"] = [_object(o, f"objects[{i}]", known) for i, o in enumerate(objs)]
+    names = [o["name"] for o in out["objects"] if "name" in o]
+    if len(set(names)) != len(names):
+        raise SpecError(f"object names must be unique, got {names}")
+
+    out["ports"] = []
+    for i, p in enumerate(spec.get("ports", []) or []):
+        path = f"ports[{i}]"
+        _keys(p, path, ("name", "center", "size", "voltage_axis", "impedance"),
+              ("name", "center", "size", "voltage_axis"))
+        port = {"name": _name(p["name"], f"{path}.name"),
+                "center": _vec(p["center"], f"{path}.center"),
+                "size": _vec(p["size"], f"{path}.size", low=0.0),
+                "voltage_axis": _choice(p["voltage_axis"], f"{path}.voltage_axis", "xyz"),
+                "impedance": _num(p.get("impedance", 50.0), f"{path}.impedance", above=0.0)}
+        if not port["size"]["xyz".index(port["voltage_axis"])] > 0:
+            raise SpecError(f"{path}.size: the size along the voltage axis "
+                            f"({port['voltage_axis']}) is the gap between the two conductors and "
+                            "must be greater than 0")
+        out["ports"].append(port)
+    pnames = [p["name"] for p in out["ports"]]
+    if len(set(pnames)) != len(pnames):
+        raise SpecError(f"port names must be unique, got {pnames}")
+    drive = spec.get("drive", pnames[:1])
+    drive = pnames if drive == "all" else ([drive] if isinstance(drive, str) else list(drive))
+    for name in drive:
+        if name not in pnames:
+            raise SpecError(f"drive names the port {name!r}, which is not among {pnames}")
+    out["drive"] = drive
+
+    out["sources"] = []
+    for i, s in enumerate(spec.get("sources", []) or []):
+        path = f"sources[{i}]"
+        kind = _choice(s.get("type") if isinstance(s, dict) else None, f"{path}.type",
+                       ("plane_wave", "dipole"))
+        if kind == "plane_wave":
+            _keys(s, path, ("type", "axis", "direction", "position", "polarization"),
+                  ("axis", "position", "polarization"))
+            src = {"type": kind, "axis": _choice(s["axis"], f"{path}.axis", "xyz"),
+                   "direction": _choice(s.get("direction", "+"), f"{path}.direction", "+-"),
+                   "position": _num(s["position"], f"{path}.position"),
+                   "polarization": _choice(s["polarization"], f"{path}.polarization", "xyz")}
+            if src["polarization"] == src["axis"]:
+                raise SpecError(f"{path}: the polarization of a plane wave is across its axis")
+        else:
+            _keys(s, path, ("type", "center", "polarization"), ("center", "polarization"))
+            src = {"type": kind, "center": _vec(s["center"], f"{path}.center"),
+                   "polarization": _choice(s["polarization"], f"{path}.polarization", "xyz")}
+        out["sources"].append(src)
+    if out["ports"] and out["sources"]:
+        raise SpecError("a simulation is driven either through ports or by sources, not both")
+    if not out["ports"] and not out["sources"]:
+        raise SpecError("nothing drives the simulation: add a port (a feed between two "
+                        "conductors) or a source (plane_wave or dipole)")
+
+    out["monitors"] = []
+    for i, m in enumerate(spec.get("monitors", []) or []):
+        path = f"monitors[{i}]"
+        kind = _choice(m.get("type") if isinstance(m, dict) else None, f"{path}.type",
+                       ("field", "flux", "far_field"))
+        if kind == "far_field":
+            _keys(m, path, ("name", "type", "frequencies"), ("name",))
+            mon = {"name": _name(m["name"], f"{path}.name"), "type": kind}
+        else:
+            _keys(m, path, ("name", "type", "center", "size", "frequencies"),
+                  ("name", "center", "size"))
+            mon = {"name": _name(m["name"], f"{path}.name"), "type": kind,
+                   "center": _vec(m["center"], f"{path}.center"),
+                   "size": _vec(m["size"], f"{path}.size", low=0.0)}
+        if kind == "flux" and sum(s == 0 for s in mon["size"]) != 1:
+            raise SpecError(f"{path}.size: a flux monitor is a plane, with exactly one size of 0")
+        if "frequencies" in m:
+            fr = m["frequencies"]
+            most = FAR_FIELD_FREQUENCIES if kind == "far_field" else 64
+            if not isinstance(fr, (list, tuple)) or not fr or len(fr) > most:
+                raise SpecError(f"{path}.frequencies must list 1 to {most} values of the band")
+            mon["frequencies"] = [_num(f, f"{path}.frequencies[{k}]", above=0.0)
+                                  for k, f in enumerate(fr)]
+        out["monitors"].append(mon)
+    mnames = [m["name"] for m in out["monitors"]]
+    if len(set(mnames)) != len(mnames):
+        raise SpecError(f"monitor names must be unique, got {mnames}")
+
+    dom = spec.get("domain", {"padding": "auto"})
+    _keys(dom, "domain", ("center", "size", "padding"))
+    if ("size" in dom) == ("padding" in dom):
+        raise SpecError("domain takes either {center, size} or {padding} (air around the objects)")
+    if "size" in dom:
+        out["domain"] = {"center": _vec(dom.get("center", [0, 0, 0]), "domain.center"),
+                         "size": _vec(dom["size"], "domain.size", low=0.0)}
+        if not all(s > 0 for s in out["domain"]["size"]):
+            raise SpecError("domain.size: every size must be greater than 0")
+    elif dom["padding"] == "auto":
+        out["domain"] = {"padding": "auto"}
+    else:
+        pad = dom["padding"]
+        pad = [pad] * 3 if not isinstance(pad, (list, tuple)) else list(pad)
+        if len(pad) != 3:
+            raise SpecError("domain.padding must be one number, three numbers, or three "
+                            "[low side, high side] pairs")
+        out["domain"] = {"padding": [
+            _vec(p, f"domain.padding[{i}]", n=2, low=0.0) if isinstance(p, (list, tuple))
+            else [_num(p, f"domain.padding[{i}]", low=0.0)] * 2 for i, p in enumerate(pad)]}
+
+    bnd = spec.get("boundaries", {})
+    _keys(bnd, "boundaries", ("x", "y", "z"))
+    out["boundaries"] = {a: _sides(bnd.get(a, "pml"), f"boundaries.{a}") for a in "xyz"}
+
+    msh = spec.get("mesh", {})
+    _keys(msh, "mesh", ("cells_per_wavelength", "min_cells", "grading", "max_cells",
+                        "edge_correction", "gap_cells"))
+    if not isinstance(msh.get("edge_correction", True), bool):
+        raise SpecError("mesh.edge_correction must be true or false")
+    gap_cells = msh.get("gap_cells", "auto")
+    if gap_cells != "auto" and (isinstance(gap_cells, bool) or not isinstance(gap_cells, int)
+                                or gap_cells < 0 or gap_cells == 1):
+        raise SpecError('mesh.gap_cells must be "auto" or a whole number, 2 or more (0 switches '
+                        "the rule off)")
+    min_cells = {}
+    for name, v in (msh.get("min_cells") or {}).items():
+        if name not in names:
+            raise SpecError(f"mesh.min_cells names the object {name!r}, which is not among the "
+                            f"named objects {names}")
+        cells = [v] * 3 if not isinstance(v, (list, tuple)) else list(v)
+        if len(cells) != 3 or any(isinstance(c, bool) or not isinstance(c, int) or c < 0
+                                  for c in cells):
+            raise SpecError(f"mesh.min_cells.{name} must be a whole number or three of them "
+                            "(x, y, z; 0 asks for nothing)")
+        min_cells[name] = cells
+    out["mesh"] = {
+        "cells_per_wavelength": _num(msh.get("cells_per_wavelength", 20), "mesh.cells_per_wavelength",
+                                     low=4.0),
+        "min_cells": min_cells,
+        "grading": _num(msh.get("grading", 1.4), "mesh.grading", low=1.0),
+        "max_cells": int(_num(msh.get("max_cells", 50_000_000), "mesh.max_cells", low=1000)),
+        "edge_correction": msh.get("edge_correction", True),
+        "gap_cells": gap_cells}
+
+    run = spec.get("run", {})
+    _keys(run, "run", ("time", "shutoff"))
+    time = run.get("time", "auto")
+    out["run"] = {"time": time if time == "auto" else _num(time, "run.time", above=0.0),
+                  "shutoff": _num(run.get("shutoff", SHUTOFF), "run.shutoff", low=0.0)}
+    return out
+
+
+def frequencies(spec: dict) -> np.ndarray:
+    """The frequencies of a normalized description, in Hz, increasing."""
+    if "frequency" in spec:
+        b = spec["frequency"]
+        return np.linspace(b["min"], b["max"], b["points"]) * FREQUENCY[b["unit"]]
+    b = spec["wavelength"]
+    metres = LENGTH[spec["unit"]] * 1e-6
+    return np.sort(C0 / (np.linspace(b["min"], b["max"], b["points"]) * metres))
+
+
+# ---------------------------------------------------------------------------------------------
+# Building
+# ---------------------------------------------------------------------------------------------
+
+@dataclass
+class Built:
+    """What a description stands for.
+
+    Attributes:
+        spec: The normalized description.
+        sim: The ``td.Simulation``: geometry, boundaries, monitors and grid, and the sources when
+            the description has any. Ports are not attached yet; :func:`openem.rf.solve` does it.
+        ports: The :class:`openem.rf.LumpedPort` objects, in um.
+        drive: Names of the ports to drive, one run each.
+        freqs: Frequencies in Hz.
+        scale: Micrometres per unit of length of the description.
+        notes: What the builder decided on its own, in plain sentences.
+        warnings: What looks wrong although it can be built, in plain sentences.
+        far_fields: One record per ``far_field`` monitor: the box whose faces record the field
+            and the conducting walls that are replaced by images (see :func:`far_field_box`).
+    """
+
+    spec: dict
+    sim: object
+    ports: list
+    drive: list
+    freqs: np.ndarray
+    scale: float
+    notes: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    far_fields: list = field(default_factory=list)
+
+
+def bounds(o: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Bounding box of an object of a normalized description, in its unit."""
+    shape = o["shape"]
+    if shape == "box":
+        c, s = np.array(o["center"]), np.array(o["size"])
+        return c - s / 2, c + s / 2
+    if shape == "sphere":
+        c = np.array(o["center"])
+        return c - o["radius"], c + o["radius"]
+    w = "xyz".index(o["axis"])
+    lo, hi = np.empty(3), np.empty(3)
+    if shape == "cylinder":
+        c = np.array(o["center"])
+        lo[:], hi[:] = c - o["radius"], c + o["radius"]
+        lo[w], hi[w] = c[w] - o["length"] / 2, c[w] + o["length"] / 2
+    else:
+        v = np.array(o["vertices"])
+        p, q = [d for d in range(3) if d != w]
+        lo[p], lo[q] = v.min(axis=0)
+        hi[p], hi[q] = v.max(axis=0)
+        lo[w], hi[w] = o["range"]
+    return lo, hi
+
+
+def _flat_faces(o: dict, axis: int) -> tuple:
+    """Where the flat faces of an object with a volume cross ``axis``: none for a sphere and for
+    a cylinder or a polygon along another axis."""
+    if o["shape"] == "sphere" or (o["shape"] != "box" and "xyz".index(o["axis"]) != axis):
+        return ()
+    lo, hi = bounds(o)
+    return (lo[axis], hi[axis]) if hi[axis] > lo[axis] else ()
+
+
+def _on_surface(spec: dict) -> dict:
+    """``{i: j}`` for every metal sheet ``i`` that lies in the plane of a flat face of a later
+    object ``j`` that is not a metal, where the two meet; ``j`` is the last such object."""
+    objects, out = spec["objects"], {}
+    for i, sheet in enumerate(objects):
+        if sheet["shape"] != "box" or 0 not in sheet["size"]:
+            continue
+        axis = sheet["size"].index(0)
+        lo, hi = bounds(sheet)
+        for j in range(i + 1, len(objects)):
+            other = objects[j]
+            if is_metal(other["material"], spec):
+                continue                                   # metal on metal: nothing is lost
+            o_lo, o_hi = bounds(other)
+            tol = 1e-9 * max(np.abs([lo, hi, o_lo, o_hi]).max(), 1e-30)
+            meet = all(min(hi[d], o_hi[d]) - max(lo[d], o_lo[d]) > tol
+                       for d in range(3) if d != axis)
+            if meet and any(abs(f - lo[axis]) <= tol for f in _flat_faces(other, axis)):
+                out[i] = j
+    return out
+
+
+def placing_order(spec: dict) -> list:
+    """Indices of the objects of a normalized description in the order they are placed.
+
+    That is the order they are listed in, with one exception. A metal sheet that lies in the
+    plane of a flat face of an object with a volume lies on that object: a ground plane under a
+    board, a strip on it. Placed as listed, a sheet that is listed before the object would be
+    replaced by the surface of the object, and a line would lose its ground. Such a sheet is
+    placed right after the object instead. An object listed after a sheet that reaches through
+    the plane of the sheet still replaces the part of the sheet inside it.
+    """
+    after = _on_surface(spec)
+    return sorted(range(len(spec["objects"])),
+                  key=lambda i: (after[i], 1, i) if i in after else (i, 0, i))
+
+
+def faces_on_metal(spec: dict, order: list) -> tuple[list, list]:
+    """Flat faces of objects that are not metals where they lie on, or in, a block of metal
+    placed before them: the floor of a cavity cut into a block, the underside of a board that
+    lies on one.
+
+    On such a face the grid points belong to the later object, the one that is not a metal, so
+    the surface of the metal would act one cell deeper than it is drawn: a cavity 15 mm high
+    with cells of 1 mm resonates 6 % low. A metal sheet on the face, placed right after the
+    object, puts the surface where it is drawn; an object placed after that still cuts through
+    the sheet.
+
+    Returns:
+        ``(sheets, open)``. ``sheets`` holds ``(position in order, axis, coordinate, low corner,
+        high corner, index of the object, index of the metal)`` of every face that gets a sheet.
+        ``open`` holds ``(index of the object, axis, coordinate, index of the metal)`` of the
+        faces that cannot get one: the metal is not a box, or another object that is not a
+        metal lies behind part of the face.
+    """
+    objects = spec["objects"]
+    volume = [o["shape"] != "box" or 0 not in o["size"] for o in objects]
+    metal = [is_metal(o["material"], spec) for o in objects]
+    box = [bounds(o) for o in objects]
+    scale = max(float(np.abs(box).max()), 1e-30)
+    tol, step = 1e-9 * scale, 1e-6 * scale
+    sheets, left = [], []
+    for n, i in enumerate(order):
+        if metal[i] or not volume[i]:
+            continue
+        lo, hi = box[i]
+        for axis in range(3):
+            across = [d for d in range(3) if d != axis]
+            for side, at in enumerate(_flat_faces(objects[i], axis)):
+                behind = at + (step if side else -step)          # a point just outside the face
+
+                def there(j, low, high, behind=behind, axis=axis, across=across):
+                    """Whether object ``j`` lies behind the part ``low .. high`` of the face."""
+                    return (box[j][0][axis] < behind < box[j][1][axis] and all(
+                        min(high[d], box[j][1][d]) - max(low[d], box[j][0][d]) > tol
+                        for d in across))
+
+                # the last metal block placed before the object that lies behind the face
+                for m in reversed(range(n)):
+                    j = order[m]
+                    if not (metal[j] and volume[j] and there(j, lo, hi)):
+                        continue
+                    low, high = np.maximum(lo, box[j][0]), np.minimum(hi, box[j][1])
+                    low[axis] = high[axis] = at
+                    others = [c for c in order[m + 1:] if c != i and volume[c] and not metal[c]
+                              and there(c, low, high)]
+                    if objects[j]["shape"] == "box" and not others:
+                        sheets.append((n, axis, at, low, high, i, j))
+                    elif not any(all(box[c][0][d] <= low[d] + tol and box[c][1][d] >= high[d] - tol
+                                     for d in across) for c in others):
+                        left.append((i, axis, at, j))     # no other object behind all of it
+                    break
+    return sheets, left
+
+
+def properties(mat, spec: dict) -> dict:
+    """The properties of a material of a normalized description, given by name or in place."""
+    if isinstance(mat, str):
+        return BUILTIN_MATERIALS.get(mat) or spec["materials"][mat]
+    return mat
+
+
+def is_metal(mat, spec: dict) -> bool:
+    """Whether a material is a conductor: one that may be a sheet and that a port may end on."""
+    p = properties(mat, spec)
+    return bool(p.get("pec")) or p.get("conductivity", 0.0) >= METAL_SIGMA
+
+
+def surface_resistance(conductivity: float, freq: float) -> float:
+    """Surface resistance of a good conductor in ohm per square, ``sqrt(pi f mu0 / sigma)``, for
+    a conductivity in S/m and a frequency in Hz."""
+    return math.sqrt(math.pi * freq * MU0 / conductivity)
+
+
+def material_label(mat) -> str:
+    """A short name for a material: its own name, or its properties when it has none."""
+    if isinstance(mat, str):
+        return mat
+    if mat.get("pec"):
+        return "pec"
+    extra = "".join(f", {k.replace('_', ' ')} {mat[k]:g}"
+                    for k in ("loss_tangent", "conductivity", "thickness") if mat.get(k))
+    return f"permittivity {mat.get('permittivity', 1.0):g}{extra}"
+
+
+def _medium(mat, spec: dict, band: tuple[float, float]):
+    """The Tidy3D medium of a material in the band ``(lowest, highest frequency)``. A loss
+    tangent becomes the conductivity that gives it at the middle of the band, marked as such
+    when the description asks for losses over the whole band. A metal with a
+    finite conductivity becomes a lossy metal: a perfect conductor on the grid whose faces lose
+    power with the surface resistance at the middle of the band (with the surface impedance
+    over the whole band when the description asks for that), and whose sheets lose at their
+    rims as a foil of its thickness does when it has one."""
+    import tidy3d as td
+
+    p = properties(mat, spec)
+    if p.get("pec"):
+        return td.PECMedium()
+    if is_metal(mat, spec):
+        foil = {"thickness": p["thickness"] * LENGTH[spec["unit"]]} if "thickness" in p else {}
+        return td.LossyMetalMedium(conductivity=p["conductivity"] * 1e-6,       # S/m -> S/um
+                                   frequency_range=band, **foil)
+    f0 = 0.5 * (band[0] + band[1])
+    eps = p.get("permittivity", 1.0)
+    tan = p.get("loss_tangent", 0.0)
+    sigma = p.get("conductivity", 0.0) + tan * 2 * math.pi * f0 * EPS0 * eps
+    # with "loss": "wideband" the scene builder takes this conductivity for the loss tangent
+    # it stands for and holds that over the band (openem.scene.wideband)
+    mark = ({"attrs": {ATTRS_KEY: {wideband.TANGENT: tan}}}
+            if tan and spec.get("loss") == "wideband" else {})
+    return td.Medium(permittivity=eps, conductivity=sigma * 1e-6, **mark)      # S/m -> S/um
+
+
+def _loss_tangent_over_the_band(name: str, p: dict, f_lo: float, f_hi: float) -> tuple:
+    """``(notes, warnings)`` on a material with a loss tangent in a description that asks for
+    losses over the whole band: what holds where, by the rule of
+    :mod:`openem.scene.wideband`, which does it."""
+    eps, tan = p.get("permittivity", 1.0), p["loss_tangent"]
+    f0 = 0.5 * (f_lo + f_hi)
+    terms = wideband.constant_loss(f_lo, f_hi)
+    share = wideband.held_share(eps, tan, f_lo, f_hi)
+    notes, warnings = [], []
+    if share < 1.0:
+        warnings.append(
+            f"{name}: a loss tangent of {tan:g} at a permittivity of {eps:g} cannot be held "
+            "over the band in full: the relaxation terms that hold it would take the "
+            "permittivity at high frequencies below that of air, which the time step does not "
+            f"allow. {100 * share:.0f} % of the loss is held over the band; the rest is a "
+            f"conductivity that gives its part at {f0 / 1e9:.4g} GHz, the middle of the band")
+    if share > 0.0:
+        low, high = wideband.permittivity([f_lo, f_hi], eps, tan, f_lo, f_hi).real
+        notes.append(
+            f"{name}: the loss tangent {tan:g} holds from {f_lo / 1e9:.4g} to "
+            f"{f_hi / 1e9:.4g} GHz, as {len(terms.rates)} relaxation terms whose loss is the "
+            f"same at every frequency of the band to within {100 * wideband.TOLERANCE:g} %. A "
+            "loss that does not change with the frequency takes a permittivity that falls "
+            f"slowly: {eps:g} is the one at {f0 / 1e9:.4g} GHz, the middle of the band, and it "
+            f"is {low:.4g} at {f_lo / 1e9:.4g} GHz and {high:.4g} at {f_hi / 1e9:.4g} GHz")
+    return notes, warnings
+
+
+def _geometry(o: dict, k: float):
+    import tidy3d as td
+
+    shape = o["shape"]
+    if shape == "box":
+        lo, hi = bounds(o)
+        return td.Box.from_bounds(tuple(lo * k), tuple(hi * k))
+    if shape == "sphere":
+        return td.Sphere(center=tuple(np.array(o["center"]) * k), radius=o["radius"] * k)
+    w = "xyz".index(o["axis"])
+    if shape == "cylinder":
+        return td.Cylinder(center=tuple(np.array(o["center"]) * k), radius=o["radius"] * k,
+                           length=o["length"] * k, axis=w)
+    return td.PolySlab(vertices=[tuple(np.array(p) * k) for p in o["vertices"]], axis=w,
+                       slab_bounds=(o["range"][0] * k, o["range"][1] * k))
+
+
+def _boundary(name: str):
+    import tidy3d as td
+
+    return {"pml": td.PML, "pec": td.PECBoundary, "pmc": td.PMCBoundary,
+            "periodic": td.Periodic}[name]()
+
+
+def far_field_box(name: str, freqs, spec: dict, parts_lo, parts_hi, d_lo, d_hi, k: float):
+    """The box of a ``far_field`` monitor and the plane monitors on its faces.
+
+    On an open side the face lies half way between the objects and the absorber. A conducting
+    wall is a mirror: there is no face on it, the box reaches it, and the far field is completed
+    with the images (:func:`openem.farfield.mirror`).
+
+    Args:
+        name: Name of the monitor.
+        freqs: Its frequencies in Hz.
+        spec: Read for ``spec["boundaries"]`` only: per axis the kinds of the low and the high
+            side ("pml", "pec", "pmc" or "periodic").
+        parts_lo, parts_hi: Corners of the box that holds all objects, ports and dipoles.
+        d_lo, d_hi: Corners of the domain.
+        k: Micrometres per unit of length of the corners.
+
+    Returns:
+        ``(record, monitors)``. The record holds ``name``, ``freqs`` (Hz), ``low`` and ``high``
+        (the box, um), ``origin`` (um), ``faces`` as ``[axis, sign, monitor name]`` and
+        ``walls`` as ``[axis, side, kind]``.
+    """
+    import tidy3d as td
+
+    low, high, origin = np.zeros(3), np.zeros(3), 0.5 * (parts_lo + parts_hi)
+    walls, open_sides = [], []
+    tol = 1e-9 * float(np.max(d_hi - d_lo))
+    for d, a in enumerate("xyz"):
+        kinds = spec["boundaries"][a]
+        if "periodic" in kinds:
+            raise SpecError(f"monitor {name!r}: the far field of a periodic structure is not "
+                            "available; a far_field monitor needs open space or conducting "
+                            f"walls, and the {a} boundaries are periodic")
+        if all(kind in ("pec", "pmc") for kind in kinds):
+            raise SpecError(f"monitor {name!r}: there are conducting walls on both sides along "
+                            f"{a}, so nothing radiates into open space that way")
+        for side, kind in enumerate(kinds):
+            target = (low, high)[side]
+            if kind in ("pec", "pmc"):
+                target[d] = (d_lo, d_hi)[side][d]
+                origin[d] = target[d]
+                walls.append([d, -1 if side == 0 else 1, kind])
+                continue
+            gap = (parts_lo[d] - d_lo[d]) if side == 0 else (d_hi[d] - parts_hi[d])
+            if not gap > tol:
+                raise SpecError(
+                    f"monitor {name!r}: there is no air between the objects and the absorber on "
+                    f"the {('low', 'high')[side]} {a} side. A far_field monitor needs every "
+                    "object to end inside the domain: use a board of finite size and a padding "
+                    "of air around it")
+            target[d] = (parts_lo[d] - 0.5 * gap) if side == 0 else (parts_hi[d] + 0.5 * gap)
+            open_sides.append((d, -1 if side == 0 else 1))
+    faces, monitors = [], []
+    centre, size = 0.5 * (low + high), high - low
+    for d, sign in open_sides:
+        c, s = centre.copy(), size.copy()
+        c[d] = low[d] if sign < 0 else high[d]
+        s[d] = 0.0
+        mon = f"{name}__far_{'xyz'[d]}{'m' if sign < 0 else 'p'}"
+        monitors.append(td.FieldMonitor(center=tuple(c * k), size=tuple(s * k),
+                                        freqs=[float(f) for f in freqs], name=mon))
+        faces.append([d, sign, mon])
+    record = {"name": name, "freqs": [float(f) for f in freqs], "low": (low * k).tolist(),
+              "high": (high * k).tolist(), "origin": (origin * k).tolist(), "faces": faces,
+              "walls": walls}
+    return record, monitors
+
+
+#: A strip over a ground plane keeps its impedance within about 2 % when the cells next to it
+#: are no thicker than this fraction of its width (5 % low at a third, 10 % low at two thirds);
+#: thicker than ADVISE of the width, the description gets a warning.
+STRIP_CELL = 1.0 / 6.0
+STRIP_ADVISE = 1.0 / 4.0
+STRIP_CELLS_ACROSS = 3
+#: A strip is over a ground plane when the conductor it faces is no farther away than this many
+#: strip widths. Farther off (a probe in a waveguide, an element of an array of dipoles) it is a
+#: wire in open space, and the rule above does not apply.
+STRIP_REACH = 4.0
+#: Two free edges of metal sheets that lie closer together than the cells allow (the edge of a
+#: line above the edge of an opening in its ground plane) each keep a grid line on themselves.
+#: The description then gets a warning that asks for cells small enough to hold both, unless the
+#: two are closer than this part of the cells there: such a pair was probably meant to end in one
+#: place, and cells that many times smaller are not asked for.
+EDGE_APART = 1.0 / 8.0
+#: The grid follows a round wall in steps. A cylindrical cavity in metal then acts as if its wall
+#: were this many cells farther out (measured on the two lowest modes of a cavity of 25 mm radius
+#: with 60 to 220 cells across it), so its resonances come out low by twice this over the number
+#: of cells across the diameter. Above ROUND_ADVISE the description gets a warning.
+ROUND_WALL = 0.38
+ROUND_ADVISE = 0.01
+
+
+def _gap_advice(gaps: list, unit: str, k: float) -> list:
+    """What the grid could not do for the gaps between conducting sheets of one plane, as
+    sentences that say what to change. ``gaps`` comes from ``meshing.gaps_of``."""
+    out = []
+    for gap in gaps:
+        short = gap["asked"] is not None and gap["asked"] > gap["cells"]
+        if gap["port"] or not (short or gap["limited"]):
+            continue
+        a, b = gap["between"]
+        axis = "xyz"[gap["normal_axis"]]
+        thick = f"{gap['normal'] / k:.3g} {unit} thick along {axis}"
+        if short:
+            text = (f"mesh: gap_cells asks for {gap['asked']} cells across the gap between "
+                    f"{a!r} and {b!r} ({gap['width'] / k:.4g} {unit}); the grid makes "
+                    f"{gap['cells']}, because the cells beside the plane of the two are {thick} "
+                    "and thinner cells across the gap could not hold its edges.")
+        else:
+            text = (f"mesh: the gap between {a!r} and {b!r} is {gap['width'] / k:.4g} {unit} "
+                    f"wide and the cells beside the plane of the two are {thick}. Cells that "
+                    "thick cannot hold the edges of a gap that narrow: the two conductors act "
+                    "wider than drawn and the coupling across the gap comes out too strong.")
+        if gap["layer"]:
+            cells = [0, 0, 0]
+            cells[gap["normal_axis"]] = gap["layer"][1]
+            text += f" Set mesh.min_cells to {{{json.dumps(gap['layer'][0])}: {cells}}}."
+        out.append(text)
+    return out
+
+
+def _edge_advice(spec: dict, crowded: list, k: float, box: tuple, told=frozenset(),
+                 gaps: list = ()) -> list:
+    """What the grid lacks where two free edges of metal sheets lie close together, as sentences
+    that say what to change: per axis one for the pairs that smaller cells can hold and one for
+    the pairs that are closer than :data:`EDGE_APART` of the cells there.
+
+    Args:
+        crowded: The pairs of edges that keep a grid line on themselves, from
+            ``meshing.crowded_edges_of``.
+        box: The two corners of the domain, in micrometres.
+        told: Names of strips that have been told to take more cells across already; the pair
+            that the two edges of such a strip make is left out.
+        gaps: What the grid did with the gaps, from ``meshing.gaps_of``. An edge of a gap takes
+            its cells from the gap, so it asks for more cells across the gap.
+    """
+    unit = spec["unit"]
+    named = []                                      # the part of each named object in the domain
+    for o in spec["objects"]:
+        if o.get("name"):
+            lo, hi = bounds(o)
+            named.append((o["name"], np.maximum(lo, np.asarray(box[0]) / k),
+                          np.minimum(hi, np.asarray(box[1]) / k)))
+    known = {name for name, _, _ in named}
+    now = spec["mesh"]["min_cells"]
+
+    def said(c: dict, more: int, axis: int) -> str:
+        gap, a, b = (c["at"][1] - c["at"][0]) / k, c["names"][0][0], c["names"][1][0]
+        a_, b_ = (repr(n) if n in known else "a metal sheet" for n in (a, b))
+        who = f"the two edges of {a_}" if a == b else f"an edge of {a_} and an edge of {b_}"
+        also = (f" (and {more} more pair{'s' if more != 1 else ''} of edges along "
+                f"{'xyz'[axis]})") if more else ""
+        return f"mesh: {who} are {gap:.4g} {unit} apart along {'xyz'[axis]}{also}"
+
+    out = []
+    for axis in range(3):
+        pairs = [c for c in crowded if c["axis"] == axis and c["room"] > 0
+                 and not (set(c["names"][0]) & set(c["names"][1]) & set(told))]
+        pairs.sort(key=lambda c: (c["at"][1] - c["at"][0], c["at"]))
+        near = [c for c in pairs if c["room"] < EDGE_APART * c["step"]]
+        rest = [c for c in pairs if c["room"] >= EDGE_APART * c["step"]]
+        if rest:
+            asked, across, between = {}, 0, None
+            for c in rest:
+                low, high, room = c["at"][0] / k, c["at"][1] / k, c["room"] / k
+                slack = 1e-9 * max(abs(low), abs(high), high - low)
+
+                def cells(extent: float) -> int:
+                    return int(np.ceil(extent / room - 1e-9))
+
+                # cells that small are asked of the smallest named object that holds both edges,
+                # or of a sheet that ends at each of them, whichever takes fewer cells
+                holds = [(cells(float(hi[axis] - lo[axis])), name) for name, lo, hi in named
+                         if lo[axis] <= low + slack and hi[axis] >= high - slack]
+                ends = []
+                for names in c["names"]:
+                    own = [(cells(float(hi[axis] - lo[axis])), name) for name, lo, hi in named
+                           if name in names]
+                    ends += [min(own)] if own else []
+                takers = [min(holds)] if holds else []
+                if len(ends) == 2 and (not takers or sum(n for n, _ in ends) < takers[0][0]):
+                    takers = ends
+                for n, name in takers:
+                    asked[name] = max(asked.get(name, 0), n)
+                # an edge of a gap takes its cell from the gap: that many cells across the gap
+                for at, held in zip(c["at"], c["held"]):
+                    for g in gaps if held else ():
+                        ends_ = (g["lo"][g["axis"]], g["hi"][g["axis"]])
+                        if g["axis"] == axis and min(abs(at - e) for e in ends_) <= slack * k:
+                            across = max(across, cells(g["width"] / k))
+                            between = between or g["between"]
+            c = rest[0]
+            text = (f"{said(c, len(rest) - 1, axis)} and the cells there are "
+                    f"{c['step'] / k:.4g} {unit}. Cells that large cannot hold two edges that "
+                    "close where they act as drawn: each edge gets a grid line on itself and "
+                    f"the conductors act larger than they are. Cells of {c['room'] / k:.3g} "
+                    f"{unit} or smaller hold both.")
+            if across and not (isinstance(spec["mesh"]["gap_cells"], int)
+                               and spec["mesh"]["gap_cells"] >= across):
+                text += (" The gap between {!r} and {!r} has cells of its own and takes {} of "
+                         "that size. Set mesh.gap_cells to {}.").format(*between, across, across)
+            if asked:
+                # the whole entry of each object, with what the description asks of it already
+                entry = {}
+                for name, n in asked.items():
+                    entry[name] = [int(v) for v in now.get(name, [0, 0, 0])]
+                    entry[name][axis] = max(entry[name][axis], n)
+                text += f" Set mesh.min_cells to {json.dumps(entry)}."
+            out.append(text)
+        if near:
+            c = near[0]
+            out.append(f"{said(c, len(near) - 1, axis)}, a small part of the cells there "
+                       f"({c['step'] / k:.4g} {unit}). As drawn, each edge gets a grid line on "
+                       "itself and the conductors act larger than they are. If the two are "
+                       "meant to end in one place, draw them there; cells that hold both "
+                       f"would have to be {c['room'] / k:.3g} {unit} or smaller.")
+    return out
+
+
+def _mesh_advice(spec: dict, lines: list, k: float, gaps: list = (), crowded: list = (),
+                 box: tuple = ()) -> list:
+    """What the grid lacks around thin conducting strips, round cavities, the gaps between
+    strips and edges that lie close together, as sentences that say what to change.
+
+    Args:
+        lines: The grid lines along x, y and z, in micrometres.
+        gaps: What the grid did with the gaps, from ``meshing.gaps_of``.
+        crowded: The edges that keep a grid line because of another edge, from
+            ``meshing.crowded_edges_of``.
+        box: The two corners of the domain, in micrometres.
+    """
+    unit = spec["unit"]
+    sheets = []                                     # (object, normal axis, position, low, high)
+    for o in spec["objects"]:
+        if o["shape"] != "box" or not is_metal(o["material"], spec):
+            continue
+        lo, hi = bounds(o)
+        flat = [d for d in range(3) if hi[d] - lo[d] == 0]
+        if len(flat) == 1:
+            sheets.append((o, flat[0], float(lo[flat[0]]), lo, hi))
+    out, told = [], set()
+    for o, n, pos, lo, hi in sheets:
+        name = o.get("name", "a metal sheet")
+        inplane = [d for d in range(3) if d != n]
+        d_w = min(inplane, key=lambda d: hi[d] - lo[d])
+        width = float(hi[d_w] - lo[d_w])
+        # the conductor it faces: another sheet that reaches over its whole width (a ground
+        # plane, not a probe or a narrower strip beside it), or a conducting wall
+        facing = []
+        for _other, n2, pos2, lo2, hi2 in sheets:
+            if (n2 == n and pos2 != pos and lo2[d_w] <= lo[d_w] and hi2[d_w] >= hi[d_w]
+                    and all(lo2[d] < hi[d] and hi2[d] > lo[d] for d in inplane)):
+                facing.append(pos2)
+        for side, wall in enumerate(spec["boundaries"]["xyz"[n]]):
+            if wall == "pec":
+                facing.append(float(lines[n][0 if side == 0 else -1]) / k)
+        if not facing or width <= 0:
+            continue
+        other = min(facing, key=lambda q: abs(q - pos))
+        if abs(other - pos) > STRIP_REACH * width:
+            continue
+        x = np.asarray(lines[n]) / k
+        i = int(np.argmin(np.abs(x - pos)))
+        toward = 1 if other > pos else -1
+        if not (0 <= i + toward < x.size):
+            continue
+        cell = abs(float(x[i + toward] - x[i]))
+        across = int(np.sum((np.asarray(lines[d_w]) / k > lo[d_w] + 1e-9 * width)
+                            & (np.asarray(lines[d_w]) / k < hi[d_w] - 1e-9 * width))) + 1
+        if cell > STRIP_ADVISE * width:
+            # the object between the strip and the conductor it faces takes the request
+            mid = 0.5 * (lo + hi)
+            mid[n] = 0.5 * (pos + other)
+            between = None
+            for q in spec["objects"]:
+                qlo, qhi = bounds(q)
+                if (not is_metal(q["material"], spec) and q.get("name")
+                        and np.all(mid >= qlo) and np.all(mid <= qhi)):
+                    between = (q["name"], float(qhi[n] - qlo[n]))
+            want = STRIP_CELL * width
+            text = (f"mesh: {name!r} is {width:.4g} {unit} wide and the cells between it and the "
+                    f"conductor it faces are {cell:.4g} {unit} thick along {'xyz'[n]}, "
+                    f"{cell / width:.2g} of its width. The impedance of such a strip comes out "
+                    "low (about 5 % at a third of the width, 10 % at two thirds); cells of a "
+                    f"sixth of the width ({want:.3g} {unit}) keep it within 2 %.")
+            if between:
+                cells = [0, 0, 0]
+                cells[n] = int(np.ceil(between[1] / want - 1e-9))
+                text += f" Set mesh.min_cells to {{{json.dumps(between[0])}: {cells}}}."
+            out.append(text)
+        if across < STRIP_CELLS_ACROSS:
+            told.add(name)
+            cells = [0, 0, 0]
+            cells[d_w] = 4
+            out.append(f"mesh: {name!r} has {across} cell{'s' if across != 1 else ''} across its "
+                       f"width of {width:.4g} {unit}; a strip over a ground plane needs "
+                       f"{STRIP_CELLS_ACROSS} or more. Set mesh.min_cells to "
+                       f"{{{json.dumps(name)}: {cells}}}.")
+    return (out + _foil_advice(spec, lines, k) + _round_advice(spec, lines, k)
+            + _gap_advice(gaps, unit, k)
+            + (_edge_advice(spec, crowded, k, box, told, gaps) if crowded else []))
+
+
+def _foil_advice(spec: dict, lines: list, k: float) -> list:
+    """Boxes of metal that are drawn as thick as a foil: what that costs, and how to write them.
+
+    The cases ``strip_block_*`` of the validation measure it on a 50 ohm microstrip line whose
+    strip is a box 35 um thick with one or two cells across it. The strip loses 34 to 45 % too
+    little, as a sheet without a thickness does: nothing stands for the current that crowds at
+    the edges of a box. The impedance is 2 to 8 % below that of the sheet with 24 to 6 cells
+    across the strip: the mesh places the free edges of a sheet (the one-third rule) and leaves
+    those of a box on the grid lines. And the time step is 2.4 to 6 times shorter. A box thinner
+    than the cells around it has no cell of its own, and the grid cannot draw it as a body.
+    """
+    unit = spec["unit"]
+    x = [np.asarray(a) / k for a in lines]
+    found: dict = {}             # label of the metal: [(name, thickness, its cell, other cells)]
+    for i, o in enumerate(spec["objects"]):
+        if o["shape"] != "box" or not is_metal(o["material"], spec):
+            continue
+        lo, hi = bounds(o)
+        n = int(np.argmin(hi - lo))
+        t, next_size = np.sort(hi - lo)[:2]
+        if not 0 < t < FOIL_WIDTH * next_size:
+            continue
+        inside = x[n][(x[n] > lo[n] - 1e-9 * t) & (x[n] < hi[n] + 1e-9 * t)]
+        if inside.size <= FOIL_CELLS + 1:
+            cell = float(np.diff(inside).min()) if inside.size > 1 else math.inf
+            others = min(float(np.diff(x[a]).min()) for a in range(3) if a != n)
+            found.setdefault(material_label(o["material"]), []).append(
+                (o.get("name", f"objects[{i}]"), float(t), cell, others,
+                 properties(o["material"], spec)))
+    out = []
+    for label, boxes in found.items():
+        names = [repr(b[0]) for b in boxes[:3]]
+        names = ", ".join(names[:-1]) + (" and " if len(names) > 1 else "") + names[-1]
+        if len(boxes) > 3:
+            names += f" and {len(boxes) - 3} more"
+        thin, metal = min(b[1] for b in boxes), boxes[0][4]
+        text = (f"mesh: {names} ({label}) {'is a box' if len(boxes) == 1 else 'are boxes'} "
+                f"{thin:.4g} {unit} thick")
+        if all(math.isinf(cell) for _, _, cell, _, _ in boxes):
+            text += (", thinner than the cells of the grid there: a foil drawn with its "
+                     "thickness, which the grid cannot draw as a body.")
+        else:
+            text += ": a foil drawn with its thickness. On a 50 ohm microstrip line "
+            if not metal.get("pec"):
+                text += ("such a strip loses a third to nearly a half too little, as a sheet "
+                         "without a thickness does, because nothing stands for the current "
+                         "that crowds at the edges of a box. Its impedance also")
+            else:
+                text += "the impedance of such a strip"
+            text += (" comes out below that of a sheet, by 8 % with 6 cells across the strip "
+                     "and 2 % with 24, because the mesh places the free edges of a sheet with "
+                     "a correction and leaves those of a box on the grid lines.")
+            if any(cell < 0.5 * others for _, _, cell, others, _ in boxes):
+                text += " Its thin cells also shorten the time step of the whole run."
+        text += (" Draw a sheet instead: size 0 along the thin side, on the face that carries "
+                 "the current (the face towards the board)")
+        if not metal.get("pec") and "thickness" not in metal:
+            text += f", and give the material \"thickness\": {thin:.4g}"
+        out.append(text + ".")
+    return out
+
+
+def _round_advice(spec: dict, lines: list, k: float) -> list:
+    """What the grid does to cylinders of a dielectric that are cut into metal (cavities), as
+    sentences that say what to change."""
+    out, objects = [], spec["objects"]
+    order = placing_order(spec)
+    for at, i in enumerate(order):
+        o = objects[i]
+        if o["shape"] != "cylinder" or is_metal(o["material"], spec) or "name" not in o:
+            continue
+        lo, hi = bounds(o)
+        inside = False                                  # the last object placed around it is metal
+        for j in order[:at]:
+            qlo, qhi = bounds(objects[j])
+            if np.all(qlo <= lo) and np.all(qhi >= hi) and np.all(qhi > qlo):
+                inside = is_metal(objects[j]["material"], spec)
+        if not inside:
+            continue
+        w = "xyz".index(o["axis"])
+        across = None
+        for d in range(3):
+            if d != w:
+                x = np.asarray(lines[d]) / k
+                n = int(np.sum((x > lo[d]) & (x < hi[d]))) + 1
+                across = n if across is None else min(across, n)
+        low = 2 * ROUND_WALL / across
+        if low > ROUND_ADVISE:
+            cells = [int(np.ceil(2 * ROUND_WALL / ROUND_ADVISE))] * 3
+            cells[w] = 0
+            out.append(f"mesh: {o['name']!r} is a round cavity in metal and the grid follows its "
+                       f"wall in steps: with {across} cells across its diameter the wall acts "
+                       f"about {ROUND_WALL:g} cell farther out, and the resonances of the cavity "
+                       f"come out about {100 * low:.2g} % low. Set mesh.min_cells to "
+                       f"{{{json.dumps(o['name'])}: {cells}}} to bring that to "
+                       f"{100 * ROUND_ADVISE:g} %.")
+    return out
+
+
+def _check_ports(sim, ports, drive: str, pulse, k: float, unit: str) -> None:
+    """Refuse here what a run would refuse about the ports on this grid, while the description
+    can still be changed: a port on an outer face of the domain, or one the grid cannot hold."""
+    from openem import ports as ports_core
+    from openem import rf
+    from openem.scene import boundaries
+
+    lo, hi = (np.array(b) for b in sim.bounds)
+    tol = 1e-9 * float(np.max(hi - lo))
+    room = ("A port needs room on both sides: leave space between it and that face "
+            "(domain.padding, or a larger domain.size)")
+    for p in ports:
+        for d in range(3):
+            if d != p.voltage_axis and p.size[d] == 0 and min(
+                    abs(p.center[d] - lo[d]), abs(p.center[d] - hi[d])) <= tol:
+                raise SpecError(f"port {p.name!r} lies on the outer face of the domain at "
+                                f"{'xyz'[d]} = {p.center[d] / k:g} {unit}. {room}")
+    try:
+        grid = boundaries.build_grid(sim)
+        for p in ports:
+            ports_core.locate(grid, p)
+        rf.attach(sim, ports, drive=drive, source_time=pulse)
+    except Exception as exc:
+        words = " ".join(str(exc).split())[:600]
+        if "touches the outer boundary" in words:
+            words += ". " + room
+        raise SpecError(words if words.startswith("port ") else f"ports: {words}") from None
+
+
+def build(spec: dict) -> Built:
+    """The simulation a description stands for, on OpenEM's own grid.
+
+    Raises:
+        SpecError: the description is wrong (see :func:`normalize`), a part lies outside the
+            domain, a port does not fit the grid, or the grid would be larger than
+            ``mesh.max_cells``.
+    """
+    import tidy3d as td
+
+    from openem import rf
+    from openem.scene import meshing, surface
+
+    spec = normalize(spec)
+    k = LENGTH[spec["unit"]]
+    freqs = frequencies(spec)
+    f_lo, f_hi = float(freqs.min()), float(freqs.max())
+    f0 = 0.5 * (f_lo + f_hi)
+    notes, warnings = [], []
+
+    def called(i: int) -> str:
+        return spec["objects"][i].get("name", f"objects[{i}]")
+
+    order = placing_order(spec)
+    for i, j in _on_surface(spec).items():
+        notes.append(f"{called(i)}: placed on {called(j)} although it is listed before it; a "
+                     "sheet on the surface of an object stays metal")
+    # an object inside a later box of another material is replaced as a whole
+    for n, i in enumerate(order):
+        lo, hi = bounds(spec["objects"][i])
+        tol = 1e-9 * max(np.abs([lo, hi]).max(), 1e-30)
+        for j in order[n + 1:]:
+            cover = spec["objects"][j]
+            if cover["shape"] != "box" or cover["material"] == spec["objects"][i]["material"]:
+                continue
+            c_lo, c_hi = bounds(cover)
+            if np.all(lo >= c_lo - tol) and np.all(hi <= c_hi + tol):
+                warnings.append(f"{called(i)}: {called(j)}, which is listed after it, covers it "
+                                f"completely, so it has no effect. List it after {called(j)}")
+                break
+
+    structures = []
+    for i in order:
+        o = spec["objects"][i]
+        structures.append(td.Structure(geometry=_geometry(o, k), name=o.get("name"),
+                                       medium=_medium(o["material"], spec, (f_lo, f_hi))))
+    wide = spec.get("loss") == "wideband"
+    for i, o in enumerate(spec["objects"]):
+        tan = properties(o["material"], spec).get("loss_tangent")
+        if tan and wide:
+            said = _loss_tangent_over_the_band(
+                o.get("name", f"objects[{i}]"), properties(o["material"], spec), f_lo, f_hi)
+            notes.extend(said[0])
+            warnings.extend(said[1])
+        elif tan:
+            text = (f"{o.get('name', f'objects[{i}]')}: the loss is modelled as a conductivity, "
+                    f"which gives the loss tangent {tan:g} at {f0 / 1e9:.4g} GHz, the middle of "
+                    "the band")
+            if f_hi > LOSS_BAND * f_lo:
+                warnings.append(
+                    f"{text}. Away from there the loss is off: the material acts as a loss "
+                    f"tangent of {tan * f0 / f_lo:.2g} at {f_lo / 1e9:.4g} GHz and of "
+                    f"{tan * f0 / f_hi:.2g} at {f_hi / 1e9:.4g} GHz. For the loss at one "
+                    "frequency, simulate a narrow band around it")
+            else:
+                notes.append(text)
+    told = set()
+    sheets: dict = {}                  # per metal that some sheet is made of: its narrowest sheet
+    for o in spec["objects"]:
+        if o["shape"] == "box" and min(o["size"]) == 0:
+            label = material_label(o["material"])
+            sheets[label] = min(sheets.get(label, math.inf), sorted(o["size"])[1])
+    for o in spec["objects"]:
+        metal = properties(o["material"], spec)
+        sigma = metal.get("conductivity", 0.0)
+        label = material_label(o["material"])
+        if sigma < METAL_SIGMA or label in told:
+            continue
+        told.add(label)
+        # by the formula of the solver, which knows the thickness of a thin foil
+        medium = _medium(o["material"], spec, (f_lo, f_hi))
+        mohm = [1e3 * surface.surface_resistance(medium, f) for f in (f_lo, f0, f_hi)]
+        depth = 1e6 / math.sqrt(math.pi * f_lo * MU0 * sigma)
+        text = (f"{label}: a metal with a finite conductivity is a perfect conductor on the "
+                f"grid whose faces lose power with the surface resistance of the middle of the "
+                f"band, {mohm[1]:.3g} milliohm per square at {f0 / 1e9:.4g} GHz. This holds for "
+                f"a conductor several skin depths thick ({depth:.2g} um at {f_lo / 1e9:.4g} GHz)")
+        if wide:
+            # the solver takes the resistance of the middle of the band along the square root
+            # of the frequency (openem.scene.surface)
+            low, high = (mohm[1] * math.sqrt(f / f0) for f in (f_lo, f_hi))
+            text = (f"{label}: a metal with a finite conductivity is a perfect conductor on the "
+                    "grid whose faces carry the surface impedance of the metal over the band: a "
+                    "resistance that grows as the square root of the frequency, from "
+                    f"{low:.3g} milliohm per square at {f_lo / 1e9:.4g} GHz to {high:.3g} at "
+                    f"{f_hi / 1e9:.4g} GHz, with a reactance of the same size. This holds for a "
+                    f"conductor several skin depths thick ({depth:.2g} um at "
+                    f"{f_lo / 1e9:.4g} GHz)")
+        foil = metal.get("thickness")
+        if foil is not None:
+            text += (f". The rim of a sheet loses as that of a foil {foil:g} {spec['unit']} "
+                     "thick with a square end, a foil that is thin against the width of the "
+                     "sheet")
+            # a foil that thin with a resistance that is not small against free space
+            ohm = 1e-3 * mohm[1]
+            film = "" if ohm < FILM_OHM else (
+                f". At {ohm:.3g} ohm per square it is a film that lets part of the field "
+                f"through ({200 * ohm / (2 * ohm + MU0 * C0):.0f} % of a wave that meets it head "
+                "on), which a perfect conductor with a loss on its faces does not show: the "
+                "two sides of the sheet stay apart")
+            if foil * k < FOIL_DEPTHS * depth and wide:
+                warnings.append(
+                    f"{label}: a thickness of {foil:g} {spec['unit']} is {foil * k / depth:.2g} "
+                    f"skin depths at {f_lo / 1e9:.4g} GHz. The surface resistance at the middle "
+                    "of the band is then that of a foil of this thickness with its current on "
+                    "one face. Over the band it still goes as the square root of the frequency, "
+                    "which a foil this thin does not follow towards the low end, where it loses "
+                    "more than that; and the loss at the rim, which is worked out for a foil "
+                    "several skin depths thick, is a rough estimate" + film)
+            elif foil * k < FOIL_DEPTHS * depth:
+                warnings.append(
+                    f"{label}: a thickness of {foil:g} {spec['unit']} is {foil * k / depth:.2g} "
+                    f"skin depths at {f_lo / 1e9:.4g} GHz. The surface resistance is then that "
+                    "of a foil of this thickness with its current on one face, and the loss at "
+                    "the rim, which is worked out for a foil several skin depths thick, is a "
+                    "rough estimate" + film)
+            width = sheets.get(label, math.inf)
+            if foil > FOIL_WIDTH * width:
+                warnings.append(
+                    f"{label}: a foil {foil:g} {spec['unit']} thick is not thin against a sheet "
+                    f"{width:g} {spec['unit']} wide. Such a foil carries its current over more "
+                    "surface than a sheet, and the loss comes out too high by about 1.5 times "
+                    f"the thickness over the width ({150 * foil / width:.0f} %)")
+        elif label in sheets:
+            rim = (f"{label}: at the rim of a sheet the current crowds closer to the edge than "
+                   "the grid resolves, and what stops it there is the thickness of the foil. "
+                   "Without one the strip of a 50 ohm microstrip line loses a third to two "
+                   "fifths too little. Give the material the thickness of the foil in "
+                   f"{spec['unit']}, as in \"thickness\": {35.0 / k:g} for 35 um")
+            warnings.append(rim)
+        if wide:
+            notes.append(text)
+        elif f_hi > LOSS_BAND * f_lo:
+            warnings.append(
+                f"{text}. Away from the middle the loss is off: the surface resistance is "
+                f"{mohm[0]:.3g} milliohm at {f_lo / 1e9:.4g} GHz and {mohm[2]:.3g} milliohm at "
+                f"{f_hi / 1e9:.4g} GHz. For the loss at one frequency, simulate a narrow band "
+                "around it")
+        else:
+            notes.append(text)
+
+    # the domain: as given, or the objects, the ports and the dipoles plus air around them
+    boxes = [bounds(o) for o in spec["objects"]]
+    boxes += [(np.array(p["center"]) - np.array(p["size"]) / 2,
+               np.array(p["center"]) + np.array(p["size"]) / 2) for p in spec["ports"]]
+    boxes += [(np.array(q["center"], dtype=float), np.array(q["center"], dtype=float))
+              for q in spec["sources"] if q["type"] == "dipole"]
+    lo = np.min([b[0] for b in boxes], axis=0)
+    hi = np.max([b[1] for b in boxes], axis=0)
+    parts_lo, parts_hi = lo.copy(), hi.copy()
+    dom = spec["domain"]
+    if "size" in dom:
+        center, size = np.array(dom["center"]), np.array(dom["size"])
+    else:
+        if dom["padding"] == "auto":
+            quarter = 0.25 * C0 / f0 / (k * 1e-6)
+            pad = np.full((3, 2), quarter)
+            notes.append(f"domain: a quarter of a wavelength at the middle of the band "
+                         f"({quarter:.4g} {spec['unit']}) of air on every side of the objects")
+        else:
+            pad = np.array(dom["padding"], dtype=float)
+        # a conducting wall sits on the objects themselves (a ground plane), not at a distance
+        for d, a in enumerate("xyz"):
+            for side in range(2):
+                if spec["boundaries"][a][side] in ("pec", "pmc") and dom["padding"] == "auto":
+                    pad[d, side] = 0.0
+        lo, hi = lo - pad[:, 0], hi + pad[:, 1]
+        center, size = (lo + hi) / 2, hi - lo
+    if not np.all(size > 0):
+        raise SpecError("the domain has no extent along "
+                        f"{[a for a, s in zip('xyz', size) if not s > 0]}; give domain.size or a "
+                        "padding")
+    d_lo, d_hi = center - size / 2, center + size / 2
+    tol = 1e-9 * float(np.max(size))
+    # The edges on the upper conducting wall of an axis are the wall's, not a sheet's: the grid
+    # keeps none there, so a lossy sheet on that wall loses nothing (openem.scene.surface).
+    for i, o in enumerate(spec["objects"]):
+        metal = properties(o["material"], spec)
+        if metal.get("pec") or metal.get("conductivity", 0.0) < METAL_SIGMA:
+            continue
+        o_lo, o_hi = bounds(o)
+        for d, a in enumerate("xyz"):
+            if (o_lo[d] == o_hi[d] and abs(o_hi[d] - d_hi[d]) <= tol
+                    and spec["boundaries"][a][1] == "pec"):
+                warnings.append(
+                    f"{called(i)}: this metal sheet lies on the conducting wall of the domain "
+                    f"at {a} = {d_hi[d]:g} {spec['unit']}, where the wall holds the field and "
+                    "the sheet loses no power. Give the domain room on that side (domain.size, "
+                    "or a padding), so that the wall lies a cell or more beyond the sheet")
+    metals = [bounds(o) for o in spec["objects"] if is_metal(o["material"], spec)]
+    for p in spec["ports"]:
+        c, s = np.array(p["center"]), np.array(p["size"])
+        if np.any(c - s / 2 < d_lo - tol) or np.any(c + s / 2 > d_hi + tol):
+            raise SpecError(f"port {p['name']!r} reaches outside the domain "
+                            f"[{d_lo.tolist()} .. {d_hi.tolist()}]")
+        # each end of a port has to sit on a conductor: a metal object or a conducting wall
+        d = "xyz".index(p["voltage_axis"])
+        for side, sign in enumerate((-1.0, 1.0)):
+            end = c.copy()
+            end[d] += sign * s[d] / 2
+            wall = spec["boundaries"]["xyz"[d]][side] == "pec" and abs(
+                end[d] - (d_lo, d_hi)[side][d]) <= tol
+            touch = any(np.all(end >= lo - tol) and np.all(end <= hi + tol) for lo, hi in metals)
+            if not (wall or touch):
+                warnings.append(
+                    f"port {p['name']!r}: its {('lower', 'upper')[side]} end, at "
+                    f"{'xyz'[d]} = {end[d]:g} {spec['unit']}, does not touch a conductor. A "
+                    "port has to span the gap between two conductors")
+
+    boundary_spec = td.BoundarySpec(**{
+        a: td.Boundary(minus=_boundary(spec["boundaries"][a][0]),
+                       plus=_boundary(spec["boundaries"][a][1])) for a in "xyz"})
+
+    pulse = rf.default_source_time(freqs)
+    sources = []
+    for s in spec["sources"]:
+        if s["type"] == "plane_wave":
+            w = "xyz".index(s["axis"])
+            pos = center * k
+            pos[w] = s["position"] * k
+            extent = [td.inf] * 3
+            extent[w] = 0
+            # the polarization angle is measured from the first of the two transverse axes
+            first = [a for a in "xyz" if a != s["axis"]][0]
+            sources.append(td.PlaneWave(center=tuple(pos), size=tuple(extent), source_time=pulse,
+                                        direction=s["direction"],
+                                        pol_angle=0.0 if s["polarization"] == first else np.pi / 2))
+        else:
+            sources.append(td.PointDipole(center=tuple(np.array(s["center"]) * k),
+                                          polarization="E" + s["polarization"],
+                                          source_time=pulse))
+
+    monitors = []
+    unit_f = FREQUENCY[spec["frequency"]["unit"]] if "frequency" in spec else None
+    far_fields = []
+    for m in spec["monitors"]:
+        if "frequencies" in m:
+            mf = (np.array(m["frequencies"]) * unit_f if unit_f
+                  else C0 / (np.array(m["frequencies"]) * k * 1e-6))
+            if np.any(mf < f_lo * (1 - 1e-9)) or np.any(mf > f_hi * (1 + 1e-9)):
+                raise SpecError(f"monitor {m['name']!r}: its frequencies must lie inside the band")
+        else:
+            mf = freqs if m["type"] == "flux" else np.array([f0])
+        if m["type"] == "far_field":
+            record, faces = far_field_box(m["name"], np.sort(mf), spec, parts_lo, parts_hi,
+                                       d_lo, d_hi, k)
+            far_fields.append(record)
+            monitors += faces
+            continue
+        c, s = tuple(np.array(m["center"]) * k), tuple(np.array(m["size"]) * k)
+        cls = td.FluxMonitor if m["type"] == "flux" else td.FieldMonitor
+        monitors.append(cls(center=c, size=s, freqs=list(np.sort(mf)), name=m["name"]))
+
+    time = spec["run"]["time"]
+    if time == "auto":
+        time = max(200.0 / f0, 30.0 / f_lo)
+        notes.append(f"run time: up to {time * 1e9:.4g} ns; the run stops earlier once the "
+                     f"field has decayed to {spec['run']['shutoff']:g} of its peak")
+    # Metal is staircased here. Tidy3D's default would take 30 % off the time step for its
+    # conformal treatment of perfect conductors, which only adds time steps.
+    sim = td.Simulation(center=tuple(center * k), size=tuple(size * k), run_time=float(time),
+                        structures=structures, sources=sources, monitors=monitors,
+                        medium=_medium(spec["background"], spec, (f_lo, f_hi)),
+                        boundary_spec=boundary_spec, shutoff=spec["run"]["shutoff"],
+                        subpixel=td.SubpixelSpec(pec=td.Staircasing()),
+                        grid_spec=td.GridSpec.uniform(dl=float(np.max(size)) * k / 10),
+                        **({"attrs": {ATTRS_KEY: {wideband.BAND: [f_lo, f_hi]}}}
+                           if spec.get("loss") == "wideband" else {}))
+
+    ports = [rf.LumpedPort(name=p["name"], center=tuple(np.array(p["center"]) * k),
+                           size=tuple(np.array(p["size"]) * k),
+                           voltage_axis="xyz".index(p["voltage_axis"]),
+                           impedance=p["impedance"]) for p in spec["ports"]]
+    # a port needs grid lines on its faces, a cell or more across the gap, and two across a width
+    regions = []
+    for p in ports:
+        c, s = np.array(p.center), np.array(p.size)
+        cells = [2 if s[d] > 0 else 0 for d in range(3)]
+        cells[p.voltage_axis] = 1
+        regions.append(mesh.Region(c - s / 2, c + s / 2, cells=cells, name=f"port {p.name}"))
+    msh = spec["mesh"]
+    gap_cells = None if msh["gap_cells"] == "auto" else msh["gap_cells"]
+    gaps = meshing.gaps_of(sim, f_hi, msh["cells_per_wavelength"], msh["min_cells"], gap_cells,
+                           msh["grading"], regions) if msh["edge_correction"] else []
+    crowded = meshing.crowded_edges_of(
+        sim, msh["cells_per_wavelength"], freq_max=f_hi, grading=msh["grading"],
+        min_cells=msh["min_cells"], extra_regions=regions,
+        gap_cells=gap_cells) if msh["edge_correction"] else []
+    try:
+        sim = meshing.auto_grid(sim, msh["cells_per_wavelength"], freq_max=f_hi,
+                                grading=msh["grading"], min_cells=msh["min_cells"],
+                                extra_regions=regions, max_cells=msh["max_cells"],
+                                edge_correction=msh["edge_correction"], gap_cells=gap_cells)
+    except mesh.MeshError as exc:
+        raise SpecError(f"mesh: {exc}") from exc
+    warnings += _mesh_advice(spec, [np.asarray(sim.grid.boundaries.to_dict[a]) for a in "xyz"], k,
+                             gaps, crowded, sim.bounds)
+    if ports:
+        _check_ports(sim, ports, spec["drive"][0], pulse, k, spec["unit"])
+    # the surface of a block of metal under an object that is not a metal (faces_on_metal); the
+    # sheets come after the grid is made, which they have no say in
+    sheets, left = faces_on_metal(spec, order)
+    inside = [(n, axis, at, lo, hi, i, j) for n, axis, at, lo, hi, i, j in sheets
+              if d_lo[axis] + tol < at < d_hi[axis] - tol]
+    if inside:
+        placed = list(sim.structures)
+        for n, axis, at, lo, hi, i, j in sorted(inside, key=lambda item: -item[0]):
+            # as large as the face itself: where the two objects pass through a side of the
+            # domain into the absorber, the sheet goes with them
+            placed.insert(n + 1, td.Structure(
+                geometry=td.Box.from_bounds(tuple(lo * k), tuple(hi * k)),
+                medium=_medium(spec["objects"][j]["material"], spec, (f_lo, f_hi)), name=None))
+        sim = sim.updated_copy(structures=placed)
+        for i, j in sorted({(i, j) for *_, i, j in inside}):
+            where = ", ".join(f"{'xyz'[axis]} = {at:g}" for _, axis, at, _, _, a, b in inside
+                              if (a, b) == (i, j))
+            notes.append(f"{called(i)}: its faces at {where} {spec['unit']} lie on the metal of "
+                         f"{called(j)}; a metal sheet is placed on each, so that the surface of "
+                         "the metal is where it is drawn")
+    for i, axis, at, j in left:
+        if d_lo[axis] + tol < at < d_hi[axis] - tol:
+            warnings.append(
+                f"{called(i)}: its face at {'xyz'[axis]} = {at:g} {spec['unit']} lies on the "
+                f"metal of {called(j)}. There the grid takes the surface for {called(i)}, and "
+                "the metal acts one cell deeper than it is drawn. Put a metal sheet on this "
+                f"face and list it after {called(i)}; an object that passes through the face "
+                "is listed after the sheet")
+    return Built(spec=spec, sim=sim, ports=ports, drive=list(spec["drive"]), freqs=freqs,
+                 scale=k, notes=notes, warnings=warnings, far_fields=far_fields)

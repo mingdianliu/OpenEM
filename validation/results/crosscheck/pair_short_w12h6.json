@@ -1,0 +1,33 @@
+{
+ "case": "coupled",
+ "s": {
+  "S11": {
+   "max_difference": 0.006215140917688554,
+   "rms_difference": 0.004777352574715777
+  },
+  "S21": {
+   "max_difference": 0.01707875468538733,
+   "rms_difference": 0.010764833021932114,
+   "through_db_difference": 0.008855465889687497,
+   "delay_difference_s": 3.657227449423529e-13,
+   "max_difference_without_delay": 0.0016272029437290605
+  },
+  "S31": {
+   "max_difference": 0.004486148746652321,
+   "rms_difference": 0.003402682007761761
+  },
+  "S41": {
+   "max_difference": 0.0033426683797416175,
+   "rms_difference": 0.0018607018614314067
+  }
+ },
+ "resonance": {},
+ "cells": {
+  "openem": 98112,
+  "openems": 98112
+ },
+ "seconds": {
+  "openem": 0.91,
+  "openems": 3.34
+ }
+}

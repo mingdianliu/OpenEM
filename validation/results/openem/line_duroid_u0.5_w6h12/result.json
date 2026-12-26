@@ -1,0 +1,29 @@
+{
+ "case": "microstrip",
+ "width": 0.397,
+ "thickness": 0.794,
+ "permittivity": 2.2,
+ "options": {
+  "cells_w": 6,
+  "cells_h": 12
+ },
+ "cells": 214600,
+ "grid": [
+  58,
+  100,
+  37
+ ],
+ "time_steps": 250747,
+ "seconds": 3.42,
+ "z0_ohm": 124.64400072478493,
+ "z0_closed_form_ohm": 126.7336907736508,
+ "z0_relative_error": -0.0164888281569745,
+ "eeff_low": 1.7288255536361359,
+ "eeff_closed_form": 1.7301588778811774,
+ "eeff_relative_error": -0.0007706368831712496,
+ "eeff_dispersion_max_error": 0.006590224335316419,
+ "z0_imag_max_ohm": 0.12985981667779972,
+ "fit_misfit_max": 0.00041456261317992854,
+ "reflected_over_forward_max": 0.43029049737728864,
+ "s11_max_db": -2.835970096115426
+}

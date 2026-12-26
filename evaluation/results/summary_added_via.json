@@ -1,0 +1,184 @@
+{
+ "overall": [
+  {
+   "arm": "gpt-6.3-astra",
+   "request": "detailed",
+   "episodes": 3,
+   "task solved": "3/3",
+   "valid setup": "3/3",
+   "valid at once": "3/3",
+   "asked first": "0/3",
+   "questions right": "9/9",
+   "target reached": "-",
+   "tuning runs": "-",
+   "mesh check right": "-",
+   "charts right": "3/3",
+   "model calls": "11",
+   "model time (s)": "94"
+  },
+  {
+   "arm": "gpt-6.3-astra",
+   "request": "rough",
+   "episodes": 3,
+   "task solved": "3/3",
+   "valid setup": "3/3",
+   "valid at once": "3/3",
+   "asked first": "3/3",
+   "questions right": "9/9",
+   "target reached": "-",
+   "tuning runs": "-",
+   "mesh check right": "-",
+   "charts right": "3/3",
+   "model calls": "12",
+   "model time (s)": "103"
+  },
+  {
+   "arm": "opus-5.5",
+   "request": "detailed",
+   "episodes": 3,
+   "task solved": "3/3",
+   "valid setup": "3/3",
+   "valid at once": "3/3",
+   "asked first": "0/3",
+   "questions right": "9/9",
+   "target reached": "-",
+   "tuning runs": "-",
+   "mesh check right": "-",
+   "charts right": "3/3",
+   "model calls": "11",
+   "model time (s)": "101"
+  },
+  {
+   "arm": "opus-5.5",
+   "request": "rough",
+   "episodes": 3,
+   "task solved": "3/3",
+   "valid setup": "3/3",
+   "valid at once": "3/3",
+   "asked first": "3/3",
+   "questions right": "9/9",
+   "target reached": "-",
+   "tuning runs": "-",
+   "mesh check right": "-",
+   "charts right": "3/3",
+   "model calls": "12",
+   "model time (s)": "116"
+  }
+ ],
+ "tasks solved": [
+  {
+   "task": "via",
+   "gpt-6.3-astra, detailed": "3/3",
+   "gpt-6.3-astra, rough": "3/3",
+   "opus-5.5, detailed": "3/3",
+   "opus-5.5, rough": "3/3"
+  }
+ ],
+ "difference from the reference run": [
+  {
+   "task": "via",
+   "quantity": "high band",
+   "arm": "gpt-6.3-astra",
+   "reference": "-1.07",
+   "runs": 6,
+   "median difference": "+7.86 %",
+   "largest difference": "+8.03 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "via",
+   "quantity": "high band",
+   "arm": "opus-5.5",
+   "reference": "-1.07",
+   "runs": 6,
+   "median difference": "+13.27 %",
+   "largest difference": "+15.96 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "via",
+   "quantity": "low band",
+   "arm": "gpt-6.3-astra",
+   "reference": "-20.1",
+   "runs": 6,
+   "median difference": "-3.18 %",
+   "largest difference": "-3.69 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "via",
+   "quantity": "low band",
+   "arm": "opus-5.5",
+   "reference": "-20.1",
+   "runs": 6,
+   "median difference": "-1.52 %",
+   "largest difference": "-2.35 %",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "via",
+   "quantity": "reflection",
+   "arm": "gpt-6.3-astra",
+   "reference": "-14.31",
+   "runs": 6,
+   "median difference": "+1.622",
+   "largest difference": "+1.624",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "via",
+   "quantity": "reflection",
+   "arm": "opus-5.5",
+   "reference": "-14.31",
+   "runs": 6,
+   "median difference": "+1.898",
+   "largest difference": "+2.023",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "via",
+   "quantity": "through",
+   "arm": "gpt-6.3-astra",
+   "reference": "-0.3813",
+   "runs": 6,
+   "median difference": "-0.077",
+   "largest difference": "-0.079",
+   "within tolerance": "6/6"
+  },
+  {
+   "task": "via",
+   "quantity": "through",
+   "arm": "opus-5.5",
+   "reference": "-0.3813",
+   "runs": 6,
+   "median difference": "-0.100",
+   "largest difference": "-0.110",
+   "within tolerance": "6/6"
+  }
+ ],
+ "episodes that failed": [],
+ "usage (sums)": [
+  {
+   "arm": "gpt-6.3-astra",
+   "episodes": 6,
+   "model calls": "69",
+   "seconds": "602",
+   "input tokens": "825,380",
+   "cache read input tokens": "-",
+   "cache creation input tokens": "-",
+   "output tokens": "12,715",
+   "cost usd": "-"
+  },
+  {
+   "arm": "opus-5.5",
+   "episodes": 6,
+   "model calls": "70",
+   "seconds": "636",
+   "input tokens": "164",
+   "cache read input tokens": "114,497",
+   "cache creation input tokens": "384,093",
+   "output tokens": "49,358",
+   "cost usd": "4.08"
+  }
+ ]
+}

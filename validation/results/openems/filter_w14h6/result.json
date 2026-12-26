@@ -1,0 +1,26 @@
+{
+ "solver": "openems",
+ "version": "0.37.0",
+ "engine": "multithreaded",
+ "end": 1e-06,
+ "case": "sheen_filter",
+ "options": {
+  "cells_w": 14,
+  "cells_h": 6
+ },
+ "grid": [
+  124,
+  106,
+  32
+ ],
+ "impedances": [
+  50.0,
+  50.0
+ ],
+ "port_capacitance_f": [
+  2.993610478863272e-14,
+  2.993610478863267e-14
+ ],
+ "seconds": 29.68,
+ "cells": 420608
+}

@@ -1,0 +1,55 @@
+{
+ "case": "coax_loss",
+ "conductivity": 58000000.0,
+ "options": {
+  "loss": "wideband"
+ },
+ "cells": 449280,
+ "grid": [
+  48,
+  48,
+  195
+ ],
+ "time_steps": 11925,
+ "same_mesh": true,
+ "seconds": 4.78,
+ "surface_resistance_ohm": 0.020208845179607686,
+ "freq_ghz": {
+  "low": 4.0,
+  "mid": 6.0,
+  "high": 8.0
+ },
+ "alpha_np_per_m": {
+  "low": 0.023443167720562028,
+  "mid": 0.028795192635685203,
+  "high": 0.03353756035348273
+ },
+ "alpha_closed_form_np_per_m": {
+  "low": 0.02477615626206557,
+  "mid": 0.030344470314761413,
+  "high": 0.03503877620928822
+ },
+ "alpha_relative_error": {
+  "low": -0.053801264708055796,
+  "mid": -0.05105634281981675,
+  "high": -0.0428444146233492
+ },
+ "alpha_relative_error_max": 0.054230421844958965,
+ "through_perfect_walls_error_max": 2.641163565630933e-08,
+ "constant_resistance_error": {
+  "low": 0.0,
+  "mid": 0.0,
+  "high": 0.0
+ },
+ "static_field": {
+  "impedance_ohm": 51.851128985414476,
+  "impedance_closed_form_ohm": 50.00853782789291,
+  "speed_over_c": 0.9620039092170316,
+  "inductance_ratio": 1.0777976280555612,
+  "capacitance_ratio": 1.002557067326129,
+  "resistance_inner_ratio": 0.9627195550682954,
+  "resistance_outer_ratio": 1.0044737918849445,
+  "alpha_np_per_m": 0.02854509241205263,
+  "alpha_relative_error": -0.05929837904711932
+ }
+}

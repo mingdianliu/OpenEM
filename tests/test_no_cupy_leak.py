@@ -18,7 +18,10 @@ NUMPY_ONLY = ["openem.model", "openem.grid", "openem.cpml", "openem.waveform",
               "openem.serialize", "openem.flux", "openem.fold", "openem.normalize",
               "openem.colocate", "openem.td_readout", "openem.shutoff",
               "openem.apodization", "openem.tfsf_oblique", "openem.tfsf1d",
-              "openem.results", "openem.units", "openem.knobs"]
+              "openem.results", "openem.units", "openem.knobs",
+              # the numpy solver and the modules of the lumped port, the mesh and the averaging
+              "openem.cpu_solver", "openem.ports", "openem.mesh", "openem.raster", "openem.mixing",
+              "openem.spec", "openem.antennas"]
 
 
 def test_numpy_only_modules_do_not_import_cupy():

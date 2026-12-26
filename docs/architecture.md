@@ -7,7 +7,7 @@
 
 ```
 td.Simulation
-   │  scene.from_simulation()          取用客户端算好的网格 / 光栅化 / 材料，单位 µm → 米
+   │  scene.from_simulation()          取用客户端算好的网格 / 光栅化 / 材料（没装附加包时材料由 OpenEM 自己平均），单位 µm → 米
    ▼
  Scene（纯 numpy 的数据模型，model.py）
    │  serialize.save()                 → scene.npz（只有 openem.run 那条路会落盘）
@@ -39,7 +39,13 @@ openem/
 │   ├── monitors.py        通量 / 频域场 / 时域场三类监视器
 │   ├── projection.py      远场投影监视器拆成六个面的近场监视器，变换本身交给客户端
 │   ├── modulation.py      时变介质（modulation_spec）的提取与 fail closed
-│   ├── subpixel.py        local subpixel 的全局开关
+│   ├── subpixel.py        local subpixel 的全局开关，以及 subpixel 平均由谁来算（附加包还是 OpenEM 自己）
+│   ├── geometry.py        OpenEM 自己的 subpixel 平均：把 Tidy3D 的结构交给 mixing.py，得到每个分量的 ε
+│   ├── meshing.py         OpenEM 自己的网格：从结构里收集要求交给 mesh.py，网格线再写回 Simulation
+│   ├── ports.py           集总端口：从 sim.attrs 读出来，落到网格上
+│   ├── surface.py         真实金属的表面损耗：金属仍是理想导体，表面电阻（或整个频段上的表面阻抗）加在贴着表面的 H 上
+│   ├── rim.py             带厚度的铜箔在金属片边缘多出来的那部分损耗
+│   ├── wideband.py        在整个频段上成立的介质损耗：把标了损耗角正切的介质的电导率换成弛豫项
 │   ├── normalize_td.py    「原始 DFT → 监视器数据」的源谱除数
 │   ├── cache.py           磁盘缓存的公共件：数组哈希、缓存目录、原子写
 │   └── _util.py           Yee 坐标、分量键、符号、平面索引这些小工具
@@ -78,14 +84,36 @@ openem/
 ├── waveform.py            源的时间波形与频谱，转调 Tidy3D 不自己实现
 ├── serialize.py           Scene 的 npz 存取
 ├── results.py             求解结果的数据类
-├── knobs.py               56 个 OPENEM_* 环境变量的总表：默认值、类别、用途
+├── knobs.py               58 个 OPENEM_* 环境变量的总表：默认值、类别、用途
 ├── units.py               长度单位
+│
+├── rf.py                  集总端口的用户接口：LumpedPort、solve、S 参数 / 输入阻抗 / Touchstone
+├── ports.py               集总端口的数值部分：端口格上的电阻和电流源，电压、电流、S 参数（只见 numpy）
+├── mesh.py                渐变直角网格生成：界面上的固定线、每段的最大步长、相邻格的尺寸比（只见 numpy）
+├── raster.py              各种形状在一个平均体积里占多少体积（只见 numpy）
+├── mixing.py              subpixel 平均：按体积分数和界面法向混合出每格的 ε（只见 numpy）
+├── spec.py                用纯数据写的仿真描述：检查、补默认值、建成 Simulation（用 OpenEM 自己的网格）
+├── wideband.py            在一个频段上拟合弛豫项：虚部不随频率变的介电常数、(jω)^(-1/2)（只见 numpy）
+├── farfield.py            远场：包住结构的长方体表面上的场 → 方向图、方向性系数、辐射功率（只见 numpy）
+├── cpu_solver.py          只用 numpy 的时间推进，没有 GPU 的机器用（OPENEM_ENGINE=cpu）
+├── antennas.py            微带线和贴片天线的教科书设计公式，以及由它们生成的完整仿真描述
+├── cli.py                 命令行入口：openem serve
+│
+├── ui/                    本地网页界面（openem serve）
+│   ├── server.py          网站页面加一套 JSON 接口；同一时刻只让一个求解占用 GPU
+│   ├── templates.py       搭建器的场景模板（和网站共用 templates.json）
+│   ├── store.py           项目、每次运行和对话记录在硬盘上怎么放：一个项目一个文件夹
+│   ├── studio.py          对话界面拿一份仿真描述做的三件事：画出模型和网格、在 GPU 上求解、把结果读回来
+│   ├── assistant.py       两个对话框背后的语言模型：chat-completions 接口，只能调用十个工具
+│   ├── codex.py           改用 Codex 命令行工具回答（用它自己的登录），它自带的能力全部关掉
+│   ├── command.py         改用任意一个命令行程序回答
+│   └── api.py             对话页面的请求：项目、描述、对话、运行
 ├── autograd_hook.py       转发 shim → nb/autograd_hook.py
 ├── shapegrad.py           转发 shim → nb/shapegrad.py
 │
-└── kernels/               17 个 .cu 文件，一共 59 个内核，全是 extern "C" __global__
+└── kernels/               18 个 .cu 文件，一共 62 个内核，全是 extern "C" __global__
     ├── yee.cu             通用非均匀 Yee 更新 + 三轴 CPML（每轴独立地是周期或吸收，介质可有损）
-    ├── yee_lean.cu        内域瘦内核 + 边界壳分治
+    ├── yee_lean.cu        内域瘦内核 + 边界壳分治（默认关，实测更慢）
     ├── yee_habs.cu        update_h 与 H 族吸收衰减融成一个内核
     ├── yee_fused.cu       H 与 E 一趟做完（默认关，实测更慢）
     ├── yee_edge.cu        上一条的收尾内核
@@ -99,19 +127,28 @@ openem/
     ├── absorber.cu        绝热吸收体：按层渐变的匹配有损介质
     ├── absorb_batch.cu    吸收层衰减批量版，一次发射覆盖所有 slab
     ├── modulation.cu      时变介质：每步把被调制格子的 ca/cb 换成当步的值
+    ├── surface.cu         真实金属的表面损耗：单个频率的表面电阻，以及整个频段上的表面阻抗（表面旁的 H、铜箔边缘上的 E）
     ├── dft_sub.cu         远场投影的面监视器只累加切向分量
     └── tmon_batch.cu      时域监视器批量采样，一次发射处理全部监视器
 ```
 
 其余目录：`tests/`（单元测试与哨兵）、`tools/`（金标准、发布体检、两个文档生成器）、
-`examples/`（可直接跑的小例子）、`docs/`。
+`examples/`（可直接跑的小例子）、`docs/`，以及三个各带一份 README 的目录：
+
+- `validation/`：微带线、耦合线、共面线、带状线、滤波器、耦合器、过孔、天线、金属壁面和整个频段上的损耗共 179 个算例，和闭式公式、
+  发表的实测数据、功率守恒对照；其中 33 个还用 openEMS 在同一套网格线上算了一遍。
+- `evaluation/`：对话助手的评测。脚本扮演用户提需求、回答追问、点运行、问结果，助手给出的每个数字都由
+  程序和运行的数据核对。另有一组对照不走对话界面，由模型直接写 Python 脚本（`evaluation/script.py`）。
+- `benchmarks/`：五个标准问题上的吞吐量测试，以及 FDTDX、gprMax、Meep、openEMS 在同样问题上的测法。
 
 ## 两条 import 边界
 
 这两条不是风格偏好，是测试锁着的硬约束，改动时不要绕过：
 
 - **只有 `scene/` 与 `nb/` 能 import tidy3d**（`tests/test_no_tidy3d_leak.py` 锁住求解链路）。
-  唯一的例外是 `normalize.py` 里一处函数内的延迟 import，只有「云端没做源归一化」那几例会走到。
+  例外都是函数内的延迟 import：`normalize.py` 里有一处，只有「云端没做源归一化」那几例会走到；
+  `rf.py`、`spec.py` 和 `ui/` 是面向用户的入口，要用到 Tidy3D 的对象时才在函数里 import，
+  所以检查一份仿真描述、设计贴片天线、读写项目文件夹这些事，在没装 tidy3d 的机器上也能做。
   这样求解器本身不依赖 tidy3d 的版本，`td_readout` 之类也能在没有 `scene/` 的环境里单独跑。
 - **只有求解链路的少数模块能 import cupy**：`solver`、`device`、`device_tables`、`sources_setup`、
   `monitors_setup`、`dispersion_setup`、`pitch`、`coeffs`、`fusion`、`readout`
@@ -138,6 +175,24 @@ openem/
 两条路出来的都是真正的 `td.SimulationData`，`sim_data.plot_field`、`sim_data["mon"].Ex`
 这些下游 API 原样可用。
 
+对话界面是第三条路，但到求解器之前就汇进了第二条：
+
+```
+一句话的需求
+   │  ui/assistant.py                  语言模型追问、调用工具，写出仿真描述
+   ▼
+仿真描述（一段纯 JSON）
+   │  spec.build()                     检查 → mesh.py 生成网格 → td.Simulation + 端口
+   ▼
+td.Simulation + 集总端口
+   │  ui/studio.py                     preview() 画模型和网格；run() 调 rf.solve / openem.run
+   ▼
+S 参数、输入阻抗、场                   存进项目文件夹，页面画图，结果对话框读其中的数字
+```
+
+语言模型只出现在最上面那一步。从仿真描述往下，每一步都是确定的程序，同一份描述两次得到同一个结果。
+整条路的说明在 [`chat.md`](chat.md)。
+
 autograd 的逆设计走 `nb/autograd_hook.py`：tidy3d 的 `local_gradient` 模式自己加监视器、
 自己造伴随源、自己组装梯度，执行只从「正向」和「伴随」两个口下去；钩子把这两个口换成 OpenEM，
 梯度组装仍然是 tidy3d 那套。几何参数的梯度由 `nb/shapegrad.py` 改走 ε 图扰动的离散链式法则
@@ -145,7 +200,7 @@ autograd 的逆设计走 `nb/autograd_hook.py`：tidy3d 的 `local_gradient` 模
 
 ## 开关
 
-56 个 `OPENEM_*` 环境变量都在 `openem/knobs.py` 登记（默认值、类别、用途），分三类：
+58 个 `OPENEM_*` 环境变量都在 `openem/knobs.py` 登记（默认值、类别、用途），分三类：
 
 - `perf` 性能开关：切换后结果**逐位不变**，只影响速度和显存，每条都有哨兵测试守着；
 - `policy` 口径开关：会改结果，只在对照实验里用；
@@ -153,3 +208,6 @@ autograd 的逆设计走 `nb/autograd_hook.py`：tidy3d 的 `local_gradient` 模
 
 求解器侧和 `scene/`、`nb/` 侧的开关都经
 `knobs.env` 现读，不是 import 时读一次。
+
+对话界面连哪个语言模型，由另外三个环境变量决定（`OPENEM_LLM_MODEL`、`OPENEM_LLM_BASE_URL`、
+`OPENEM_LLM_API_KEY`）。它们不是求解器的开关，不在这张表里，由 `ui/assistant.py` 在每次请求时现读。

@@ -211,11 +211,15 @@ class Policy:
 
 def default_policy(tidy3d_shutoff: float, interval: int = 400) -> Policy:
     """Production default: all three on, the thresholds taken from Tidy3D's shutoff and the
-    phasor tolerance set to 1e-3."""
+    phasor tolerance set to 1e-3.
+
+    A shutoff of 0 asks for the whole run time, as it does in Tidy3D. The first two tests can
+    then never fire (they still record the decay), and the third is left out."""
     return Policy(
         field_decay=FieldDecay(threshold=tidy3d_shutoff),
         energy_decay=EnergyDecay(threshold=tidy3d_shutoff),
-        phasor=PhasorConvergence(tol=1e-3, patience=3, window_steps=interval),
+        phasor=(PhasorConvergence(tol=1e-3, patience=3, window_steps=interval)
+                if tidy3d_shutoff > 0 else None),
         interval=interval,
     )
 

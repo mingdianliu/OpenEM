@@ -1,0 +1,34 @@
+{
+ "case": "patch_pattern",
+ "which": "line_fed",
+ "options": {},
+ "cells": 384300,
+ "time_steps": 46470,
+ "seconds": 1.47,
+ "resonance_hz": 7591821867.456286,
+ "far_field": [
+  {
+   "frequency_hz": 7500000000.0,
+   "directivity_dbi": 7.441794695785422,
+   "peak_theta_deg": 0.0,
+   "peak_phi_deg": 0.0,
+   "radiated_power_w": 0.002317056726073462,
+   "front_to_back_db": null,
+   "beamwidth_deg": {
+    "xz": 100.32411942758841,
+    "yz": 73.61664790159394,
+    "xy": null
+   },
+   "radiation_efficiency": 0.9974250017693618,
+   "gain_dbi": 7.43059719759647,
+   "total_efficiency": 0.9268226904293847,
+   "realized_gain_dbi": 7.111761272036513
+  }
+ ],
+ "ground": [
+  [
+   "z",
+   "pec"
+  ]
+ ]
+}

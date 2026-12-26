@@ -95,23 +95,20 @@ def test_lossy_coeffs_reduce_to_lossless_at_zero_sigma(beer):
     np.testing.assert_array_equal(cb, beer.dt / (cpml.EPSILON_0 * eps))
 
 
-def test_refuses_lossy_metal_medium():
-    """``LossyMetalMedium`` must be refused: Tidy3D models it with a surface-impedance boundary, not
-    a volumetric sigma.
+def test_lossy_metal_medium_is_told_apart_by_exact_type():
+    """``LossyMetalMedium`` stands for a surface-impedance boundary, not a volumetric sigma.
 
     It **inherits from ``Medium``** and carries its own ``.conductivity``, so either duck typing or
-    ``isinstance`` would let it through and we would then run it under an entirely wrong model. The
-    check has to be by exact type.
+    ``isinstance`` would let it through as a volume conductor, an entirely wrong model. It is told
+    apart by exact type; what becomes of it (perfectly conducting cells with a loss on their
+    faces) is in tests/test_surface_loss.py.
     """
     assert issubclass(td.LossyMetalMedium, td.Medium), "the premise changed: it no longer inherits Medium"
-    sim = td.Simulation.from_file(BEER)
     lossy = td.LossyMetalMedium(conductivity=10.0, frequency_range=(9e9, 1e10))
-    bad = sim.updated_copy(
-        structures=[td.Structure(geometry=td.Box(center=(0, 0, 0), size=(0.2, 0.2, 0.2)),
-                                 medium=lossy)]
-    )
-    with pytest.raises(NotImplementedError, match="td.Medium"):
-        scene_mod.from_simulation(bad)
+    assert media.is_lossy_metal(lossy) and media.is_pec_like(lossy)
+    assert not media.is_lossy_metal(td.PECMedium())
+    assert not media.is_pec_like(td.Medium(conductivity=10.0))
+    assert type(lossy) not in media.ALLOWED_SCALAR
 
 
 def test_dispersive_medium_gets_poles_not_a_constant_eps():

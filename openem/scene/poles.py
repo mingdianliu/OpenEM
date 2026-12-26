@@ -43,12 +43,11 @@ def medium_parts(m) -> list:
     return [m]
 
 
-#: Medium types treated as staircased PEC. ``LossyMetalMedium``, which Tidy3D models as a good
-#: conductor through a Leontovich surface-impedance boundary (the copper in the microwave
-#: examples), is **approximated as PEC** here: at GHz the skin depth of copper is of order um, far
-#: below the grid step of more than 100 um, so the ohmic loss is a second-order effect on the
-#: transmission and reflection spectra. A known accuracy concession, printed once when the scene is
-#: built.
+#: Medium types that are staircased perfect conductors on the grid. ``LossyMetalMedium``, which
+#: Tidy3D models as a good conductor through a Leontovich surface-impedance boundary (the copper
+#: in the microwave examples), is one of them: at GHz the skin depth of copper is of order um, far
+#: below the grid step of more than 100 um. Its ohmic loss is put on its faces, with the surface
+#: resistance at the middle of its frequency range (:mod:`openem.scene.surface`).
 PEC_LIKE = (td.PECMedium,
             *(getattr(td, n) for n in ("LossyMetalMedium",) if hasattr(td, n)))
 

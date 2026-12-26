@@ -1,0 +1,29 @@
+{
+ "case": "round_cavity_q",
+ "conductivity": 100000.0,
+ "options": {
+  "mode": "te111",
+  "height": 30.0,
+  "cells": [
+   30,
+   30,
+   36
+  ]
+ },
+ "cells": 46240,
+ "grid": [
+  34,
+  34,
+  40
+ ],
+ "time_steps": 140157,
+ "seconds": 7.48,
+ "surface_resistance_ohm": 0.5915329961383388,
+ "q": 520.0107657505656,
+ "q_closed_form": 523.9213344033727,
+ "q_relative_error": -0.007464037816403035,
+ "resonance_hz": 8662461409.39142,
+ "resonance_of_the_first_run_hz": 8662461090.649725,
+ "resonance_closed_form_hz": 8863356404.684734,
+ "fit_misfit": 1.2834485786537806e-05
+}

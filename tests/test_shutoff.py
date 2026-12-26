@@ -140,3 +140,13 @@ def test_default_policy_has_all_three():
     assert pol.interval == 400
     assert pol.phasor.tol == 1e-3        # target tolerance
     assert pol.phasor.window_steps == 400
+
+
+def test_a_shutoff_of_zero_never_stops_a_run():
+    pol = shutoff.default_policy(0.0)
+    assert pol.phasor is None
+    # a field that has all but vanished and a flux that no longer moves
+    assert not pol.check(400, 1.0, 1.0, np.array([1.0]))
+    for step in range(800, 4000, 400):
+        assert not pol.check(step, 1e-30, 1e-30, np.array([1.0]))
+    assert pol.reason == ""

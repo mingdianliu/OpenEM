@@ -1,0 +1,74 @@
+{
+ "case": "coplanar_loss",
+ "conductivity": 58000000.0,
+ "foil_mm": 0.035,
+ "options": {
+  "width": 1.0,
+  "gap": 0.1,
+  "thickness": 0.794,
+  "permittivity": 2.2,
+  "cells_w": 16,
+  "cells_h": 8
+ },
+ "width": 1.0,
+ "gap": 0.1,
+ "thickness": 0.794,
+ "side": 1.5,
+ "cells": 79360,
+ "grid": [
+  31,
+  80,
+  32
+ ],
+ "time_steps": 209412,
+ "gap_cells": 2,
+ "same_mesh": true,
+ "seconds": 10.25,
+ "surface_resistance_ohm": 0.0193484961914074,
+ "freq_ghz": 5.5,
+ "z0_ohm": 54.767942427325636,
+ "z0_static_ohm": 55.42582876061539,
+ "bottom_static": 0.25998241379414,
+ "alpha_np_per_m": {
+  "all": 0.38112141637793495,
+  "strip": 0.22236401712909237,
+  "sheets": 0.15260953206255753,
+  "ground": 0.006153137366558611
+ },
+ "alpha_same_rule_np_per_m": {
+  "all": 0.3802765131391814,
+  "strip": 0.2217654469157234,
+  "sheets": 0.1525316633322703,
+  "ground": 0.0059794028911877
+ },
+ "alpha_thick_strip_np_per_m": {
+  "all": 0.3956058812542342,
+  "strip": 0.22862608320899766,
+  "sheets": 0.1622632963495146,
+  "ground": 0.004716501695721891
+ },
+ "over_same_rule": {
+  "all": 1.0022218128376608,
+  "strip": 1.0026991139588868,
+  "sheets": 1.0005105086287402,
+  "ground": 1.029055489073492
+ },
+ "over_thick_strip": {
+  "all": 0.9633866290602721,
+  "strip": 0.9726100102315061,
+  "sheets": 0.9405055579164193,
+  "ground": 1.3045977216842353
+ },
+ "same_rule_over_thick_strip": {
+  "all": 0.9612509094494441,
+  "strip": 0.9699918915769438,
+  "sheets": 0.9400256667023305,
+  "ground": 1.2677622689315102
+ },
+ "parts_over_all": 1.0000138280874469,
+ "alpha_perfect_conductors_np_per_m": -0.003246722869575266,
+ "impedance_in_air_ohm": {
+  "same_rule": 69.84330874544622,
+  "thick_strip": 61.96884284955934
+ }
+}

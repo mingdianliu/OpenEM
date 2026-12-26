@@ -158,6 +158,16 @@ def _t_bounds(mon, ax: int) -> tuple[tuple[float, float], tuple[float, float]]:
                  for t in transverse_axes(ax))
 
 
+def time_buffer_bytes(sim: td.Simulation, mon, grid: Grid, interval: int | None = None) -> int:
+    """Bytes the solver holds for a ``td.FieldTimeMonitor``: one float32 per component, sampled
+    step and cell of its storage box. ``interval`` stands in for the monitor's own."""
+    beg, end, own, _ = _time_window(sim, mon)
+    step = own if interval is None else int(interval)
+    num_slots = (max(end - beg, 0) + step - 1) // step
+    _, box = _monitor_box(mon, grid)
+    return len(mon.fields) * num_slots * box[0] * box[1] * box[2] * 4
+
+
 def field_time_monitor(sim: td.Simulation, mon, grid: Grid) -> FieldTimeMonitor:
     """``td.FieldTimeMonitor`` → :class:`FieldTimeMonitor`."""
     _refuse_monitor_extras(mon, allow_interval_space=True)

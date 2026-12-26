@@ -1,0 +1,25 @@
+{
+ "solver": "openems",
+ "version": "0.37.0",
+ "engine": "cpu",
+ "end": 1e-06,
+ "case": "via",
+ "options": {
+  "cell": 0.1
+ },
+ "grid": [
+  99,
+  147,
+  82
+ ],
+ "impedances": [
+  50.0,
+  50.0
+ ],
+ "port_capacitance_f": [
+  2.9778002679640134e-14,
+  2.977800267964019e-14
+ ],
+ "seconds": 120.33,
+ "cells": 1193346
+}

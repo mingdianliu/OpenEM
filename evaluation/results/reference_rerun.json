@@ -1,0 +1,123 @@
+{
+ "patch_design": {
+  "values": {
+   "resonance": 2.38105331373909,
+   "match": -11.58952109128918,
+   "directivity": 6.720906394083537
+  },
+  "extra": {
+   "tune": 2.38105331373909
+  },
+  "cells": 271284,
+  "time_steps": 51902,
+  "seconds": 2.07
+ },
+ "patch_line_fed": {
+  "values": {
+   "resonance": 7.591821867456286,
+   "match": -20.16961230705727
+  },
+  "extra": {
+   "converge": 7.591821867456286
+  },
+  "cells": 384300,
+  "time_steps": 46470,
+  "seconds": 1.27
+ },
+ "dipole": {
+  "values": {
+   "resonance": 0.9850894653141762,
+   "directivity": 2.1491959500458298,
+   "efficiency": 0.9981521904685355
+  },
+  "extra": {
+   "tune": 0.9850894653141762
+  },
+  "cells": 237000,
+  "time_steps": 115424,
+  "seconds": 0.85
+ },
+ "monopole": {
+  "values": {
+   "resonance": 0.9858586034439332,
+   "directivity": 5.159434930032547
+  },
+  "extra": {},
+  "cells": 117000,
+  "time_steps": 109535,
+  "seconds": 1.0
+ },
+ "line_50": {
+  "values": {
+   "match": -31.03774183392624,
+   "delay": 3.718554696936723
+  },
+  "extra": {},
+  "cells": 115920,
+  "time_steps": 56229,
+  "seconds": 0.48
+ },
+ "lowpass": {
+  "values": {
+   "cutoff": 5.572927509619886,
+   "notch": 8.207550567771158
+  },
+  "extra": {},
+  "cells": 192000,
+  "time_steps": 49061,
+  "seconds": 1.4
+ },
+ "coupler": {
+  "values": {
+   "through": -2.6193821033866795,
+   "coupled": -4.121668437002998,
+   "centre": 6.779943847098903
+  },
+  "extra": {},
+  "cells": 138000,
+  "time_steps": 50478,
+  "seconds": 0.88
+ },
+ "open_stub": {
+  "values": {
+   "notch": 5.854796318732337,
+   "passband": -0.1832382722366904
+  },
+  "extra": {
+   "tune": 5.854796318732337
+  },
+  "cells": 136160,
+  "time_steps": 60241,
+  "seconds": 0.57
+ },
+ "coupled_lines": {
+  "values": {
+   "coupling": -14.29903269429442,
+   "through": -0.2305282678753951
+  },
+  "extra": {},
+  "cells": 77280,
+  "time_steps": 56756,
+  "seconds": 0.46
+ },
+ "narrow_line": {
+  "values": {
+   "reflection": -2.8474597734349776
+  },
+  "extra": {},
+  "cells": 149184,
+  "time_steps": 249697,
+  "seconds": 1.14
+ },
+ "slab": {
+  "values": {
+   "first minimum": 0.640116305052513,
+   "full passage": 0.9999891810331103,
+   "slope": 0.7316898266924752
+  },
+  "extra": {},
+  "cells": 39015,
+  "time_steps": 35436,
+  "seconds": 0.49
+ }
+}

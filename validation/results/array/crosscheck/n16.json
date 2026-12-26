@@ -1,0 +1,82 @@
+{
+ "case": "patch_array",
+ "together": true,
+ "ports": 256,
+ "active_reflection": {
+  "max_difference": 0.11059468068308709,
+  "rms_difference": 0.022185653362261904,
+  "at": [
+   {
+    "frequency_hz": 7600000000.0,
+    "openem_db": {
+     "median": -14.702442169189453,
+     "best": -19.64427375793457,
+     "worst": -11.344646453857422
+    },
+    "openems_db": {
+     "median": -14.680187468512615,
+     "best": -19.207538369003363,
+     "worst": -11.563926907568868
+    },
+    "max_difference": 0.014165546379066363
+   }
+  ]
+ },
+ "cuts": {
+  "xz": [
+   {
+    "frequency_hz": 7600000000.0,
+    "gain_dbi": [
+     32.054227962106445,
+     32.0563963837617
+    ],
+    "gain_difference_db": 0.00216842165525577,
+    "beamwidth_deg": [
+     4.494077340829163,
+     4.4909421624443615
+    ],
+    "sidelobe_db": [
+     -13.200622030658117,
+     -13.202189653873546
+    ],
+    "shape_difference": 0.0005862850177527634,
+    "shape_difference_db": 0.05450270885348729
+   }
+  ],
+  "yz": [
+   {
+    "frequency_hz": 7600000000.0,
+    "gain_dbi": [
+     32.054227962106445,
+     32.05639641895015
+    ],
+    "gain_difference_db": 0.0021684568437052576,
+    "beamwidth_deg": [
+     4.463981106054137,
+     4.455889266712221
+    ],
+    "sidelobe_db": [
+     -13.215115217657585,
+     -13.196712466203206
+    ],
+    "shape_difference": 0.0016736109742292449,
+    "shape_difference_db": 0.16583480464575118
+   }
+  ]
+ },
+ "cells": {
+  "openem": 28219320,
+  "openems": 28219320
+ },
+ "seconds": {
+  "openem": {
+   "description": 8.35,
+   "run": 110.46,
+   "scene": 54.73,
+   "solve": 28.42,
+   "time_loop": 20.68,
+   "far_field": 10.18
+  },
+  "openems": 454.08
+ }
+}

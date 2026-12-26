@@ -1,0 +1,27 @@
+{
+ "case": "round_cavity_q",
+ "conductivity": 100000.0,
+ "options": {
+  "cells": [
+   60,
+   60,
+   24
+  ]
+ },
+ "cells": 130680,
+ "grid": [
+  66,
+  66,
+  30
+ ],
+ "time_steps": 166204,
+ "seconds": 9.19,
+ "surface_resistance_ohm": 0.6144003466021449,
+ "q": 334.5161244870036,
+ "q_closed_form": 335.1274617829881,
+ "q_relative_error": -0.001824193376251615,
+ "resonance_hz": 9458597437.97815,
+ "resonance_of_the_first_run_hz": 9458597147.25491,
+ "resonance_closed_form_hz": 9561877319.60084,
+ "fit_misfit": 1.1870451540952452e-05
+}

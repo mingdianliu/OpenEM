@@ -7,6 +7,10 @@ In-process: ``solve_dir(work, out)``. It also runs as a subprocess,
 ``python -m openem.nb.solve_worker <work> <out>``. Set ``OPENEM_SUBPROCESS=1`` when a long notebook
 does dozens of solves and you want device memory isolated between them; the integration layer then
 takes the subprocess route on its own.
+
+``OPENEM_ENGINE=cpu`` runs the scene on the numpy solver (:mod:`openem.cpu_solver`) instead, for a
+machine without a GPU. The GPU modules are imported only when the GPU solver is the one that runs,
+so this module, and with it the whole run path, loads without cupy.
 """
 from __future__ import annotations
 
@@ -18,8 +22,25 @@ import sys
 
 import numpy as np
 
-from openem import serialize, solver
-from openem.device import Kernels
+from openem import knobs, serialize
+
+#: Called as ``on_progress(step, n_total)`` while the numpy solver runs (every few hundred steps),
+#: when set. The local interface shows it; a CPU run takes minutes.
+on_progress = None
+
+
+def run_scene(sc, steps: int | None = None):
+    """Run a scene on the solver ``OPENEM_ENGINE`` names and return its ``Result``."""
+    engine = knobs.env("ENGINE")
+    if engine == "cpu":
+        from openem import cpu_solver
+        return cpu_solver.run(sc, num_steps=steps, use_shutoff=steps is None, verbose=True,
+                              progress=on_progress)
+    if engine != "gpu":
+        raise ValueError(f"OPENEM_ENGINE={engine!r}: expected gpu or cpu")
+    from openem import solver
+    from openem.device import Kernels
+    return solver.run(sc, num_steps=steps, use_shutoff=steps is None, kernels=Kernels(), verbose=True)
 
 
 def save_result(res, path: pathlib.Path, extra: dict | None = None) -> float:
@@ -58,7 +79,7 @@ def solve_dir(work: pathlib.Path, out: pathlib.Path, steps: int | None = None, s
         return out / "ours.npz"
     out.mkdir(parents=True, exist_ok=True)
     sc = serialize.load(work / "scene.npz")
-    res = solver.run(sc, num_steps=steps, use_shutoff=steps is None, kernels=Kernels(), verbose=True)
+    res = run_scene(sc, steps)
     extra = {}
     plan_f = work / "td_coords.npz"          # optional: pre-generated readout coordinates in Tidy3D convention
     if plan_f.exists() and res.field_phasors:

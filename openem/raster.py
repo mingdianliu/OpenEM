@@ -1,0 +1,696 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mingdian Liu
+"""Volume fractions of shapes inside the averaging volume of a field component.
+
+**The averaging volume.** A field component of the Yee grid lives on an edge of a cell. Its
+permittivity is the average over the *bipyramid* around that edge: the two apexes are the two ends
+of the edge, and the base is the rectangle whose corners are the centres of the four cells that
+share the edge. The bipyramids of all edges fill space without overlap, each cell contributing a
+third of its volume to each of the three directions. This is the volume the reference solver's
+subpixel averaging uses, measured from its output: a box face normal to the edge fills the volume
+as ``4 t^3`` and a face parallel to it as ``3 t^2 - 2 t^3``, which are the two cross-section
+profiles of this bipyramid and of no cuboid.
+
+In coordinates: let ``a`` be the axis of the edge and ``u``, ``v`` the other two. With ``s`` in
+``[0, 1]`` running from an apex (``s = 0``) to the base (``s = 1``) on either side, the slice at
+``s`` is the rectangle ``[cu - mu s, cu + pu s] x [cv - mv s, cv + pv s]``, where ``mu``, ``pu``,
+``mv``, ``pv`` are the half sizes of the neighbouring cells. Every routine below integrates the
+area of ``shape x slice`` over ``s``.
+
+- A box is integrated exactly: the area is piecewise quadratic in ``s``, with known breakpoints.
+- A sphere, a cylinder along a coordinate axis and an extruded polygon are integrated by
+  Gauss-Legendre quadrature over slices whose area is exact (a disc or a polygon cut by a
+  rectangle has a closed form).
+- A half space with an arbitrary normal is exact as well (four tetrahedra cut by a plane); it
+  also serves the volumes that a single straight edge of a polygon crosses.
+- Any other shape is sampled through its ``inside`` function.
+
+Pure numpy; lengths are in whatever unit the caller uses, consistently.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+__all__ = ["Volumes", "box_fraction", "cylinder_fraction", "disc_rect_area", "halfspace_fraction",
+           "polygon_chord", "polygon_contains", "polygon_crossings", "polygon_edge_normal",
+           "polygon_edges_through", "polygon_rect_area", "polyslab_fraction", "sampled_fraction",
+           "sample_points", "sphere_fraction", "transverse"]
+
+
+def transverse(axis: int) -> tuple[int, int]:
+    """The two axes other than ``axis``, in increasing order."""
+    return tuple(d for d in range(3) if d != axis)
+
+
+@dataclass
+class Volumes:
+    """The averaging volumes of ``n`` field components along one axis.
+
+    Attributes:
+        axis: The axis ``a`` of the edges.
+        center: ``(n, 3)`` positions of the components (the edge midpoints), in x, y, z order.
+        half_a: ``(n,)`` half length of each edge.
+        minus, plus: ``(n, 2)`` half sizes of the base towards the low and the high side of the
+            two transverse axes (in the order of :func:`transverse`).
+    """
+
+    axis: int
+    center: np.ndarray
+    half_a: np.ndarray
+    minus: np.ndarray
+    plus: np.ndarray
+
+    @property
+    def n(self) -> int:
+        return int(self.half_a.size)
+
+    @property
+    def volume(self) -> np.ndarray:
+        w = self.minus + self.plus
+        return 2.0 * self.half_a * w[:, 0] * w[:, 1] / 3.0
+
+    def take(self, idx) -> "Volumes":
+        return Volumes(self.axis, self.center[idx], self.half_a[idx], self.minus[idx],
+                       self.plus[idx])
+
+    def bounds(self) -> tuple[np.ndarray, np.ndarray]:
+        """``(lo, hi)``, each ``(n, 3)``: the bounding box of every volume."""
+        lo = self.center.copy()
+        hi = self.center.copy()
+        u, v = transverse(self.axis)
+        lo[:, self.axis] -= self.half_a
+        hi[:, self.axis] += self.half_a
+        lo[:, u] -= self.minus[:, 0]
+        hi[:, u] += self.plus[:, 0]
+        lo[:, v] -= self.minus[:, 1]
+        hi[:, v] += self.plus[:, 1]
+        return lo, hi
+
+
+def _overlap(c, m, p, s, lo, hi):
+    """Length of ``[c - m s, c + p s]`` inside ``[lo, hi]``."""
+    return np.maximum(0.0, np.minimum(c + p * s, hi) - np.maximum(c - m * s, lo))
+
+
+def _axial_window(vol: Volumes, side: float, lo_a, hi_a) -> tuple[np.ndarray, np.ndarray]:
+    """The range of ``s`` on one side of the base for which the slice lies inside ``[lo_a, hi_a]``
+    along the edge. The slice at ``s`` sits at ``ca + side * ha * (1 - s)``."""
+    ca = vol.center[:, vol.axis]
+    with np.errstate(invalid="ignore"):
+        if side > 0:
+            s1 = 1.0 - (hi_a - ca) / vol.half_a
+            s2 = 1.0 - (lo_a - ca) / vol.half_a
+        else:
+            s1 = 1.0 - (ca - lo_a) / vol.half_a
+            s2 = 1.0 - (ca - hi_a) / vol.half_a
+    return (np.broadcast_to(np.clip(s1, 0.0, 1.0), (vol.n,)),
+            np.broadcast_to(np.clip(s2, 0.0, 1.0), (vol.n,)))
+
+
+def box_fraction(vol: Volumes, lo, hi) -> np.ndarray:
+    """Fraction of each averaging volume inside the box ``[lo, hi]``. Exact up to rounding.
+
+    ``lo`` and ``hi`` are three numbers each, or ``(n, 3)`` arrays with one box per volume;
+    infinite bounds are allowed, and a box with ``lo >= hi`` on some axis is empty.
+    """
+    lo = np.atleast_2d(np.asarray(lo, dtype=np.float64))
+    hi = np.atleast_2d(np.asarray(hi, dtype=np.float64))
+    a = vol.axis
+    u, v = transverse(a)
+    n = vol.n
+    cu, cv = vol.center[:, u], vol.center[:, v]
+    mu, pu = vol.minus[:, 0], vol.plus[:, 0]
+    mv, pv = vol.minus[:, 1], vol.plus[:, 1]
+    lo_u, hi_u, lo_v, hi_v = lo[:, u], hi[:, u], lo[:, v], hi[:, v]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cuts = [(hi_u - cu) / pu, (cu - lo_u) / mu, (cu - hi_u) / mu, (lo_u - cu) / pu,
+                (hi_v - cv) / pv, (cv - lo_v) / mv, (cv - hi_v) / mv, (lo_v - cv) / pv]
+    cuts = [np.broadcast_to(np.clip(np.nan_to_num(c, nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0),
+                            (n,)) for c in cuts]
+    total = np.zeros(n)
+    for side in (-1.0, 1.0):
+        s1, s2 = _axial_window(vol, side, lo[:, a], hi[:, a])
+        t = np.sort(np.stack(cuts + [s1, s2, np.zeros(n), np.ones(n)], axis=1), axis=1)
+        left, right = t[:, :-1], t[:, 1:]
+        mid = 0.5 * (left + right)
+        inside = (mid > s1[:, None]) & (mid < s2[:, None])
+
+        def area(s):
+            return (_overlap(cu[:, None], mu[:, None], pu[:, None], s, lo_u[:, None],
+                             hi_u[:, None])
+                    * _overlap(cv[:, None], mv[:, None], pv[:, None], s, lo_v[:, None],
+                               hi_v[:, None]))
+
+        # the area is piecewise quadratic in s between the breakpoints: Simpson is exact
+        simpson = (right - left) / 6.0 * (area(left) + 4.0 * area(mid) + area(right))
+        total += np.sum(np.where(inside, simpson, 0.0), axis=1)
+    return np.clip(total * 3.0 / (2.0 * (mu + pu) * (mv + pv)), 0.0, 1.0)
+
+
+def _quarter(x, y, r):
+    """Area of the disc of radius ``r`` about the origin inside ``[0, x] x [0, y]``, for
+    ``0 <= x, y <= r``."""
+    xc = np.sqrt(np.maximum(r * r - y * y, 0.0))            # where the arc comes down to height y
+
+    def prim(t):                                             # antiderivative of sqrt(r^2 - t^2)
+        ratio = np.divide(t, r, out=np.zeros_like(t), where=r > 0)
+        return 0.5 * (t * np.sqrt(np.maximum(r * r - t * t, 0.0))
+                      + r * r * np.arcsin(np.clip(ratio, -1.0, 1.0)))
+
+    return np.where(x <= xc, x * y, xc * y + prim(x) - prim(xc))
+
+
+def disc_rect_area(cy, cz, r, y1, y2, z1, z2):
+    """Area of the disc of radius ``r`` about ``(cy, cz)`` inside ``[y1, y2] x [z1, z2]``.
+    Exact; all arguments broadcast."""
+    cy, cz, r, y1, y2, z1, z2 = np.broadcast_arrays(*(np.asarray(v, dtype=np.float64)
+                                                       for v in (cy, cz, r, y1, y2, z1, z2)))
+    r = np.maximum(r, 0.0)
+
+    def signed(y, z):
+        ay, az = np.minimum(np.abs(y), r), np.minimum(np.abs(z), r)
+        return np.sign(y) * np.sign(z) * _quarter(ay, az, r)
+
+    ya, yb, za, zb = y1 - cy, y2 - cy, z1 - cz, z2 - cz
+    out = signed(yb, zb) - signed(ya, zb) - signed(yb, za) + signed(ya, za)
+    return np.where((yb > ya) & (zb > za), np.maximum(out, 0.0), 0.0)
+
+
+_GL_NODES, _GL_WEIGHTS = np.polynomial.legendre.leggauss(16)
+
+
+def _slices(vol: Volumes, side: float, s1, s2):
+    """Quadrature slices of one side between ``s1`` and ``s2``: ``(s, weight, a-coordinate,
+    u-lo, u-hi, v-lo, v-hi)``, each ``(n, q)``."""
+    a = vol.axis
+    u, v = transverse(a)
+    half = 0.5 * (s2 - s1)[:, None]
+    s = 0.5 * (s2 + s1)[:, None] + half * _GL_NODES[None, :]
+    w = half * _GL_WEIGHTS[None, :]
+    xa = vol.center[:, a][:, None] + side * vol.half_a[:, None] * (1.0 - s)
+    cu, cv = vol.center[:, u][:, None], vol.center[:, v][:, None]
+    return (s, w, xa, cu - vol.minus[:, 0][:, None] * s, cu + vol.plus[:, 0][:, None] * s,
+            cv - vol.minus[:, 1][:, None] * s, cv + vol.plus[:, 1][:, None] * s)
+
+
+def _normalize(total: np.ndarray, vol: Volumes) -> np.ndarray:
+    w = vol.minus + vol.plus
+    return np.clip(total * 3.0 / (2.0 * w[:, 0] * w[:, 1]), 0.0, 1.0)
+
+
+def sphere_fraction(vol: Volumes, center, radius: float) -> np.ndarray:
+    """Fraction of each averaging volume inside a sphere."""
+    a = vol.axis
+    u, v = transverse(a)
+    total = np.zeros(vol.n)
+    for side in (-1.0, 1.0):
+        s1, s2 = _axial_window(vol, side, center[a] - radius, center[a] + radius)
+        _, w, xa, u1, u2, v1, v2 = _slices(vol, side, s1, s2)
+        rho = np.sqrt(np.maximum(radius * radius - (xa - center[a]) ** 2, 0.0))
+        total += np.sum(w * disc_rect_area(center[u], center[v], rho, u1, u2, v1, v2), axis=1)
+    return _normalize(total, vol)
+
+
+def cylinder_fraction(vol: Volumes, center, radius: float, axis: int, lo_w: float,
+                      hi_w: float) -> np.ndarray:
+    """Fraction of each averaging volume inside a cylinder whose axis is the coordinate axis
+    ``axis``, through ``center``, from ``lo_w`` to ``hi_w`` along it."""
+    a = vol.axis
+    u, v = transverse(a)
+    total = np.zeros(vol.n)
+    for side in (-1.0, 1.0):
+        if axis == a:
+            s1, s2 = _axial_window(vol, side, lo_w, hi_w)
+            _, w, _, u1, u2, v1, v2 = _slices(vol, side, s1, s2)
+            area = disc_rect_area(center[u], center[v], radius, u1, u2, v1, v2)
+        else:
+            # the circle lies in the plane of the edge and the other transverse axis: at a slice
+            # the cylinder is a rectangle, the chord of the circle times the extent along its axis
+            s1, s2 = _axial_window(vol, side, center[a] - radius, center[a] + radius)
+            _, w, xa, u1, u2, v1, v2 = _slices(vol, side, s1, s2)
+            chord = np.sqrt(np.maximum(radius * radius - (xa - center[a]) ** 2, 0.0))
+            if axis == u:
+                along = np.maximum(0.0, np.minimum(u2, hi_w) - np.maximum(u1, lo_w))
+                across = np.maximum(0.0, np.minimum(v2, center[v] + chord)
+                                    - np.maximum(v1, center[v] - chord))
+            else:
+                along = np.maximum(0.0, np.minimum(v2, hi_w) - np.maximum(v1, lo_w))
+                across = np.maximum(0.0, np.minimum(u2, center[u] + chord)
+                                    - np.maximum(u1, center[u] - chord))
+            area = along * across
+        total += np.sum(w * area, axis=1)
+    return _normalize(total, vol)
+
+
+#: Number of sample points per volume for shapes with no dedicated routine.
+SAMPLES = 512
+
+
+def sample_points(vol: Volumes, n: int = SAMPLES) -> tuple[np.ndarray, np.ndarray]:
+    """Sample points that integrate over each averaging volume: ``n`` points of a low-discrepancy
+    sequence, spread evenly over the volume.
+
+    Returns:
+        ``(points, weights)``: ``(n_volumes, n, 3)`` positions and ``(n_volumes, n)`` equal
+        weights that add up to 1.
+    """
+    a = vol.axis
+    u, v = transverse(a)
+    g = 1.2207440846057596                                     # root of g^4 = g + 1
+    t = (0.5 + np.outer(np.arange(n), [1.0 / g, 1.0 / g ** 2, 1.0 / g ** 3])) % 1.0
+    side = np.where(t[:, 0] < 0.5, -1.0, 1.0)
+    s = (2.0 * (t[:, 0] % 0.5)) ** (1.0 / 3.0)                # the volume up to s grows as s^3
+    pts = np.empty((vol.n, n, 3))
+    pts[:, :, a] = vol.center[:, a][:, None] + vol.half_a[:, None] * (side * (1.0 - s))[None, :]
+    for d, col in ((u, 0), (v, 1)):
+        width = (vol.minus[:, col] + vol.plus[:, col])[:, None]
+        pts[:, :, d] = (vol.center[:, d][:, None] - vol.minus[:, col][:, None] * s[None, :]
+                        + width * (s * t[:, 1 + col])[None, :])
+    return pts, np.full((vol.n, n), 1.0 / n)
+
+
+def sampled_fraction(vol: Volumes, inside, n: int = SAMPLES,
+                     chunk: int = 4000) -> tuple[np.ndarray, np.ndarray]:
+    """Fraction of each averaging volume inside an arbitrary shape, by sampling.
+
+    The fallback for shapes with no dedicated routine: about one per cent of the volume in
+    accuracy, against rounding error for the dedicated ones.
+
+    Args:
+        inside: ``inside(x, y, z) -> bool array`` for arrays of equal shape.
+
+    Returns:
+        ``(fraction, moment)``: ``(n,)`` fractions and ``(n, 3)`` first moments of the shape about
+        the centroid of the volume, in units of the half sizes of the volume. The moment points
+        from the outside of the shape to its inside, and is zero for a volume that is full or
+        empty.
+    """
+    frac = np.empty(vol.n)
+    mom = np.zeros((vol.n, 3))
+    lo, hi = vol.bounds()
+    scale = 0.5 * (hi - lo)
+    for i0 in range(0, vol.n, chunk):
+        sub = vol.take(slice(i0, i0 + chunk))
+        pts, w = sample_points(sub, n)
+        hit = np.asarray(inside(pts[..., 0], pts[..., 1], pts[..., 2]), dtype=np.float64)
+        frac[i0:i0 + chunk] = np.sum(w * hit, axis=1)
+        rel = (pts - sub.center[:, None, :]) / scale[i0:i0 + chunk][:, None, :]
+        mom[i0:i0 + chunk] = (np.sum((w * hit)[..., None] * rel, axis=1)
+                              - frac[i0:i0 + chunk, None] * np.sum(w[..., None] * rel, axis=1))
+    return frac, mom
+
+
+def halfspace_fraction(vol: Volumes, normal, offset) -> np.ndarray:
+    """Fraction of each averaging volume in the half space ``normal . (r - center) <= offset``.
+
+    Exact: the bipyramid is four tetrahedra around the edge, and the part of a tetrahedron below
+    a plane is a sum of truncated cubes of the vertex heights (the simplex spline).
+
+    Args:
+        normal: ``(3,)`` or ``(n, 3)``; need not be normalized.
+        offset: scalar or ``(n,)``, in the units of ``normal . r``.
+    """
+    a = vol.axis
+    u, v = transverse(a)
+    nrm = np.broadcast_to(np.asarray(normal, dtype=np.float64), (vol.n, 3))
+    off = np.broadcast_to(np.asarray(offset, dtype=np.float64), (vol.n,))
+    # heights of the six vertices above the plane
+    apex = [-vol.half_a * nrm[:, a] - off, vol.half_a * nrm[:, a] - off]
+    base = []
+    for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1)):          # around the base, in order
+        du = -vol.minus[:, 0] if su < 0 else vol.plus[:, 0]
+        dv = -vol.minus[:, 1] if sv < 0 else vol.plus[:, 1]
+        base.append(du * nrm[:, u] + dv * nrm[:, v] - off)
+    # volumes of the four tetrahedra (apex, apex, two neighbouring base corners)
+    corners = [(-vol.minus[:, 0], -vol.minus[:, 1]), (vol.plus[:, 0], -vol.minus[:, 1]),
+               (vol.plus[:, 0], vol.plus[:, 1]), (-vol.minus[:, 0], vol.plus[:, 1])]
+    total = np.zeros(vol.n)
+    weight = np.zeros(vol.n)
+    scale = np.maximum.reduce([np.abs(h) for h in apex + base]) + 1e-300
+    for k in range(4):
+        k2 = (k + 1) % 4
+        # the cross product of the two base corners gives the tetrahedron's share of the volume
+        w = np.abs(corners[k][0] * corners[k2][1] - corners[k][1] * corners[k2][0])
+        phi = np.stack([apex[0], apex[1], base[k], base[k2]], axis=1) / scale[:, None]
+        # separate equal heights by a relative hair: the formula divides by their differences
+        phi = phi + 1e-9 * np.array([0.0, 1.0, 2.0, 3.0])[None, :]
+        frac = np.zeros(vol.n)
+        for i in range(4):
+            den = np.ones(vol.n)
+            for j in range(4):
+                if j != i:
+                    den = den * (phi[:, j] - phi[:, i])
+            frac += np.maximum(-phi[:, i], 0.0) ** 3 / den
+        total += w * np.clip(frac, 0.0, 1.0)
+        weight += w
+    # a plane that misses the volume leaves it whole or empty, without the hair's rounding
+    heights = np.stack(apex + base, axis=1)
+    return np.where(heights.max(axis=1) <= 0, 1.0,
+                    np.where(heights.min(axis=1) >= 0, 0.0, total / weight))
+
+
+# ---------------------------------------------------------------------------------------------
+# Polygons (the cross-section of an extruded shape)
+# ---------------------------------------------------------------------------------------------
+
+def _ramp(length: np.ndarray) -> np.ndarray:
+    """``0 .. length[i] - 1`` for every ``i``, one run after the other."""
+    return np.arange(int(length.sum())) - np.repeat(np.cumsum(length) - length, length)
+
+
+class _Buckets:
+    """Intervals sorted into equal buckets along a line, so that the ones reaching a given stretch
+    are found without looking at all of them. With it a polygon of thousands of edges costs a cell
+    only the few edges near it."""
+
+    def __init__(self, lo: np.ndarray, hi: np.ndarray, width: float, budget: int = 4_000_000):
+        n = lo.size
+        self.lo, self.hi = lo, hi
+        self.origin = float(lo.min())
+        span = float(hi.max()) - self.origin
+        count = 1
+        if span > 0:
+            count = int(np.clip(np.ceil(span / max(width, 1e-9 * span)), 1, 4 * n))
+            # an interval is listed in every bucket it reaches: keep the list within the budget
+            reach = max(float(np.sum(hi - lo)), 1e-300)
+            count = int(max(1.0, min(count, (budget - n) * span / reach)))
+        self.count = count
+        self.scale = count / span if span > 0 else 0.0
+        self.first = self._bucket(lo)
+        length = self._bucket(hi) - self.first + 1
+        bucket = np.repeat(self.first, length) + _ramp(length)
+        order = np.argsort(bucket, kind="stable")
+        self.item = np.repeat(np.arange(n), length)[order]
+        self.offset = np.concatenate([[0], np.cumsum(np.bincount(bucket, minlength=count))])
+
+    def _bucket(self, x) -> np.ndarray:
+        with np.errstate(invalid="ignore"):
+            b = np.floor((np.asarray(x, dtype=np.float64) - self.origin) * self.scale)
+        b = np.nan_to_num(b, nan=0.0, posinf=self.count, neginf=-1.0)
+        return np.clip(b, 0, self.count - 1).astype(np.int64)
+
+    def rows(self, per_row: int, elems: int) -> int:
+        """How many rows to look up at a time to stay near ``elems`` array elements."""
+        occupancy = max(1.0, 2.0 * self.item.size / self.count)
+        return int(np.clip(elems / (per_row * occupancy), 1, 1 << 16))
+
+    def pairs(self, x1: np.ndarray, x2: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """``(row, item)`` for every interval that touches ``[x1, x2]`` of the row, ordered by
+        row."""
+        b1 = self._bucket(x1)
+        length = np.maximum(self._bucket(x2) - b1 + 1, 0)
+        row = np.repeat(np.arange(x1.size), length)
+        bucket = np.repeat(b1, length) + _ramp(length)
+        held = self.offset[bucket + 1] - self.offset[bucket]
+        item = self.item[np.repeat(self.offset[bucket], held) + _ramp(held)]
+        row, bucket = np.repeat(row, held), np.repeat(bucket, held)
+        # an interval listed in several buckets of the row counts once, in the first they share
+        keep = ((bucket == np.maximum(b1[row], self.first[item]))
+                & (self.lo[item] <= x2[row]) & (self.hi[item] >= x1[row]))
+        return row[keep], item[keep]
+
+
+def _starts(row: np.ndarray) -> np.ndarray:
+    """Where each run of equal entries begins in the sorted ``row``."""
+    return np.flatnonzero(np.r_[True, row[1:] != row[:-1]])
+
+
+def _sum_rows(out: np.ndarray, row: np.ndarray, part: np.ndarray) -> None:
+    """Add ``part`` (one entry per pair, the rows in ascending order) to the rows of ``out``."""
+    if row.size:
+        start = _starts(row)
+        out[row[start]] += np.add.reduceat(part, start, axis=0)
+
+
+def _polygon_edges(vertices):
+    """End points ``(pa, qa, pb, qb)`` of the edges and the orientation (+1 when the polygon runs
+    counter-clockwise)."""
+    vert = np.asarray(vertices, dtype=np.float64)
+    pa, qa = vert[:, 0], vert[:, 1]
+    pb, qb = np.roll(pa, -1), np.roll(qa, -1)
+    return pa, qa, pb, qb, (1.0 if np.sum(pa * qb - pb * qa) > 0 else -1.0)
+
+
+def _as_rows(arrays, grouped: bool):
+    """The arrays as ``(rows, m)`` and their common shape. With ``grouped`` the first axis of a
+    2-D input counts the rows and the ``m`` entries of a row lie close together (the slices of one
+    volume); otherwise every entry is a row of its own."""
+    arrays = np.broadcast_arrays(*(np.asarray(x, dtype=np.float64) for x in arrays))
+    shape = arrays[0].shape
+    n = shape[0] if grouped and len(shape) == 2 else arrays[0].size
+    return [x.reshape(n, -1) for x in arrays], shape
+
+
+def _mean_above(ql, qr, a, b):
+    """Mean of ``clamp(q, a, b) - a`` for ``q`` running evenly from ``ql`` to ``qr``. Written with
+    differences of neighbouring numbers only, so that a nearly level run loses no digits."""
+    lo, hi = np.minimum(ql, qr), np.maximum(ql, qr)
+    run = hi - lo
+    inside = np.maximum(np.minimum(hi, b) - np.maximum(lo, a), 0.0)     # length within [a, b]
+    above = np.maximum(hi - np.maximum(lo, b), 0.0)                     # length above b
+    u, v = np.clip(lo, a, b) - a, np.clip(hi, a, b) - a
+    some = run > 0
+    return np.where(some, (inside * 0.5 * (u + v) + above * (b - a)) / np.where(some, run, 1.0), u)
+
+
+def polygon_rect_area(vertices, p1, p2, q1, q2, grouped: bool = False,
+                      chunk_elems: int = 1_000_000) -> np.ndarray:
+    """Area of a simple polygon inside each rectangle ``[p1, p2] x [q1, q2]``. Exact.
+
+    The inside of a polygon is what lies below its upper boundary and above its lower one, so the
+    area inside a rectangle is a signed sum over the edges of the area between the edge, clamped
+    to the rectangle, and the rectangle's lower side. Only the edges above or below a rectangle
+    enter its sum.
+
+    Args:
+        vertices: ``(nv, 2)`` polygon vertices ``(p, q)``, in either orientation.
+        p1, p2, q1, q2: arrays of equal shape, the rectangles.
+        grouped: the inputs are ``(n, m)`` and the ``m`` rectangles of a row lie close together.
+    """
+    pa, qa, pb, qb, orient = _polygon_edges(vertices)
+    keep = pa != pb                                      # edges along q bound no area in this sum
+    pa, qa, pb, qb = pa[keep], qa[keep], pb[keep], qb[keep]
+    (p1, p2, q1, q2), shape = _as_rows((p1, p2, q1, q2), grouped)
+    out = np.zeros(p1.shape)
+    if pa.size == 0 or p1.size == 0:
+        return out.reshape(shape)
+    lo_e, hi_e = np.minimum(pa, pb), np.maximum(pa, pb)
+    slope = (qb - qa) / (pb - pa)
+    # an edge running towards smaller p is an upper boundary for a counter-clockwise polygon
+    sign = np.where(pb < pa, orient, -orient)
+    lo_r, hi_r = p1.min(axis=1), p2.max(axis=1)
+    index = _Buckets(lo_e, hi_e, float(np.mean(hi_r - lo_r)))
+    step = index.rows(p1.shape[1], chunk_elems)
+    for i0 in range(0, p1.shape[0], step):
+        sl = slice(i0, i0 + step)
+        r, e = index.pairs(lo_r[sl], hi_r[sl])
+        lo = np.maximum(lo_e[e, None], p1[sl][r])
+        hi = np.minimum(hi_e[e, None], p2[sl][r])
+        ql = qa[e, None] + slope[e, None] * (lo - pa[e, None])
+        qr = qa[e, None] + slope[e, None] * (hi - pa[e, None])
+        _sum_rows(out[sl], r, sign[e, None] * np.maximum(hi - lo, 0.0)
+                  * _mean_above(ql, qr, q1[sl][r], q2[sl][r]))
+    return np.maximum(out, 0.0).reshape(shape)
+
+
+def polygon_chord(vertices, p0, q1, q2, grouped: bool = False,
+                  chunk_elems: int = 1_000_000) -> np.ndarray:
+    """Length of the part of the line ``p = p0`` between ``q1`` and ``q2`` inside a simple
+    polygon. Arrays of equal shape; ``grouped`` as in :func:`polygon_rect_area`."""
+    pa, qa, pb, qb, orient = _polygon_edges(vertices)
+    keep = pa != pb
+    pa, qa, pb, qb = pa[keep], qa[keep], pb[keep], qb[keep]
+    (p0, q1, q2), shape = _as_rows((p0, q1, q2), grouped)
+    out = np.zeros(p0.shape)
+    if pa.size == 0 or p0.size == 0:
+        return out.reshape(shape)
+    lo_e, hi_e = np.minimum(pa, pb), np.maximum(pa, pb)
+    slope = (qb - qa) / (pb - pa)
+    sign = np.where(pb < pa, orient, -orient)
+    lo_r, hi_r = p0.min(axis=1), p0.max(axis=1)
+    index = _Buckets(lo_e, hi_e, float(np.mean(hi_r - lo_r)))
+    step = index.rows(p0.shape[1], chunk_elems)
+    for i0 in range(0, p0.shape[0], step):
+        sl = slice(i0, i0 + step)
+        r, e = index.pairs(lo_r[sl], hi_r[sl])
+        x, a_ = p0[sl][r], q1[sl][r]
+        hit = (x >= lo_e[e, None]) & (x < hi_e[e, None])          # half open: a vertex counts once
+        qe = qa[e, None] + slope[e, None] * (x - pa[e, None])
+        _sum_rows(out[sl], r, np.where(hit, sign[e, None] * (np.clip(qe, a_, q2[sl][r]) - a_), 0.0))
+    return np.maximum(out, 0.0).reshape(shape)
+
+
+def polygon_edges_through(vertices, p1, p2, q1, q2, chunk_elems: int = 1_000_000):
+    """The edges of a polygon that pass through the inside of each rectangle.
+
+    A rectangle that a single edge passes through holds a half plane of the polygon: both ends of
+    that edge lie outside, or the next edge would pass through as well.
+
+    Returns:
+        ``(row, normal, level)``, one entry per rectangle and edge, in the order of the
+        rectangles: the index of the rectangle, the unit normal ``(m, 2)`` of the edge pointing
+        out of the polygon, and the level of the edge along it, so that the polygon lies on the
+        side ``normal . (p, q) <= level``.
+    """
+    pa, qa, pb, qb, orient = _polygon_edges(vertices)
+    p1, p2, q1, q2 = (np.asarray(x, dtype=np.float64).ravel()
+                      for x in np.broadcast_arrays(p1, p2, q1, q2))
+    rows, edges = [], []
+    if p1.size:
+        lo_q, hi_q = np.minimum(qa, qb), np.maximum(qa, qb)
+        index = _Buckets(np.minimum(pa, pb), np.maximum(pa, pb), float(np.mean(p2 - p1)))
+        step = index.rows(1, chunk_elems)
+        for i0 in range(0, p1.size, step):
+            sl = slice(i0, i0 + step)
+            r, e = index.pairs(p1[sl], p2[sl])
+            near = (lo_q[e] <= q2[sl][r]) & (hi_q[e] >= q1[sl][r])
+            r, e = r[near] + i0, e[near]
+            # clip the edge to the rectangle: it has to run inside over a length
+            t0, t1 = np.zeros(r.size), np.ones(r.size)
+            ok = np.ones(r.size, dtype=bool)
+            for x0, x1, lo, hi in ((pa[e], pb[e], p1[r], p2[r]), (qa[e], qb[e], q1[r], q2[r])):
+                d = x1 - x0
+                level_run = d == 0
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    ta, tb = (lo - x0) / d, (hi - x0) / d
+                ok &= ~level_run | ((x0 > lo) & (x0 < hi))
+                t0 = np.where(level_run, t0, np.maximum(t0, np.minimum(ta, tb)))
+                t1 = np.where(level_run, t1, np.minimum(t1, np.maximum(ta, tb)))
+            ok &= t1 > t0
+            rows.append(r[ok])
+            edges.append(e[ok])
+    row = np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
+    edge = np.concatenate(edges) if edges else np.zeros(0, dtype=np.int64)
+    dp, dq = pb[edge] - pa[edge], qb[edge] - qa[edge]
+    length = np.hypot(dp, dq)
+    normal = np.stack([orient * dq / length, -orient * dp / length], axis=1)
+    return row, normal, normal[:, 0] * pa[edge] + normal[:, 1] * qa[edge]
+
+
+def polyslab_fraction(vol: Volumes, vertices, axis: int, lo_w: float, hi_w: float) -> np.ndarray:
+    """Fraction of each averaging volume inside a polygon extruded along the coordinate axis
+    ``axis`` from ``lo_w`` to ``hi_w``. ``vertices`` are ``(nv, 2)`` in the two transverse axes of
+    ``axis``, in increasing order."""
+    a = vol.axis
+    u, v = transverse(a)
+    vert = np.asarray(vertices, dtype=np.float64)
+    total = np.zeros(vol.n)
+    for side in (-1.0, 1.0):
+        if axis == a:
+            s1, s2 = _axial_window(vol, side, lo_w, hi_w)
+            _, w, _, u1, u2, v1, v2 = _slices(vol, side, s1, s2)
+            area = polygon_rect_area(vert, u1, u2, v1, v2, grouped=True)
+        else:
+            p_lo, p_hi = vert.min(axis=0), vert.max(axis=0)
+            # position of the edge axis among the two axes of the polygon
+            ia = transverse(axis).index(a)
+            s1, s2 = _axial_window(vol, side, p_lo[ia], p_hi[ia])
+            _, w, xa, u1, u2, v1, v2 = _slices(vol, side, s1, s2)
+            if axis == u:
+                along = np.maximum(0.0, np.minimum(u2, hi_w) - np.maximum(u1, lo_w))
+                t1, t2 = v1, v2
+            else:
+                along = np.maximum(0.0, np.minimum(v2, hi_w) - np.maximum(v1, lo_w))
+                t1, t2 = u1, u2
+            # the polygon's coordinates are (a, t) or (t, a), depending on the order of the axes
+            verts_at = vert if ia == 0 else vert[:, ::-1]
+            area = along * polygon_chord(verts_at, xa, t1, t2, grouped=True)
+        total += np.sum(w * area, axis=1)
+    return _normalize(total, vol)
+
+
+def polygon_crossings(vertices, col: int, value: float) -> np.ndarray:
+    """Where the line ``coordinate col = value`` crosses the boundary of a polygon: the sorted
+    coordinates along the other axis. The polygon lies between the first and the second of them,
+    between the third and the fourth, and so on."""
+    a = np.asarray(vertices, dtype=np.float64)
+    b = np.roll(a, -1, axis=0)
+    other = 1 - col
+    hit = (a[:, col] <= value) != (b[:, col] <= value)
+    t = (value - a[hit, col]) / (b[hit, col] - a[hit, col])
+    return np.sort(a[hit, other] + t * (b[hit, other] - a[hit, other]))
+
+
+def polygon_contains(vertices, p, q, chunk_elems: int = 1_000_000) -> np.ndarray:
+    """Whether the points ``(p, q)`` lie inside a simple polygon (even-odd rule). Arrays of equal
+    shape."""
+    pa, qa, pb, qb, _ = _polygon_edges(vertices)
+    keep = qa != qb                                       # an edge along p is never crossed
+    pa, qa, pb, qb = pa[keep], qa[keep], pb[keep], qb[keep]
+    p, q = np.broadcast_arrays(np.asarray(p, dtype=np.float64), np.asarray(q, dtype=np.float64))
+    shape = p.shape
+    p, q = p.ravel(), q.ravel()
+    out = np.zeros(p.size, dtype=bool)
+    if pa.size == 0 or p.size == 0:
+        return out.reshape(shape)
+    run = (pb - pa) / (qb - qa)
+    index = _Buckets(np.minimum(qa, qb), np.maximum(qa, qb), 0.0)
+    step = index.rows(1, chunk_elems)
+    for i0 in range(0, p.size, step):
+        sl = slice(i0, i0 + step)
+        r, e = index.pairs(q[sl], q[sl])
+        y = q[sl][r]
+        cross = ((qa[e] > y) != (qb[e] > y)) & (p[sl][r] < pa[e] + (y - qa[e]) * run[e])
+        out[sl] = np.bincount(r[cross], minlength=out[sl].size) % 2 == 1
+    return out.reshape(shape)
+
+
+def _nearest_edge(pa, qa, dp, dq, length2, p, q, chunk_elems: int):
+    """Index of the edge nearest to each point, looking at every edge."""
+    out = np.empty(p.size, dtype=np.int64)
+    step = max(1, chunk_elems // max(pa.size, 1))
+    for i0 in range(0, p.size, step):
+        sl = slice(i0, i0 + step)
+        rp, rq = p[sl, None] - pa[None, :], q[sl, None] - qa[None, :]
+        t = np.clip((rp * dp[None, :] + rq * dq[None, :]) / length2[None, :], 0.0, 1.0)
+        d2 = (rp - t * dp[None, :]) ** 2 + (rq - t * dq[None, :]) ** 2
+        out[sl] = np.argmin(d2, axis=1)
+    return out
+
+
+def polygon_edge_normal(vertices, p, q, reach=None, chunk_elems: int = 1_000_000) -> np.ndarray:
+    """Unit normal of the polygon edge nearest to each point ``(p, q)``: ``(n, 2)``. The sign is
+    not defined (only the direction of the normal matters to the averaging).
+
+    Args:
+        reach: a distance within which an edge is expected (scalar or ``(n,)``), such as the size
+            of the cell the point sits in. With it only the edges near a point are looked at;
+            a point with no edge that near falls back to looking at all of them.
+    """
+    vert = np.asarray(vertices, dtype=np.float64)
+    p, q = np.asarray(p, dtype=np.float64).ravel(), np.asarray(q, dtype=np.float64).ravel()
+    pa, qa = vert[:, 0], vert[:, 1]
+    dp, dq = np.roll(pa, -1) - pa, np.roll(qa, -1) - qa
+    length2 = dp * dp + dq * dq
+    keep = length2 > 0
+    pa, qa, dp, dq, length2 = pa[keep], qa[keep], dp[keep], dq[keep], length2[keep]
+    length = np.sqrt(length2)
+    normals = np.stack([dq / length, -dp / length], axis=1)
+    nearest = np.full(p.size, -1, dtype=np.int64)
+    if reach is not None and p.size:
+        far = 2.0 * np.broadcast_to(np.asarray(reach, dtype=np.float64), p.shape)
+        index = _Buckets(np.minimum(pa, pa + dp), np.maximum(pa, pa + dp), float(np.mean(far)))
+        step = index.rows(1, chunk_elems)
+        for i0 in range(0, p.size, step):
+            sl = slice(i0, i0 + step)
+            r, e = index.pairs(p[sl] - far[sl], p[sl] + far[sl])
+            if not r.size:
+                continue
+            rp, rq = p[sl][r] - pa[e], q[sl][r] - qa[e]
+            t = np.clip((rp * dp[e] + rq * dq[e]) / length2[e], 0.0, 1.0)
+            d2 = (rp - t * dp[e]) ** 2 + (rq - t * dq[e]) ** 2
+            start = _starts(r)
+            best = np.minimum.reduceat(d2, start)
+            count = np.diff(np.r_[start, r.size])
+            # of several edges at the same distance the first, as when looking at all of them
+            pick = np.minimum.reduceat(np.where(d2 == np.repeat(best, count), e, pa.size), start)
+            # an edge found within the distance searched is the nearest of all
+            sure = best <= far[sl][r[start]] ** 2
+            nearest[r[start[sure]] + i0] = pick[sure]
+    rest = np.flatnonzero(nearest < 0)
+    if rest.size:
+        nearest[rest] = _nearest_edge(pa, qa, dp, dq, length2, p[rest], q[rest], chunk_elems)
+    return normals[nearest]

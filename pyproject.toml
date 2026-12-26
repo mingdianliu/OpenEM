@@ -26,7 +26,7 @@ dependencies = [
 [project.optional-dependencies]
 gpu = ["cupy-cuda12x>=13"]
 # tidy3d-extras is Flexcompute's add-on; it supplies the subpixel-averaged epsilon tensor.
-# The solver works without it: build the simulation with subpixel=False (staircasing).
+# The solver works without it: OpenEM then averages the permittivity itself (openem.mixing).
 # Test cases that need it skip themselves.
 subpixel = ["tidy3d-extras"]
 dev = ["pytest>=8", "ruff>=0.5"]

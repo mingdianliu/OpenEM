@@ -1,0 +1,25 @@
+{
+ "case": "via",
+ "s": {
+  "S11": {
+   "max_difference": 0.03929675444314452,
+   "rms_difference": 0.01461222435177265
+  },
+  "S21": {
+   "max_difference": 0.05492835664417755,
+   "rms_difference": 0.03742277733374523,
+   "through_db_difference": 0.09000894458936681,
+   "delay_difference_s": 5.98208709561693e-13,
+   "max_difference_without_delay": 0.008937691174161069
+  }
+ },
+ "resonance": {},
+ "cells": {
+  "openem": 1193346,
+  "openems": 1193346
+ },
+ "seconds": {
+  "openem": 5.68,
+  "openems": 120.33
+ }
+}

@@ -1,0 +1,54 @@
+{
+ "case": "microstrip_loss",
+ "conductivity": 58000000.0,
+ "foil_mm": 0.035,
+ "options": {
+  "width": 6.352,
+  "thickness": 0.794,
+  "permittivity": 2.2,
+  "cells_w": 24,
+  "cells_h": 6
+ },
+ "width": 6.352,
+ "thickness": 0.794,
+ "cells": 325496,
+ "grid": [
+  92,
+  122,
+  29
+ ],
+ "same_mesh": true,
+ "seconds": 6.64,
+ "surface_resistance_ohm": 0.0193484961914074,
+ "freq_ghz": 5.5,
+ "z0_ohm": 24.658230571853903,
+ "alpha_np_per_m": {
+  "both": 0.08116794653400775,
+  "strip": 0.04372474756560091,
+  "ground": 0.037441550428719585
+ },
+ "alpha_same_rule_np_per_m": {
+  "both": 0.07798120655810266,
+  "strip": 0.04244226813042813,
+  "ground": 0.035538938427674534
+ },
+ "alpha_thick_strip_np_per_m": {
+  "both": 0.09092451206702519,
+  "strip": 0.055748216033044085,
+  "ground": 0.035176296033981105
+ },
+ "over_same_rule": {
+  "both": 1.0408654869110123,
+  "strip": 1.0302170334354335,
+  "ground": 1.053535982930865
+ },
+ "over_thick_strip": {
+  "both": 0.8926959814112022,
+  "strip": 0.7843255027153441,
+  "ground": 1.064397183619054
+ },
+ "parts_over_both": 0.9999796897696979,
+ "alpha_closed_form_np_per_m": 0.10339174178763433,
+ "alpha_from_s21_np_per_m": 0.07946844334704703,
+ "alpha_perfect_conductors_np_per_m": -0.05799431954671795
+}

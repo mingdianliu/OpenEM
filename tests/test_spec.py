@@ -1,0 +1,745 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mingdian Liu
+"""A simulation described in plain data: checking and defaults (no Tidy3D needed), and the
+simulation it is turned into (needs Tidy3D)."""
+
+import copy
+
+import numpy as np
+import pytest
+
+from openem import spec as sp
+
+
+def patch():
+    """The line-fed patch antenna of Sheen et al. (IEEE Trans. MTT 38, 849, 1990), in mm."""
+    return {
+        "title": "patch antenna",
+        "unit": "mm",
+        "frequency": {"min": 2, "max": 12, "unit": "GHz", "points": 201},
+        "materials": {"duroid": {"permittivity": 2.2}},
+        "objects": [
+            {"name": "substrate", "shape": "box", "center": [0, 0, 0.397],
+             "size": [30, 40, 0.794], "material": "duroid"},
+            {"name": "ground", "shape": "box", "center": [0, 0, 0], "size": [30, 40, 0],
+             "material": "pec"},
+            {"name": "patch", "shape": "box", "center": [0, 4, 0.794], "size": [12.45, 16, 0],
+             "material": "pec"},
+            {"name": "line", "shape": "box", "center": [-2.905, -10, 0.794],
+             "size": [2.46, 12, 0], "material": "pec"},
+        ],
+        "ports": [{"name": "feed", "center": [-2.905, -16, 0.397], "size": [2.46, 0, 0.794],
+                   "voltage_axis": "z", "impedance": 50}],
+        "domain": {"padding": [[6, 6], [6, 6], [0, 10]]},
+        "boundaries": {"x": "pml", "y": "pml", "z": ["pec", "pml"]},
+        "mesh": {"cells_per_wavelength": 20, "min_cells": {"substrate": [0, 0, 3]}},
+    }
+
+
+def test_defaults_are_filled_in():
+    out = sp.normalize(patch())
+    assert out["drive"] == ["feed"]
+    assert out["background"] == "air"
+    assert out["boundaries"] == {"x": ["pml", "pml"], "y": ["pml", "pml"], "z": ["pec", "pml"]}
+    assert out["mesh"] == {"cells_per_wavelength": 20.0, "min_cells": {"substrate": [0, 0, 3]},
+                           "grading": 1.4, "max_cells": 50_000_000, "edge_correction": True,
+                           "gap_cells": "auto"}
+    assert out["run"] == {"time": "auto", "shutoff": 1e-6}
+    assert out["domain"] == {"padding": [[6.0, 6.0], [6.0, 6.0], [0.0, 10.0]]}
+    assert out["ports"][0]["impedance"] == 50.0
+    # a description that went through once comes out the same the second time
+    assert sp.normalize(out) == out
+    f = sp.frequencies(out)
+    assert f.size == 201 and f[0] == 2e9 and f[-1] == 12e9
+
+    small = {"objects": [{"shape": "sphere", "center": [0, 0, 0], "radius": 0.2,
+                          "material": {"permittivity": 4}}],
+             "unit": "um", "wavelength": {"min": 0.5, "max": 0.7, "points": 3},
+             "sources": [{"type": "plane_wave", "axis": "z", "position": -0.6,
+                          "polarization": "x"}]}
+    out = sp.normalize(small)
+    assert out["domain"] == {"padding": "auto"} and out["sources"][0]["direction"] == "+"
+    f = sp.frequencies(out)
+    assert np.all(np.diff(f) > 0)
+    assert f[0] == pytest.approx(sp.C0 / 0.7e-6) and f[-1] == pytest.approx(sp.C0 / 0.5e-6)
+
+
+def _broken(change):
+    d = patch()
+    change(d)
+    return d
+
+
+@pytest.mark.parametrize("change, says", [
+    (lambda d: d.pop("objects"), "lacks the entries"),
+    (lambda d: d.update(objects=[]), "at least one object"),
+    (lambda d: d.update(unit="inch"), "unit must be one of"),
+    (lambda d: d.update(colour="red"), "unknown entries"),
+    (lambda d: d.pop("frequency"), "give the band once"),
+    (lambda d: d.update(wavelength={"min": 1, "max": 2}), "give the band once"),
+    (lambda d: d["frequency"].update(max=1), "must not be below"),
+    (lambda d: d["frequency"].update(points=0), "whole number"),
+    (lambda d: d["objects"][0].update(material="fr4"), "unknown material 'fr4'"),
+    (lambda d: d["objects"][0].update(size=[30, 40]), "objects[0].size must be a list of 3"),
+    (lambda d: d["objects"][0].update(size=[30, 40, 0]), "only a metal can be a sheet"),
+    (lambda d: d["objects"][1].update(size=[30, 0, 0]), "at most one of the three sizes"),
+    (lambda d: d["objects"][0].update(shape="cone"), "objects[0].shape must be one of"),
+    (lambda d: d["objects"][2].update(name="ground"), "object names must be unique"),
+    (lambda d: d["materials"].update(bad={"permittivity": 0.5}), "materials.bad.permittivity"),
+    (lambda d: d["materials"].update(bad={"permittivity": 2, "conductivity": 1,
+                                          "loss_tangent": 0.01}), "not both"),
+    (lambda d: d["ports"][0].update(size=[2.46, 0, 0]), "gap between the two conductors"),
+    (lambda d: d["ports"][0].update(voltage_axis=2), "voltage_axis must be one of"),
+    (lambda d: d["ports"].append(dict(d["ports"][0])), "port names must be unique"),
+    (lambda d: d.update(drive="antenna"), "not among"),
+    (lambda d: d.update(ports=[]), "nothing drives the simulation"),
+    (lambda d: d.update(sources=[{"type": "dipole", "center": [0, 0, 1],
+                                  "polarization": "z"}]), "either through ports or by sources"),
+    (lambda d: d.update(domain={"size": [10, 10, 10], "padding": 3}), "domain takes either"),
+    (lambda d: d.update(boundaries={"x": "open"}), "boundaries.x[0] must be one of"),
+    (lambda d: d.update(boundaries={"x": ["periodic", "pml"]}), "periodic on both sides"),
+    (lambda d: d["mesh"].update(min_cells={"board": 3}), "not among the named objects"),
+    (lambda d: d["mesh"].update(cells_per_wavelength=2), "at least 4"),
+    (lambda d: d["mesh"].update(edge_correction="yes"), "edge_correction must be true or false"),
+    (lambda d: d["mesh"].update(gap_cells=1), 'gap_cells must be "auto" or a whole number'),
+    (lambda d: d.update(run={"time": -1}), "run.time must be greater than 0"),
+    (lambda d: d.update(monitors=[{"name": "m", "type": "flux", "center": [0, 0, 5],
+                                   "size": [10, 10, 10]}]), "exactly one size of 0"),
+    (lambda d: d.update(background="pec"), "background cannot be a metal"),
+])
+def test_what_is_wrong_is_named(change, says):
+    with pytest.raises(sp.SpecError) as err:
+        sp.normalize(_broken(change))
+    assert says in str(err.value)
+
+
+def test_normalize_leaves_its_input_alone():
+    d = patch()
+    before = copy.deepcopy(d)
+    sp.normalize(d)
+    assert d == before
+
+
+# ---------------------------------------------------------------------------------------------
+# Building: needs Tidy3D
+# ---------------------------------------------------------------------------------------------
+
+def test_the_patch_antenna_is_built_on_its_own_grid():
+    td = pytest.importorskip("tidy3d")
+    from openem.scene import meshing
+
+    b = sp.build(patch())
+    sim = b.sim
+    assert b.scale == 1e3 and b.drive == ["feed"] and b.freqs.size == 201
+    # the domain: the objects, 6 mm of air at the sides, 10 mm above, the ground at the bottom
+    np.testing.assert_allclose(sim.bounds[0], (-21e3, -26e3, 0.0), atol=1e-6)
+    np.testing.assert_allclose(sim.bounds[1], (21e3, 26e3, 10.794e3), atol=1e-6)
+    assert [type(e).__name__ for e in (sim.boundary_spec.z.minus, sim.boundary_spec.z.plus)] == [
+        "PECBoundary", "PML"]
+    assert [s.name for s in sim.structures] == ["substrate", "ground", "patch", "line"]
+    assert isinstance(sim.structures[1].medium, td.PECMedium)
+    assert sim.structures[0].medium.permittivity == 2.2
+    x, y, z = meshing.domain_lines(sim)
+    # the sheets lie on grid lines, three cells span the substrate
+    for value in (0.0, 794.0):
+        assert np.any(np.abs(z - value) < 1e-9)
+    assert np.count_nonzero((z > 1e-6) & (z < 794.0 - 1e-6)) == 2
+    # the edges of the strip and of the patch sit a third of a cell from the line inside the
+    # metal; "edge_correction": false puts the lines on the edges
+    for value, inside in ((-2.905e3 - 1.23e3, +1), (-2.905e3 + 1.23e3, -1), (-6.225e3, +1),
+                          (6.225e3, -1)):
+        assert not np.any(np.abs(x - value) < 1e-6)
+        i = int(np.searchsorted(x, value))
+        at = (value - x[i - 1]) / (x[i] - x[i - 1])
+        assert (at if inside < 0 else 1 - at) == pytest.approx(1 / 3)
+    plain = patch()
+    plain["mesh"]["edge_correction"] = False
+    x_plain = meshing.domain_lines(sp.build(plain).sim)[0]
+    for value in (-2.905e3 - 1.23e3, -2.905e3 + 1.23e3, -6.225e3, 6.225e3):
+        assert np.any(np.abs(x_plain - value) < 1e-6)
+    # the port: one rf.LumpedPort in um, with lines on its faces and two cells or more across it
+    p = b.ports[0]
+    assert p.name == "feed" and p.voltage_axis == 2 and p.impedance == 50.0
+    np.testing.assert_allclose(p.center, (-2905.0, -16e3, 397.0))
+    np.testing.assert_allclose(p.size, (2460.0, 0.0, 794.0))
+    assert np.any(np.abs(y + 16e3) < 1e-6)
+    assert np.count_nonzero((x > -4135.0 + 1e-6) & (x < -1675.0 - 1e-6)) >= 1
+    # air cells: a twentieth of the shortest wavelength
+    assert np.diff(z).max() <= td.C_0 / 12e9 / 20 * (1 + 1e-9)
+    assert any("run time" in n for n in b.notes)
+    assert sim.run_time == pytest.approx(max(200 / 7e9, 30 / 2e9))
+    assert not sim.sources and not sim.monitors
+    assert b.warnings == []
+    # a port that hangs in the air is built, with a warning that says which end
+    d = patch()
+    d["ports"][0]["center"] = [10, -16, 0.397]
+    warn = sp.build(d).warnings
+    assert len(warn) == 1 and "upper end, at z = 0.794 mm, does not touch a conductor" in warn[0]
+    d["boundaries"]["z"] = "pml"
+    d["objects"].pop(1)
+    d["domain"] = {"padding": 6}
+    assert len(sp.build(d).warnings) == 2
+
+
+def test_sources_monitors_and_shapes():
+    td = pytest.importorskip("tidy3d")
+
+    d = {"unit": "um", "wavelength": {"min": 0.5, "max": 0.7, "points": 5},
+         "materials": {"glass": {"permittivity": 2.25}, "lossy": {"permittivity": 4,
+                                                                  "loss_tangent": 0.02}},
+         "background": "air",
+         "objects": [
+             {"name": "ball", "shape": "sphere", "center": [0, 0, 0], "radius": 0.2,
+              "material": "glass"},
+             {"name": "rod", "shape": "cylinder", "center": [0.5, 0, 0], "radius": 0.1,
+              "length": 0.6, "axis": "y", "material": "lossy"},
+             {"name": "wedge", "shape": "polygon", "vertices": [[-0.6, -0.2], [-0.4, -0.2],
+                                                                [-0.5, 0.2]],
+              "axis": "z", "range": [-0.1, 0.1], "material": {"permittivity": 3}}],
+         "sources": [{"type": "plane_wave", "axis": "z", "direction": "-", "position": 0.6,
+                      "polarization": "y"}],
+         "monitors": [{"name": "through", "type": "flux", "center": [0, 0, -0.6],
+                       "size": [1.6, 1.0, 0]},
+                      {"name": "cut", "type": "field", "center": [0, 0, 0], "size": [1.6, 0, 1.6],
+                       "frequencies": [0.6]}],
+         "domain": {"center": [0, 0, 0], "size": [1.6, 1.0, 1.6]},
+         "boundaries": {"x": "periodic", "y": "periodic", "z": "pml"},
+         "mesh": {"cells_per_wavelength": 12}}
+    b = sp.build(d)
+    sim = b.sim
+    assert [type(s.geometry).__name__ for s in sim.structures] == ["Sphere", "Cylinder", "PolySlab"]
+    assert sim.structures[1].geometry.axis == 1
+    f0 = 0.5 * (b.freqs.min() + b.freqs.max())
+    eps = sim.structures[1].medium.eps_model(f0)
+    assert eps.real == pytest.approx(4.0) and eps.imag / eps.real == pytest.approx(0.02, rel=1e-6)
+    assert any("loss tangent 0.02 at" in n for n in b.notes) and b.warnings == []
+    # over a wide band the loss is right at the middle only: the builder says what it is elsewhere
+    wide = sp.build({**d, "wavelength": {"min": 0.3, "max": 0.9, "points": 5}})
+    assert not any("loss tangent" in n for n in wide.notes)
+    told = [w for w in wide.warnings if "loss tangent" in w]
+    assert len(told) == 1 and "acts as a loss tangent of 0.04 at" in told[0]
+    assert "and of 0.013 at" in told[0]
+    src = sim.sources[0]
+    assert isinstance(src, td.PlaneWave) and src.direction == "-"
+    assert src.pol_angle == pytest.approx(np.pi / 2) and src.center[2] == pytest.approx(0.6)
+    flux, cut = sim.monitors
+    assert isinstance(flux, td.FluxMonitor) and len(flux.freqs) == 5
+    assert isinstance(cut, td.FieldMonitor)
+    assert cut.freqs[0] == pytest.approx(td.C_0 / 0.6)
+    assert not b.ports and b.drive == []
+    assert type(sim.boundary_spec.x.plus).__name__ == "Periodic"
+
+
+def test_what_does_not_fit_is_refused():
+    pytest.importorskip("tidy3d")
+
+    d = patch()
+    d["ports"][0]["center"] = [-2.905, -40, 0.397]
+    d["domain"] = {"center": [0, 0, 5], "size": [42, 52, 12]}
+    with pytest.raises(sp.SpecError, match="reaches outside the domain"):
+        sp.build(d)
+    d = patch()
+    d["mesh"]["max_cells"] = 20_000
+    with pytest.raises(sp.SpecError, match="mesh:"):
+        sp.build(d)
+
+
+def _line(width=0.4, min_cells=None, wall=True):
+    """A microstrip line along y on 0.794 mm of permittivity 2.2, in millimetres."""
+    objects = [{"name": "substrate", "shape": "box", "center": [0, 0, 0.397],
+                "size": [20, 20, 0.794], "material": {"permittivity": 2.2}},
+               {"name": "line", "shape": "box", "center": [0, 0, 0.794],
+                "size": [width, 20, 0], "material": "pec"}]
+    if not wall:
+        objects.append({"name": "ground", "shape": "box", "center": [0, 0, 0],
+                        "size": [20, 20, 0], "material": "pec"})
+    return {"unit": "mm", "frequency": {"min": 1, "max": 10, "unit": "GHz"},
+            "objects": objects,
+            "ports": [{"name": "1", "center": [0, -10, 0.397], "size": [width, 0, 0.794],
+                       "voltage_axis": "z", "impedance": 50},
+                      {"name": "2", "center": [0, 10, 0.397], "size": [width, 0, 0.794],
+                       "voltage_axis": "z", "impedance": 50}],
+            "drive": "1",
+            "domain": {"padding": [[8, 8], [8, 8], [0 if wall else 8, 8]]},
+            "boundaries": {"x": "pml", "y": "pml", "z": ["pec" if wall else "pml", "pml"]},
+            "mesh": {"min_cells": min_cells or {"substrate": [0, 0, 3]}}}
+
+
+def test_the_mesh_advice_names_what_to_set():
+    """A narrow strip over its ground: with three cells across the board the cells under it are
+    two thirds of its width, and the warning gives the setting that mends it."""
+    pytest.importorskip("tidy3d")
+    for wall in (True, False):                     # a conducting wall, or a ground sheet
+        coarse = sp.build(_line(wall=wall))
+        thick = [w for w in coarse.warnings if "thick along z" in w]
+        assert len(thick) == 1 and thick[0].startswith("mesh: 'line' is 0.4 mm wide")
+        assert "0.66 of its width" in thick[0]
+        assert thick[0].endswith('Set mesh.min_cells to {"substrate": [0, 0, 12]}.')
+        # the ports already put cells across the line itself
+        assert not [w for w in coarse.warnings if "across its width" in w]
+        mended = sp.build(_line(min_cells={"substrate": [0, 0, 12]}, wall=wall))
+        assert not [w for w in mended.warnings if w.startswith("mesh:")]
+    # a wide strip is fine with three cells across the board
+    assert not [w for w in sp.build(_line(width=2.4, min_cells={"substrate": [0, 0, 3],
+                                                              "line": [6, 0, 0]})).warnings
+                if w.startswith("mesh:")]
+    # a narrow strip that no port touches is narrower than the cells around it
+    stub = _line(width=2.4, min_cells={"substrate": [0, 0, 12], "line": [6, 0, 0]})
+    stub["objects"].append({"name": "stub", "shape": "box", "center": [6, 0, 0.794],
+                            "size": [0.4, 10, 0], "material": "pec"})
+    few = [w for w in sp.build(stub).warnings if "across its width" in w]
+    assert len(few) == 1 and few[0].startswith("mesh: 'stub' has 1 cell across its width")
+    assert few[0].endswith('Set mesh.min_cells to {"stub": [4, 0, 0]}.')
+    stub["mesh"]["min_cells"]["stub"] = [4, 0, 0]
+    assert not [w for w in sp.build(stub).warnings if w.startswith("mesh:")]
+
+
+def test_the_mesh_advice_leaves_a_probe_alone():
+    """A strip that stands far from the wall it faces is a wire, not a line over a ground: the
+    rule for the cells under a strip says nothing about it."""
+    pytest.importorskip("tidy3d")
+
+    def guide(back):
+        return {"unit": "mm", "frequency": {"min": 7, "max": 13},
+                "objects": [{"name": "probe", "shape": "box", "center": [11.43, 3.5, back],
+                             "size": [1, 5, 0], "material": "pec"}],
+                "ports": [{"name": "feed", "center": [11.43, 0.5, back], "size": [1, 1, 0],
+                           "voltage_axis": "y", "impedance": 50}],
+                "domain": {"center": [11.43, 5.08, 30], "size": [22.86, 10.16, 60]},
+                "boundaries": {"x": "pec", "y": "pec", "z": ["pec", "pml"]}}
+
+    assert not [w for w in sp.build(guide(6.0)).warnings if w.startswith("mesh:")]
+    near = [w for w in sp.build(guide(1.5)).warnings if "thick along z" in w]
+    assert len(near) == 1 and near[0].startswith("mesh: 'probe' is 1 mm wide")
+
+
+def test_the_mesh_advice_wants_a_ground_under_the_whole_strip():
+    """A narrow probe beside a wider sheet is no ground plane for it: the shorting wall of an
+    inverted-F antenna gets no advice about the cells towards its feed strip."""
+    pytest.importorskip("tidy3d")
+    d = {"unit": "mm", "frequency": {"min": 1.5, "max": 3.5},
+         "objects": [{"name": "plate", "shape": "box", "center": [14, 0, 6], "size": [28, 14, 0],
+                      "material": "pec"},
+                     {"name": "short", "shape": "box", "center": [0, 0, 3], "size": [0, 14, 6],
+                      "material": "pec"},
+                     {"name": "probe", "shape": "box", "center": [5, 0, 3.5], "size": [0, 1, 5],
+                      "material": "pec"}],
+         "ports": [{"name": "feed", "center": [5, 0, 0.5], "size": [0, 1, 1],
+                    "voltage_axis": "z", "impedance": 50}],
+         "domain": {"padding": [[40, 40], [40, 40], [0, 40]]},
+         "boundaries": {"x": "pml", "y": "pml", "z": ["pec", "pml"]}}
+    assert not [w for w in sp.build(d).warnings if "'short'" in w]
+
+
+def test_the_mesh_advice_counts_the_cells_across_a_round_cavity():
+    """A cylinder of a dielectric cut into metal: the warning gives the shift of its resonances
+    from the number of cells across it, and the setting that brings it to 1 %."""
+    pytest.importorskip("tidy3d")
+
+    def cavity(cells=None, material="pec"):
+        d = {"unit": "mm", "frequency": {"min": 2, "max": 6},
+             "materials": {"fill": {"permittivity": 2.2}},
+             "objects": [{"name": "block", "shape": "box", "center": [0, 0, 7.5],
+                          "size": [60, 60, 15], "material": material},
+                         {"name": "cavity", "shape": "cylinder", "center": [0, 0, 7.5],
+                          "radius": 25, "length": 15, "axis": "z", "material": "fill"},
+                         {"name": "probe", "shape": "box", "center": [10, 0, 2], "size": [0, 1, 2],
+                          "material": "pec"}],
+             "ports": [{"name": "1", "center": [10, 0, 0.5], "size": [0, 1, 1],
+                        "voltage_axis": "z", "impedance": 50}],
+             "domain": {"center": [0, 0, 7.5], "size": [60, 60, 15]},
+             "boundaries": {"x": "pec", "y": "pec", "z": "pec"}}
+        if cells:
+            d["mesh"] = {"min_cells": {"cavity": cells}}
+        return d
+
+    round_ = [w for w in sp.build(cavity()).warnings if "round cavity" in w]
+    assert len(round_) == 1 and round_[0].startswith("mesh: 'cavity' is a round cavity in metal")
+    assert round_[0].endswith('Set mesh.min_cells to {"cavity": [76, 76, 0]} to bring that to 1 %.')
+    assert not [w for w in sp.build(cavity([76, 76, 0])).warnings if "round cavity" in w]
+    # the same cylinder in a block of a dielectric is no cavity
+    assert not [w for w in sp.build(cavity(material="fill")).warnings if "round cavity" in w]
+
+
+def _opening(min_cells=None, width=2.413, post=True, gap_cells=None):
+    """A microstrip line along y over a ground plane that is drawn as four sheets around a
+    square opening of 1.8 mm under the line, in millimetres; with ``post`` a conducting post
+    hangs from the line into the opening."""
+    def metal(name, center, size):
+        return {"name": name, "shape": "box", "center": center, "size": size, "material": "pec"}
+
+    mesh = {"min_cells": min_cells or {"board": [0, 0, 4]}}
+    if gap_cells:
+        mesh["gap_cells"] = gap_cells
+    return {"unit": "mm", "frequency": {"min": 1, "max": 20, "unit": "GHz"},
+            "objects": [{"name": "board", "shape": "box", "center": [0, 0, 0.397],
+                         "size": [20, 30, 0.794], "material": {"permittivity": 2.2}},
+                        metal("ground_south", [0, -7.95, 0], [20, 14.1, 0]),
+                        metal("ground_north", [0, 7.95, 0], [20, 14.1, 0]),
+                        metal("ground_west", [-5.45, 0, 0], [9.1, 1.8, 0]),
+                        metal("ground_east", [5.45, 0, 0], [9.1, 1.8, 0]),
+                        metal("line", [0, 0, 0.794], [width, 30, 0]),
+                        *([metal("post", [0, 0, 0.397], [0.6, 0.6, 0.794])] if post else [])],
+            "ports": [{"name": "1", "center": [0, -15, 0.397], "size": [width, 0, 0.794],
+                       "voltage_axis": "z", "impedance": 50},
+                      {"name": "2", "center": [0, 15, 0.397], "size": [width, 0, 0.794],
+                       "voltage_axis": "z", "impedance": 50}],
+            "drive": "1", "domain": {"padding": 8},
+            "boundaries": {"x": "pml", "y": "pml", "z": "pml"}, "mesh": mesh}
+
+
+def test_the_mesh_advice_names_what_two_close_edges_need():
+    """The edges of the line lie 0.3065 mm outside the edges of the opening under it. With cells
+    of half a millimetre the grid can hold neither pair, and the warning gives the cells across
+    the line that hold both."""
+    pytest.importorskip("tidy3d")
+    close = [w for w in sp.build(_opening()).warnings if "two edges that close" in w]
+    assert len(close) == 1
+    assert close[0].startswith(
+        "mesh: an edge of 'line' and an edge of 'ground_west' are 0.3065 mm apart along x (and "
+        "1 more pair of edges along x) and the cells there are 0.5053 mm.")
+    assert "Cells of 0.263 mm or smaller hold both." in close[0]
+    assert close[0].endswith('hold both. Set mesh.min_cells to {"line": [10, 0, 0]}.')
+    mended = sp.build(_opening({"board": [0, 0, 4], "line": [10, 0, 0]}))
+    assert not [w for w in mended.warnings if w.startswith("mesh:")]
+    # the entry it names keeps what the description asks of the line already
+    some = [w for w in sp.build(_opening({"board": [0, 0, 4], "line": [6, 40, 0]})).warnings
+            if "two edges that close" in w]
+    assert len(some) == 1 and "the cells there are 0.4022 mm" in some[0]
+    assert some[0].endswith('Set mesh.min_cells to {"line": [10, 40, 0]}.')
+    # without the rule for edges every edge has a grid line on itself by choice: no warning
+    plain = _opening()
+    plain["mesh"]["edge_correction"] = False
+    assert not [w for w in sp.build(plain).warnings if w.startswith("mesh:")]
+    # edges a hair apart were meant to be in one place: no cells are asked for
+    hair = [w for w in sp.build(_opening(width=1.801)).warnings if w.startswith("mesh:")]
+    assert len(hair) == 1 and "Set mesh" not in hair[0]
+    assert hair[0].startswith(
+        "mesh: an edge of 'line' and an edge of 'ground_west' are 0.0005 mm apart along x (and "
+        "1 more pair of edges along x), a small part of the cells there (0.5053 mm).")
+    assert "draw them there" in hair[0]
+
+
+def test_the_mesh_advice_for_close_edges_counts_the_cells_of_a_gap():
+    """Without the post the opening is a gap between two sheets of one plane, which gets cells
+    of its own: its edges make room for the edges of the line only with more cells across it."""
+    pytest.importorskip("tidy3d")
+    close = [w for w in sp.build(_opening(post=False)).warnings if "two edges that close" in w]
+    assert len(close) == 1
+    assert close[0].endswith(
+        "Cells of 0.263 mm or smaller hold both. The gap between 'ground_west' and "
+        "'ground_east' has cells of its own and takes 7 of that size. Set mesh.gap_cells to 7. "
+        'Set mesh.min_cells to {"line": [10, 0, 0]}.')
+    # the cells across the line alone do not mend it, the two settings together do
+    half = sp.build(_opening({"board": [0, 0, 4], "line": [10, 0, 0]}, post=False))
+    assert [w for w in half.warnings if "Set mesh.gap_cells to 7." in w]
+    mended = sp.build(_opening({"board": [0, 0, 4], "line": [10, 0, 0]}, post=False, gap_cells=7))
+    assert not [w for w in mended.warnings if w.startswith("mesh:")]
+
+
+def _pair(gap_cells=None, board=3, across=6, gap=0.4):
+    """Two lines side by side, ``gap`` apart, with ``across`` cells over the width of each."""
+    d = _line(width=2.0, min_cells={"substrate": [0, 0, board], "line": [across, 0, 0],
+                                    "other": [across, 0, 0]})
+    d["objects"][1]["center"][0] = -1.0 - gap / 2
+    d["objects"].append({"name": "other", "shape": "box", "center": [1.0 + gap / 2, 0, 0.794],
+                         "size": [2.0, 20, 0], "material": "pec"})
+    for port in d["ports"]:
+        port["center"][0] = -1.0 - gap / 2
+    if gap_cells is not None:
+        d["mesh"]["gap_cells"] = gap_cells
+    return d
+
+
+def test_a_gap_between_two_lines_gets_cells():
+    pytest.importorskip("tidy3d")
+
+    def cells(*args, **kwargs):
+        d = _pair(*args, **kwargs)
+        half = kwargs.get("gap", 0.4) / 2
+        x = np.asarray(sp.build(d).sim.grid.boundaries.to_dict["x"]) / 1e3
+        return int(np.count_nonzero(np.abs(x) < half - 1e-9)) + 1
+
+    # left to itself: as few cells as the cells of the lines beside the gap ask for, and none
+    # thinner than the cells of the board under it
+    assert [cells(None, board, across) for board, across in
+            ((3, 6), (12, 6), (6, 12), (12, 24), (4, 16))] == [2, 2, 3, 5, 2]
+    # a number that is asked for is made where the cells of the board allow it
+    assert [cells(n, 12) for n in (2, 3, 5)] == [2, 3, 5]
+    assert cells(5, 3) == 2 and cells(0) == 1       # 0: one cell from edge to edge
+    d = _line()
+    d["mesh"]["gap_cells"] = "auto"
+    assert sp.normalize(d)["mesh"]["gap_cells"] == "auto"
+
+
+def test_the_mesh_advice_names_what_a_gap_needs():
+    pytest.importorskip("tidy3d")
+
+    def about_gaps(d):
+        return [w for w in sp.build(d).warnings if w.startswith("mesh:") and "gap" in w]
+
+    # three cells across the board hold the edges of a 0.4 mm gap, and of nothing narrower
+    assert about_gaps(_pair()) == []
+    narrow = about_gaps(_pair(gap=0.2))
+    assert len(narrow) == 1 and narrow[0].startswith(
+        "mesh: the gap between 'line' and 'other' is 0.2 mm wide and the cells beside the plane "
+        "of the two are 0.303 mm thick along z.")
+    assert narrow[0].endswith('Set mesh.min_cells to {"substrate": [0, 0, 4]}.')
+    assert about_gaps(_pair(gap=0.2, board=4)) == []
+    # more cells across the gap than the board has room for
+    short = about_gaps(_pair(gap_cells=4))
+    assert len(short) == 1 and short[0].startswith(
+        "mesh: gap_cells asks for 4 cells across the gap between 'line' and 'other' (0.4 mm); "
+        "the grid makes 2,")
+    assert short[0].endswith('Set mesh.min_cells to {"substrate": [0, 0, 5]}.')
+    assert about_gaps(_pair(gap_cells=4, board=5)) == []
+
+
+def test_a_far_field_monitor_gets_its_surface():
+    pytest.importorskip("tidy3d")
+
+    def dipole(z_low="pml"):
+        return {"unit": "mm", "frequency": {"min": 0.8, "max": 1.2, "unit": "GHz"},
+                "objects": [{"name": "arm", "shape": "box", "center": [0, 0, 36],
+                             "size": [2, 0, 70], "material": "pec"}],
+                "ports": [{"name": "feed", "center": [0, 0, 0.5], "size": [2, 0, 1],
+                           "voltage_axis": "z", "impedance": 50}],
+                "monitors": [{"name": "pattern", "type": "far_field", "frequencies": [0.9, 1.1]}],
+                "domain": {"padding": [[60, 60], [60, 60], [0 if z_low == "pec" else 60, 60]]},
+                "boundaries": {"x": "pml", "y": "pml", "z": [z_low, "pml"]},
+                "mesh": {"cells_per_wavelength": 12}}
+
+    free = sp.build(dipole())
+    (record,) = free.far_fields
+    assert record["name"] == "pattern" and record["freqs"] == [0.9e9, 1.1e9]
+    assert len(record["faces"]) == 6 and record["walls"] == []
+    # half way between the objects and the absorber on every side (um)
+    np.testing.assert_allclose(record["low"], [-31e3, -30e3, -30e3])
+    np.testing.assert_allclose(record["high"], [31e3, 30e3, 101e3])
+    names = {m.name for m in free.sim.monitors}
+    assert {face[2] for face in record["faces"]} <= names and "pattern" not in names
+
+    ground = sp.build(dipole("pec"))
+    (record,) = ground.far_fields
+    assert len(record["faces"]) == 5 and record["walls"] == [[2, -1, "pec"]]
+    assert record["low"][2] == 0.0 and record["origin"][2] == 0.0
+
+    for change, says in (
+            (lambda d: d["boundaries"].update(x="periodic"), "periodic structure"),
+            (lambda d: d["boundaries"].update(z=["pec", "pec"]), "conducting walls on both sides"),
+            (lambda d: d["domain"].update(padding=[[60, 60], [60, 60], [60, 0]]),
+             "no air between the objects and the absorber")):
+        d = dipole()
+        change(d)
+        with pytest.raises(sp.SpecError, match=says):
+            sp.build(d)
+
+
+def test_a_port_on_an_outer_face_of_the_domain_is_refused():
+    """A run would refuse it. The builder says so, while the description can still be changed."""
+    pytest.importorskip("tidy3d")
+    d = patch()
+    d["objects"][3].update(center=[-2.905, -12, 0.794], size=[2.46, 16, 0])  # to the board edge
+    d["ports"][0]["center"] = [-2.905, -20, 0.397]
+    assert sp.build(d).ports[0].name == "feed"                  # with air behind the port
+    d["domain"]["padding"] = [[6, 6], [0, 6], [0, 10]]
+    with pytest.raises(sp.SpecError) as refused:
+        sp.build(d)
+    assert str(refused.value) == (
+        "port 'feed' lies on the outer face of the domain at y = -20 mm. A port needs room on "
+        "both sides: leave space between it and that face (domain.padding, or a larger "
+        "domain.size)")
+
+
+def test_a_port_at_the_middle_of_a_thin_conductor_is_read_on_the_plane_it_is_taken_at():
+    """Two arms 35 um thick with the port drawn at the middle of their thickness. The grid has a
+    line on each face and none between them, so the port is taken on a face, and its monitor has
+    to record there: left at the middle, the voltage of the port could not be read after the
+    run."""
+    pytest.importorskip("tidy3d")
+    from openem import ports as ports_core
+    from openem import rf
+    from openem.scene import boundaries
+
+    d = {
+        "unit": "mm", "frequency": {"min": 1, "max": 6, "unit": "GHz"},
+        "objects": [
+            {"name": "arm_left", "shape": "polygon", "axis": "z", "range": [-0.0175, 0.0175],
+             "vertices": [[-0.5, -0.5], [-0.5, 0.5], [-24.5, 14.36], [-24.5, -14.36]],
+             "material": "pec"},
+            {"name": "arm_right", "shape": "polygon", "axis": "z", "range": [-0.0175, 0.0175],
+             "vertices": [[0.5, -0.5], [24.5, -14.36], [24.5, 14.36], [0.5, 0.5]],
+             "material": "pec"},
+        ],
+        "ports": [{"name": "feed", "center": [0, 0, 0], "size": [1, 1, 0], "voltage_axis": "x",
+                   "impedance": 50}],
+        "domain": {"padding": "auto"},
+        "boundaries": {"x": "pml", "y": "pml", "z": "pml"},
+        "mesh": {"cells_per_wavelength": 20},
+    }
+    built = sp.build(d)
+    sim = rf.attach(built.sim, built.ports, drive="feed",
+                    source_time=rf.default_source_time(built.freqs))
+    grid = boundaries.build_grid(sim)
+    lines = np.asarray(grid.axes[2].edges) * 1e6
+    assert not np.any(np.abs(lines) < 1e-6)                      # no line at the middle
+    cells = ports_core.locate(grid, built.ports[0])
+    plane = float(lines[cells.lo[2]])
+    assert abs(plane) == pytest.approx(17.5, abs=1e-6)           # a face of the arms
+    monitor = next(m for m in sim.monitors if m.name == ports_core.monitor_name("feed"))
+    assert monitor.center[2] == pytest.approx(plane, abs=1e-9)
+    assert tuple(monitor.center[:2]) == (0.0, 0.0) and tuple(monitor.size) == (1000.0, 1000.0, 0)
+    # a port that lies on a grid line keeps its monitor where it was drawn, to the last digit
+    b = sp.build(patch())
+    sim = rf.attach(b.sim, b.ports, drive="feed", source_time=rf.default_source_time(b.freqs))
+    monitor = next(m for m in sim.monitors if m.name == ports_core.monitor_name("feed"))
+    assert tuple(monitor.center) == tuple(float(v) for v in b.ports[0].center)
+
+
+def test_a_face_on_a_block_of_metal_gets_a_sheet():
+    """A cavity cut into a block of metal: its floor and its ceiling are surfaces of the metal,
+    and the points of the grid on them would belong to the cavity, which is listed later."""
+    pytest.importorskip("tidy3d")
+    import tidy3d as td
+
+    def cavity(block_height, shape="cylinder", more=()):
+        hole = ({"name": "cavity", "shape": "cylinder", "center": [0, 0, 7.5], "radius": 25,
+                 "length": 15, "axis": "z", "material": "fill"} if shape == "cylinder" else
+                {"name": "cavity", "shape": "box", "center": [0, 0, 7.5], "size": [40, 30, 15],
+                 "material": "fill"})
+        return {"unit": "mm", "frequency": {"min": 2, "max": 6, "unit": "GHz"},
+                "materials": {"fill": {"permittivity": 2.2}},
+                "objects": [{"name": "block", "shape": "box", "center": [0, 0, 7.5],
+                             "size": [60, 60, block_height], "material": "pec"}, *more, hole,
+                            {"name": "probe", "shape": "box", "center": [-10, 0, 2],
+                             "size": [0, 1, 2], "material": "pec"}],
+                "ports": [{"name": "1", "center": [-10, 0, 0.5], "size": [0, 1, 1],
+                           "voltage_axis": "z", "impedance": 50}],
+                "domain": {"center": [0, 0, 7.5], "size": [60, 60, block_height]},
+                "boundaries": {"x": "pec", "y": "pec", "z": "pec"}}
+
+    def sheets(built):
+        return [tuple(np.round(np.ravel(s.geometry.bounds) / 1e3, 6)) for s in built.sim.structures
+                if isinstance(s.medium, td.PECMedium) and s.name is None]
+
+    # the block ends where the cavity ends: the walls of the domain close it, nothing is added
+    flush = sp.build(cavity(15))
+    assert sheets(flush) == [] and not [n for n in flush.notes if "metal sheet" in n]
+    # the block is taller: a sheet on the floor and one on the ceiling, placed after the cavity
+    deep = sp.build(cavity(19))
+    assert sorted(sheets(deep)) == [(-25, -25, 0, 25, 25, 0), (-25, -25, 15, 25, 25, 15)]
+    assert [s.name for s in deep.sim.structures] == ["block", "cavity", None, None, "probe"]
+    assert [n for n in deep.notes if n.startswith(
+        "cavity: its faces at z = 0, z = 15 mm lie on the metal of block; a metal sheet")]
+    z = np.asarray(deep.sim.grid.boundaries.z) / 1e3
+    assert np.isclose(z, 0.0, atol=1e-9).any() and np.isclose(z, 15.0, atol=1e-9).any()
+    # a box cut into the block has six such faces
+    assert len(sheets(sp.build(cavity(19, "box")))) == 6
+    # a hole through the floor, listed before the cavity: no sheet may close it, and the
+    # builder says what is left to do; the hole itself opens into the cavity and needs nothing
+    drilled = sp.build(cavity(19, more=[{
+        "name": "hole", "shape": "cylinder", "center": [10, 0, -1], "radius": 2, "length": 2,
+        "axis": "z", "material": "fill"}]))
+    assert sheets(drilled) == [(-25, -25, 15, 25, 25, 15)]
+    about = [w for w in drilled.warnings if "lies on the metal of block" in w]
+    assert len(about) == 1 and about[0].startswith("cavity: its face at z = 0 mm lies on")
+    # a board on a ground sheet is another matter: the sheet is the metal
+    assert sheets(sp.build(patch())) == []
+
+
+def test_a_dipole_source_counts_as_a_part():
+    """A point dipole beside a plate: the air padding is measured from the two together and
+    the far-field surface encloses both. Without that the surface could cut between them."""
+    pytest.importorskip("tidy3d")
+    d = {"unit": "mm", "frequency": {"min": 0.8, "max": 1.2, "unit": "GHz"},
+         "objects": [{"name": "plate", "shape": "box", "center": [0, 0, 0],
+                      "size": [300, 300, 0], "material": "pec"}],
+         "sources": [{"type": "dipole", "center": [0, 0, 75], "polarization": "x"}],
+         "monitors": [{"name": "pattern", "type": "far_field", "frequencies": [1.0]}],
+         "domain": {"padding": 100}, "mesh": {"cells_per_wavelength": 12}}
+    built = sp.build(d)
+    np.testing.assert_allclose(built.sim.bounds, [[-250e3, -250e3, -100e3], [250e3, 250e3, 175e3]])
+    (record,) = built.far_fields
+    np.testing.assert_allclose(record["low"], [-200e3, -200e3, -50e3])
+    np.testing.assert_allclose(record["high"], [200e3, 200e3, 125e3])
+
+
+def test_a_lossy_sheet_on_the_upper_wall_is_reported():
+    """The edges on the upper conducting wall of an axis belong to the wall, which has no loss:
+    a copper sheet drawn there would lose nothing without a word."""
+    pytest.importorskip("tidy3d")
+
+    def line(top, height, plane="copper", wall="pec"):
+        return {"unit": "mm", "frequency": {"min": 4, "max": 6, "unit": "GHz"},
+                "materials": {"board": {"permittivity": 2.2},
+                              "copper": {"conductivity": 5.8e7, "thickness": 0.035}},
+                "objects": [{"name": "board", "shape": "box", "center": [0, 0, 0.8],
+                             "size": [8, 20, 1.6], "material": "board"},
+                            {"name": "strip", "shape": "box", "center": [0, 0, 0.8],
+                             "size": [1.3, 20, 0], "material": "copper"},
+                            {"name": "floor", "shape": "box", "center": [0, 0, 0],
+                             "size": [8, 20, 0], "material": "copper"},
+                            {"name": "lid", "shape": "box", "center": [0, 0, top],
+                             "size": [8, 20, 0], "material": plane}],
+                "ports": [{"name": "1", "center": [0, -6, 0.4], "size": [1.3, 0, 0.8],
+                           "voltage_axis": "z", "impedance": 50}],
+                "domain": {"center": [0, 0, height / 2], "size": [8, 16, height]},
+                "boundaries": {"x": "pec", "y": "pml", "z": ["pec", wall]}}
+
+    def said(built):
+        return [w for w in built.warnings if "loses no power" in w]
+
+    on_the_wall = said(sp.build(line(1.6, 1.6)))
+    assert len(on_the_wall) == 1 and on_the_wall[0].startswith(
+        "lid: this metal sheet lies on the conducting wall of the domain at z = 1.6 mm")
+    # the sheet on the lower wall has its edges on the grid, and so has a lid inside the domain
+    assert said(sp.build(line(1.6, 2.4))) == []
+    # a perfect conductor has nothing to lose, and under an absorber the grid goes on
+    assert said(sp.build(line(1.6, 1.6, plane="pec"))) == []
+    assert said(sp.build(line(1.6, 1.6, wall="pml"))) == []
+
+
+def test_a_sheet_on_the_surface_of_an_object_stays_metal():
+    """A board described from the bottom up: the ground sheet is listed before the substrate
+    whose lower face it lies on. Placed as listed, the substrate would replace it."""
+    d = patch()
+    by_name = {o["name"]: o for o in d["objects"]}
+    d["objects"] = [by_name[n] for n in ("ground", "patch", "substrate", "line")]
+    out = sp.normalize(d)
+    assert [o["name"] for o in out["objects"]] == ["ground", "patch", "substrate", "line"]
+    # the two sheets on the faces of the substrate follow it, in the order they are listed in
+    assert sp.placing_order(out) == [2, 0, 1, 3]
+    # as listed when nothing is lost: sheets after the substrate, or on no face of it
+    assert sp.placing_order(sp.normalize(patch())) == [0, 1, 2, 3]
+    apart = copy.deepcopy(d)
+    apart["objects"][0]["center"] = [0, 0, -1.0]                    # the ground, below the board
+    assert sp.placing_order(sp.normalize(apart)) == [0, 2, 1, 3]
+    beside = copy.deepcopy(d)
+    beside["objects"][1]["center"] = [40, 4, 0.794]                 # the patch, beside the board
+    assert sp.placing_order(sp.normalize(beside)) == [1, 2, 0, 3]
+    # the end of a cylinder along the normal of the sheet is a face, its side is not
+    post = {"name": "post", "shape": "cylinder", "center": [0, 0, 2], "radius": 3, "length": 4,
+            "axis": "z", "material": {"permittivity": 9}}
+    plate = {"name": "plate", "shape": "box", "center": [0, 0, 4], "size": [4, 4, 0],
+             "material": "pec"}
+    two = {"unit": "mm", "frequency": {"min": 1, "max": 2}, "objects": [plate, post],
+           "sources": [{"type": "plane_wave", "axis": "z", "position": -20, "polarization": "x"}]}
+    assert sp.placing_order(sp.normalize(two)) == [1, 0]
+    two["objects"][1] = dict(post, axis="x")
+    assert sp.placing_order(sp.normalize(two)) == [0, 1]
+
+    pytest.importorskip("tidy3d")
+    b = sp.build(d)
+    assert [s.name for s in b.sim.structures] == ["substrate", "ground", "patch", "line"]
+    assert sum("stays metal" in note for note in b.notes) == 2
+    assert not any("covers it" in w for w in b.warnings)
+    assert not any("stays metal" in note for note in sp.build(patch()).notes)
+
+    # a sheet inside a later box is replaced, as the order says, and the builder says so
+    inside = patch()
+    inside["objects"][0], inside["objects"][2] = inside["objects"][2], inside["objects"][0]
+    inside["objects"][0]["center"] = [0, 4, 0.4]                    # the patch, inside the board
+    b = sp.build(inside)
+    assert [s.name for s in b.sim.structures] == ["patch", "substrate", "ground", "line"]
+    (warning,) = [w for w in b.warnings if "covers it" in w]
+    assert warning.startswith("patch: substrate, which is listed after it, covers it completely")

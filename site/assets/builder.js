@@ -115,7 +115,7 @@ select("slab");
 // --- local mode: only when this page is served by openem serve
 let local = false;
 if (["127.0.0.1", "localhost"].includes(location.hostname)) {
-  try { local = (await (await fetch("/api/health")).json()).ok === true; } catch (e) { local = false; }
+  try { local = (await (await fetch("api/health")).json()).ok === true; } catch (e) { local = false; }
 }
 document.getElementById("local-on").classList.toggle("hide", !local);
 document.getElementById("local-off").classList.toggle("hide", local);
@@ -158,14 +158,14 @@ function drawSpectra(spectra) {
 document.getElementById("run").addEventListener("click", async () => {
   const status = document.getElementById("run-status");
   status.textContent = t("b.run.sent");
-  const r = await fetch("/api/run", { method: "POST", headers: { "Content-Type": "application/json" },
+  const r = await fetch("api/run", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ template: current, params: values[current] }) });
   const j = await r.json();
   if (!r.ok) { status.textContent = j.error; return; }
   const t0 = Date.now();
   for (;;) {
     await new Promise((res) => setTimeout(res, 1000));
-    const s = await (await fetch(`/api/result/${j.job}`)).json();
+    const s = await (await fetch(`api/result/${j.job}`)).json();
     if (s.state === "done") {
       status.textContent = t("b.run.done", { cells: s.cells.toLocaleString(), s: s.seconds });
       document.getElementById("out").classList.remove("hide");

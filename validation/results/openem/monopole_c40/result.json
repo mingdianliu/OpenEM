@@ -1,0 +1,40 @@
+{
+ "case": "monopole",
+ "options": {
+  "cells_per_wavelength": 40
+ },
+ "cells": 176088,
+ "time_steps": 109784,
+ "seconds": 0.72,
+ "resonance_hz": 989810484.2043356,
+ "resistance_at_resonance_ohm": 36.54963723161064,
+ "far_field_hz": [
+  900000000.0,
+  1000000000.0,
+  1100000000.0
+ ],
+ "directivity_dbi": [
+  5.075840037182505,
+  5.156158730158021,
+  5.248396674787667
+ ],
+ "directivity_theory_dbi": [
+  5.043298008502223,
+  5.112196053019523,
+  5.190765806931335
+ ],
+ "directivity_error_db": [
+  0.03254202868028244,
+  0.043962677138497774,
+  0.0576308678563322
+ ],
+ "radiation_efficiency": [
+  0.9974727970760786,
+  0.9982597250637725,
+  0.996947743715237
+ ],
+ "peak_theta_deg": 90.0,
+ "beamwidth_xz_deg": 40.62847406862629,
+ "pattern_shape_max_deviation": 0.011065160861644274,
+ "azimuth_ripple_db": 0.0020103566348552704
+}

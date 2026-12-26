@@ -1,0 +1,618 @@
+{
+ "patch_design": {
+  "default": {
+   "values": {
+    "resonance": 2.356628294684034,
+    "match": -11.755135476922343,
+    "directivity": 6.733326296410624
+   },
+   "extra": {
+    "tune": 2.356628294684034
+   },
+   "cells": 192290,
+   "time_steps": 22922,
+   "seconds": 1.11
+  }
+ },
+ "patch_line_fed": {
+  "default": {
+   "values": {
+    "resonance": 7.557025458207425,
+    "match": -20.434089137560296
+   },
+   "extra": {
+    "converge": 7.557025458207425
+   },
+   "cells": 355264,
+   "time_steps": 37541,
+   "seconds": 1.06
+  }
+ },
+ "dipole": {
+  "default": {
+   "values": {
+    "resonance": 0.9803678336836872,
+    "directivity": 2.154000505420048,
+    "efficiency": 0.9985774482799292
+   },
+   "extra": {
+    "tune": 0.9803678336836872
+   },
+   "cells": 151956,
+   "time_steps": 115251,
+   "seconds": 0.75
+  }
+ },
+ "monopole": {
+  "default": {
+   "values": {
+    "resonance": 0.9825919531585718,
+    "directivity": 5.164088707417083
+   },
+   "extra": {},
+   "cells": 74844,
+   "time_steps": 109353,
+   "seconds": 0.62
+  }
+ },
+ "line_50": {
+  "default": {
+   "values": {
+    "match": -28.70838658339185,
+    "delay": 3.7244822932748005
+   },
+   "extra": {},
+   "cells": 101376,
+   "time_steps": 32621,
+   "seconds": 0.3
+  },
+  "advised": {
+   "min_cells": {
+    "substrate": [
+     0,
+     0,
+     4
+    ]
+   },
+   "values": {
+    "match": -25.029093682089236,
+    "delay": 3.718296143321917
+   },
+   "extra": {},
+   "cells": 115200,
+   "time_steps": 51885,
+   "seconds": 0.34
+  }
+ },
+ "lowpass": {
+  "default": {
+   "values": {
+    "cutoff": 5.547754817242739,
+    "notch": 8.152351890209008
+   },
+   "extra": {},
+   "cells": 159666,
+   "time_steps": 32235,
+   "seconds": 0.58
+  }
+ },
+ "coupler": {
+  "default": {
+   "values": {
+    "through": -2.616318675337102,
+    "coupled": -4.2389653478425195,
+    "centre": 6.836365898376451
+   },
+   "extra": {},
+   "cells": 94500,
+   "time_steps": 20995,
+   "seconds": 0.52
+  },
+  "advised": {
+   "min_cells": {
+    "substrate": [
+     0,
+     0,
+     2
+    ]
+   },
+   "values": {
+    "through": -2.6796290066988964,
+    "coupled": -3.9721058285416255,
+    "centre": 6.74327839402094
+   },
+   "extra": {},
+   "cells": 103950,
+   "time_steps": 30425,
+   "seconds": 0.65
+  }
+ },
+ "open_stub": {
+  "default": {
+   "values": {
+    "notch": 5.7503201939805635,
+    "passband": -0.23418594050360134
+   },
+   "extra": {
+    "tune": 5.7503201939805635
+   },
+   "cells": 91542,
+   "time_steps": 22651,
+   "seconds": 0.41
+  },
+  "advised": {
+   "min_cells": {
+    "substrate": [
+     0,
+     0,
+     2
+    ]
+   },
+   "values": {
+    "notch": 5.763331872417651,
+    "passband": -0.16717126155897158
+   },
+   "extra": {
+    "tune": 5.763331872417651
+   },
+   "cells": 101178,
+   "time_steps": 33017,
+   "seconds": 0.43
+  }
+ },
+ "coupled_lines": {
+  "default": {
+   "values": {
+    "coupling": -12.486826078160107,
+    "through": -0.28950866155571986
+   },
+   "extra": {},
+   "cells": 56544,
+   "time_steps": 35081,
+   "seconds": 0.32
+  },
+  "advised": {
+   "min_cells": {
+    "substrate": [
+     0,
+     0,
+     3
+    ]
+   },
+   "values": {
+    "coupling": -14.1443898984053,
+    "through": -0.24410690837815502
+   },
+   "extra": {},
+   "cells": 68448,
+   "time_steps": 56327,
+   "seconds": 0.58
+  }
+ },
+ "narrow_line": {
+  "default": {
+   "values": {
+    "reflection": -4.91799000424124
+   },
+   "extra": {},
+   "cells": 68096,
+   "time_steps": 84466,
+   "seconds": 0.39
+  },
+  "advised": {
+   "min_cells": {
+    "substrate": [
+     0,
+     0,
+     12
+    ]
+   },
+   "values": {
+    "reflection": -2.702348103427123
+   },
+   "extra": {},
+   "cells": 129024,
+   "time_steps": 186116,
+   "seconds": 0.73
+  }
+ },
+ "slab": {
+  "default": {
+   "values": {
+    "first minimum": 0.6399766576719451,
+    "full passage": 0.9999679301414421,
+    "slope": 0.7319579811232996
+   },
+   "extra": {},
+   "cells": 11979,
+   "time_steps": 23315,
+   "seconds": 0.29
+  }
+ },
+ "pifa": {
+  "default": {
+   "values": {
+    "resonance": 2.236417661488987,
+    "match": -22.26571407019821,
+    "directivity": 3.9601301713419184
+   },
+   "extra": {
+    "converge": 2.236417661488987
+   },
+   "cells": 75712,
+   "time_steps": 77220,
+   "seconds": 0.81
+  }
+ },
+ "yagi": {
+  "default": {
+   "values": {
+    "forward": 8.806559808087718,
+    "front to back": 14.193690308038292,
+    "resonance": 0.9770465592552025,
+    "match": -12.554116965722084
+   },
+   "extra": {},
+   "cells": 196560,
+   "time_steps": 46191,
+   "seconds": 0.55
+  }
+ },
+ "bowtie": {
+  "default": {
+   "values": {
+    "match": -9.166480319342188,
+    "resistance": 214.06367928477545,
+    "directivity": 3.728875747059429
+   },
+   "extra": {},
+   "cells": 491040,
+   "time_steps": 71871,
+   "seconds": 0.8
+  }
+ },
+ "patch_pair": {
+  "default": {
+   "values": {
+    "resonance": 2.355739037680943,
+    "match": -11.858519041322777,
+    "coupling": -16.157257626397314
+   },
+   "extra": {},
+   "cells": 258300,
+   "time_steps": 22933,
+   "seconds": 0.87
+  }
+ },
+ "dipole_over_ground": {
+  "default": {
+   "values": {
+    "resonance": 0.984743482010612,
+    "match": -43.47691858151893,
+    "directivity": 7.443760995554614,
+    "beam": 73.78486435999099
+   },
+   "extra": {},
+   "cells": 96288,
+   "time_steps": 45425,
+   "seconds": 0.39
+  }
+ },
+ "via": {
+  "default": {
+   "values": {
+    "through": -0.4763364454211525,
+    "high band": -1.2568869818868884,
+    "reflection": -12.378678690175434,
+    "low band": -18.81101495735939
+   },
+   "extra": {},
+   "cells": 486000,
+   "time_steps": 48557,
+   "seconds": 0.87
+  }
+ },
+ "transformer": {
+  "default": {
+   "values": {
+    "match": -13.432405638294489,
+    "band edge": 6.366440060021959,
+    "low end": -10.22218697579618
+   },
+   "extra": {
+    "converge": 5.927726301902919
+   },
+   "cells": 91656,
+   "time_steps": 51583,
+   "seconds": 0.44
+  },
+  "advised": {
+   "min_cells": {
+    "substrate": [
+     0,
+     0,
+     7
+    ],
+    "line2": [
+     4,
+     0,
+     0
+    ],
+    "section": [
+     7,
+     0,
+     0
+    ],
+    "line1": [
+     8,
+     0,
+     0
+    ]
+   },
+   "values": {
+    "match": -22.94902363186708,
+    "band edge": 5.78161657817015,
+    "low end": -10.621327813524077
+   },
+   "extra": {
+    "converge": 4.860616037168648
+   },
+   "cells": 147668,
+   "time_steps": 135093,
+   "seconds": 0.67
+  }
+ },
+ "stepped_lowpass": {
+  "default": {
+   "values": {
+    "cutoff": 4.342309795400073,
+    "rejection": -17.39066040814009,
+    "passband": -17.837081372542436
+   },
+   "extra": {
+    "tune": 4.342309795400073
+   },
+   "cells": 135880,
+   "time_steps": 30193,
+   "seconds": 0.69
+  },
+  "advised": {
+   "min_cells": {
+    "substrate": [
+     0,
+     0,
+     10
+    ],
+    "thin1": [
+     4,
+     0,
+     0
+    ],
+    "thin2": [
+     4,
+     0,
+     0
+    ],
+    "line1": [
+     4,
+     0,
+     0
+    ]
+   },
+   "values": {
+    "cutoff": 3.7583695305235927,
+    "rejection": -24.499301709916956,
+    "passband": -10.241126297115832
+   },
+   "extra": {
+    "tune": 3.7583695305235927
+   },
+   "cells": 251464,
+   "time_steps": 148885,
+   "seconds": 5.54
+  }
+ },
+ "resonator": {
+  "default": {
+   "values": {
+    "peak": 4.851964670172067,
+    "level": -1.3882079924576893
+   },
+   "extra": {
+    "tune": 4.851964670172067
+   },
+   "cells": 68400,
+   "time_steps": 63624,
+   "seconds": 1.44
+  },
+  "advised": {
+   "min_cells": {
+    "substrate": [
+     0,
+     0,
+     4
+    ]
+   },
+   "values": {
+    "peak": 5.072409239588322,
+    "level": -3.403150344519032
+   },
+   "extra": {
+    "tune": 5.072409239588322
+   },
+   "cells": 94800,
+   "time_steps": 86909,
+   "seconds": 3.96
+  }
+ },
+ "tee": {
+  "default": {
+   "values": {
+    "left": -3.5423360290803685,
+    "right": -3.5423360290803685,
+    "reflection": -9.440607083144549
+   },
+   "extra": {},
+   "cells": 73440,
+   "time_steps": 29110,
+   "seconds": 0.37
+  },
+  "advised": {
+   "min_cells": {
+    "substrate": [
+     0,
+     0,
+     2
+    ]
+   },
+   "values": {
+    "left": -3.5377293470222178,
+    "right": -3.5377293470222178,
+    "reflection": -9.461860001945952
+   },
+   "extra": {},
+   "cells": 85680,
+   "time_steps": 41345,
+   "seconds": 0.3
+  }
+ },
+ "lossy_line": {
+  "default": {
+   "values": {
+    "loss": -1.0334638654934156,
+    "match": -22.665143601242068
+   },
+   "extra": {},
+   "cells": 262080,
+   "time_steps": 33435,
+   "seconds": 0.58
+  }
+ },
+ "bragg": {
+  "default": {
+   "values": {
+    "stop band": 0.027388586181746225,
+    "band edge": 0.2812555803007436,
+    "pass band": 0.5210886572929564
+   },
+   "extra": {},
+   "cells": 39304,
+   "time_steps": 36380,
+   "seconds": 0.7
+  }
+ },
+ "fss": {
+  "default": {
+   "values": {
+    "stop": 8.50463744067218,
+    "below": 0.8342350048390716,
+    "slope": 0.4929672007017304
+   },
+   "extra": {},
+   "cells": 18054,
+   "time_steps": 14580,
+   "seconds": 0.31
+  }
+ },
+ "reflector": {
+  "default": {
+   "values": {
+    "directivity": 8.05156089254005,
+    "front to back": 15.473723475845674,
+    "across": 92.9843654871848,
+    "along": 63.02662357112456
+   },
+   "extra": {},
+   "cells": 209088,
+   "time_steps": 9252,
+   "seconds": 0.65
+  }
+ },
+ "absorber": {
+  "default": {
+   "values": {
+    "full": 0.9999143180698891,
+    "low": 0.8026748349851276,
+    "high": 0.6649603107039764
+   },
+   "extra": {},
+   "cells": 2520,
+   "time_steps": 26317,
+   "seconds": 0.28
+  }
+ },
+ "cavity": {
+  "default": {
+   "values": {
+    "first mode": 4.193431775599739,
+    "second mode": 7.12498486839487,
+    "level": -18.050154275226078
+   },
+   "extra": {},
+   "cells": 15912,
+   "time_steps": 37132,
+   "seconds": 1.85
+  }
+ },
+ "waveguide": {
+  "default": {
+   "values": {
+    "onset": 6.352677686998964,
+    "below cut-off": -77.56233702908207,
+    "through": -5.737933376240591
+   },
+   "extra": {},
+   "cells": 52560,
+   "time_steps": 23410,
+   "seconds": 1.52
+  }
+ },
+ "round_cavity": {
+  "default": {
+   "values": {
+    "first mode": 3.0216431354041853,
+    "second mode": 4.797848991123986
+   },
+   "extra": {
+    "converge": 3.0216431354041853
+   },
+   "cells": 14400,
+   "time_steps": 35056,
+   "seconds": 1.89
+  },
+  "advised": {
+   "min_cells": {
+    "cavity": [
+     76,
+     76,
+     0
+    ]
+   },
+   "values": {
+    "first mode": 3.0588048188941332,
+    "second mode": 4.859483423922672
+   },
+   "extra": {
+    "converge": 3.0588048188941332
+   },
+   "cells": 73100,
+   "time_steps": 41197,
+   "seconds": 2.49
+  }
+ },
+ "launcher": {
+  "default": {
+   "values": {
+    "match": -39.48894963443429,
+    "upper band": -12.016747844120392,
+    "band end": -8.337406038853889
+   },
+   "extra": {
+    "tune": 8.535058004726228
+   },
+   "cells": 15600,
+   "time_steps": 20606,
+   "seconds": 0.51
+  }
+ }
+}

@@ -274,16 +274,20 @@ def _delta_eps(sims, box, comps, eps_freqs, h) -> dict:
     """``(comp, f) -> (array of delta_eps/2h, coordinates on all three axes)``, the central
     difference of the subpixel eps maps of the plus and minus perturbations.
 
-    ``sims`` is the pair of perturbed Simulations, ``(sim_p, sim_m)``.
+    ``sims`` is the pair of perturbed Simulations, ``(sim_p, sim_m)``. The maps come from whoever
+    averages the eps the solver is fed (``media.epsilon_in_box``): tidy3d-extras, or OpenEM's own
+    averaging where that is the one in use.
     """
+    from openem.scene import media as _media
+
     sim_p, sim_m = sims
     deps = {}
     for c in comps:
         for f in eps_freqs:
-            ep = sim_p.epsilon(box, coord_key=c, freq=float(f))
-            em = sim_m.epsilon(box, coord_key=c, freq=float(f))
-            d = (np.asarray(ep.values, complex) - np.asarray(em.values, complex)) / (2 * h)
-            deps[(c, float(f))] = (d, [np.asarray(ep.coords[a].values, float) for a in "xyz"])
+            ep, coords = _media.epsilon_in_box(sim_p, box, c, float(f))
+            em, _ = _media.epsilon_in_box(sim_m, box, c, float(f))
+            d = (np.asarray(ep, complex) - np.asarray(em, complex)) / (2 * h)
+            deps[(c, float(f))] = (d, coords)
     return deps
 
 

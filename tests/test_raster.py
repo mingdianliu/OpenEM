@@ -1,0 +1,391 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mingdian Liu
+"""Volume fractions over the averaging volume of a field component, against brute-force sampling
+and against the closed forms of a single face."""
+
+import numpy as np
+import pytest
+
+from openem import raster
+from openem.raster import Volumes
+
+
+def _random_volumes(rng, n, axis, uniform=False):
+    center = rng.uniform(-1, 1, size=(n, 3))
+    half_a = rng.uniform(0.05, 0.2, size=n)
+    minus = rng.uniform(0.05, 0.2, size=(n, 2))
+    plus = minus.copy() if uniform else rng.uniform(0.05, 0.2, size=(n, 2))
+    return Volumes(axis, center, half_a, minus, plus)
+
+
+def _brute(vol, inside, k=120000, seed=0):
+    """Monte Carlo fraction: uniform points in the bounding box, kept when inside the bipyramid."""
+    rng = np.random.default_rng(seed)
+    a = vol.axis
+    u, v = raster.transverse(a)
+    out = np.empty(vol.n)
+    for i in range(vol.n):
+        t = rng.uniform(-1, 1, size=k)                     # along the edge, in half lengths
+        s = 1 - np.abs(t)
+        pu = rng.uniform(-vol.minus[i, 0], vol.plus[i, 0], size=k)
+        pv = rng.uniform(-vol.minus[i, 1], vol.plus[i, 1], size=k)
+        keep = (pu >= -vol.minus[i, 0] * s) & (pu <= vol.plus[i, 0] * s) \
+            & (pv >= -vol.minus[i, 1] * s) & (pv <= vol.plus[i, 1] * s)
+        p = np.empty((int(keep.sum()), 3))
+        p[:, a] = vol.center[i, a] + vol.half_a[i] * t[keep]
+        p[:, u] = vol.center[i, u] + pu[keep]
+        p[:, v] = vol.center[i, v] + pv[keep]
+        out[i] = np.mean(inside(p[:, 0], p[:, 1], p[:, 2]))
+    return out
+
+
+def test_volume_and_bounds():
+    rng = np.random.default_rng(1)
+    vol = _random_volumes(rng, 5, axis=1)
+    lo, hi = vol.bounds()
+    np.testing.assert_allclose(hi[:, 1] - lo[:, 1], 2 * vol.half_a)
+    np.testing.assert_allclose(vol.volume, (hi - lo).prod(axis=1) / 3.0)
+    # the whole space, and nothing
+    np.testing.assert_allclose(raster.box_fraction(vol, [-np.inf] * 3, [np.inf] * 3), 1.0)
+    np.testing.assert_allclose(raster.box_fraction(vol, [5, 5, 5], [6, 6, 6]), 0.0)
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_single_face_closed_forms(axis):
+    """A half space bounded by a plane normal to the edge fills the volume as 4 t^3 (t < 1/2), one
+    bounded by a plane parallel to it as 3 t^2 - 2 t^3: the two profiles of the bipyramid."""
+    n = 41
+    t = np.linspace(0, 1, n)
+    h = 0.1
+    vol = Volumes(axis, np.zeros((n, 3)), np.full(n, h), np.full((n, 2), h), np.full((n, 2), h))
+    u, v = raster.transverse(axis)
+    for d, want in ((axis, np.where(t < 0.5, 4 * t ** 3, 1 - 4 * (1 - t) ** 3)),
+                    (u, 3 * t ** 2 - 2 * t ** 3), (v, 3 * t ** 2 - 2 * t ** 3)):
+        got = np.empty(n)
+        for i in range(n):                       # the half space below -h + 2 h t along axis d
+            hi = [np.inf] * 3
+            hi[d] = -h + 2 * h * t[i]
+            got[i] = raster.box_fraction(vol.take(slice(i, i + 1)), [-np.inf] * 3, hi)[0]
+        np.testing.assert_allclose(got, want, atol=1e-12)
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_box_fraction_against_sampling(axis):
+    rng = np.random.default_rng(10 + axis)
+    vol = _random_volumes(rng, 12, axis)
+    lo_v, hi_v = vol.bounds()
+    for i in range(vol.n):
+        # a box with faces placed inside the volume's bounding box, so edges and corners occur
+        c = rng.uniform(lo_v[i], hi_v[i])
+        size = rng.uniform(0.02, 0.5, size=3)
+        lo, hi = c - size * rng.uniform(0, 1, 3), c + size * rng.uniform(0, 1, 3)
+        one = vol.take(slice(i, i + 1))
+        got = raster.box_fraction(one, lo, hi)[0]
+        ref = _brute(one, lambda x, y, z: (x >= lo[0]) & (x <= hi[0]) & (y >= lo[1])
+                     & (y <= hi[1]) & (z >= lo[2]) & (z <= hi[2]), seed=i)[0]
+        assert abs(got - ref) < 6e-3, (i, got, ref)
+
+
+def test_box_fractions_are_additive():
+    """Two boxes that share a face fill exactly what their union fills."""
+    rng = np.random.default_rng(3)
+    for axis in range(3):
+        vol = _random_volumes(rng, 200, axis)
+        split = 0.03
+        for d in range(3):
+            lo1, hi1 = [-9.0] * 3, [9.0] * 3
+            lo2, hi2 = [-9.0] * 3, [9.0] * 3
+            hi1[d] = split
+            lo2[d] = split
+            total = raster.box_fraction(vol, lo1, hi1) + raster.box_fraction(vol, lo2, hi2)
+            np.testing.assert_allclose(total, 1.0, atol=1e-12)
+
+
+def test_disc_rect_area():
+    # whole disc, half disc, quarter disc, a rectangle well inside, nothing
+    r = 0.7
+    assert raster.disc_rect_area(0.1, -0.2, r, -5, 5, -5, 5) == pytest.approx(np.pi * r * r)
+    assert raster.disc_rect_area(0.1, -0.2, r, 0.1, 5, -5, 5) == pytest.approx(np.pi * r * r / 2)
+    assert raster.disc_rect_area(0.1, -0.2, r, 0.1, 5, -0.2, 5) == pytest.approx(np.pi * r * r / 4)
+    assert raster.disc_rect_area(0, 0, r, -0.1, 0.2, -0.3, 0.1) == pytest.approx(0.3 * 0.4)
+    assert raster.disc_rect_area(0, 0, r, 2, 3, 2, 3) == 0.0
+    # against sampling, for rectangles cut by the arc
+    rng = np.random.default_rng(5)
+    for _ in range(30):
+        y1, z1 = rng.uniform(-1, 1, 2)
+        y2, z2 = y1 + rng.uniform(0.05, 1.0), z1 + rng.uniform(0.05, 1.0)
+        p = rng.uniform([y1, z1], [y2, z2], size=(400000, 2))
+        ref = np.mean(p[:, 0] ** 2 + p[:, 1] ** 2 <= r * r) * (y2 - y1) * (z2 - z1)
+        assert raster.disc_rect_area(0, 0, r, y1, y2, z1, z2) == pytest.approx(ref, abs=2e-3)
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_sphere_and_cylinder_against_sampling(axis):
+    rng = np.random.default_rng(20 + axis)
+    vol = _random_volumes(rng, 10, axis)
+    for i in range(vol.n):
+        one = vol.take(slice(i, i + 1))
+        c = one.center[0] + rng.uniform(-0.25, 0.25, 3)
+        radius = rng.uniform(0.1, 0.5)
+        got = raster.sphere_fraction(one, c, radius)[0]
+        ref = _brute(one, lambda x, y, z: (x - c[0]) ** 2 + (y - c[1]) ** 2 + (z - c[2]) ** 2
+                     <= radius ** 2, seed=i)[0]
+        assert abs(got - ref) < 6e-3, ("sphere", i, got, ref)
+        for w in range(3):
+            lo_w, hi_w = c[w] - rng.uniform(0.02, 0.3), c[w] + rng.uniform(0.02, 0.3)
+            p, q = raster.transverse(w)
+            got = raster.cylinder_fraction(one, c, radius, w, lo_w, hi_w)[0]
+
+            def inside(x, y, z, w=w, p=p, q=q, lo_w=lo_w, hi_w=hi_w):
+                r3 = (x, y, z)
+                return ((r3[p] - c[p]) ** 2 + (r3[q] - c[q]) ** 2 <= radius ** 2) \
+                    & (r3[w] >= lo_w) & (r3[w] <= hi_w)
+            ref = _brute(one, inside, seed=100 + i)[0]
+            assert abs(got - ref) < 6e-3, ("cylinder", axis, w, i, got, ref)
+
+
+def test_halfspace_fraction_is_exact():
+    rng = np.random.default_rng(8)
+    for axis in range(3):
+        vol = _random_volumes(rng, 40, axis)
+        # axis-aligned planes: the box routine is the reference
+        for d in range(3):
+            cut = rng.uniform(-0.1, 0.1, size=vol.n)
+            nrm = np.zeros(3)
+            nrm[d] = 1.0
+            got = raster.halfspace_fraction(vol, nrm, cut)
+            want = np.array([raster.box_fraction(vol.take(slice(i, i + 1)), [-np.inf] * 3,
+                                                 [np.inf if k != d else vol.center[i, d] + cut[i]
+                                                  for k in range(3)])[0] for i in range(vol.n)])
+            np.testing.assert_allclose(got, want, atol=2e-6)
+        # oblique planes: sampling is the reference
+        nrm = rng.normal(size=(vol.n, 3))
+        nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)
+        cut = rng.uniform(-0.05, 0.05, size=vol.n)
+        got = raster.halfspace_fraction(vol, nrm, cut)
+        for i in range(0, vol.n, 5):
+            one = vol.take(slice(i, i + 1))
+            ref = _brute(one, lambda x, y, z, i=i: (x - vol.center[i, 0]) * nrm[i, 0]
+                         + (y - vol.center[i, 1]) * nrm[i, 1]
+                         + (z - vol.center[i, 2]) * nrm[i, 2] <= cut[i], seed=i)[0]
+            assert abs(got[i] - ref) < 6e-3, (axis, i, got[i], ref)
+
+
+def test_sampled_fraction_and_its_moment():
+    rng = np.random.default_rng(7)
+    for axis in range(3):
+        vol = _random_volumes(rng, 400, axis)
+        nrm = rng.normal(size=(vol.n, 3))
+        nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)
+        cut = rng.uniform(-0.05, 0.05, size=vol.n)
+        c = vol.center
+
+        def inside(x, y, z):
+            return ((x - c[:, 0:1]) * nrm[:, 0:1] + (y - c[:, 1:2]) * nrm[:, 1:2]
+                    + (z - c[:, 2:3]) * nrm[:, 2:3]) <= cut[:, None]
+
+        frac, mom = raster.sampled_fraction(vol, inside, chunk=10 ** 9)
+        exact = raster.halfspace_fraction(vol, nrm, cut)
+        err = np.abs(frac - exact)
+        assert err.max() < 0.05 and err.mean() < 0.012, (err.max(), err.mean())
+        part = (exact > 0.05) & (exact < 0.95)
+        # the first moment points into the shape: against the outward normal
+        lo, hi = vol.bounds()
+        assert np.all(np.sum(mom * nrm * 0.5 * (hi - lo), axis=1)[part] < 0)
+    # flat faces along the axes are not rounded the same way on every slice
+    vol = _random_volumes(rng, 400, 2)
+    f, _ = raster.sampled_fraction(vol, lambda x, y, z: z <= 0.02)
+    np.testing.assert_allclose(f, raster.box_fraction(vol, [-9, -9, -9], [9, 9, 0.02]), atol=0.05)
+    f, _ = raster.sampled_fraction(vol, lambda x, y, z: x <= 0.02)
+    np.testing.assert_allclose(f, raster.box_fraction(vol, [-9, -9, -9], [0.02, 9, 9]), atol=0.05)
+
+
+def test_sample_points_integrate_over_the_volume():
+    """Equal weights, all points inside the bipyramid, the centroid at the component position for
+    a symmetric volume, and the second moments along the edge (h^2 / 10) and across it
+    (3 h^2 / 10)."""
+    vol = Volumes(0, np.zeros((1, 3)), np.array([0.3]), np.full((1, 2), 0.2), np.full((1, 2), 0.2))
+    pts, w = raster.sample_points(vol, n=4096)
+    assert w.sum() == pytest.approx(1.0)
+    s = 1 - np.abs(pts[0, :, 0]) / 0.3
+    assert np.all(np.abs(pts[0, :, 1]) <= 0.2 * s + 1e-12)
+    assert np.all(np.abs(pts[0, :, 2]) <= 0.2 * s + 1e-12)
+    np.testing.assert_allclose((w[..., None] * pts).sum(axis=1), 0.0, atol=1e-3)
+    assert (w * pts[..., 0] ** 2).sum() == pytest.approx(0.3 ** 2 / 10, rel=1e-2)
+    assert (w * pts[..., 1] ** 2).sum() == pytest.approx(0.2 ** 2 / 5, rel=1e-2)
+
+
+def test_polygon_rect_area_and_chord():
+    # an L-shaped (concave) polygon, both orientations
+    poly = np.array([[0, 0], [2, 0], [2, 1], [1, 1], [1, 2], [0, 2]], dtype=float)
+    for verts in (poly, poly[::-1]):
+        assert raster.polygon_rect_area(verts, -5, 5, -5, 5) == pytest.approx(3.0)
+        assert raster.polygon_rect_area(verts, 0.5, 1.5, 0.5, 1.5) == pytest.approx(0.75)
+        assert raster.polygon_rect_area(verts, 1.2, 1.8, 1.2, 1.8) == pytest.approx(0.0)
+        assert raster.polygon_rect_area(verts, 1.5, 3.0, -1.0, 0.5) == pytest.approx(0.25)
+        assert raster.polygon_chord(verts, 0.5, -5, 5) == pytest.approx(2.0)
+        assert raster.polygon_chord(verts, 1.5, -5, 5) == pytest.approx(1.0)
+        assert raster.polygon_chord(verts, 1.5, 0.5, 5) == pytest.approx(0.5)
+        assert raster.polygon_chord(verts, 2.5, -5, 5) == pytest.approx(0.0)
+    # a random star-shaped polygon against sampling
+    rng = np.random.default_rng(4)
+    ang = np.sort(rng.uniform(0, 2 * np.pi, 23))
+    rad = rng.uniform(0.4, 1.0, 23)
+    star = np.stack([rad * np.cos(ang), rad * np.sin(ang)], axis=1)
+    from matplotlib.path import Path
+    path = Path(star)
+    for _ in range(25):
+        p1, q1 = rng.uniform(-1, 0.6, 2)
+        p2, q2 = p1 + rng.uniform(0.05, 0.8), q1 + rng.uniform(0.05, 0.8)
+        pts = rng.uniform([p1, q1], [p2, q2], size=(200000, 2))
+        ref = path.contains_points(pts).mean() * (p2 - p1) * (q2 - q1)
+        assert raster.polygon_rect_area(star, p1, p2, q1, q2) == pytest.approx(ref, abs=2e-3)
+        x0 = rng.uniform(-0.9, 0.9)
+        qq = np.linspace(q1, q2, 200001)
+        ref = path.contains_points(np.stack([np.full(qq.size, x0), qq], axis=1)).mean() * (q2 - q1)
+        assert raster.polygon_chord(star, x0, q1, q2) == pytest.approx(ref, abs=1e-4)
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_polyslab_against_sampling(axis):
+    from matplotlib.path import Path
+    rng = np.random.default_rng(30 + axis)
+    vol = _random_volumes(rng, 8, axis)
+    for i in range(vol.n):
+        one = vol.take(slice(i, i + 1))
+        for w in range(3):
+            p, q = raster.transverse(w)
+            # a pentagon whose boundary passes near the volume
+            ang = np.sort(rng.uniform(0, 2 * np.pi, 5))
+            verts = np.stack([one.center[0, p] + rng.uniform(-0.1, 0.1) + 0.3 * np.cos(ang),
+                              one.center[0, q] + rng.uniform(-0.1, 0.1) + 0.3 * np.sin(ang)], axis=1)
+            lo_w = one.center[0, w] - rng.uniform(0.01, 0.3)
+            hi_w = one.center[0, w] + rng.uniform(0.01, 0.3)
+            path = Path(verts)
+            got = raster.polyslab_fraction(one, verts, w, lo_w, hi_w)[0]
+
+            def inside(x, y, z, w=w, p=p, q=q, lo_w=lo_w, hi_w=hi_w, path=path):
+                r3 = (x, y, z)
+                return path.contains_points(np.stack([r3[p], r3[q]], axis=1)) \
+                    & (r3[w] >= lo_w) & (r3[w] <= hi_w)
+            ref = _brute(one, inside, seed=200 + i, k=400000)[0]
+            assert abs(got - ref) < 6e-3, (axis, w, i, got, ref)
+
+
+def _clipped_area(vertices, p1, p2, q1, q2):
+    """Area of a polygon inside a rectangle by clipping it against the four sides, one after the
+    other, and the shoelace formula: a second way to the same number."""
+    poly = [tuple(v) for v in np.asarray(vertices, dtype=float)]
+    for col, bound, keep_above in ((0, p1, True), (0, p2, False), (1, q1, True), (1, q2, False)):
+        out = []
+        for i, cur in enumerate(poly):
+            prev = poly[i - 1]
+            ins = [(pt[col] >= bound) == keep_above or pt[col] == bound for pt in (prev, cur)]
+            if ins[0] != ins[1]:
+                t = (bound - prev[col]) / (cur[col] - prev[col])
+                out.append((prev[0] + t * (cur[0] - prev[0]), prev[1] + t * (cur[1] - prev[1])))
+            if ins[1]:
+                out.append(cur)
+        poly = out
+        if not poly:
+            return 0.0
+    x, y = np.array(poly).T
+    return 0.5 * abs(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
+
+
+def _many_edged_polygons():
+    rng = np.random.default_rng(11)
+    ang = np.linspace(0, 2 * np.pi, 301)[:-1]
+    rad = 1 + 0.3 * rng.uniform(-1, 1, 300)
+    star = np.stack([rad * np.cos(ang), rad * np.sin(ang)], axis=1)
+    # a comb: forty teeth, so that a rectangle sees many long edges at once
+    teeth = []
+    for k in range(40):
+        teeth += [(0.05 * k, 0.0 if k == 0 else 0.2), (0.05 * k, 1.0), (0.05 * k + 0.03, 1.0),
+                  (0.05 * k + 0.03, 0.2)]
+    comb = np.array(teeth + [(2.0, 0.2), (2.0, -0.1), (0.0, -0.1)]) - [1.0, 0.4]
+    return {"star": star, "comb": comb, "star, clockwise": star[::-1]}
+
+
+@pytest.mark.parametrize("name", ["star", "comb", "star, clockwise"])
+def test_polygons_with_many_edges_against_a_second_way(name):
+    """The lookup of nearby edges changes nothing: areas against clipping, chords against the
+    crossings, containment against matplotlib."""
+    from matplotlib.path import Path
+    verts = _many_edged_polygons()[name]
+    rng = np.random.default_rng(5)
+    for size in (0.02, 0.3, 3.0):
+        p1 = rng.uniform(-1.4, 1.2, 60)
+        q1 = rng.uniform(-1.4, 1.2, 60)
+        p2, q2 = p1 + rng.uniform(0.2, 1.0, 60) * size, q1 + rng.uniform(0.2, 1.0, 60) * size
+        ref = np.array([_clipped_area(verts, *r) for r in zip(p1, p2, q1, q2)])
+        np.testing.assert_allclose(raster.polygon_rect_area(verts, p1, p2, q1, q2), ref, atol=1e-12)
+        # the slices of one volume: scaled copies of a rectangle about a point inside it
+        s = np.linspace(0.05, 1.0, 7)[None, :]
+        cp, cq = 0.3 * p1 + 0.7 * p2, 0.6 * q1 + 0.4 * q2
+        args = [c[:, None] + (e - c)[:, None] * s for c, e in ((cp, p1), (cp, p2), (cq, q1), (cq, q2))]
+        ref = np.array([[_clipped_area(verts, *(a[i, j] for a in args)) for j in range(7)]
+                        for i in range(60)])
+        np.testing.assert_allclose(raster.polygon_rect_area(verts, *args, grouped=True), ref,
+                                   atol=1e-12)
+        # chords: the polygon lies between the first and second crossing, the third and fourth...
+        x0 = rng.uniform(-1.3, 1.3, 60)
+        ref = []
+        for x, a, b in zip(x0, q1, q2):
+            cross = raster.polygon_crossings(verts, 0, x)
+            ref.append(sum(max(0.0, min(t2, b) - max(t1, a))
+                           for t1, t2 in zip(cross[0::2], cross[1::2])))
+        np.testing.assert_allclose(raster.polygon_chord(verts, x0, q1, q2), ref, atol=1e-12)
+        grouped = raster.polygon_chord(verts, x0[:, None] + 0.01 * s, q1[:, None] + 0 * s,
+                                       q2[:, None] + 0 * s, grouped=True)
+        np.testing.assert_allclose(
+            grouped, raster.polygon_chord(verts, x0[:, None] + 0.01 * s, q1[:, None] + 0 * s,
+                                          q2[:, None] + 0 * s), atol=1e-12)
+    pts = rng.uniform(-1.5, 1.5, size=(20000, 2))
+    np.testing.assert_array_equal(raster.polygon_contains(verts, pts[:, 0], pts[:, 1]),
+                                  Path(verts).contains_points(pts))
+    # the nearest edge, found among the edges nearby or among all of them
+    near = verts[rng.integers(0, len(verts), 400)] + rng.normal(0, 0.02, size=(400, 2))
+    all_edges = raster.polygon_edge_normal(verts, near[:, 0], near[:, 1])
+    for reach in (0.002, 0.05, 1.0):
+        np.testing.assert_array_equal(
+            raster.polygon_edge_normal(verts, near[:, 0], near[:, 1], reach), all_edges)
+
+
+def test_a_nearly_level_edge_loses_no_digits():
+    poly = np.array([[0, 1.0], [5, 1.0 + 2e-13], [5, 3], [0, 3]])
+    assert raster.polygon_rect_area(poly, 1, 2, 0.99, 1.01) == pytest.approx(0.01, rel=1e-9)
+    assert raster.polygon_rect_area(poly, 1, 2, 0.5, 1.0) == pytest.approx(0.0, abs=1e-12)
+    far = poly + [3000.0, 7000.0]
+    assert raster.polygon_rect_area(far, 3001, 3002, 7000.99, 7001.01) == pytest.approx(
+        0.01, rel=1e-9)
+
+
+def test_polygon_edges_through():
+    square = np.array([[0, 0], [4, 0], [4, 4], [0, 4]], dtype=float)
+    rects = np.array([[1, 2, -0.5, 0.5],          # 0: the bottom edge passes through
+                      [3.5, 4.5, 1, 2],           # 1: the right edge
+                      [3.5, 4.5, -0.5, 0.5],      # 2: holds a corner: two edges
+                      [1, 2, 1, 2],               # 3: inside, nothing passes
+                      [-1, 5, 1, 2],              # 4: two edges
+                      [1, 2, 0.0, 1.0]])          # 5: an edge along its side does not pass
+    for verts in (square, square[::-1]):
+        row, normal, level = raster.polygon_edges_through(verts, *rects.T)
+        np.testing.assert_array_equal(np.bincount(row, minlength=6), [1, 1, 2, 0, 2, 0])
+        np.testing.assert_allclose(normal[row == 0], [[0, -1]], atol=1e-15)
+        np.testing.assert_allclose(level[row == 0], [0], atol=1e-15)
+        np.testing.assert_allclose(normal[row == 1], [[1, 0]], atol=1e-15)
+        np.testing.assert_allclose(level[row == 1], [4], atol=1e-15)
+        np.testing.assert_allclose(np.sort(level[row == 2]), [0, 4], atol=1e-15)
+    # the one edge whose bounding box reaches the rectangle passes it by
+    notch = np.array([[0, 0], [10, 10], [10, 3], [4, 3], [4, 0]], dtype=float)
+    assert raster.polygon_edges_through(notch, [8.0], [9.0], [0.5], [1.5])[0].size == 0
+    # a slanted edge: the polygon is on the side the normal points away from
+    tri = np.array([[0, 0], [6, 1], [1, 7]], dtype=float)
+    row, normal, level = raster.polygon_edges_through(tri, [2.9], [3.3], [0.3], [0.8])
+    assert row.tolist() == [0]
+    assert normal[0] @ [3.0, 0.4] > level[0] and normal[0] @ [3.0, 0.7] < level[0]
+    cut = np.array([[2.9, 0.3], [3.3, 0.3], [3.3, 0.8], [2.9, 0.8]])
+    below = np.array([[2.9, 0.3], [3.3, 0.3], [3.3, 3.3 / 6], [2.9, 2.9 / 6]])
+    assert raster.polygon_rect_area(tri, 2.9, 3.3, 0.3, 0.8) == pytest.approx(
+        _clipped_area(cut, -9, 9, -9, 9) - _clipped_area(below, -9, 9, -9, 9), abs=1e-13)

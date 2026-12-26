@@ -5,7 +5,7 @@
 (function () {
   const PAGES = [
     ["index.html", "nav.home"], ["learn.html", "nav.learn"], ["results.html", "nav.results"],
-    ["scaling.html", "nav.scaling"], ["build.html", "nav.build"],
+    ["scaling.html", "nav.scaling"], ["build.html", "nav.build"], ["chat.html", "nav.chat"],
   ];
   const REPO = "https://github.com/mingdianliu/OpenEM";
   const STORE = "openem.lang";
@@ -66,8 +66,8 @@
     h.querySelector("#lang-toggle").addEventListener("click", () => {
       try { localStorage.setItem(STORE, other); } catch (e) { /* storage blocked */ }
       const u = new URL(location.href);
-      u.searchParams.delete("lang");
-      location.href = u.toString();
+      if (u.searchParams.has("lang")) { u.searchParams.delete("lang"); location.href = u.toString(); }
+      else location.reload();        // an address with a #part would not load again when set anew
     });
   }
 

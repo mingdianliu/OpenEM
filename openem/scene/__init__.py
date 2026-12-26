@@ -6,8 +6,12 @@
 ``tests/test_no_tidy3d_leak.py`` locks that boundary. Below this layer there is only numpy, which
 keeps the kernel-side interface narrow and means the tests do not need tidy3d.
 
-Grid generation, geometry rasterization and material painting are not done here. The Tidy3D client
-has already done them, consistently with its own solver, so the results are taken as they are.
+By default, grid generation, geometry rasterization and material painting are not done here: the
+Tidy3D client has already done them, consistently with its own solver, and the results are taken as
+they are. Two pieces of our own stand beside that. :mod:`~openem.scene.geometry` averages the
+permittivity at interfaces when the client's averaging (a licensed add-on) is not available, or
+when ``OPENEM_SUBPIXEL=native`` asks for it. :mod:`~openem.scene.meshing` lays out the grid lines
+of a simulation that comes without a grid, which is the route of :mod:`openem.spec`.
 
 Split by physics, with each piece responsible for failing closed on its own:
 
@@ -26,7 +30,11 @@ Split by physics, with each piece responsible for failing closed on its own:
                                     projection monitors
 - :mod:`~openem.scene.projection`   far-field projection: splitting the near-field surfaces and
                                     the colocated readout
-- :mod:`~openem.scene.subpixel`     tidy3d's global local-subpixel switch and the notebook hooks
+- :mod:`~openem.scene.subpixel`     tidy3d's global local-subpixel switch and the notebook hooks,
+                                    and the choice between the client's averaging and our own
+- :mod:`~openem.scene.geometry`     our own subpixel-averaged permittivity
+- :mod:`~openem.scene.meshing`      our own grid lines for a simulation
+- :mod:`~openem.scene.ports`        lumped ports: the resistor and the source on the port cells
 
 Plus three shared pieces that carry no physics: :mod:`~openem.scene._util` (Yee coordinates,
 component keys, indices), :mod:`~openem.scene.cache` (hashing and atomic writes for the disk

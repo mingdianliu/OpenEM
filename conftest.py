@@ -11,10 +11,10 @@ import importlib.util
 
 import pytest
 
-#: Without tidy3d-extras installed, every test case that needs subpixel averaging skips instead of
-#: failing. tidy3d-extras is Flexcompute's add-on and public environments, CI included, usually lack
-#: it. Its absence only affects the "subpixel-averaged epsilon" path; the solver itself and the rest
-#: of the tests do not depend on it.
+#: Without tidy3d-extras installed, a test case that demands the add-on (``OPENEM_SUBPIXEL=extras``)
+#: skips instead of failing. tidy3d-extras is Flexcompute's add-on and public environments, CI
+#: included, usually lack it. Everything else runs without it: the subpixel-averaged epsilon then
+#: comes from OpenEM's own averaging.
 HAS_TIDY3D_EXTRAS = importlib.util.find_spec("tidy3d_extras") is not None
 _EXTRAS_HINT = "tidy3d-extras"
 

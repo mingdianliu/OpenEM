@@ -1,0 +1,46 @@
+{
+ "case": "patch_pattern",
+ "s": {
+  "S11": {
+   "max_difference": 0.0027240496684589723,
+   "rms_difference": 0.0006102651404485957,
+   "dip_hz": [
+    2381375238.912411,
+    2381321275.913937
+   ],
+   "dip_db": [
+    -11.58892652000227,
+    -11.5367146066668
+   ],
+   "dip_relative_difference": -2.2660434858101652e-05
+  }
+ },
+ "resonance": {},
+ "directivity_dbi": {
+  "openem": [
+   6.766358073278664
+  ],
+  "openems": [
+   6.763958483066493
+  ],
+  "difference_db": [
+   -0.0023995902121711765
+  ]
+ },
+ "radiation_efficiency": {
+  "openem": [
+   1.0023176344873657
+  ],
+  "openems": [
+   1.0107827424042055
+  ]
+ },
+ "cells": {
+  "openem": 305368,
+  "openems": 305368
+ },
+ "seconds": {
+  "openem": 2.05,
+  "openems": 37.78
+ }
+}

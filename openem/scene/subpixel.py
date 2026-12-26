@@ -15,6 +15,58 @@ import functools as _functools
 
 from tidy3d import config
 
+from openem import knobs
+
+
+@_functools.lru_cache(maxsize=1)
+def _extras_features() -> tuple[str, ...] | None:
+    """The features licensed in ``tidy3d-extras``; None when the package is not installed, and
+    nothing when its licence cannot be read (no key, no network)."""
+    try:
+        import tidy3d_extras
+    except ImportError:
+        return None
+    try:
+        return tuple(sorted(tidy3d_extras.extension._features()))
+    except Exception:
+        return ()
+
+
+def averaging() -> str:
+    """Who computes the subpixel-averaged permittivity: ``"extras"`` or ``"native"``.
+
+    ``"extras"`` is Flexcompute's add-on package ``tidy3d-extras``; ``"native"`` is OpenEM's own
+    averaging (:mod:`openem.scene.geometry`). ``OPENEM_SUBPIXEL`` chooses: ``auto`` (the default)
+    takes the add-on where it is installed and licensed, and OpenEM's own averaging everywhere
+    else; ``extras`` and ``native`` force one of them.
+    """
+    choice = (knobs.env("SUBPIXEL") or "auto").strip().lower()
+    if choice in ("extras", "native"):
+        return choice
+    if choice != "auto":
+        raise ValueError(f"OPENEM_SUBPIXEL must be auto, extras or native, not {choice!r}")
+    feats = _extras_features()
+    return "extras" if feats is not None and "local_subpixel" in feats else "native"
+
+
+_NOTED = False
+
+
+def _note_own_averaging() -> None:
+    """Say once per process that OpenEM averages the permittivity itself, and why: the numbers
+    differ a little from the add-on's, so the choice must not be silent."""
+    global _NOTED
+    if _NOTED:
+        return
+    _NOTED = True
+    if (knobs.env("SUBPIXEL") or "auto").strip().lower() == "native":
+        why = "OPENEM_SUBPIXEL=native"
+    elif _extras_features() is None:
+        why = "tidy3d-extras is not installed"
+    else:
+        why = "tidy3d-extras has no licence for local_subpixel here"
+    print(f"[openem] subpixel averaging by OpenEM itself ({why})", flush=True)
+
 
 def set_local_subpixel(enable: bool) -> list[str] | None:
     """Set tidy3d's local-subpixel switch **explicitly** to ``enable``.
@@ -23,13 +75,22 @@ def set_local_subpixel(enable: bool) -> list[str] | None:
     it makes the eps convention depend on whether extras happens to be installed, which fails
     silently in both directions.
 
+    With OpenEM's own averaging (see :func:`averaging`) the switch is always off: the averaged
+    permittivity then comes from :func:`openem.scene.media.epsilon_complex`, and tidy3d's local
+    mode solver is handed the same arrays by :func:`openem.scene.modes.own_eps`.
+
     Args:
         enable: should equal ``bool(sim.subpixel)``.
 
     Returns:
-        The list of licensed features when ``enable=True``, otherwise None.
+        The list of licensed features when ``enable=True`` and the add-on is in use, otherwise
+        None.
     """
     if not enable:
+        config.simulation.use_local_subpixel = False
+        return None
+    if averaging() == "native":
+        _note_own_averaging()
         config.simulation.use_local_subpixel = False
         return None
     return require_local_subpixel()
@@ -121,6 +182,8 @@ def require_local_subpixel() -> list[str]:
     Returns:
         The list of features available under the licence.
 
+    Called only where the add-on is the chosen source of the averaging (see :func:`averaging`).
+
     Raises:
         NotImplementedError: extras is not installed, or the licence does not include
             ``local_subpixel``.
@@ -129,10 +192,11 @@ def require_local_subpixel() -> list[str]:
         import tidy3d_extras
     except ImportError as exc:
         raise NotImplementedError(
-            "subpixel=True needs tidy3d-extras to obtain the subpixel-averaged eps tensor, and it "
-            "is not installed here. Two ways forward: install tidy3d-extras (Flexcompute's add-on "
-            "package), or build the simulation with subpixel=False, which staircases and matches "
-            "the convention of a reference environment without extras."
+            "OPENEM_SUBPIXEL=extras asks tidy3d-extras for the subpixel-averaged eps tensor, and "
+            "it is not installed here. Three ways forward: install tidy3d-extras (Flexcompute's "
+            "add-on package); leave OPENEM_SUBPIXEL at auto, or set it to native, so that OpenEM "
+            "averages the permittivity itself; or build the simulation with subpixel=False, which "
+            "staircases and matches the convention of a reference environment without extras."
         ) from exc
     feats = sorted(tidy3d_extras.extension._features())
     if "local_subpixel" not in feats:

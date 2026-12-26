@@ -1,0 +1,36 @@
+{
+ "case": "stripline",
+ "width": 1.3,
+ "thickness": 0.794,
+ "side": 0.9999999999999999,
+ "permittivity": 2.2,
+ "options": {
+  "cells_w": 24,
+  "cells_h": 12
+ },
+ "cells": 82080,
+ "grid": [
+  38,
+  80,
+  27
+ ],
+ "time_steps": 267476,
+ "seconds": 3.8,
+ "z0_ohm": 49.59713354100362,
+ "eeff_low": 2.200524767642845,
+ "static": {
+  "z0": 49.92435829162317,
+  "eeff": 2.2
+ },
+ "closed_form_ohm": 50.41733324001572,
+ "relative_error_to_static": {
+  "z0": -0.006554410748920048,
+  "eeff": 0.00023853074674762276
+ },
+ "z0_static_on_grid_ohm": 49.59777085849773,
+ "relative_error_to_static_on_grid": -1.2849720523289143e-05,
+ "eeff_change_over_the_band": 0.00788760560084234,
+ "z0_imag_max_ohm": 0.0006535957259338062,
+ "fit_misfit_max": 3.080761787577251e-05,
+ "s11_max_db": -30.467140648021406
+}

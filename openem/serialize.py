@@ -26,7 +26,7 @@ from openem.model import (
     AbsorberSlab, BoxFluxMonitor, Dispersion, DispersionMix, FieldMonitor,
     FieldTimeMonitor, FluxMonitor, FluxTimeMonitor, ModeMonitorSpec, ModeSource,
     PermittivityMonitor, PlaneWaveSource, PointDipole, ProjectionMonitor, Scene,
-    TensorEps, TFSFSource, TimeModulation)
+    SurfaceLoss, TensorEps, TFSFSource, TimeModulation)
 
 #: From 2 on, conductivity; from 3 on, the dispersion CSR, absorber slabs and mode sources;
 #: from 4 on, TFSF sources, the transverse range of a FluxMonitor, and FieldMonitor /
@@ -37,11 +37,13 @@ from openem.model import (
 #: (TimeModulation); from 8 on, full tensor medium cells (TensorEps) and box flux monitors;
 #: from 9 on, bloch_k and the imaginary part of a dipole's complex amplitude table (the
 #: complex field path has to inject the whole exp(iφ)·g(t)); from 10 on, the oblique-incidence
-#: geometry of TFSF (k̂/ê/dl₁/proj0/number of table columns, not written at normal incidence).
-#: Reading accepts 1..10, writing is always the newest version. The bloch_k of an old npz
+#: geometry of TFSF (k̂/ê/dl₁/proj0/number of table columns, not written at normal incidence);
+#: from 11 on, the loss on the faces of conductors with a finite conductivity (SurfaceLoss);
+#: from 12 on, the relaxation terms that take that loss over a band.
+#: Reading accepts 1..12, writing is always the newest version. The bloch_k of an old npz
 #: reads as all zeros: those could only ever be k=0 scenes (k≠0 already failed closed on the
 #: extraction side in v8 and earlier).
-FORMAT_VERSION = 10
+FORMAT_VERSION = 12
 
 _PML_FIELDS = ("a_E", "b_E", "inv_kappa_E", "a_H", "b_H", "inv_kappa_H")
 _DMIX_FIELDS = ("comp", "cell", "p_ofs", "pa", "pb", "q_ofs", "qa", "qb",
@@ -135,7 +137,7 @@ def _load_grid(z) -> Grid:
 
 
 def _save_arrays(d: dict, sc: Scene) -> None:
-    """The three groups of volume arrays: ε, σ and the PEC masks."""
+    """The groups of volume arrays: ε, σ, the PEC masks and the loss on conducting faces."""
     d["eps_ex"] = sc.eps_ex
     d["eps_ey"] = sc.eps_ey
     d["eps_ez"] = sc.eps_ez
@@ -147,6 +149,18 @@ def _save_arrays(d: dict, sc: Scene) -> None:
         d["pec_ex"] = sc.pec_ex
         d["pec_ey"] = sc.pec_ey
         d["pec_ez"] = sc.pec_ez
+    if sc.any_surface_loss:
+        d["surface_loss_comp"] = sc.surface_loss.comp
+        d["surface_loss_cell"] = sc.surface_loss.cell
+        d["surface_loss_sigma"] = sc.surface_loss.sigma
+        if sc.surface_loss.n_edge:
+            d["surface_loss_edge_comp"] = sc.surface_loss.edge_comp
+            d["surface_loss_edge_cell"] = sc.surface_loss.edge_cell
+            d["surface_loss_edge_ohm"] = sc.surface_loss.edge_ohm
+        if sc.surface_loss.wide:
+            d["surface_loss_rates"] = sc.surface_loss.rates
+            d["surface_loss_weights"] = sc.surface_loss.weights
+            d["surface_loss_omega"] = np.array(sc.surface_loss.omega)
 
 
 def _load_arrays(z) -> dict:
@@ -163,6 +177,16 @@ def _load_arrays(z) -> dict:
         "pec_ex": z["pec_ex"] if "pec_ex" in z else None,
         "pec_ey": z["pec_ey"] if "pec_ey" in z else None,
         "pec_ez": z["pec_ez"] if "pec_ez" in z else None,
+        "surface_loss": (SurfaceLoss(
+            comp=z["surface_loss_comp"], cell=z["surface_loss_cell"],
+            sigma=z["surface_loss_sigma"],
+            **({name: z["surface_loss_" + name]
+                for name in ("edge_comp", "edge_cell", "edge_ohm")}
+               if "surface_loss_edge_comp" in z else {}),
+            **({"rates": z["surface_loss_rates"], "weights": z["surface_loss_weights"],
+                "omega": float(z["surface_loss_omega"])}
+               if "surface_loss_rates" in z else {}))
+            if "surface_loss_comp" in z else None),
     }
 
 

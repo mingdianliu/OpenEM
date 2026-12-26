@@ -132,6 +132,97 @@ def _memo_eps(sim: td.Simulation):
 memo_eps = _memo_eps
 
 
+def _own_averaging(sim) -> bool:
+    """Whether a mode solve on ``sim`` (a simulation, or a mode solver carrying one) is to see
+    OpenEM's own subpixel-averaged permittivity."""
+    from openem.scene import subpixel as _subpixel
+
+    sim = getattr(sim, "simulation", sim)
+    return bool(getattr(sim, "subpixel", False)) and _subpixel.averaging() == "native"
+
+
+def averaging_tag(sim) -> str:
+    """What a mode cache key carries besides the solver: whose subpixel averaging the modes were
+    solved on. Empty for tidy3d's own, so that existing caches keep their keys; with OpenEM's
+    averaging, its version, so that the two never answer for each other."""
+    if not _own_averaging(sim):
+        return ""
+    from openem.scene import geometry as _geometry
+
+    return "|" + _geometry.VERSION
+
+
+def _averaged_on(sim: td.Simulation, grid, key: str, freq, memo: dict):
+    """OpenEM's averaged permittivity of one field component at the Yee positions of ``grid``, a
+    part of the simulation grid. None when a position of it is not one of the simulation grid."""
+    from openem.scene import media as _media
+
+    index = _media.grid_indices(sim, grid, key)
+    if index is None:
+        return None
+    slot = (id(sim), key, float(freq), *(i.tobytes() for i in index))
+    if slot not in memo:
+        full = _media.epsilon_complex(sim, key, freq)
+        whole = sim.grid[key]
+        if full.shape != tuple(np.atleast_1d(getattr(whole, a)).size for a in "xyz"):
+            return None
+        memo[slot] = full[np.ix_(*index)]
+    return memo[slot]
+
+
+@_ctx.contextmanager
+def own_eps():
+    """Let tidy3d's local mode solver see OpenEM's own subpixel averaging, when that is the
+    averaging in use (:func:`openem.scene.subpixel.averaging`); otherwise nothing changes.
+
+    The mode solver asks the simulation for the permittivity on the part of the grid around its
+    plane. Left alone, tidy3d answers with point sampling there, so a mode would be solved on a
+    staircased cross-section while the fields propagate on an averaged one: the source profile,
+    the monitor basis and the effective index would belong to a slightly different waveguide.
+    Within the scope the three diagonal components are read out of the same arrays the time
+    stepping uses (:func:`openem.scene.media.epsilon_complex`). The off-diagonal components stay
+    as tidy3d gives them. If a queried position is not a position of the simulation grid, or the
+    averaging refuses a medium, the point-sampled values are kept and a line says so.
+    """
+    from openem.scene import subpixel as _subpixel
+
+    if _subpixel.averaging() != "native":
+        yield
+        return
+    from tidy3d.components.mode.mode_solver import ModeSolver as _Solver
+
+    orig = _Solver._get_epsilon
+    memo: dict = {}
+    told: set = set()
+
+    def get_epsilon(solver, freq):
+        out = np.array(orig(solver, freq))
+        sim = solver.simulation
+        if not bool(getattr(sim, "subpixel", False)):
+            return out
+        try:
+            parts = [_averaged_on(sim, solver._solver_grid, key, freq, memo)
+                     for key in ("Ex", "Ey", "Ez")]
+            why = "its plane is not on the simulation grid"
+        except NotImplementedError as exc:
+            parts, why = [None], str(exc)[:120]
+        if any(part is None or part.shape != out[0].shape for part in parts):
+            if why not in told:
+                told.add(why)
+                print(f"[openem] mode solve: point-sampled permittivity kept ({why})")
+            return out
+        for index, part in zip((0, 4, 8), parts):
+            out[index] = part
+        return out
+
+    _Solver._get_epsilon = get_epsilon
+    try:
+        with _subpixel.local_subpixel(True):
+            yield
+    finally:
+        _Solver._get_epsilon = orig
+
+
 def disk_cached(key: str, solve, load, default_dir=None, miss_note: str = "solve and write out"):
     """The skeleton of the mode cache (shared by :func:`_cached_solve` here and by
     ``_mode_solver_data`` / ``_mode_simulation_data`` in nb.backend; all three used to carry
@@ -178,6 +269,7 @@ def mode_cache_key(solver) -> str:
     import hashlib
     _h = hashlib.sha1(solver.json().encode())
     hash_data_arrays(solver.simulation, _h)
+    _h.update(averaging_tag(solver).encode())      # empty unless OpenEM's own averaging is in use
     return _h.hexdigest()[:20]
 
 
@@ -195,7 +287,7 @@ def _cached_solve(solver):
     scratch (of order 30 minutes on a 1.17e8-cell sim).
     """
     def _solve():
-        with _memo_eps(solver.simulation):
+        with _memo_eps(solver.simulation), own_eps():
             return solver.solve()
 
     # The mode basis cache is on by default (OPENEM_MODE_CACHE=0 turns it off).

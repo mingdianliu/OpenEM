@@ -1262,8 +1262,14 @@ class BuiltSources(NamedTuple):
     tfsf_srcs: list[TFSFSource]
 
 
-def build(sim: td.Simulation, grid: Grid, med: MediaTables) -> BuiltSources:
+def build(sim: td.Simulation, grid: Grid, med: MediaTables, skip: frozenset = frozenset(),
+          allow_empty: bool = False) -> BuiltSources:
     """All sources, dispatched by type.
+
+    Args:
+        skip: Indices into ``sim.sources`` to leave out. A source that stands for the excitation
+            of a lumped port is built by scene/ports.py instead.
+        allow_empty: Do not raise when nothing is left to build (the scene is driven by a port).
 
     Raises:
         ValueError: The scene contains no source at all.
@@ -1289,7 +1295,9 @@ def build(sim: td.Simulation, grid: Grid, med: MediaTables) -> BuiltSources:
     # itself and _mixed is necessarily True, so the PlaneWave branch below only needs to test
     # _mixed.)
     _mixed = any(_beamish(s) for s in sim.sources)
-    for src in sim.sources:
+    for i_src, src in enumerate(sim.sources):
+        if i_src in skip:
+            continue
         if isinstance(src, td.TFSF):
             tfsf_srcs.append(tfsf(sim, src, grid, med))
         elif isinstance(src, td.PointDipole):
@@ -1328,6 +1336,6 @@ def build(sim: td.Simulation, grid: Grid, med: MediaTables) -> BuiltSources:
                 f"CustomCurrentSource / CustomFieldSource / "
                 f"ModeSource / GaussianBeam / TFSF are supported, got {type(src).__name__}"
             )
-    if not planes and not dipoles and not mode_srcs and not tfsf_srcs:
+    if not planes and not dipoles and not mode_srcs and not tfsf_srcs and not allow_empty:
         raise ValueError("the scene contains no sources")
     return BuiltSources(planes, dipoles, mode_srcs, tfsf_srcs)

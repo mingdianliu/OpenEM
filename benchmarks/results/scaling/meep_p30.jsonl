@@ -1,0 +1,1 @@
+{"solver": "meep", "version": "1.36.0", "case": "pml", "n": 300, "cells": 27000000, "steps": 69, "seconds": [4.0613, 4.0887, 4.0907], "mcells_per_s": 455.6, "mcells_per_s_min": 455.4, "mcells_per_s_max": 458.7, "grid": [300, 300, 300], "precision": "fp64", "processes": 30, "setup_s": 0.47, "dft_decimation": 1, "cpu": "Intel(R) Xeon(R) 6982P-C"}

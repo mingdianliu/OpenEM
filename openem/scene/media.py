@@ -27,8 +27,8 @@ from openem.scene.poles import (  # noqa: F401
 # The subpixel knob and the notebook hook live in scene/subpixel.py; this is only a re-export (the
 # startup hook .ipython_openem/startup/00-openem.py calls media.install_notebook_staircase).
 from openem.scene.subpixel import (  # noqa: F401
-    cloud_emulation, install_notebook_staircase, local_subpixel, require_local_subpixel,
-    set_local_subpixel,
+    averaging, cloud_emulation, install_notebook_staircase, local_subpixel,
+    require_local_subpixel, set_local_subpixel,
 )
 
 #: On-disk cache directory for ε. Override it with ``OPENEM_EPS_CACHE``; set it to an empty string
@@ -79,7 +79,19 @@ def _eps_cache_key(sim: td.Simulation, coord_key: str, freq: float | None) -> st
     for ax in "xyz":
         h.update(np.ascontiguousarray(
             np.asarray(getattr(sim.grid.boundaries, ax), dtype=np.float64)).tobytes())
+    if _native_averaging(sim, coord_key):
+        # OpenEM's own averaging: a different convention from the add-on's, and a periodic axis
+        # changes the volume on its first grid line
+        from openem.scene import geometry as _geometry
+        h.update(_geometry.VERSION.encode())
+        h.update(sim.boundary_spec.json().encode())
     return h.hexdigest()[:32]
+
+
+def _native_averaging(sim: td.Simulation, coord_key: str) -> bool:
+    """Whether this query is answered by OpenEM's own subpixel averaging."""
+    return (bool(sim.subpixel) and coord_key in COORD_KEYS
+            and config.simulation.use_local_subpixel is False and averaging() == "native")
 
 
 #: tidy3d expresses conductivity in S/µm, SI in S/m. The scalar path inverts it through
@@ -296,13 +308,14 @@ PEC_EPS_THRESHOLD = 0.5 * float(td.constants.pec_val)
 
 
 def is_lossy_metal(medium) -> bool:
-    """A medium handled as PEC that is not an actual ``PECMedium`` (``LossyMetalMedium``)."""
+    """A medium that is a perfect conductor on the grid without being a ``PECMedium``
+    (``LossyMetalMedium``): its loss is on its faces (:mod:`openem.scene.surface`)."""
     return type(medium) is not td.PECMedium and is_pec_like(medium)
 
 
 def has_pec(sim: td.Simulation) -> bool:
-    """Whether the scene has a PEC structure (or a LossyMetal handled as PEC). A PEC background is
-    rejected in :func:`refuse_unsupported`."""
+    """Whether the scene has a PEC structure (a lossy metal is one on the grid). A PEC background
+    is rejected in :func:`refuse_unsupported`."""
     return any(is_pec_like(st.medium) for st in sim.structures)
 
 
@@ -369,6 +382,53 @@ def _assert_same_grid(a: td.Simulation, b: td.Simulation, what: str) -> None:
             raise AssertionError(f"{what} must not move the grid, but the grid changed")
 
 
+def grid_indices(sim: td.Simulation, grid, coord_key: str) -> list | None:
+    """Per axis, the indices in the simulation grid of the Yee positions of ``coord_key`` on
+    ``grid``, a part of that grid (``sim.discretize(box)``, the grid of a mode solver). None when
+    a position of it is not a position of the simulation grid."""
+    whole, part = sim.grid[coord_key], grid[coord_key]
+    out = []
+    for a in "xyz":
+        w = np.asarray(getattr(whole, a), dtype=np.float64)
+        q = np.atleast_1d(np.asarray(getattr(part, a), dtype=np.float64))
+        if w.size == 0:
+            return None
+        hi = np.clip(np.searchsorted(w, q), 0, w.size - 1)
+        lo = np.maximum(hi - 1, 0)
+        i = np.where(np.abs(w[lo] - q) <= np.abs(w[hi] - q), lo, hi)
+        tol = 1e-6 * (float(np.min(np.diff(w))) if w.size > 1 else max(1.0, abs(float(w[0]))))
+        if np.any(np.abs(w[i] - q) > tol):
+            return None
+        out.append(i)
+    return out
+
+
+def epsilon_in_box(sim: td.Simulation, box, coord_key: str, freq: float | None = None):
+    """Complex ε_r of one component at its Yee positions inside ``box``, with the positions:
+    ``(values, [x, y, z])``. The numbers are the ones the solver is fed for ``sim``: OpenEM's own
+    averaging where that is in use, tidy3d's ``sim.epsilon(box, ...)`` otherwise.
+
+    Nothing is written to the disk cache: this serves simulations that are looked at once, such
+    as the perturbed copies of a shape gradient.
+    """
+    if _native_averaging(sim, coord_key):
+        from openem.scene import geometry as _geometry
+        sub = sim.discretize(box)
+        index = grid_indices(sim, sub, coord_key)
+        try:
+            full = None if index is None else _geometry.epsilon(
+                sim, coord_key, freq, _eps_cache_key(sim, coord_key, None))
+        except NotImplementedError:
+            full = None       # a medium the averaging refuses: point sampling, as the run itself
+        if full is not None:
+            coords = [np.atleast_1d(np.asarray(getattr(sub[coord_key], a), dtype=np.float64))
+                      for a in "xyz"]
+            return full[np.ix_(*index)], coords
+    arr = sim.epsilon(box, coord_key=coord_key, freq=freq)
+    return (np.asarray(arr.values, dtype=np.complex128),
+            [np.asarray(arr.coords[a].values, float) for a in "xyz"])
+
+
 def epsilon_complex(
     sim: td.Simulation, coord_key: str, freq: float | None = None
 ) -> np.ndarray:
@@ -376,9 +436,10 @@ def epsilon_complex(
     the tensor at the Ex position.
 
     With ``subpixel=False`` this is point sampling (the three components are identical); with
-    ``subpixel=True`` plus extras it is the diagonal of the averaged tensor (the three components
-    differ on interface cells). The off-diagonal elements are identically 0 for axis-aligned
-    geometry, so only the diagonal is taken.
+    ``subpixel=True`` it is the diagonal of the averaged tensor (the three components differ on
+    interface cells), from the add-on package or from OpenEM's own averaging
+    (:func:`openem.scene.subpixel.averaging`). The off-diagonal elements are identically 0 for
+    axis-aligned geometry, so only the diagonal is taken.
 
     The result is hashed over "the inputs that affect ε" and cached in :data:`EPS_CACHE_DIR` (see
     the note there).
@@ -393,9 +454,13 @@ def epsilon_complex(
         with np.load(path) as z:
             return z["eps"]
 
-    box = td.Box(center=(0, 0, 0), size=(td.inf, td.inf, td.inf))
-    arr = sim.epsilon(box, coord_key=coord_key, freq=freq)
-    out = np.asarray(arr.values, dtype=np.complex128)
+    if _native_averaging(sim, coord_key):
+        from openem.scene import geometry as _geometry
+        out = _geometry.epsilon(sim, coord_key, freq, _eps_cache_key(sim, coord_key, None))
+    else:
+        box = td.Box(center=(0, 0, 0), size=(td.inf, td.inf, td.inf))
+        arr = sim.epsilon(box, coord_key=coord_key, freq=freq)
+        out = np.asarray(arr.values, dtype=np.complex128)
 
     if EPS_CACHE_DIR is not None:
         # Store compressed: ε has large runs of the same value, measured at about 1/40 the size.
@@ -651,8 +716,9 @@ def _refuse_nonlinear_and_modulation(labels: list) -> None:
 #: The exact scalar medium types that are allowed: the non-dispersive Medium, plus the few that
 #: reduce to PoleResidue (including spatial Custom dispersion) and CustomMedium. Still decided by
 #: **exact type**, not isinstance: ``LossyMetalMedium`` inherits from ``Medium`` and carries its
-#: own ``.conductivity``, so duck typing would let it through, while Tidy3D treats it with a
-#: surface impedance boundary (Leontovich SIBC) rather than a volumetric σ.
+#: own ``.conductivity``, so duck typing would let it through, while it stands for a surface
+#: impedance boundary (Leontovich) rather than a volumetric σ. It never gets here:
+#: :func:`media_structures` leaves it out, and it is handled with the perfect conductors.
 ALLOWED_SCALAR = (td.Medium, *_poles.DISPERSIVE, *_poles.CUSTOM_DISPERSIVE,
                   *(getattr(td, n) for n in ("CustomMedium",) if hasattr(td, n)))
 
@@ -672,9 +738,6 @@ def _refuse_exotic_types(labels: list) -> None:
         elif type(m) is td.FullyAnisotropicMedium:
             continue  # full tensor: staircased entries (tensor_entries), structure or background
         elif is_pec_like(m) and name != "background medium":
-            if type(m) is not td.PECMedium:
-                print(f"[openem] {name} is a {type(m).__name__}, handled as staircased PEC "
-                      "(surface impedance loss ignored, see media.PEC_LIKE)")
             continue  # PEC on a structure: staircased mask
         elif type(m) not in ALLOWED_SCALAR:
             exotic.append(f"{name} is a {type(m).__name__}")

@@ -1,0 +1,8 @@
+openEMS - fixed number of threads: 16
+FDTD simulation size: 161x157x31 --> 783587 FDTD cells 
+Excitation signal length is: 413 timesteps (2.73251e-10s)
+Max. number of timesteps: 272676 ( --> 660.232 * Excitation signal length)
+Create FDTD engine (compressed SSE + multi-threading)
+RunFDTD: end-criteria of -60dB reached after 16170 timesteps (-60.01dB)
+Time for 16170 iterations with 783587 cells : 52.472 sec
+Speed: 241.474 MCells/s 

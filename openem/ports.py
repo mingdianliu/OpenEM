@@ -1,0 +1,520 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mingdian Liu
+"""Lumped ports: a resistive voltage source placed across the gap between two conductors.
+
+A port is a line, a rectangle or a box that spans the gap along its ``voltage_axis``. On the grid
+it becomes two terms in the update of the E component along that axis, on the port cells only:
+
+- a resistor: a conductivity ``sigma = g H / (R A)``, where ``R`` is the port impedance, ``H`` the
+  height of the gap, ``A`` the Yee dual area of the column the cell belongs to and ``g`` the
+  fraction of the port conductance that column carries (the fractions add up to 1);
+- on the driven port, the Norton equivalent of a voltage source ``Vs(t)`` in series with ``R``: an
+  impressed current density ``J = g Vs / (R A)``.
+
+The update on a port cell is then the lumped-element update of Piket-May, Taflove and Baron
+(IEEE Trans. Microwave Theory Tech. 42, 1514, 1994), in the form the solver already has::
+
+    eps dE/dt = curl H - sigma E - J
+
+**Voltage and current.** With ``E_k`` the field in cell ``k`` of a column and ``dl_k`` its length,
+the port voltage is ``V = -sum_c g_c sum_k E_k dl_k`` (upper conductor minus lower conductor along
+the voltage axis). Summing the two terms above over the port cells gives the current the lumped
+branch delivers to the structure, exactly and with no further measurement::
+
+    I = (Vs - V) / R
+
+In discrete time the solver averages the conduction term over a step, so at the half step
+``n + 1/2`` this reads ``I = (Vs[n+1/2] - (V[n+1] + V[n]) / 2) / R``. Everything below follows
+from these two lines; no magnetic-field loop integral is needed.
+
+**Sign and frequency convention.** The transforms use ``exp(-j 2 pi f t)``, the engineering
+convention of S-parameter files: an inductor is ``+j w L``. Tidy3D field data use the opposite
+sign, so quantities here are the complex conjugate of what its RF tools report.
+
+This module sees numpy only; the scene builder (``scene/build.py``) and the user-facing
+``openem.rf`` call into it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from openem.grid import Grid, nearest_edge_index, ravel_cells
+from openem.units import UM
+
+#: Key under ``sim.attrs`` that carries the OpenEM-specific part of a simulation.
+ATTRS_KEY = "openem"
+
+#: Name prefix of the Tidy3D source and monitors that ``openem.rf`` adds for a port.
+NAME_PREFIX = "__openem_port_"
+
+_E_KEYS = ("ex", "ey", "ez")
+
+
+@dataclass(frozen=True)
+class LumpedPort:
+    """A resistive voltage source between two conductors.
+
+    Attributes:
+        name: Port name, unique within a simulation.
+        center: Centre of the port, in the length unit of the simulation (um).
+        size: Size of the port. The extent along ``voltage_axis`` is the gap between the two
+            conductors and must be positive. Each of the other two may be zero: both zero is a
+            wire, one zero is a sheet, none zero is a block.
+        voltage_axis: 0, 1 or 2. The voltage is the potential of the conductor at the high end of
+            this axis minus that of the conductor at the low end.
+        impedance: Port resistance in ohms, also the reference impedance of the S-parameters.
+    """
+
+    name: str
+    center: tuple[float, float, float]
+    size: tuple[float, float, float]
+    voltage_axis: int
+    impedance: float = 50.0
+
+    def __post_init__(self) -> None:
+        if not self.name or not isinstance(self.name, str):
+            raise ValueError("a port needs a non-empty name")
+        if self.voltage_axis not in (0, 1, 2):
+            raise ValueError(f"voltage_axis must be 0, 1 or 2, got {self.voltage_axis!r}")
+        if len(self.center) != 3 or len(self.size) != 3:
+            raise ValueError("center and size need three components each")
+        if any(float(s) < 0 for s in self.size):
+            raise ValueError(f"port '{self.name}': size must not be negative, got {self.size}")
+        if not float(self.size[self.voltage_axis]) > 0:
+            raise ValueError(
+                f"port '{self.name}': the size along the voltage axis is the gap between the two "
+                f"conductors and must be positive, got {self.size[self.voltage_axis]}")
+        if not float(self.impedance) > 0 or not np.isfinite(float(self.impedance)):
+            raise ValueError(
+                f"port '{self.name}': impedance must be a positive number of ohms, got "
+                f"{self.impedance!r}")
+
+    def as_dict(self) -> dict:
+        """Plain-data form, the one stored under ``sim.attrs``."""
+        return {"name": self.name,
+                "center": [float(v) for v in self.center],
+                "size": [float(v) for v in self.size],
+                "voltage_axis": int(self.voltage_axis),
+                "impedance": float(self.impedance)}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "LumpedPort":
+        return cls(name=str(d["name"]),
+                   center=tuple(float(v) for v in d["center"]),
+                   size=tuple(float(v) for v in d["size"]),
+                   voltage_axis=int(d["voltage_axis"]),
+                   impedance=float(d.get("impedance", 50.0)))
+
+
+@dataclass(frozen=True)
+class PortCells:
+    """Where a port lands on the grid.
+
+    The port occupies the E components along ``axis`` in the index box ``lo .. lo + n`` (exclusive),
+    one column per pair of transverse indices.
+
+    Attributes:
+        axis: The voltage axis.
+        lo: First index of the box on each axis.
+        n: Number of entries of the box on each axis.
+        frac: ``n``-shaped array with the fraction of the port conductance each cell's column
+            carries. Constant along ``axis``; over one cross-section the fractions add up to 1.
+        area: ``n``-shaped array with the Yee dual area of each cell's column, in m^2.
+        dl: ``(n[axis],)`` cell lengths along the voltage axis, in m.
+    """
+
+    axis: int
+    lo: tuple[int, int, int]
+    n: tuple[int, int, int]
+    frac: np.ndarray
+    area: np.ndarray
+    dl: np.ndarray
+
+    @property
+    def height(self) -> float:
+        """Length of the gap after snapping to the grid, in m."""
+        return float(self.dl.sum())
+
+    @property
+    def slices(self) -> tuple[slice, slice, slice]:
+        return tuple(slice(a, a + b) for a, b in zip(self.lo, self.n))
+
+    def indices(self) -> np.ndarray:
+        """``(ncell, 3)`` cell indices in C order of the box."""
+        grids = np.meshgrid(*[np.arange(a, a + b) for a, b in zip(self.lo, self.n)],
+                            indexing="ij")
+        return np.stack([g.ravel() for g in grids], axis=1).astype(np.int32)
+
+    def voltage_weights(self) -> np.ndarray:
+        """``n``-shaped weights ``w`` with ``V = sum(w * E)`` for E in V/m on the port cells."""
+        shape = [1, 1, 1]
+        shape[self.axis] = self.n[self.axis]
+        return -self.frac * self.dl.reshape(shape)
+
+
+def _transverse_columns(axis_obj, lo: float, hi: float, what: str) -> tuple[int, np.ndarray]:
+    """Columns of one transverse axis: ``(first edge index, weights)``.
+
+    The E component of the voltage axis sits on the primal edges of a transverse axis, and the
+    dual cell of edge ``i`` reaches from the centre of cell ``i-1`` to the centre of cell ``i``.
+
+    - Zero extent: the one nearest edge, with weight 1.
+    - Finite extent: the two ends are snapped to the nearest edges, and every edge from the one to
+      the other is a column, weighted by the part of its dual cell that lies inside the port (the
+      whole dual cell for an inner column, the inner half for the two end columns). A port drawn
+      from one grid line to another then carries the same conductance per unit width everywhere.
+
+    On a periodic axis a port either stays clear of the upper end of the period or spans the whole
+    period; on any other axis it must stay clear of both ends of the domain, where there is no
+    field to drive.
+    """
+    edges = np.asarray(axis_obj.edges, dtype=np.float64)
+    n = axis_obj.n
+    periodic = bool(axis_obj.is_periodic)
+    outer = f"{what}: the port touches the outer boundary of the domain"
+    if hi == lo:
+        i = nearest_edge_index(edges, lo)
+        if i == n and periodic:
+            i = 0
+        if i == n or (i == 0 and not periodic):
+            raise ValueError(outer)
+        return i, np.ones(1)
+    i0, i1 = nearest_edge_index(edges, lo), nearest_edge_index(edges, hi)
+    if i1 <= i0:
+        raise ValueError(
+            f"{what}: the port is narrower than one cell; give it zero size on this axis to make "
+            "it a single column, or refine the grid")
+    if periodic and i0 == 0 and i1 == n:
+        return 0, np.asarray(axis_obj.dl_dual, dtype=np.float64).copy()
+    if i1 == n or (i0 == 0 and not periodic):
+        raise ValueError(
+            outer + (" (on a periodic axis it may span the whole period, or end below the last "
+                     "grid line)" if periodic else ""))
+    centers = np.asarray(axis_obj.centers, dtype=np.float64)
+    a, b = float(edges[i0]), float(edges[i1])
+    w = np.empty(i1 - i0 + 1)
+    for m, i in enumerate(range(i0, i1 + 1)):
+        d_lo = float(centers[i - 1]) if i > 0 else a
+        w[m] = min(b, float(centers[i])) - max(a, d_lo)
+    if not np.all(w > 0):
+        raise ValueError(f"{what}: a port column got no width; the grid is degenerate here")
+    return i0, w
+
+
+def locate(grid: Grid, port: LumpedPort) -> PortCells:
+    """Snap ``port`` to ``grid`` and return the cells it occupies.
+
+    Raises:
+        ValueError: the port does not fit the grid (outside the domain, less than one cell along
+            the voltage axis, or more than half a cell away from a grid line where it has zero
+            size).
+    """
+    ax = int(port.voltage_axis)
+    lo_m = [(float(c) - 0.5 * float(s)) * UM for c, s in zip(port.center, port.size)]
+    hi_m = [(float(c) + 0.5 * float(s)) * UM for c, s in zip(port.center, port.size)]
+    first = [0, 0, 0]
+    count = [0, 0, 0]
+    weights: list[np.ndarray] = [np.ones(1)] * 3
+    for d in range(3):
+        axis_obj = grid.axes[d]
+        what = f"port '{port.name}', {'xyz'[d]} axis"
+        edges = np.asarray(axis_obj.edges, dtype=np.float64)
+        if lo_m[d] < edges[0] - 1e-9 * abs(edges[-1] - edges[0]) or \
+                hi_m[d] > edges[-1] + 1e-9 * abs(edges[-1] - edges[0]):
+            raise ValueError(f"{what}: the port lies outside the simulation domain")
+        try:
+            if d == ax:
+                k0, k1 = nearest_edge_index(edges, lo_m[d]), nearest_edge_index(edges, hi_m[d])
+                if k1 <= k0:
+                    raise ValueError(
+                        f"{what}: the gap is thinner than one cell; put at least one cell "
+                        "between the two conductors")
+                first[d], count[d] = k0, k1 - k0
+            else:
+                first[d], weights[d] = _transverse_columns(axis_obj, lo_m[d], hi_m[d], what)
+                count[d] = weights[d].size
+        except ValueError as exc:
+            if str(exc).startswith("port '"):
+                raise
+            raise ValueError(f"{what}: {exc}") from exc
+    t1, t2 = [d for d in range(3) if d != ax]
+    shape1 = [1, 1, 1]
+    shape1[t1] = count[t1]
+    shape2 = [1, 1, 1]
+    shape2[t2] = count[t2]
+    w = weights[t1].reshape(shape1) * weights[t2].reshape(shape2)
+    dual1 = np.asarray(grid.axes[t1].dl_dual, dtype=np.float64)[first[t1]:first[t1] + count[t1]]
+    dual2 = np.asarray(grid.axes[t2].dl_dual, dtype=np.float64)[first[t2]:first[t2] + count[t2]]
+    area = dual1.reshape(shape1) * dual2.reshape(shape2)
+    n = tuple(count)
+    frac = np.broadcast_to(w / w.sum(), n).copy()
+    area = np.broadcast_to(area, n).copy()
+    dl = np.asarray(grid.axes[ax].dl, dtype=np.float64)[first[ax]:first[ax] + count[ax]].copy()
+    return PortCells(axis=ax, lo=tuple(first), n=n, frac=frac, area=area, dl=dl)
+
+
+def resistor_sigma(cells: PortCells, impedance: float) -> np.ndarray:
+    """Conductivity [S/m] of each port cell for a port resistance of ``impedance`` ohms."""
+    return cells.frac * cells.height / (float(impedance) * cells.area)
+
+
+def source_coef(cells: PortCells, impedance: float) -> np.ndarray:
+    """Impressed current density [A/m^2] per volt of source voltage, on each port cell."""
+    return cells.frac / (float(impedance) * cells.area)
+
+
+def driven_names(drive) -> tuple[str, ...]:
+    """The port names behind a ``drive`` entry: none, one, or the ports driven in the same run."""
+    if drive is None:
+        return ()
+    return (drive,) if isinstance(drive, str) else tuple(drive)
+
+
+def parse_attrs(attrs: dict | None) -> tuple[list[LumpedPort], str | tuple[str, ...] | None]:
+    """``(ports, drive)`` from ``sim.attrs``; ``drive`` is the name of the driven port, the names
+    of the ports that are driven in the same run, or None.
+
+    Raises:
+        ValueError: duplicate port names, or a driven port that is not in the list.
+    """
+    spec = (attrs or {}).get(ATTRS_KEY) or {}
+    raw = spec.get("ports") or []
+    ports = [p if isinstance(p, LumpedPort) else LumpedPort.from_dict(p) for p in raw]
+    names = [p.name for p in ports]
+    if len(set(names)) != len(names):
+        raise ValueError(f"port names must be unique, got {names}")
+    drive = spec.get("drive")
+    for name in driven_names(drive):
+        if name not in names:
+            raise ValueError(f"the driven port '{name}' is not among the ports {names}")
+    return ports, (drive if drive is None or isinstance(drive, str) else tuple(drive))
+
+
+def source_name(port_name: str) -> str:
+    """Name of the Tidy3D source that stands for the excitation of a port."""
+    return f"{NAME_PREFIX}{port_name}_source"
+
+
+def monitor_name(port_name: str) -> str:
+    """Name of the Tidy3D time monitor that records the field on the cells of a port."""
+    return f"{NAME_PREFIX}{port_name}_voltage"
+
+
+def check_cells(grid: Grid, port: LumpedPort, cells: PortCells, pec: dict | None,
+                special: dict[str, np.ndarray]) -> None:
+    """Fail closed when a port lands on cells that cannot take a lumped element.
+
+    Args:
+        pec: The PEC masks of the scene (flat cell indices per component), or None.
+        special: ``{description: flat cell indices}`` of cells on the voltage component whose
+            update does not go through the plain ``ca``/``cb`` coefficients (dispersive poles,
+            tensor cells, modulated cells).
+    """
+    flat = ravel_cells(*cells.indices().T.astype(np.int64), grid.shape)
+    key = _E_KEYS[cells.axis]
+    if pec is not None and np.intersect1d(flat, pec[key]).size:
+        hit = int(np.intersect1d(flat, pec[key]).size)
+        raise ValueError(
+            f"port '{port.name}': {hit} of its {flat.size} cells lie inside a perfect conductor. "
+            "The port has to span the gap between two conductors, not overlap them")
+    for what, idx in special.items():
+        if idx is not None and np.intersect1d(flat, np.asarray(idx)).size:
+            raise NotImplementedError(
+                f"port '{port.name}' overlaps {what}; a lumped port is only supported in a "
+                "non-dispersive, isotropic or diagonally anisotropic medium")
+
+
+def terminal_report(grid: Grid, cells: PortCells, pec: dict | None) -> tuple[int, int]:
+    """How many of the port columns end on a perfect conductor, at the low and at the high end.
+
+    A column ends on a conductor when one of the four tangential E components that meet at its end
+    point is masked as PEC, or when the end lies on a PEC wall of the domain. Only used for a
+    warning: a port may also end on a good conductor that is not PEC.
+    """
+    ax = cells.axis
+    walls = (grid.axes[ax].boundary_lo == "PECBoundary", grid.axes[ax].boundary_hi == "PECBoundary")
+    if pec is None and not any(walls):
+        return 0, 0
+    if pec is None:
+        pec = {key: np.empty(0, np.int64) for key in _E_KEYS}
+    t1, t2 = [d for d in range(3) if d != ax]
+    i1, i2 = np.meshgrid(np.arange(cells.lo[t1], cells.lo[t1] + cells.n[t1]),
+                         np.arange(cells.lo[t2], cells.lo[t2] + cells.n[t2]), indexing="ij")
+    i1, i2 = i1.ravel().astype(np.int64), i2.ravel().astype(np.int64)
+    counts = []
+    for plane in (cells.lo[ax], cells.lo[ax] + cells.n[ax]):
+        if (plane == 0 and walls[0]) or (plane == grid.shape[ax] and walls[1]):
+            counts.append(int(i1.size))
+            continue
+        if plane >= grid.shape[ax]:
+            if not grid.axes[ax].is_periodic:
+                counts.append(0)
+                continue
+            plane = 0
+        touched = np.zeros(i1.size, dtype=bool)
+        for tang in (t1, t2):
+            for off in (0, -1):
+                idx = [None, None, None]
+                idx[ax] = np.full(i1.size, plane, dtype=np.int64)
+                idx[t1], idx[t2] = i1.copy(), i2.copy()
+                idx[tang] = idx[tang] + off
+                ok = (idx[tang] >= 0) & (idx[tang] < grid.shape[tang])
+                flat = ravel_cells(idx[0][ok], idx[1][ok], idx[2][ok], grid.shape)
+                touched[np.flatnonzero(ok)[np.isin(flat, pec[_E_KEYS[tang]])]] = True
+        counts.append(int(touched.sum()))
+    return counts[0], counts[1]
+
+
+# ---------------------------------------------------------------------------------------------
+# Post-processing: voltages in time -> S-parameters
+# ---------------------------------------------------------------------------------------------
+
+def transform(samples: np.ndarray, times: np.ndarray, freqs: np.ndarray) -> np.ndarray:
+    """Discrete-time Fourier transform ``sum_n x[n] exp(-j 2 pi f t[n])`` along the last axis.
+
+    No ``dt`` factor: only ratios of transforms taken with the same step are ever used.
+    """
+    x = np.asarray(samples, dtype=np.float64)
+    t = np.asarray(times, dtype=np.float64)
+    f = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
+    out = np.empty(x.shape[:-1] + (f.size,), dtype=np.complex128)
+    step = max(1, int(4_000_000 // max(t.size, 1)))
+    for s in range(0, f.size, step):
+        ph = np.exp(-2j * np.pi * np.outer(f[s:s + step], t))        # (nf, nt)
+        out[..., s:s + step] = x @ ph.T
+    return out
+
+
+def half_step_average(v: np.ndarray) -> np.ndarray:
+    """``(V[n+1] + V[n]) / 2`` along the last axis: the voltage the resistor sees over step ``n``,
+    which is the one that belongs with the source sample at ``n + 1/2``."""
+    v = np.asarray(v, dtype=np.float64)
+    return 0.5 * (v[..., 1:] + v[..., :-1])
+
+
+def sampled_average_transform(v: np.ndarray, times: np.ndarray, dt: float,
+                              freqs: np.ndarray) -> np.ndarray:
+    """The transform of :func:`half_step_average` at the half steps, from a voltage that was
+    recorded every ``m`` steps instead of every step.
+
+    With ``V[n]`` at ``n dt``, ``n = 0 .. N-1``, and ``X = sum_n V[n] exp(-j w n dt)``, the
+    transform of ``(V[n+1] + V[n]) / 2`` at the times ``(n + 1/2) dt`` is, exactly,
+
+        cos(w dt / 2) X - exp(+j w dt / 2) V[0] / 2 - exp(-j w dt / 2) V[N-1] exp(-j w (N-1) dt) / 2
+
+    ``X`` is the trapezoid rule for the Fourier integral of ``V`` plus half of the two end
+    samples. From the samples ``W[k] = V[k m]`` the same rule with the step ``m dt`` gives
+
+        X = m Y - (m - 1) (W[0] + W[K-1] exp(-j w (N-1) dt)) / 2,    Y = sum_k W[k] exp(-j w k m dt)
+
+    which is exact for ``m = 1`` and, for larger ``m``, as good as the samples resolve the
+    voltage: its spectrum has to end below half the sampling rate (:func:`openem.rf.attach`
+    sees to that).
+
+    Args:
+        v: ``(..., K)`` samples of the voltage.
+        times: ``(K,)`` their times, ``k m dt``.
+        dt: The time step of the run.
+        freqs: Frequencies in Hz.
+
+    Returns:
+        ``(..., nf)``, on the scale of :func:`transform` of the record of every step.
+    """
+    v = np.asarray(v, dtype=np.float64)
+    t = np.asarray(times, dtype=np.float64)
+    w = 2.0 * np.pi * np.atleast_1d(np.asarray(freqs, dtype=np.float64))
+    m = int(round(float(t[1] - t[0]) / dt))
+    last = v[..., -1:] * np.exp(-1j * w * t[-1])
+    x = m * transform(v, t, freqs) - 0.5 * (m - 1) * (v[..., :1] + last)
+    return (np.cos(0.5 * w * dt) * x - 0.5 * np.exp(0.5j * w * dt) * v[..., :1]
+            - 0.5 * np.exp(-0.5j * w * dt) * last)
+
+
+def s_column(v_bar: np.ndarray, vs_hat: np.ndarray, impedances: np.ndarray,
+             driven: int) -> np.ndarray:
+    """One column of the S-matrix: every port's outgoing wave over the driven port's incoming one.
+
+    Args:
+        v_bar: ``(nport, nf)`` transforms of the step-averaged port voltages
+            (:func:`half_step_average`) with port ``driven`` excited and all other ports
+            terminated in their own impedance.
+        vs_hat: ``(nf,)`` transform of the source voltage of the driven port, at the half steps.
+        impedances: ``(nport,)`` port impedances in ohms.
+
+    Returns:
+        ``(nport, nf)``: ``S[i, driven]``.
+    """
+    r = np.asarray(impedances, dtype=np.float64)
+    num = 2.0 * np.asarray(v_bar, dtype=np.complex128)
+    num[driven] = num[driven] - vs_hat
+    return num * np.sqrt(r[driven] / r)[:, None] / vs_hat[None, :]
+
+
+Q_CAP = 0.95
+
+
+def truncation_error(v_step: np.ndarray, t_half: np.ndarray, vs_hat: np.ndarray,
+                     freqs: np.ndarray, impedances: np.ndarray, driven: int,
+                     part: float = 0.1, stretches: int = 5) -> float:
+    """Estimate of the largest error, over ports and frequencies, in one column of the S-matrix
+    that comes from ending the record before the structure has rung down.
+
+    The end of the record is cut into ``stretches`` pieces, each ``part`` of the record long, and
+    every piece is transformed on its own. In a ringing structure each piece is smaller than the
+    one before by about the same factor ``q``, so the pieces that were never recorded add up to
+    the last one times ``q / (1 - q)``.
+
+    ``q`` is the slope of a straight line through the logarithms of the sizes of the pieces, where
+    the size of a piece is the root sum of squares of its transform over all ports and
+    frequencies. Taking it from the last two pieces at the one frequency where the last piece is
+    largest, as an earlier version did, is not reliable: with several resonances ringing at once,
+    what one piece adds at one frequency goes up and down as they beat, and the estimate came out
+    ten times too large now and then (measured on the line-fed patch antenna, whose estimate
+    jumped from 0.004 to 0.017 when the run was made longer). ``q`` is capped at :data:`Q_CAP`,
+    which is also what a record that is not decaying at all gets.
+
+    Args:
+        v_step: ``(nport, nt)`` step-averaged port voltages in time (:func:`half_step_average`).
+        t_half: ``(nt,)`` times of those samples.
+        vs_hat: ``(nf,)`` transform of the source voltage of the driven port.
+        freqs, impedances, driven: As in :func:`s_column`.
+    """
+    v_step = np.atleast_2d(np.asarray(v_step, dtype=np.float64))
+    t_half = np.asarray(t_half, dtype=np.float64)
+    r = np.asarray(impedances, dtype=np.float64)
+    n = v_step.shape[-1]
+    m = max(1, int(part * n))
+    scale = 2.0 * np.sqrt(r[driven] / r)[:, None] / np.abs(np.asarray(vs_hat))[None, :]
+    count = max(1, min(int(stretches), n // m))
+    pieces = [np.abs(transform(v_step[:, n - (i + 1) * m:n - i * m],
+                               t_half[n - (i + 1) * m:n - i * m], freqs)) * scale
+              for i in range(count)][::-1]                                  # oldest first
+    level = float(np.max(pieces[-1]))
+    if not level > 0.0:
+        return 0.0
+    sizes = np.array([np.linalg.norm(a) for a in pieces])
+    if count >= 2 and np.all(sizes > 0.0):
+        q = min(float(np.exp(np.polyfit(np.arange(count), np.log(sizes), 1)[0])), Q_CAP)
+    else:
+        q = Q_CAP
+    return level * q / (1.0 - q)
+
+
+def input_impedance(v_bar: np.ndarray, vs_hat: np.ndarray, impedance: float) -> np.ndarray:
+    """Impedance the driven port sees looking into the structure, ``V / I`` with
+    ``I = (Vs - V) / R``."""
+    return float(impedance) * v_bar / (vs_hat - v_bar)
+
+
+def z_from_s(s: np.ndarray, impedances: np.ndarray) -> np.ndarray:
+    """Impedance matrix from the S-matrix, ``Z = sqrt(R) (1 + S) (1 - S)^-1 sqrt(R)``.
+
+    ``s`` has shape ``(nf, nport, nport)``.
+    """
+    r = np.sqrt(np.asarray(impedances, dtype=np.float64))
+    eye = np.eye(s.shape[-1])
+    z = (eye + s) @ np.linalg.inv(eye - s)
+    return r[None, :, None] * z * r[None, None, :]
