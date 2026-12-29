@@ -1,0 +1,43 @@
+{
+ "case": "example",
+ "which": "coupled_line_filter",
+ "options": {
+  "design": "published",
+  "cells_per_wavelength": 40,
+  "cells_h": 26,
+  "cells_w": 8,
+  "gap_cells": 4
+ },
+ "cells": 807840,
+ "grid": [
+  120,
+  132,
+  51
+ ],
+ "time_steps": 238206,
+ "warnings": [],
+ "seconds": 15.99,
+ "band_3db_hz": [
+  5217493988.15362,
+  7425201988.475872
+ ],
+ "centre_hz": 6321347988.314746,
+ "s21_max_db": -0.25600336116865474,
+ "return_loss_db": 13.09850859005816,
+ "s11_at_6ghz_db": -14.698104532655822,
+ "s21_at_6ghz_db": -0.6900407103011503,
+ "s21_at_4ghz_db": -25.242793718748885,
+ "s21_at_8ghz_db": -14.124538069296527,
+ "reflection_zeros_hz": [
+  6337444957.950578,
+  7003017420.116068
+ ],
+ "s11_max_between_zeros_db": -16.989135889410672,
+ "group_delay_ns": [
+  0.4366869186715974,
+  0.4725895757660349
+ ],
+ "published": {
+  "return_loss_db": 15.0
+ }
+}

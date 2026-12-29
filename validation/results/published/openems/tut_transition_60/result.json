@@ -1,0 +1,31 @@
+{
+ "solver": "openems",
+ "version": "0.37.0",
+ "engine": "multithreaded",
+ "end": 1e-06,
+ "case": "tutorial",
+ "options": {
+  "which": "transition",
+  "cells_per_wavelength": 60,
+  "cells_w": 8,
+  "cells_h": 4,
+  "cells_via": 24
+ },
+ "grid": [
+  156,
+  84,
+  37
+ ],
+ "impedances": [
+  100.0,
+  100.0,
+  50.0
+ ],
+ "port_capacitance_f": [
+  8.96788984114567e-15,
+  8.96788984114567e-15,
+  1.8077006293962923e-14
+ ],
+ "seconds": 275.9,
+ "cells": 484848
+}

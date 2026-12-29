@@ -1,0 +1,41 @@
+{
+ "solver": "openems",
+ "version": "0.37.0",
+ "engine": "multithreaded",
+ "end": 1e-06,
+ "case": "example",
+ "options": {
+  "which": "edge_fed_patch",
+  "cells_per_wavelength": 20,
+  "refine": 1.0,
+  "conductor": "pec"
+ },
+ "grid": [
+  125,
+  110,
+  78
+ ],
+ "impedances": [
+  56.0
+ ],
+ "port_capacitance_f": [
+  1.013373148205367e-14
+ ],
+ "seconds": 83.06,
+ "far_field_hz": [
+  35300000000.0
+ ],
+ "directivity_dbi": [
+  7.116262185805336
+ ],
+ "radiation_efficiency": [
+  0.9657472000132584
+ ],
+ "directivity_own_dbi": [
+  7.11888501791356
+ ],
+ "radiation_efficiency_own": [
+  0.9651641673565319
+ ],
+ "cells": 1072500
+}

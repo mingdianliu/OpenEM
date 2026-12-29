@@ -78,6 +78,12 @@ def _describe(case: str, o: dict) -> dict:
         return description
     if case == "patch_array":
         return arrays.patch_array(**o)
+    if case == "tutorial":
+        from validation import tutorials
+        return getattr(tutorials, o.pop("which", "patch"))(**o)
+    if case == "example":
+        from validation import examples
+        return getattr(examples, o.pop("which", "edge_fed_patch"))(**o)
     if case == "waveguide_loss":
         return conductors.waveguide(o.pop("conductivity", 5.8e7), **o)
     if case == "coax_loss":
@@ -696,6 +702,393 @@ def patch_pattern(out, which: str = "line_fed", **options) -> dict:
               "resonance_hz": _minimum(data.freqs, s11, 0.8 * guess * 1e9, 1.2 * guess * 1e9)[0],
               "far_field": far["summary"], "ground": far["ground"]}
     return _save(out, result, freq=data.freqs, s=data.s)
+
+
+def _at(f, y, at: float):
+    """``y`` at the frequency ``at``, between the two points around it."""
+    y = np.asarray(y)
+    if np.iscomplexobj(y):
+        return complex(np.interp(at, f, y.real), np.interp(at, f, y.imag))
+    return float(np.interp(at, f, y))
+
+
+def _antenna(case: str, which: str, out, description: dict, options: dict,
+             far_at: float | None = None) -> tuple[dict, dict]:
+    """Run an antenna with one port, "feed", and a far-field monitor, and collect what its
+    reflection and its far field say. ``far_at`` is the frequency at which the far field is
+    read, by default the one of the lowest reflection. Returns the result and its curves."""
+    from openem import rf
+
+    info, overview = _radiation(description, out)
+    out = pathlib.Path(out)
+    data = rf.PortData.load(out / "ports.npz")
+    f = data.freqs
+    s11 = _db(data.s_param("feed", "feed"))
+    z = data.z_in("feed")
+    rows = next(m for m in overview["monitors"] if m["type"] == "far_field")["summary"]
+    far = np.array([r["frequency_hz"] for r in rows])
+    dip = _minimum(f, s11, f[0], f[-1])
+    at = dip[0] if far_at is None else far_at
+    directivity = _at(far, [r["directivity_dbi"] for r in rows], at)
+
+    def pick(values):
+        """At the frequency of the far field; None when a row has no such number (a pattern
+        without a main lobe in a plane has no beamwidth there)."""
+        return None if None in values else _at(far, values, at)
+
+    below = np.where(s11 < -10.0)[0]
+    result = {
+        "case": case, "which": which, "options": options, **info,
+        # what the builder had to say about the description: nothing, when all is well
+        "warnings": json.loads((out / "setup.json").read_text())["warnings"],
+        "resonance_hz": dip[0], "s11_db": dip[1],
+        "band_below_10db_hz": [float(f[below[0]]), float(f[below[-1]])] if below.size else None,
+        "far_field_hz": at, "s11_at_far_field_db": _at(f, s11, at),
+        "impedance_ohm": [_at(f, z.real, at), _at(f, z.imag, at)],
+        "directivity_dbi": directivity,
+        "radiation_efficiency": pick([r.get("radiation_efficiency") for r in rows]),
+        "gain_dbi": pick([r.get("gain_dbi") for r in rows]),
+        "realized_gain_dbi": pick([r.get("realized_gain_dbi") for r in rows]),
+        "beamwidth_xz_deg": pick([r["beamwidth_deg"]["xz"] for r in rows]),
+        "beamwidth_yz_deg": pick([r["beamwidth_deg"]["yz"] for r in rows]),
+        "far_field": rows,
+    }
+    with np.load(out / "monitors.npz") as pattern:
+        return result, {"freq": f, "s": data.s, "z": z, "far_freq": far,
+                        "theta": pattern["000_theta"], "phi": pattern["000_phi"],
+                        "directivity": pattern["000_d"]}
+
+
+def _tutorial_antenna(which: str, out, description: dict, options: dict) -> dict:
+    from validation import tutorials
+
+    # the script of the patch takes the far field where the reflection is lowest, that of the
+    # horn at 15 GHz, that of the monopole at the centre of its pulse
+    result, curves = _antenna("tutorial", which, out, description, options,
+                              {"horn": 15e9, "monopole": 4e9}.get(which))
+    if which == "horn":
+        result["aperture_efficiency"] = (10 ** (result["directivity_dbi"] / 10)
+                                         / tutorials.aperture_gain(result["far_field_hz"]))
+    return _save(out, result, **curves)
+
+
+def _example_filter(which: str, out, description: dict, options: dict, published: dict) -> dict:
+    """A filter with two ports: its passband, where the transmission is within 3 dB of its
+    highest value; the return loss over the middle half of that band; the frequencies in the
+    band without reflection (below -20 dB) and the highest reflection between the first and
+    the last of them; the group delay over the band the page names, or the middle half."""
+    built, data, seconds = solve(description, out)
+    f = data.freqs
+    s11, s21 = data.s_param("1", "1"), data.s_param("2", "1")
+    db11, db21 = _db(s11), _db(s21)
+    top = float(db21.max())
+    low = _crossing(f, db21, top - 3.0, rising=True)
+    above = f > low
+    high = _crossing(f[above], db21[above], top - 3.0)
+    quarter = (high - low) / 4
+    middle = (f >= low + quarter) & (f <= high - quarter)
+    dips = np.where((db11[1:-1] < db11[:-2]) & (db11[1:-1] <= db11[2:]) & (db11[1:-1] < -20.0)
+                    & (f[1:-1] > low) & (f[1:-1] < high))[0] + 1
+    zeros = [_minimum(f, db11, f[k - 1], f[k + 1])[0] for k in dips]
+    between = (f >= zeros[0]) & (f <= zeros[-1]) if len(zeros) > 1 else None
+    delay = -np.gradient(np.unwrap(np.angle(s21)), f) / (2 * np.pi) * 1e9          # ns
+    band = published.get("band_hz", [low + quarter, high - quarter])
+    over = (f >= band[0]) & (f <= band[1])
+    result = {"case": "example", "which": which, "options": options, **_grid(built),
+              "warnings": built.warnings, "seconds": round(seconds, 2),
+              "band_3db_hz": [low, high], "centre_hz": (low + high) / 2, "s21_max_db": top,
+              "return_loss_db": -float(db11[middle].max()),
+              "s11_at_6ghz_db": _at(f, db11, 6e9), "s21_at_6ghz_db": _at(f, db21, 6e9),
+              "s21_at_4ghz_db": _at(f, db21, 4e9), "s21_at_8ghz_db": _at(f, db21, 8e9),
+              "reflection_zeros_hz": zeros,
+              "s11_max_between_zeros_db": None if between is None else float(db11[between].max()),
+              "group_delay_ns": [float(delay[over].min()), float(delay[over].max())],
+              "published": published}
+    return _save(out, result, freq=f, s=data.s, s11=s11, s21=s21)
+
+
+def _circular(e_theta, e_phi) -> tuple:
+    """The right-handed and the left-handed part of a far field whose phasors go with
+    ``exp(-i w t)``, as the field data of a run do: seen along the direction of travel, the
+    field of the right-handed part turns clockwise (the definition of the IEEE)."""
+    return (e_theta - 1j * e_phi) / np.sqrt(2.0), (e_theta + 1j * e_phi) / np.sqrt(2.0)
+
+
+def _axial_ratio_db(right, left) -> np.ndarray:
+    """Axial ratio of the polarization ellipse in dB: 0 for a circle."""
+    big, small = np.abs(right) + np.abs(left), np.abs(np.abs(right) - np.abs(left))
+    return 20.0 * np.log10(big / np.maximum(small, 1e-12 * big))
+
+
+def _lobe(angle_deg, values) -> float:
+    """Direction of the largest value of a cut, from the three samples around it."""
+    k = int(np.clip(np.argmax(values), 1, len(values) - 2))
+    a, b, c = values[k - 1:k + 2]
+    return float(angle_deg[k] + 0.5 * (a - c) / (a - 2 * b + c) * (angle_deg[k + 1] - angle_deg[k]))
+
+
+def _example_circular(which: str, out, description: dict, options: dict, published: dict) -> dict:
+    """An antenna for circular polarization with one port, "feed": its reflection, and from
+    the far fields of the description, towards +z at each of their frequencies, the axial
+    ratio and the gain of the right-handed part; at the centre frequency of the page, the
+    direction of the main lobe of that part in the planes xz and yz."""
+    from openem import farfield
+
+    built, data, seconds = solve(description, out)
+    f = data.freqs
+    s11 = data.s_param("feed", "feed")
+    db11 = _db(s11)
+    fields = data.sim_data["feed"]
+    found = []                                  # (frequency, pattern, record, index in it)
+    for record in built.far_fields:
+        patterns = farfield.from_data(fields, record)
+        found += [(float(fr), pat, record, k)
+                  for k, (fr, pat) in enumerate(zip(record["freqs"], patterns))]
+    found.sort(key=lambda row: row[0])
+    far = np.array([row[0] for row in found])
+    # towards +z the two angles of the grid are 0 and the unit vectors are those of x and y
+    right, left = _circular(np.array([row[1].e_theta[0, 0] for row in found]),
+                            np.array([row[1].e_phi[0, 0] for row in found]))
+    available = data.power_available("feed")
+    accepted = available * (1.0 - np.abs(np.interp(far, f, s11.real)
+                                         + 1j * np.interp(far, f, s11.imag)) ** 2)
+    radiated = np.array([row[1].radiated_power for row in found])
+    rows = [farfield.summary(row[1], row[0], available, float(power))
+            for row, power in zip(found, accepted)]
+
+    def gain(part):
+        return 10.0 * np.log10(4.0 * np.pi * np.abs(part) ** 2 / (2.0 * farfield.ETA0) / accepted)
+
+    ratio = _axial_ratio_db(right, left)
+    # the ellipse is a circle where the left-handed part vanishes: the square of its share is a
+    # parabola around such a frequency, which three samples give
+    share = np.abs(left / right) ** 2
+    minima = []
+    for k in np.where((share[1:-1] < share[:-2]) & (share[1:-1] <= share[2:]))[0] + 1:
+        a, b, c = share[k - 1:k + 2]
+        shift = 0.5 * (a - c) / (a - 2 * b + c)
+        rho = np.sqrt(max(b - 0.25 * (a - c) * shift, 0.0))
+        minima.append([float(far[k] + shift * (far[k + 1] - far[k])),
+                       float(20.0 * np.log10((1 + rho) / (1 - rho)))])
+    hump = None
+    if len(minima) > 1:
+        between = np.where((far > minima[0][0]) & (far < minima[-1][0]))[0]
+        k = int(between[np.argmax(ratio[between])])
+        hump = [float(far[k]), float(ratio[k])]
+    below = _crossing(far, ratio, 3.0)
+    after = far > (minima[-1][0] if minima else far[0])
+    above = _crossing(far[after], ratio[after], 3.0, rising=True)
+    # the main lobe of the right-handed part at the centre, in the two planes through z
+    freq, pat, record, k = found[int(np.argmin(np.abs(far - published["centre_hz"])))]
+    faces = farfield.faces_of(fields, record)[k]
+    origin = np.asarray(record["origin"], dtype=float) * 1e-6
+    cuts, lobes = {}, {}
+    for plane, phi in (("xz", 0.0), ("yz", 0.5 * np.pi)):
+        halves = []
+        for side in (phi + np.pi, phi):
+            theta, e_theta, e_phi = farfield.cut_field(faces, freq, side, origin)
+            halves.append([4.0 * np.pi * np.abs(part) ** 2 / (2.0 * farfield.ETA0)
+                           / pat.radiated_power for part in _circular(e_theta, e_phi)])
+        # the half with negative angles is the same circle on the other side of the z axis
+        angle = np.degrees(np.concatenate([-theta[:0:-1], theta]))
+        cuts[plane] = [np.concatenate([halves[0][n][:0:-1], halves[1][n]]) for n in (0, 1)]
+        lobes[plane] = _lobe(angle, cuts[plane][0])
+    dip = _minimum(f, db11, f[0], f[-1])
+    gain_right, gain_left = gain(right), gain(left)
+    result = {"case": "example", "which": which, "options": options, **_grid(built),
+              "warnings": built.warnings, "seconds": round(seconds, 2),
+              "resonance_hz": dip[0], "s11_db": dip[1],
+              "s11_ends_db": [float(db11[0]), float(db11[-1])], "s11_max_db": float(db11.max()),
+              "axial_ratio_minima": minima, "axial_ratio_hump": hump,
+              "axial_ratio_ends_db": [float(ratio[0]), float(ratio[-1])],
+              "axial_ratio_below_3db_hz": [below, above],
+              "gain_right_dbi": {key: _at(far, gain_right, float(key) * 1e9)
+                                 for key in published["gain_db"]},
+              "gain_right_range_dbi": [float(gain_right.min()), float(gain_right.max())],
+              "gain_left_max_dbi": float(gain_left.max()),
+              "radiation_efficiency_range": [float((radiated / accepted).min()),
+                                             float((radiated / accepted).max())],
+              "centre_hz": freq, "lobe_xz_deg": lobes["xz"], "lobe_yz_deg": lobes["yz"],
+              "far_field": rows, "published": published}
+    return _save(out, result, freq=f, s=data.s, far_freq=far, right=right, left=left,
+                 axial_ratio_db=ratio, gain_right_db=gain_right, gain_left_db=gain_left,
+                 cut_deg=angle[::4],
+                 **{f"cut_{plane}_{name}": cuts[plane][n][::4].astype(np.float32)
+                    for plane in cuts for n, name in enumerate(("right", "left"))})
+
+
+def _notches(f, db, drop: float = 3.0) -> list:
+    """The notches of a curve in dB, as ``[frequency, level]``: each lowest point that the
+    curve leaves by ``drop`` or more on both hands before it comes as low again."""
+    out = []
+    for k in np.where((db[1:-1] < db[:-2]) & (db[1:-1] <= db[2:]))[0] + 1:
+        rise = []
+        for side in (db[:k][::-1], db[k + 1:]):
+            lower = np.where(side < db[k])[0]
+            rise.append(side[:lower[0] if lower.size else side.size].max() - db[k])
+        if min(rise) >= drop:
+            out.append(list(_minimum(f, db, f[k - 1], f[k + 1])))
+    return out
+
+
+def _example_line(which: str, out, description: dict, options: dict, published: dict) -> dict:
+    """A line between two ports, "1" and "2": the notches of its transmission, its level at
+    the frequencies the page is read at, its lowest level and the highest reflection."""
+    built, data, seconds = solve(description, out)
+    f = data.freqs
+    s11, s21 = data.s_param("1", "1"), data.s_param("2", "1")
+    db11, db21 = _db(s11), _db(s21)
+    lowest = int(np.argmin(db21))
+    result = {"case": "example", "which": which, "options": options, **_grid(built),
+              "warnings": built.warnings, "seconds": round(seconds, 2),
+              "notches": _notches(f, db21),
+              "s21_db": {key: _at(f, db21, float(key) * 1e9)
+                         for key in published.get("s21_db", {})},
+              "s21_lowest": [float(f[lowest]), float(db21[lowest])],
+              "s21_ends_db": [float(db21[0]), float(db21[-1])],
+              "s11_max_db": float(db11.max()), "published": published}
+    return _save(out, result, freq=f, s=data.s, s11=s11, s21=s21)
+
+
+def example(out, which: str = "edge_fed_patch", **options) -> dict:
+    """A microwave example that another solver publishes (``validation/examples.py``), with the
+    numbers its page reports beside OpenEM's: ``which`` is edge_fed_patch,
+    coupled_line_filter, hybrid_filter, circular_patch or via_fence_line."""
+    from validation import examples
+
+    published = examples.PUBLISHED[which]
+    description = describe("example", which=which, **options)
+    if which == "coupled_line_filter":
+        published = published[options.get("design", "published")]
+    if which in ("coupled_line_filter", "hybrid_filter"):
+        return _example_filter(which, out, description, options, published)
+    if which == "circular_patch":
+        return _example_circular(which, out, description, options, published)
+    if which == "via_fence_line":
+        return _example_line(which, out, description, options,
+                             published[options.get("model", "fence")])
+    result, curves = _antenna("example", which, out, description, options,
+                              published["far_field_hz"])
+    # the gain towards the z axis, as a plain ratio: the page gives it there
+    k = int(np.argmin(np.abs(curves["far_freq"] - published["far_field_hz"])))
+    up = float(curves["directivity"][k][int(np.argmin(np.abs(curves["theta"])))].mean())
+    result.update(gain_up=up * result["radiation_efficiency"], published=published)
+    return _save(out, result, **curves)
+
+
+def _tutorial_sphere(out, description: dict, options: dict) -> dict:
+    """The radar cross-section of the sphere against the Mie series, in every direction and at
+    every frequency of the description."""
+    import tidy3d as td
+
+    from openem import farfield
+    from openem import spec as sp
+    from openem.nb import backend
+    from validation import tutorials
+
+    out = pathlib.Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    built = sp.build(description)
+    sim, freqs = built.sim, np.asarray(built.freqs)
+    wave = sim.sources[0]
+    half = 0.5e3 * tutorials.SPHERE_BOX                              # um
+    box = td.TFSF(center=(0, 0, 0), size=(2 * half,) * 3, source_time=wave.source_time,
+                  injection_axis=0, direction="+", pol_angle=wave.pol_angle)
+    # the far field of what leaves the box: its faces half way between the box and the absorber
+    record, faces = sp.far_field_box("scattered", freqs, built.spec, -half * np.ones(3),
+                                     half * np.ones(3), *(np.array(c) for c in sim.bounds), 1.0)
+    # the same box without the sphere: the incident wave itself, on a sheet across the box, and
+    # what little of it the box lets out, which is taken off the field around the sphere
+    sheet = td.FieldMonitor(center=(0, 0, 0), size=(0, half, half), freqs=list(freqs),
+                            name="incident")
+    backend.WORK_DIR = out / "work"
+    t0 = time.time()
+    data = backend.run(sim.updated_copy(sources=[box], monitors=faces), task_name="sphere",
+                       verbose=False)
+    empty = backend.run(sim.updated_copy(sources=[box], structures=[],
+                                         monitors=faces + [sheet]),
+                        task_name="empty", verbose=False)
+    seconds = time.time() - t0
+    incident = np.asarray(empty["incident"].Ez.mean(dim=("x", "y", "z")).values) * 1e6   # V/m
+    origin = np.asarray(record["origin"], dtype=float) * 1e-6
+
+    def less(a: dict, b: dict) -> dict:
+        return {**a, **{q: {c: a[q][c] - b[q][c] for c in "uv"} for q in "eh"}}
+
+    around, alone = farfield.faces_of(data, record), farfield.faces_of(empty, record)
+    patterns = [farfield.pattern([less(a, b) for a, b in zip(with_it, without)], f, origin)
+                for with_it, without, f in zip(around, alone, freqs)]
+    let_out = [farfield.pattern(without, f, origin) for without, f in zip(alone, freqs)]
+    theta, phi = patterns[0].theta, patterns[0].phi
+    grid_t, grid_p = np.meshgrid(theta, phi, indexing="ij")
+    shadow = np.pi * (tutorials.SPHERE_RADIUS * 1e-3) ** 2
+    ka = 2 * np.pi * freqs / C0 * tutorials.SPHERE_RADIUS * 1e-3
+    got, stray = (np.stack([4 * np.pi * 2 * farfield.ETA0 * p.intensity / abs(e) ** 2 / shadow
+                            for p, e in zip(which, incident)]) for which in (patterns, let_out))
+    mie = np.stack([tutorials.sphere_rcs(x, grid_t, grid_p) for x in ka])
+    i, back, ahead = theta.size // 2, phi.size // 2, 0               # theta = 90 degrees
+    weight = patterns[0].solid_angles()
+    total = [float(np.sum(g * weight)) / (4 * np.pi) for g in got]
+    total_mie = [float(np.sum(m * weight)) / (4 * np.pi) for m in mie]
+    ratio = got[:, i, back] / mie[:, i, back]
+    mid = int(np.argmin(np.abs(freqs - 500e6)))                       # where the script cuts
+    cut = 10 * np.log10(got[mid, i] / mie[mid, i])
+    result = {
+        "case": "tutorial", "which": "sphere", "options": options, **_grid(built),
+        "seconds": round(seconds, 2),
+        "backward_max_error_db": float(np.max(np.abs(10 * np.log10(ratio)))),
+        "backward_rms_error_db": float(np.sqrt(np.mean((10 * np.log10(ratio)) ** 2))),
+        "backward_peak": float(got[:, i, back].max()),
+        "backward_peak_mie": float(mie[:, i, back].max()),
+        "backward_peak_ka": float(ka[int(np.argmax(got[:, i, back]))]),
+        "forward_max_error_db": float(np.max(np.abs(10 * np.log10(got[:, i, ahead]
+                                                                    / mie[:, i, ahead])))),
+        "total_max_error": float(np.max(np.abs(np.array(total) / np.array(total_mie) - 1))),
+        "cut_hz": float(freqs[mid]), "cut_max_error_db": float(np.max(np.abs(cut))),
+        "cut_rms_error_db": float(np.sqrt(np.mean(cut ** 2))),
+        # the box alone, as if it scattered: its largest value over that of the sphere
+        "empty_box_max": float(np.max(stray.max(axis=(1, 2)) / mie.max(axis=(1, 2)))),
+    }
+    return _save(out, result, freq=freqs, ka=ka, theta=np.degrees(theta), phi=np.degrees(phi),
+                 backward=got[:, i, back], backward_mie=mie[:, i, back],
+                 forward=got[:, i, ahead], forward_mie=mie[:, i, ahead],
+                 total=np.array(total), total_mie=np.array(total_mie),
+                 cut=got[mid, i], cut_mie=mie[mid, i], incident=incident,
+                 empty_box=stray.max(axis=(1, 2)))
+
+
+def tutorial(out, which: str = "patch", **options) -> dict:
+    """An example that comes with openEMS (``validation/tutorials.py``), with the numbers its
+    script reports: ``which`` is patch, notch_filter, transition, horn, monopole or sphere."""
+    from validation import tutorials
+
+    description = describe("tutorial", which=which, **options)
+    if which in ("patch", "horn", "monopole"):
+        return _tutorial_antenna(which, out, description, options)
+    if which == "sphere":
+        return _tutorial_sphere(out, description, options)
+    built, data, seconds = solve(description, out)
+    f = data.freqs
+    if which == "transition":
+        two = tutorials.stripline_port(data)
+    else:
+        two = {"11": data.s_param("1", "1"), "21": data.s_param("2", "1")}
+    s11, s21 = _db(two["11"]), _db(two["21"])
+    result = {"case": "tutorial", "which": which, "options": options, **_grid(built),
+              "warnings": built.warnings, "seconds": round(seconds, 2)}
+    if which == "notch_filter":
+        notch = _minimum(f, s21, f[0], f[-1])
+        result.update(notch_hz=notch[0], notch_s21_db=notch[1],
+                      s11_at_notch_db=_at(f, s11, notch[0]),
+                      s21_at_1ghz_db=_at(f, s21, 1e9), s21_at_7ghz_db=_at(f, s21, 7e9))
+    else:
+        worst = int(np.argmax(s11))
+        result.update(s11_max_db=float(s11[worst]), s11_max_hz=float(f[worst]),
+                      s21_min_db=float(s21.min()),
+                      s11_at_5ghz_db=_at(f, s11, 5e9), s21_at_5ghz_db=_at(f, s21, 5e9),
+                      s11_at_10ghz_db=_at(f, s11, f[-1]), s21_at_10ghz_db=_at(f, s21, f[-1]),
+                      plane_wave_max_db=float(_db(two["plane"]).max()))
+    return _save(out, result, freq=f, s=data.s, s11=two["11"], s21=two["21"])
 
 
 def waveguide_loss(out, conductivity: float = 5.8e7, **options) -> dict:
@@ -1548,7 +1941,8 @@ CASES = {"sheen_filter": sheen_filter, "sheen_coupler": sheen_coupler,
          "coplanar": coplanar, "coplanar_loss": coplanar_loss,
          "stripline": stripline, "stripline_loss": stripline_loss,
          "via": via, "line_balance": line_balance, "dipole": dipole, "monopole": monopole,
-         "patch_pattern": patch_pattern, "patch_array": arrays.measure,
+         "patch_pattern": patch_pattern, "patch_array": arrays.measure, "tutorial": tutorial,
+         "example": example,
          "waveguide_loss": waveguide_loss, "cavity_q": cavity_q,
          "round_cavity_q": round_cavity_q, "coax_loss": coax_loss,
          "coax_resonance": coax_resonance, "microstrip_loss": microstrip_loss,

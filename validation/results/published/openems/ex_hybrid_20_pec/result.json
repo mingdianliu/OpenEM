@@ -1,0 +1,28 @@
+{
+ "solver": "openems",
+ "version": "0.37.0",
+ "engine": "multithreaded",
+ "end": 1e-06,
+ "case": "example",
+ "options": {
+  "which": "hybrid_filter",
+  "cells_per_wavelength": 20,
+  "refine": 1.0,
+  "conductor": "pec"
+ },
+ "grid": [
+  301,
+  124,
+  62
+ ],
+ "impedances": [
+  50.0,
+  50.0
+ ],
+ "port_capacitance_f": [
+  2.150796159831544e-14,
+  2.150796159831558e-14
+ ],
+ "seconds": 334.58,
+ "cells": 2314088
+}

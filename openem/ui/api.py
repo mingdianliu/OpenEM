@@ -25,7 +25,9 @@ that failed after the request had returned is reported as ``chat_error`` until t
 
 :class:`Studio` answers them with ``(status code, JSON object)`` and knows nothing about HTTP,
 which is what the tests call. Runs go through one worker thread and share the lock of the GPU
-with the scene templates of the builder page.
+with the scene templates of the builder page. A server that has compute nodes
+(:mod:`openem.ui.nodes`) hands a run to a node when it is finished sooner there, or is too
+large for this machine; each of those runs waits in a thread of its own.
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ from collections import OrderedDict, defaultdict
 
 from openem import spec as sp
 from openem.ui import assistant, studio
+from openem.ui import nodes as compute
 from openem.ui.store import Store, StoreError
 
 __all__ = ["Studio"]
@@ -136,12 +139,15 @@ class Studio:
             hundred time steps and the GPU solver never does.
         chat_wait: Seconds a chat request waits for the answer before it returns with
             ``pending`` set; by default :data:`CHAT_WAIT`.
+        nodes: The compute nodes of the server (:class:`openem.ui.nodes.Nodes`), or None when
+            every run is solved on this machine.
     """
 
     def __init__(self, root, model=None, gpu: threading.Lock | None = None, runner=None,
                  max_cells: int | None = None, max_seconds: float | None = None,
-                 chat_wait: float | None = None) -> None:
+                 chat_wait: float | None = None, nodes=None) -> None:
         self.store = Store(root)
+        self.nodes = nodes
         self.chat_wait = CHAT_WAIT if chat_wait is None else chat_wait
         self._turns: dict = {}                 # (project,) or (project, run) -> _Turn
         self._turns_lock = threading.Lock()
@@ -192,9 +198,15 @@ class Studio:
         from openem import knobs
 
         cfg = assistant.settings()
-        return {"model": cfg["label"] if cfg else None, "data": str(self.store.root),
-                "engine": knobs.env("ENGINE"), "max_cells": self.max_cells,
-                "max_minutes": None if self.max_seconds is None else self.max_seconds / 60.0}
+        out = {"model": cfg["label"] if cfg else None, "data": str(self.store.root),
+               "engine": knobs.env("ENGINE"), "max_cells": self.max_cells,
+               "max_minutes": None if self.max_seconds is None else self.max_seconds / 60.0,
+               "nodes": None}
+        if self.nodes is not None:
+            out["nodes"] = {"max_cells": self.nodes.max_cells,
+                            "max_minutes": self.nodes.max_seconds / 60.0,
+                            "connected": self.nodes.outlook() is not None}
+        return out
 
     def _projects(self, method, body):
         if method == "POST":
@@ -303,6 +315,8 @@ class Studio:
         self.store.write(project, "description.json", description)
         changes = {"title": str(description["title"])[:120]} if description.get("title") else {}
         self.store.touch(project, **changes)
+        if self.nodes is not None and self._place(pv["report"])[0] == "node":
+            self.nodes.want()                  # a node that takes time to start can get ready
         return pv
 
     def _state(self, project: str) -> dict:
@@ -447,15 +461,72 @@ class Studio:
         turn = self._turns.get(key)
         return dict(_QUIET) if turn is None else turn.shown()
 
+    def _speed(self, work: float | None = None, seconds: float | None = None) -> float:
+        """Cells times time steps this machine solves in a second, as its last runs went (kept
+        in ``speed.json`` next to the projects); with arguments, a finished run is added."""
+        from openem import knobs
+
+        path = self.store.root / "speed.json"
+        try:
+            speed = float(json.loads(path.read_text())["cell_steps_per_second"])
+        except (OSError, ValueError, KeyError, TypeError):
+            speed = None
+        if work and seconds and seconds > 1.0:
+            speed = work / seconds if speed is None else 0.5 * (speed + work / seconds)
+            try:
+                path.write_text(json.dumps({"cell_steps_per_second": speed}))
+            except OSError:
+                pass
+        return speed or compute.RATE[knobs.env("ENGINE")]
+
+    @staticmethod
+    def _amount(report: dict) -> float:
+        """The work of a run: cells times the most time steps it may take, for every port that
+        is driven."""
+        return float(report["total_cells_with_absorber"]) * report["time_steps"] * report["runs"]
+
+    def _place(self, report: dict) -> tuple[str | None, str]:
+        """Where a run of a mesh goes: ``("here", "")``, ``("node", "")``, or ``(None, why)``
+        when neither this machine nor a compute node takes it."""
+        cells = report["total_cells_with_absorber"]
+        here = self.max_cells is None or cells <= self.max_cells
+        too_large = (f"{cells:,} cells is above the limit of this server "
+                     f"({(self.max_cells or 0):,} cells)")
+        coarser = "use a coarser mesh or a smaller domain"
+        if self.nodes is None:
+            return ("here", "") if here else (None, f"{too_large}: {coarser}")
+        node = self.nodes.outlook()
+        if node is None:
+            return ("here", "") if here else (
+                None, f"{too_large} and no compute node is connected at the moment: {coarser}, "
+                      "or try again later")
+        work = self._amount(report)
+        on_node = work / node["rate"]
+        fits = cells <= self.nodes.max_cells and on_node <= self.nodes.max_seconds
+        if not here:
+            if fits:
+                return "node", ""
+            if cells > self.nodes.max_cells:
+                return None, (f"{cells:,} cells is above the limit of the compute nodes "
+                              f"({self.nodes.max_cells:,} cells): {coarser}")
+            return None, (f"this run would take about {on_node / 60:.0f} minutes on a compute "
+                          f"node and {self.nodes.max_seconds / 60:g} minutes is the longest a "
+                          "run may take there: use a coarser mesh or a shorter run time")
+        on_here = work / self._speed()
+        if not fits:
+            return "here", ""
+        if self.max_seconds is not None and on_here > self.max_seconds:
+            return "node", ""
+        return ("node" if node["wait"] + compute.OVERHEAD + on_node < on_here else "here"), ""
+
     def _start(self, project: str) -> str:
         description = self.store.read(project, "description.json")
         if description is None:
             raise _Refused("there is no simulation to run yet")
         report = self._preview(project, description)["report"]     # refuses what cannot be built
-        cells = report["total_cells_with_absorber"]
-        if self.max_cells is not None and cells > self.max_cells:
-            raise _Refused(f"{cells:,} cells is above the limit of this server "
-                           f"({self.max_cells:,} cells): use a coarser mesh or a smaller domain")
+        where, why = self._place(report)
+        if where is None:
+            raise _Refused(why)
         free = shutil.disk_usage(self.store.root).free
         if free < MIN_FREE_BYTES:
             raise _Refused(f"the disk that holds the projects has {free / 1e9:.1f} GB left and a run "
@@ -465,7 +536,11 @@ class Studio:
         run = self.store.new_run(project)
         self.store.write(project, "description.json", description, run=run)
         self._stop[(project, run)] = threading.Event()
-        self._queue.put((project, run))
+        if where == "node":
+            threading.Thread(target=self._work, args=(project, run, 0.0, True),
+                             daemon=True).start()
+        else:                    # with compute nodes, the speed of this machine is learnt
+            self._queue.put((project, run, self._amount(report) if self.nodes else 0.0))
         return run
 
     def _load_results(self, project: str, run: str) -> dict:
@@ -479,59 +554,72 @@ class Studio:
 
     def _loop(self) -> None:
         while True:
-            project, run = self._queue.get()
-            stop = self._stop.setdefault((project, run), threading.Event())
-            status = {"state": "running", "started": round(time.time(), 3), "phase": "starting"}
-            try:
+            self._work(*self._queue.get())
+
+    def _work(self, project: str, run: str, work: float, on_node: bool = False) -> None:
+        """See a run through, here (one after the other, holding the lock of the GPU) or on a
+        compute node, and leave its outcome in ``status.json``. ``work`` is the amount of work
+        of a run solved here whose speed is to be remembered, else 0."""
+        stop = self._stop.setdefault((project, run), threading.Event())
+        limit = None if on_node else self.max_seconds        # a node keeps its own time
+        status = {"state": "running", "started": round(time.time(), 3), "phase": "starting",
+                  "where": "node" if on_node else "here"}
+        try:
+            if stop.is_set():
+                raise studio.RunStopped("stopped before it started")
+            folder = self.store.folder(project, run)
+            description = self.store.read(project, "description.json", run=run)
+            self.store.write(project, "status.json", status, run=run)
+            clock = {}
+
+            def progress(phase, step=None, steps=None):
                 if stop.is_set():
-                    raise studio.RunStopped("stopped before it started")
-                folder = self.store.folder(project, run)
-                description = self.store.read(project, "description.json", run=run)
+                    raise studio.RunStopped("stopped on request")
+                if limit is not None and time.time() - clock["began"] > limit:
+                    raise studio.RunStopped(
+                        f"stopped after {limit / 60:g} minutes, the longest a run may take on "
+                        "this server: a coarser mesh or a shorter run time makes it fit")
+                status["phase"] = phase
+                status.pop("step", None)
+                status.pop("steps", None)
+                if step is not None:
+                    status.update(step=int(step), steps=int(steps))
                 self.store.write(project, "status.json", status, run=run)
-                clock = {}
 
-                def progress(phase, step=None, steps=None, _status=status, _project=project,
-                             _run=run, _stop=stop, _clock=clock):
-                    if _stop.is_set():
-                        raise studio.RunStopped("stopped on request")
-                    if self.max_seconds is not None and time.time() - _clock["began"] > self.max_seconds:
-                        raise studio.RunStopped(
-                            f"stopped after {self.max_seconds / 60:g} minutes, the longest a run "
-                            "may take on this server: a coarser mesh or a shorter run time makes "
-                            "it fit")
-                    _status["phase"] = phase
-                    _status.pop("step", None)
-                    _status.pop("steps", None)
-                    if step is not None:
-                        _status.update(step=int(step), steps=int(steps))
-                    self.store.write(_project, "status.json", _status, run=_run)
-
+            if on_node:
+                clock["began"] = time.time()
+                info = self.nodes.run(description, folder, progress)
+            else:
                 with self.gpu:
                     clock["began"] = time.time()
                     status["started"] = round(clock["began"], 3)      # not the wait for the lock
                     info = self.runner(description, folder, progress)
-                status.update(info, state="done")
-            except studio.RunStopped as exc:
-                status.update(state="error", error=f"the run was {exc}", stopped=True)
-            except ModuleNotFoundError as exc:
-                missing = exc.name or "a package"
-                hint = (" A simulation needs an NVIDIA GPU and CuPy (pip install cupy-cuda12x), "
-                        "or OPENEM_ENGINE=cpu to run on the slower numpy solver"
-                        if missing.startswith("cupy") else "")
-                status.update(state="error", error=f"{missing} is not installed on this "
-                                                   f"machine.{hint}")
-            except Exception as exc:  # every failure goes to the page instead of ending the worker
-                status.update(state="error", error=f"{type(exc).__name__}: {exc}",
-                              trace=traceback.format_exc(limit=6))
-            for key in ("phase", "step", "steps"):
-                status.pop(key, None)
-            status["finished"] = round(time.time(), 3)
-            self._stop.pop((project, run), None)
-            try:
-                self.store.write(project, "status.json", status, run=run)
-                self.store.touch(project)
-            except StoreError:
-                pass                                   # the project was deleted meanwhile
+                if work:
+                    self._speed(work, info.get("seconds"))
+            status.update(info, state="done")
+        except studio.RunStopped as exc:
+            status.update(state="error", error=f"the run was {exc}", stopped=True)
+        except compute.NodeError as exc:
+            status.update(state="error", error=str(exc))
+        except ModuleNotFoundError as exc:
+            missing = exc.name or "a package"
+            hint = (" A simulation needs an NVIDIA GPU and CuPy (pip install cupy-cuda12x), "
+                    "or OPENEM_ENGINE=cpu to run on the slower numpy solver"
+                    if missing.startswith("cupy") else "")
+            status.update(state="error", error=f"{missing} is not installed on this "
+                                               f"machine.{hint}")
+        except Exception as exc:  # every failure goes to the page instead of ending the worker
+            status.update(state="error", error=f"{type(exc).__name__}: {exc}",
+                          trace=traceback.format_exc(limit=6))
+        for key in ("phase", "step", "steps"):
+            status.pop(key, None)
+        status["finished"] = round(time.time(), 3)
+        self._stop.pop((project, run), None)
+        try:
+            self.store.write(project, "status.json", status, run=run)
+            self.store.touch(project)
+        except StoreError:
+            pass                                   # the project was deleted meanwhile
 
     def _recover(self) -> None:
         """Runs that a previous server left unfinished did not survive it: say so."""

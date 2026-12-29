@@ -1,0 +1,29 @@
+{
+ "solver": "openems",
+ "version": "0.37.0",
+ "engine": "multithreaded",
+ "end": 1e-06,
+ "case": "example",
+ "options": {
+  "which": "via_fence_line",
+  "model": "open",
+  "cells_per_wavelength": 20,
+  "refine": 1.0,
+  "conductor": "pec"
+ },
+ "grid": [
+  116,
+  288,
+  28
+ ],
+ "impedances": [
+  100.0,
+  100.0
+ ],
+ "port_capacitance_f": [
+  2.386091939176342e-16,
+  2.3860919391771064e-16
+ ],
+ "seconds": 214.88,
+ "cells": 935424
+}

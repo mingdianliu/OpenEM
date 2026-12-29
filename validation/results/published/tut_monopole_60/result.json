@@ -1,0 +1,85 @@
+{
+ "case": "tutorial",
+ "which": "monopole",
+ "options": {
+  "cells_per_wavelength": 60,
+  "cells_h": 5,
+  "cells_w": 10,
+  "cells_l": 75
+ },
+ "cells": 6162240,
+ "time_steps": 179893,
+ "seconds": 9.41,
+ "warnings": [],
+ "resonance_hz": 4706463744.043804,
+ "s11_db": -27.1377765042412,
+ "band_below_10db_hz": [
+  3071792081.42624,
+  5273885350.318471
+ ],
+ "far_field_hz": 4000000000.0,
+ "s11_at_far_field_db": -18.35655309355206,
+ "impedance_ohm": [
+  40.2017453807449,
+  4.806604997671705
+ ],
+ "directivity_dbi": 3.0127654290939465,
+ "radiation_efficiency": 0.9997207805016853,
+ "gain_dbi": 3.011552624893197,
+ "realized_gain_dbi": 2.9476905169143532,
+ "beamwidth_xz_deg": null,
+ "beamwidth_yz_deg": null,
+ "far_field": [
+  {
+   "frequency_hz": 3500000000.0,
+   "directivity_dbi": 2.711591752689579,
+   "peak_theta_deg": 176.99999999999997,
+   "peak_phi_deg": 252.0,
+   "radiated_power_w": 0.0024888505756984107,
+   "front_to_back_db": 0.7252013083770599,
+   "beamwidth_deg": {
+    "xz": null,
+    "yz": null,
+    "xy": null
+   },
+   "radiation_efficiency": 0.9993106881883833,
+   "gain_dbi": 2.7085970772774357,
+   "total_efficiency": 0.9955402302793642,
+   "realized_gain_dbi": 2.6921799004454767
+  },
+  {
+   "frequency_hz": 4000000000.0,
+   "directivity_dbi": 3.0127654290939465,
+   "peak_theta_deg": 176.99999999999997,
+   "peak_phi_deg": 270.0,
+   "radiated_power_w": 0.002462819125065809,
+   "front_to_back_db": 0.8749329773952144,
+   "beamwidth_deg": {
+    "xz": null,
+    "yz": null,
+    "xy": 95.85523087756204
+   },
+   "radiation_efficiency": 0.9997207805016853,
+   "gain_dbi": 3.011552624893197,
+   "total_efficiency": 0.9851276500263236,
+   "realized_gain_dbi": 2.9476905169143532
+  },
+  {
+   "frequency_hz": 4500000000.0,
+   "directivity_dbi": 3.2508390569356713,
+   "peak_theta_deg": 176.99999999999997,
+   "peak_phi_deg": 270.0,
+   "radiated_power_w": 0.0024869173758835456,
+   "front_to_back_db": 0.9203961901472035,
+   "beamwidth_deg": {
+    "xz": null,
+    "yz": null,
+    "xy": null
+   },
+   "radiation_efficiency": 0.999093210586475,
+   "gain_dbi": 3.2468991339399236,
+   "total_efficiency": 0.9947669503534182,
+   "realized_gain_dbi": 3.2280525374545643
+  }
+ ]
+}

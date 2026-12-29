@@ -1,0 +1,26 @@
+{
+ "case": "tutorial",
+ "which": "sphere",
+ "options": {
+  "cells_per_wavelength": 80
+ },
+ "cells": 41063625,
+ "grid": [
+  345,
+  345,
+  345
+ ],
+ "time_steps": 84184,
+ "seconds": 329.14,
+ "backward_max_error_db": 0.4017409686332637,
+ "backward_rms_error_db": 0.20371183315895425,
+ "backward_peak": 3.710252592591514,
+ "backward_peak_mie": 3.646466396410138,
+ "backward_peak_ka": 1.0479225109758408,
+ "forward_max_error_db": 0.353537576373932,
+ "total_max_error": 0.0379620548139008,
+ "cut_hz": 500000000.0,
+ "cut_max_error_db": 0.2973209541730798,
+ "cut_rms_error_db": 0.1919180534476199,
+ "empty_box_max": 2.825508975229214e-13
+}

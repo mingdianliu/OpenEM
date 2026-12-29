@@ -1,0 +1,6 @@
+{
+ "which": "sphere",
+ "script": "RCS_Sphere.py",
+ "seconds": 13.0,
+ "cut_hz": 500000000.0
+}

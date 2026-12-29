@@ -211,22 +211,23 @@ def _plan() -> list:
 PLAN = _plan()
 
 
-def run(folder, prefixes=()) -> None:
-    """Run the cases whose label begins with one of ``prefixes`` (all of them by default), one
-    after the other."""
+def run(folder, prefixes=(), plan=None) -> None:
+    """Run the cases of ``plan`` (:data:`PLAN` by default) whose label begins with one of
+    ``prefixes`` (all of them by default), one after the other."""
     from validation import run as cases
 
-    for label, case, options in PLAN:
+    for label, case, options in plan or PLAN:
         if prefixes and not label.startswith(tuple(prefixes)):
             continue
         result = cases.run(case, str(pathlib.Path(folder) / label), **options)
         print(f"{label}: {result.get('cells')} cells, {result.get('seconds')} s", flush=True)
 
 
-def results(folder) -> dict:
-    """``{label: result}`` of the cases of :data:`PLAN` that have been run."""
+def results(folder, plan=None) -> dict:
+    """``{label: result}`` of the cases of ``plan`` (:data:`PLAN` by default) that have been
+    run."""
     out = {}
-    for label, _, _ in PLAN:
+    for label, _, _ in plan or PLAN:
         path = pathlib.Path(folder) / label / "result.json"
         if path.exists():
             out[label] = json.loads(path.read_text())
@@ -669,6 +670,13 @@ TABLES = {"Microstrip lines": table_lines, "Coupled lines": table_pairs,
           "The loss of a conductor over a band": table_metals}
 
 
+def print_table(title: str, rows: list) -> None:
+    widths = [max(len(row[k]) for row in rows) for k in range(len(rows[0]))]
+    print(f"\n{title}")
+    for row in rows:
+        print("  " + "  ".join(cell.ljust(w) for cell, w in zip(row, widths)).rstrip())
+
+
 def show(folder, json_file=None) -> None:
     done = results(folder)
     print(f"{len(done)} of {len(PLAN)} cases have results in {folder}")
@@ -677,10 +685,7 @@ def show(folder, json_file=None) -> None:
     tables = {}
     for title, rows in made.items():
         tables[title] = rows
-        widths = [max(len(row[k]) for row in rows) for k in range(len(rows[0]))]
-        print(f"\n{title}")
-        for row in rows:
-            print("  " + "  ".join(cell.ljust(w) for cell, w in zip(row, widths)).rstrip())
+        print_table(title, rows)
     if json_file:
         pathlib.Path(json_file).write_text(json.dumps({"tables": tables, "results": done}, indent=1))
 

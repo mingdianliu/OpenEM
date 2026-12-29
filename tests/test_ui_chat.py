@@ -577,6 +577,36 @@ def test_a_run_writes_everything_with_a_stand_in_for_the_solver(tmp_path, monkey
     assert feed["lowest_reflection"]["input_impedance_ohm"][0] == pytest.approx(50.0, rel=0.1)
 
 
+def test_two_solves_of_one_process_take_turns(tmp_path, monkeypatch):
+    """A solve keeps the folder it works in in a module of the solver. Solves that ran side by
+    side, as the reference runs of the evaluation did with their four threads, wrote into one
+    another's folders."""
+    import types
+
+    from openem.nb import backend
+
+    seen = []
+
+    def solve(sim, task_name="", verbose=False):
+        seen.append(("in", backend.WORK_DIR))
+        time.sleep(0.05)
+        seen.append(("out", backend.WORK_DIR))
+
+    monkeypatch.setattr(backend, "run", solve)
+    monkeypatch.setattr(studio, "_monitor_data", lambda *what: None)
+    sim = types.SimpleNamespace(grid=types.SimpleNamespace(num_cells=(2, 3, 4)), num_time_steps=5)
+    built = types.SimpleNamespace(sim=sim, ports=[], spec={"monitors": []})
+    threads = [threading.Thread(target=studio.run_built, args=(built, tmp_path / name))
+               for name in "abc"]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert [what for what, _ in seen] == ["in", "out"] * 3
+    assert all(seen[k][1] == seen[k + 1][1] for k in (0, 2, 4))
+    assert {folder for _, folder in seen} == {tmp_path / name / "work" for name in "abc"}
+
+
 def _wait(app, project, run, state="done", seconds=30):
     end = time.time() + seconds
     while time.time() < end:

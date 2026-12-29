@@ -201,8 +201,8 @@ metal: one for a sheet whose material has no `thickness`, and one for a foil dra
 thick as itself (`validation/README.md`, Conductors of a real metal). Neither would have been
 given in an episode that saw the answers of the builder: of the 1,892 final descriptions none
 has a sheet of a real metal, and the two with so thin a box of metal come from the round
-without the answer of `set_simulation`. The thirty reference runs are the same on the present
-code, to the last digit.
+without the answer of `set_simulation`. With these two warnings the thirty reference runs were
+the same, to the last digit.
 
 The builder also has an option that no episode saw: `"loss": "wideband"` holds a loss tangent,
 and the surface impedance of a metal, over the whole band (`validation/README.md`, Losses over a
@@ -210,6 +210,18 @@ band). The guide that the models get does not name it, and a description without
 and solved as before. For the 1,703 episodes that left a description the builder says the same
 on the present code, word for word; 255 of them have a loss tangent, 233 of those in a band
 wider than a factor of two, where the builder names the loss tangent that acts at the two ends.
+
+Later the question which field components lie in a conductor was corrected: a conductor whose
+surface lies on grid lines could lose the components on it to rounding (`validation/README.md`,
+A defect that the same grid found). `reference_conductors.json` holds the thirty reference
+runs after it. Twenty-nine are the same as before to the last digit. That of the via is not:
+its opening in the ground plane is cut by a box of air, and the two edges of the plane along
+that opening that lie on grid lines had been left to the air. S21 is 0.02 dB lower at 10 GHz
+and 0.04 dB lower at 15 GHz, and S11 is −13.84 dB where it was −14.31 dB at 10 GHz and
+−19.57 dB where it was −20.10 dB at 5 GHz. What follows was measured before the correction and
+is left as it was; the reference values in its tables are those the episodes were graded
+against. Graded against the new ones, none of the 136 checks that compare one of the 68
+episodes of the via with the reference run changes.
 
 ### With every aid: 132 episodes
 

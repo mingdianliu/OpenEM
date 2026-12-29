@@ -1,0 +1,28 @@
+{
+ "solver": "openems",
+ "version": "0.37.0",
+ "engine": "multithreaded",
+ "end": 1e-06,
+ "case": "tutorial",
+ "options": {
+  "which": "notch_filter",
+  "cells_per_wavelength": 50,
+  "cells_w": 6,
+  "cells_h": 4
+ },
+ "grid": [
+  208,
+  103,
+  24
+ ],
+ "impedances": [
+  50.0,
+  50.0
+ ],
+ "port_capacitance_f": [
+  3.4774605553532505e-14,
+  3.477460555353308e-14
+ ],
+ "seconds": 38.33,
+ "cells": 514176
+}

@@ -191,3 +191,312 @@ def test_serialize_roundtrip_keeps_pec_and_projection():
     for f in ("pec_ex", "pec_ey", "pec_ez"):
         np.testing.assert_array_equal(getattr(back, f), getattr(sc, f))
     assert back.projection_monitors == sc.projection_monitors
+
+
+# ---------------------------------------------------------------------------------------------
+# A face of a conductor on a grid line
+# ---------------------------------------------------------------------------------------------
+
+#: Half the side of a post and its centre along y. Tidy3D keeps a box as centre and size and
+#: takes a point as inside when its distance from the centre is at most half the size; with
+#: these numbers that leaves out the grid lines of both faces of the box across y, by the last
+#: bit.
+POST_HALF, POST_Y = 129.153 / 2, 2032.0
+POST_LO = (1148.1235, POST_Y - POST_HALF, -101.6)
+POST_HI = (1277.2765, POST_Y + POST_HALF, 0.0)
+
+
+def _post_sim(geometry, media_of=None, corners=(POST_LO, POST_HI)) -> "td.Simulation":
+    """Conductors in air on a grid that has six cells across the post between ``corners`` along
+    every axis and six more on each side, with lines on the faces."""
+    lo, hi = (np.array(b) for b in td.Box.from_bounds(*corners).bounds)
+    lines = []
+    for d in range(3):
+        step = (hi[d] - lo[d]) / 6
+        lines.append(np.concatenate([lo[d] - step * np.arange(6, 0, -1),
+                                     np.linspace(lo[d], hi[d], 7),
+                                     hi[d] + step * np.arange(1, 7)]))
+    geometries = geometry if isinstance(geometry, (list, tuple)) else [geometry]
+    media_of = media_of or [td.PECMedium()] * len(geometries)
+    sim = td.Simulation(
+        center=tuple(0.5 * (x[0] + x[-1]) for x in lines),
+        size=tuple(x[-1] - x[0] for x in lines), run_time=1e-13,
+        grid_spec=td.GridSpec(**{f"grid_{name}": td.CustomGridBoundaries(coords=x)
+                                 for name, x in zip("xyz", lines)}),
+        structures=[td.Structure(geometry=g, medium=m) for g, m in zip(geometries, media_of)],
+        sources=[td.PointDipole(center=(lines[0][2], lines[1][2], lines[2][2]),
+                                polarization="Ex",
+                                source_time=td.GaussianPulse(freq0=5e9, fwidth=1e9))],
+        boundary_spec=td.BoundarySpec.all_sides(boundary=td.Periodic()))
+    for d, name in enumerate("xyz"):          # the faces of the post are grid lines, to the bit
+        assert lo[d] in np.asarray(sim.grid.boundaries.to_dict[name])
+        assert hi[d] in np.asarray(sim.grid.boundaries.to_dict[name])
+    return sim
+
+
+def _positions(sim, sc, comp):
+    g = sim.grid.yee.grid_dict[comp]
+    return [np.asarray(getattr(g, ax), dtype=np.float64)[:n] for ax, n in zip("xyz", sc.shape)]
+
+
+def _within(p, lo, hi):
+    return (p >= lo - 1e-6) & (p <= hi + 1e-6)
+
+
+def test_the_components_on_the_faces_of_a_conducting_box_are_conducting():
+    """A box whose faces are grid lines holds every field component that lies in it or on its
+    faces: seven lines by seven lines by six cells for each of the three components. Asked only
+    at the place of each component, this post lacked the two lines of its faces across y and
+    stood two cells narrower than drawn."""
+    sim = _post_sim(td.Box.from_bounds(POST_LO, POST_HI))
+    sc = scene_mod.from_simulation(sim)
+    lo, hi = (np.array(b) for b in sim.structures[0].geometry.bounds)
+    for comp, idx in (("Ex", sc.pec_ex), ("Ey", sc.pec_ey), ("Ez", sc.pec_ez)):
+        x, y, z = _positions(sim, sc, comp)
+        inside = (_within(x, lo[0], hi[0])[:, None, None]
+                  & _within(y, lo[1], hi[1])[None, :, None]
+                  & _within(z, lo[2], hi[2])[None, None, :])
+        assert int(inside.sum()) == 6 * 7 * 7
+        np.testing.assert_array_equal(idx, np.flatnonzero(inside.ravel()),
+                                      err_msg=f"{comp} of the post")
+
+
+@pytest.mark.parametrize("shape", ["cylinder", "polygon"])
+def test_the_components_on_the_ends_of_a_round_or_polygonal_conductor_are_conducting(shape):
+    """The two ends of a cylinder and of a polygon slab are flat faces as well. With its axis
+    along y the conductor ends on the same two grid lines as the post, and the components that
+    lie on those planes within its section belong to it."""
+    c = (0.5 * (POST_LO[0] + POST_HI[0]), POST_Y, 0.5 * (POST_LO[2] + POST_HI[2]))
+    r = 40.37                             # a radius and corners that no sample point ties with
+    if shape == "cylinder":
+        geometry = td.Cylinder(center=c, radius=r, length=2 * POST_HALF, axis=1)
+
+        def section(x, z):
+            return (x - c[0]) ** 2 + (z - c[2]) ** 2 < r ** 2
+    else:
+        geometry = td.PolySlab(vertices=[(c[0] - r, c[2] - r), (c[0] + r, c[2] - r),
+                                         (c[0] + r, c[2] + r), (c[0] - r, c[2] + r)],
+                               axis=1, slab_bounds=(POST_Y - POST_HALF, POST_Y + POST_HALF))
+
+        def section(x, z):
+            return (np.abs(x - c[0]) < r) & (np.abs(z - c[2]) < r)
+    sim = _post_sim(geometry)
+    sc = scene_mod.from_simulation(sim)
+    lo, hi = POST_Y - POST_HALF, POST_Y + POST_HALF
+    for comp, idx in (("Ex", sc.pec_ex), ("Ey", sc.pec_ey), ("Ez", sc.pec_ez)):
+        x, y, z = _positions(sim, sc, comp)
+        inside = (section(x[:, None, None], z[None, None, :])
+                  & _within(y, lo, hi)[None, :, None])
+        on_ends = inside & ((np.abs(y - lo) < 1e-6) | (np.abs(y - hi) < 1e-6))[None, :, None]
+        assert comp == "Ey" or on_ends.any()      # the components across y lie between the planes
+        np.testing.assert_array_equal(idx, np.flatnonzero(inside.ravel()),
+                                      err_msg=f"{comp} of the {shape}")
+
+
+@pytest.mark.parametrize("y0", [2032.0, 1524.0])
+def test_a_round_conductor_holds_the_lines_where_it_touches_the_grid_lines_around_it(y0):
+    """A cylinder as wide as the post touches the four grid lines of its bounding box, each
+    along a line through its axis. The components on those lines lie on its curved surface, at
+    the radius to the last bit, and belong to it wherever it stands: 29 lines along the axis
+    through each of the six cells. Asked only at the place of each component, the cylinder at
+    the first place had 25 of them and the one at the second 27."""
+    lo, hi = (POST_LO[0], y0 - POST_HALF, POST_LO[2]), (POST_HI[0], y0 + POST_HALF, POST_HI[2])
+    c = (0.5 * (lo[0] + hi[0]), y0, 0.5 * (lo[2] + hi[2]))
+    sim = _post_sim(td.Cylinder(center=c, radius=POST_HALF, length=hi[2] - lo[2], axis=2),
+                    corners=(lo, hi))
+    sc = scene_mod.from_simulation(sim)
+    counts = {}
+    for comp, idx in (("Ex", sc.pec_ex), ("Ey", sc.pec_ey), ("Ez", sc.pec_ez)):
+        x, y, z = _positions(sim, sc, comp)
+        from_axis = (x - c[0])[:, None] ** 2 + (y - c[1])[None, :] ** 2
+        inside = ((from_axis <= (POST_HALF + 1e-6) ** 2)[:, :, None]
+                  & _within(z, lo[2], hi[2])[None, None, :])
+        np.testing.assert_array_equal(idx, np.flatnonzero(inside.ravel()),
+                                      err_msg=f"{comp} of the cylinder")
+        counts[comp] = int(idx.size)
+    assert counts == {"Ex": 26 * 7, "Ey": 26 * 7, "Ez": 29 * 6}
+
+
+@pytest.mark.parametrize("y0", [2032.0, 1524.0])
+def test_a_round_opening_holds_the_lines_where_it_touches_the_grid_lines_around_it(y0):
+    """The same cylinder as an opening: of air, listed after a conducting block that reaches a
+    cell past it on every side. The points on a round surface belong to the round shape, so the
+    opening takes out of the block exactly what the round conductor of the test above holds,
+    the lines where it touches the grid lines with them, wherever it stands. Its two ends lie
+    inside the block: they are flat walls, and conducting all over."""
+    lo, hi = (POST_LO[0], y0 - POST_HALF, POST_LO[2]), (POST_HI[0], y0 + POST_HALF, POST_HI[2])
+    c = (0.5 * (lo[0] + hi[0]), y0, 0.5 * (lo[2] + hi[2]))
+    step = [(hi[d] - lo[d]) / 6 for d in range(3)]
+    block = td.Box.from_bounds(tuple(lo[d] - step[d] for d in range(3)),
+                               tuple(hi[d] + step[d] for d in range(3)))
+    opening = td.Cylinder(center=c, radius=POST_HALF, length=hi[2] - lo[2], axis=2)
+    sim = _post_sim([block, opening], [td.PECMedium(), td.Medium()], corners=(lo, hi))
+    sc = scene_mod.from_simulation(sim)
+    free = {}
+    for comp, idx in (("Ex", sc.pec_ex), ("Ey", sc.pec_ey), ("Ez", sc.pec_ez)):
+        x, y, z = _positions(sim, sc, comp)
+        in_block = (_within(x, lo[0] - step[0], hi[0] + step[0])[:, None, None]
+                    & _within(y, lo[1] - step[1], hi[1] + step[1])[None, :, None]
+                    & _within(z, lo[2] - step[2], hi[2] + step[2])[None, None, :])
+        in_circle = ((x - c[0])[:, None] ** 2 + (y - c[1])[None, :] ** 2
+                     <= (POST_HALF + 1e-6) ** 2)[:, :, None]
+        between = (z > lo[2] + 1e-6) & (z < hi[2] - 1e-6)       # the two ends are walls
+        taken = in_circle & between[None, None, :]
+        np.testing.assert_array_equal(idx, np.flatnonzero((in_block & ~taken).ravel()),
+                                      err_msg=f"{comp} around the opening")
+        free[comp] = int((in_block & taken).sum())
+    assert free == {"Ex": 26 * 5, "Ey": 26 * 5, "Ez": 29 * 6}
+
+
+@pytest.mark.parametrize("axis", [1, 2])
+def test_the_components_on_the_side_walls_of_a_polygon_are_conducting(axis):
+    """A polygon slab with the section of the post, along y and along z, holds what the box
+    holds: the components on its two ends and on its side walls with those inside."""
+    across = [d for d in range(3) if d != axis]
+    lo, hi = (np.array(b) for b in td.Box.from_bounds(POST_LO, POST_HI).bounds)
+    (u0, v0), (u1, v1) = lo[across], hi[across]
+    polygon = td.PolySlab(vertices=[(u0, v0), (u1, v0), (u1, v1), (u0, v1)], axis=axis,
+                          slab_bounds=(POST_LO[axis], POST_HI[axis]))
+    as_polygon = scene_mod.from_simulation(_post_sim(polygon))
+    as_box = scene_mod.from_simulation(_post_sim(td.Box.from_bounds(POST_LO, POST_HI)))
+    for key in ("pec_ex", "pec_ey", "pec_ez"):
+        assert getattr(as_box, key).size == 6 * 7 * 7
+        np.testing.assert_array_equal(getattr(as_polygon, key), getattr(as_box, key), err_msg=key)
+
+
+def test_a_sheet_whose_plane_is_a_grid_plane_but_for_the_last_bits_lies_on_it():
+    """A sheet has no thickness, so only a grid plane at its very height holds its components.
+    A ground plane drawn at -101.6 on the lower wall of a domain whose centre and size put that
+    wall at -101.60000000000002 was therefore no conductor at all, and a ground of copper lost
+    nothing. Asked a little to either side of each component, the sheet holds the plane two
+    bits away, and the lines of its four edges with it."""
+    lo, hi = (np.array(b) for b in td.Box.from_bounds(POST_LO, POST_HI).bounds)
+    height = np.nextafter(np.nextafter(lo[2], 0.0), 0.0)
+    assert height != lo[2] and abs(height - lo[2]) < 1e-12
+    sheet = td.Box.from_bounds((lo[0], lo[1], height), (hi[0], hi[1], height))
+    sim = _post_sim(sheet)
+    sc = scene_mod.from_simulation(sim)
+    assert sc.pec_ez.size == 0
+    for comp, idx in (("Ex", sc.pec_ex), ("Ey", sc.pec_ey)):
+        x, y, z = _positions(sim, sc, comp)
+        inside = (_within(x, lo[0], hi[0])[:, None, None]
+                  & _within(y, lo[1], hi[1])[None, :, None]
+                  & (np.abs(z - lo[2]) < 1e-6)[None, None, :])
+        assert int(inside.sum()) == 6 * 7
+        np.testing.assert_array_equal(idx, np.flatnonzero(inside.ravel()),
+                                      err_msg=f"{comp} of the sheet")
+
+
+def _plate_with_a_hole(cutter: str):
+    """A conducting plate across y, two cells thick, whose lower face is the lower face of the
+    post, and an opening that a later structure of air cuts through it: a box or a cylinder
+    along y that begins on the plane of that face and ends above the plate. Returns the
+    simulation, the two faces of the plate and a function that says where the section of the
+    opening is, its wall left out."""
+    lo, hi = (np.array(b) for b in td.Box.from_bounds(POST_LO, POST_HI).bounds)
+    x, y, z = (np.linspace(lo[d], hi[d], 7) for d in range(3))
+    plate = td.Box.from_bounds((-td.inf, lo[1], -td.inf), (td.inf, y[2], td.inf))
+    if cutter == "box":
+        opening = td.Box.from_bounds((x[2], lo[1], z[1]), (x[4], hi[1], z[4]))
+
+        def section(u, w):
+            return (u > x[2] + 1e-6) & (u < x[4] - 1e-6) & (w > z[1] + 1e-6) & (w < z[4] - 1e-6)
+    else:
+        c, r = (0.5 * (lo[0] + hi[0]), POST_Y, 0.5 * (lo[2] + hi[2])), 40.37
+
+        def section(u, w):
+            return (u - c[0]) ** 2 + (w - c[2]) ** 2 < r ** 2
+        opening = td.Cylinder(center=c, radius=r, length=2 * POST_HALF, axis=1)
+    sim = _post_sim([plate, opening], [td.PECMedium(), td.Medium()])
+    return sim, (lo[1], y[2]), section
+
+
+@pytest.mark.parametrize("cutter", ["box", "cylinder"])
+def test_an_opening_that_a_later_structure_cuts_into_a_conductor_is_open(cutter):
+    """A later structure takes what it covers away from a conductor, so an opening is as wide
+    and as deep as it is drawn: the components inside its section are free on every plane of the
+    plate, also on the face where the opening begins on the very plane of the face, and the
+    components on its wall and on the rest of the two faces are conducting. With the faces of
+    the conductors alone moved out for the sampling, the plane of that face was conducting
+    right across the opening, and nothing went through."""
+    sim, (low, high), section = _plate_with_a_hole(cutter)
+    sc = scene_mod.from_simulation(sim)
+    for comp, idx in (("Ex", sc.pec_ex), ("Ey", sc.pec_ey), ("Ez", sc.pec_ez)):
+        x, y, z = _positions(sim, sc, comp)
+        in_plate = np.broadcast_to(_within(y, low, high)[None, :, None], sc.shape)
+        free = np.broadcast_to(section(x[:, None, None], z[None, None, :]), sc.shape)
+        on_low_face = np.broadcast_to((np.abs(y - low) < 1e-6)[None, :, None], sc.shape)
+        mask = np.zeros(sc.shape, dtype=bool).ravel()
+        mask[idx] = True
+        mask = mask.reshape(sc.shape)
+        if comp != "Ey":                       # the components across y lie between the planes
+            assert (free & on_low_face).any() and not mask[free & on_low_face].any(), comp
+        np.testing.assert_array_equal(mask, in_plate & ~free, err_msg=f"{comp}, {cutter}")
+
+
+def _sheet_across_y(lo, hi):
+    """A sheet on the lower face of the post across y, as wide as the post."""
+    return td.Box.from_bounds((lo[0], lo[1], lo[2]), (hi[0], lo[1], hi[2]))
+
+
+def test_a_sheet_on_the_face_of_a_later_dielectric_stays_and_one_inside_it_does_not():
+    """A sheet that lies on a face of a dielectric keeps its components whichever of the two is
+    listed first: the dielectric covers one side of it only. Listed before a dielectric that
+    holds it in its inside, it is covered, the later structure winning as everywhere."""
+    lo, hi = (np.array(b) for b in td.Box.from_bounds(POST_LO, POST_HI).bounds)
+    step = (hi[1] - lo[1]) / 6
+    glass = td.Medium(permittivity=4.0)
+    on_face = _post_sim([_sheet_across_y(lo, hi), td.Box.from_bounds(POST_LO, POST_HI)],
+                        [td.PECMedium(), glass])
+    alone = _post_sim(_sheet_across_y(lo, hi))
+    inside = _post_sim([_sheet_across_y(lo, hi),
+                        td.Box.from_bounds((lo[0], lo[1] - step, lo[2]), tuple(hi))],
+                       [td.PECMedium(), glass])
+    kept, free, covered = (scene_mod.from_simulation(sim) for sim in (on_face, alone, inside))
+    assert free.pec_ex.size == 6 * 7 and free.pec_ez.size == 7 * 6 and free.pec_ey.size == 0
+    for key in ("pec_ex", "pec_ey", "pec_ez"):
+        np.testing.assert_array_equal(getattr(kept, key), getattr(free, key), err_msg=key)
+        assert getattr(covered, key) is None or getattr(covered, key).size == 0, key
+
+
+def test_a_slot_in_a_sheet_is_cut_by_a_later_sheet_in_its_plane():
+    """A later sheet of air in the plane of a conducting sheet takes its inside out of it: the
+    slot is as wide as it is drawn, with the lines of its edges still conducting."""
+    lo, hi = (np.array(b) for b in td.Box.from_bounds(POST_LO, POST_HI).bounds)
+    x, z = np.linspace(lo[0], hi[0], 7), np.linspace(lo[2], hi[2], 7)
+    slot = td.Box.from_bounds((x[2], lo[1], z[1]), (x[4], lo[1], z[5]))
+    sim = _post_sim([_sheet_across_y(lo, hi), slot], [td.PECMedium(), td.Medium()])
+    sc = scene_mod.from_simulation(sim)
+    assert sc.pec_ey.size == 0
+    for comp, idx in (("Ex", sc.pec_ex), ("Ez", sc.pec_ez)):
+        px, py, pz = _positions(sim, sc, comp)
+        sheet = (_within(px, lo[0], hi[0])[:, None, None]
+                 & (np.abs(py - lo[1]) < 1e-6)[None, :, None]
+                 & _within(pz, lo[2], hi[2])[None, None, :])
+        in_slot = (((px > x[2] + 1e-6) & (px < x[4] - 1e-6))[:, None, None]
+                   & ((pz > z[1] + 1e-6) & (pz < z[5] - 1e-6))[None, None, :])
+        assert (sheet & in_slot).any()
+        np.testing.assert_array_equal(idx, np.flatnonzero((sheet & ~in_slot).ravel()),
+                                      err_msg=f"{comp} of the sheet with its slot")
+
+
+def test_every_component_on_the_faces_of_two_lossy_metals_has_its_metal():
+    """Two posts of different lossy metals side by side: every conducting component, those on
+    the faces included, belongs to one of the two metals, so that it gets the surface loss of
+    that metal and not the none of a perfect conductor."""
+    from openem.scene import surface
+
+    copper = td.LossyMetalMedium(conductivity=58.0, frequency_range=(4e9, 6e9))
+    brass = td.LossyMetalMedium(conductivity=15.0, frequency_range=(4e9, 6e9))
+    side = 2 * POST_HALF
+    first = td.Box.from_bounds(POST_LO, POST_HI)
+    second = td.Box.from_bounds((POST_LO[0] - side, POST_LO[1], POST_LO[2]),
+                                (POST_LO[0] - side / 3, POST_HI[1], POST_HI[2]))
+    sim = _post_sim([first, second], [copper, brass])
+    sc = scene_mod.from_simulation(sim)
+    pec = {"ex": sc.pec_ex, "ey": sc.pec_ey, "ez": sc.pec_ez}
+    kinds, owner = surface._owners(sim, pec)
+    assert len(kinds) == 2
+    for key in ("ex", "ey", "ez"):
+        assert pec[key].size > 6 * 7 * 7
+        assert set(np.unique(owner[key])) == {0, 1}, key

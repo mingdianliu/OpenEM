@@ -1,0 +1,8 @@
+{
+ "which": "horn",
+ "script": "Horn_Antenna.py",
+ "seconds": 136.1,
+ "far_field_hz": 15000000000.0,
+ "directivity_dbi": 16.873043038213186,
+ "radiated_power_w": 1.99745578873048e-28
+}

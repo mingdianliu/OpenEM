@@ -1,0 +1,8 @@
+{
+ "which": "monopole",
+ "script": "RadarUWBTutorial.py",
+ "seconds": 14.3,
+ "far_field_hz": 3979890688.0,
+ "directivity_dbi": 3.0431588075588123,
+ "realized_gain_dbi": 2.9598100074720888
+}

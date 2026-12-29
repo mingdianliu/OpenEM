@@ -30,6 +30,9 @@ Both solvers then discretise the same objects on the same grid lines, with ports
 kind: a resistor and a source across the gap between two conductors. Everything else is
 independent: the update equations and their coefficients, the materials on the grid, the
 absorber, the port voltages and currents, the transforms to frequency and to the far field.
+
+A model with a magnetic wall is the exception to "the same grid": openEMS puts such a wall half
+a cell inside its grid, so it is given the model whole, see :func:`unfold`.
 """
 
 from __future__ import annotations
@@ -42,7 +45,8 @@ import time
 import numpy as np
 
 PORT_PRIORITY = 500                 # above every dielectric, so that the resistor is not buried
-METAL_PRIORITY = 1000               # a conducting sheet on the face of a dielectric stays
+METAL_PRIORITY = 1000               # a conducting sheet on the face of a dielectric stays; so
+#                                     does an object that cuts into a conductor, see _cuts
 
 
 # ----------------------------------------------------------------------------------------------
@@ -75,6 +79,19 @@ def _material(medium) -> dict:
             "conductivity": float(medium.conductivity) * 1e6}          # S/um -> S/m
 
 
+def _cuts(boxes: list, pec: list, n: int) -> bool:
+    """Whether object ``n``, which is not a conductor, takes away part of a conductor placed
+    before it: a hole through a plane, air beside a slanted wall. Their boxes overlap, and a
+    sheet lies inside the object, not on its face."""
+    lo, hi = boxes[n]
+    for (a, b), metal in zip(boxes[:n], pec[:n]):
+        tol = 1e-9 * max(float(np.abs([lo, hi, a, b]).max()), 1e-30)
+        if metal and all((lo[d] + tol < a[d] < hi[d] - tol) if b[d] - a[d] <= tol
+                         else (min(hi[d], b[d]) - max(lo[d], a[d]) > tol) for d in range(3)):
+            return True
+    return False
+
+
 def export(case: str, together: bool = False, **options) -> dict:
     """The model of a validation case as OpenEM simulates it. Lengths are in micrometres.
 
@@ -87,11 +104,27 @@ def export(case: str, together: bool = False, **options) -> dict:
     built = sp.build(cases.describe(case, **options))
     sim = built.sim
     pulse = rf.default_source_time(built.freqs)
+    lines = [np.asarray(sim.grid.boundaries.to_dict[a], dtype=float) for a in "xyz"]
     ports = []
     for p in built.ports:
         c, s = np.array(p.center), np.array(p.size)
-        ports.append({"name": p.name, "lo": (c - s / 2).tolist(), "hi": (c + s / 2).tolist(),
+        lo, hi = c - s / 2, c + s / 2
+        for a in range(3):
+            # OpenEM puts a port without extent along an axis on the nearest grid line. The grid
+            # may have moved that line a little (two lines closer together than it keeps apart
+            # become one), and openEMS excites nothing with a sheet between two lines.
+            near = lines[a][np.argmin(np.abs(lines[a] - c[a]))]
+            if s[a] == 0 and abs(near - c[a]) > 1e-9 * (lines[a][-1] - lines[a][0]):
+                lo[a] = hi[a] = near
+        ports.append({"name": p.name, "lo": lo.tolist(), "hi": hi.tolist(),
                       "axis": int(p.voltage_axis), "impedance": float(p.impedance)})
+    objects = [{"name": st.name or "", **_shape(st.geometry), **_material(st.medium)}
+               for st in sim.structures]
+    boxes = [np.asarray(st.geometry.bounds, dtype=float) for st in sim.structures]
+    pec = [bool(o.get("pec")) for o in objects]
+    for n, o in enumerate(objects):
+        if not pec[n] and _cuts(boxes, pec, n):
+            o["cuts"] = True
     return {
         "case": case, "options": options, "title": built.spec.get("title", ""),
         "grid": {a: np.asarray(sim.grid.boundaries.to_dict[a], dtype=float).tolist()
@@ -99,8 +132,7 @@ def export(case: str, together: bool = False, **options) -> dict:
         "pml_cells": [[int(n) for n in pair] for pair in sim.num_pml_layers],
         "boundaries": {a: list(built.spec["boundaries"][a]) for a in "xyz"},
         "background": _material(sim.medium),
-        "objects": [{"name": st.name or "", **_shape(st.geometry), **_material(st.medium)}
-                    for st in sim.structures],
+        "objects": objects,
         "ports": ports, "together": bool(together),
         "drive": [p["name"] for p in ports] if together else list(built.drive),
         "freqs": [float(f) for f in built.freqs],
@@ -110,6 +142,64 @@ def export(case: str, together: bool = False, **options) -> dict:
         "far_field": [{"freqs": r["freqs"], "low": r["low"], "high": r["high"],
                        "origin": r["origin"], "walls": r["walls"]} for r in built.far_fields],
     }
+
+
+def unfold(model: dict) -> dict:
+    """``model`` without its magnetic walls: with its mirror image in each of them, and with
+    the image of every port, which is driven as the port is.
+
+    openEMS puts a magnetic wall half a cell inside its grid: between an electric and a magnetic
+    wall 20 cells apart it resonates as a cavity of 19.5 cells does. OpenEM puts one on the
+    grid line. The field of a model with such a wall is that of the whole model with both
+    halves driven alike, and this is what openEMS is given: the same grid lines, and their
+    images.
+    """
+    model = json.loads(json.dumps(model))
+    for d, a in enumerate("xyz"):
+        for side in range(2):
+            if model["boundaries"][a][side] != "pmc":
+                continue
+            if model["far_field"]:
+                raise ValueError("the far field of a model with a magnetic wall is not compared")
+            lines = model["grid"][a]
+            wall = lines[-side]
+
+            def image(v, wall=wall):
+                return 2 * wall - v
+
+            def twin(thing: dict) -> dict:
+                """The mirror image of a box or a port, which have ``lo`` and ``hi``."""
+                out = json.loads(json.dumps(thing))
+                out["lo"][d], out["hi"][d] = image(thing["hi"][d]), image(thing["lo"][d])
+                return out
+
+            mirrored = [image(v) for v in lines[::-1]]
+            model["grid"][a] = lines + mirrored[1:] if side else mirrored[:-1] + lines
+            model["boundaries"][a][side] = model["boundaries"][a][1 - side]
+            model["pml_cells"][d][side] = model["pml_cells"][d][1 - side]
+            objects = []
+            for o in model["objects"]:          # each one followed by its image: the order stays
+                if o["shape"] == "box":
+                    other = twin(o)
+                else:
+                    other = json.loads(json.dumps(o))
+                    if o["shape"] in ("sphere", "cylinder"):
+                        other["center"][d] = image(o["center"][d])
+                    elif o["axis"] == d:
+                        other["range"] = [image(o["range"][1]), image(o["range"][0])]
+                    else:
+                        u = [t for t in range(3) if t != o["axis"]].index(d)
+                        for vertex in other["vertices"]:
+                            vertex[u] = image(vertex[u])
+                objects += [o, other]
+            model["objects"] = objects
+            # at a magnetic wall the field along the wall is the same on both hands, and the
+            # field across it is opposite
+            model["ports"] += [
+                {**twin(p), "name": p["name"] + " image", "image_of": p.get("image_of", p["name"]),
+                 "sign": p.get("sign", 1.0) * (-1.0 if p["axis"] == d else 1.0)}
+                for p in model["ports"]]
+    return model
 
 
 # ----------------------------------------------------------------------------------------------
@@ -137,8 +227,10 @@ def _openems_model(model: dict, driven: list, end: float):
             kind = model["boundaries"][a][side]
             if kind == "pml":
                 walls.append(f"PML_{model['pml_cells'][d][side]}")
-            elif kind in ("pec", "pmc"):
-                walls.append(kind.upper())
+            elif kind == "pec":
+                walls.append("PEC")
+            elif kind == "pmc":
+                raise ValueError("a model with a magnetic wall is given whole, see unfold()")
             else:
                 raise ValueError(f"openEMS has no {kind} boundary")
     fdtd.SetBoundaryCond(walls)
@@ -158,7 +250,8 @@ def _openems_model(model: dict, driven: list, end: float):
         else:
             prop = csx.AddMaterial(f"material_{n}", epsilon=o["permittivity"],
                                    kappa=o["conductivity"])
-            priority = n
+            # one that cuts into a conductor placed before it wins there, as it does in OpenEM
+            priority = METAL_PRIORITY + n if o.get("cuts") else n
         if o["shape"] == "box":
             prop.AddBox(o["lo"], o["hi"], priority=priority)
         elif o["shape"] == "sphere":
@@ -170,12 +263,15 @@ def _openems_model(model: dict, driven: list, end: float):
             prop.AddCylinder(start, stop, o["radius"], priority=priority)
         else:
             points = np.asarray(o["vertices"]).T
+            if o["axis"] == 1:        # CSXCAD takes the two axes of the plane in cyclic order:
+                points = points[::-1]                       # (z, x) across y, where we have (x, z)
             prop.AddLinPoly(points, "xyz"[o["axis"]], o["range"][0],
                             o["range"][1] - o["range"][0], priority=priority)
 
-    ports = [fdtd.AddLumpedPort(k + 1, p["impedance"], p["lo"], p["hi"], "xyz"[p["axis"]],
-                                excite=1.0 if p["name"] in driven else 0,
-                                priority=PORT_PRIORITY) for k, p in enumerate(model["ports"])]
+    ports = [fdtd.AddLumpedPort(
+        k + 1, p["impedance"], p["lo"], p["hi"], "xyz"[p["axis"]],
+        excite=p.get("sign", 1.0) if p.get("image_of", p["name"]) in driven else 0,
+        priority=PORT_PRIORITY) for k, p in enumerate(model["ports"])]
     far = None
     if model["far_field"]:
         # the box where openEMS puts it itself: one cell inside the absorber, and no face on a
@@ -266,7 +362,8 @@ def run_openems(model: dict, folder, engine: str = "multithreaded", threads: int
 
     ``s`` in the file is the S-matrix with the port current taken as OpenEM takes it, without
     the current through the capacitance of the port's own cells (:func:`port_capacitance`);
-    ``s_own`` is the one from the port current as openEMS measures it.
+    ``s_own`` is the one from the port current as openEMS measures it. A model with a magnetic
+    wall is run whole (:func:`unfold`), and the files hold the ports of the model itself.
     """
     import openEMS
 
@@ -275,6 +372,8 @@ def run_openems(model: dict, folder, engine: str = "multithreaded", threads: int
     end = model["shutoff"] if end is None else end
     if model.get("together"):
         return _run_together(model, folder, engine, threads, end)
+    own = len(model["ports"])                     # the images of the ports come after them
+    model = unfold(model)
     freqs = np.asarray(model["freqs"])
     names = [p["name"] for p in model["ports"]]
     ohms = np.array([p["impedance"] for p in model["ports"]])
@@ -331,10 +430,11 @@ def run_openems(model: dict, folder, engine: str = "multithreaded", threads: int
     result = {"solver": "openems", "version": getattr(openEMS, "__version__", ""),
               "engine": engine, "end": end, "case": model["case"], "options": model["options"],
               "grid": [len(model["grid"][a]) - 1 for a in "xyz"],
-              "impedances": ohms.tolist(), "port_capacitance_f": farads.tolist(),
+              "impedances": ohms[:own].tolist(), "port_capacitance_f": farads[:own].tolist(),
               "seconds": round(time.time() - start, 2), **far_rows}
     result["cells"] = int(np.prod(result["grid"]))
-    np.savez_compressed(folder / "curves.npz", freq=freqs, s=s, s_own=s_own,
+    np.savez_compressed(folder / "curves.npz", freq=freqs, s=s[:, :own, :own],
+                        s_own=s_own[:, :own, :own],
                         **{f"z_{name}": z for name, z in z_in.items()}, **curves)
     (folder / "result.json").write_text(json.dumps(result, indent=1))
     return result
@@ -637,9 +737,10 @@ def main(argv) -> int:
     command, rest = argv[0], argv[1:]
     if command == "export":
         if len(rest) > 2 and rest[1] == "--label":
-            from validation import report
+            from validation import published, report
 
-            case, options = next((c, o) for label, c, o in report.PLAN if label == rest[2])
+            case, options = next((c, o) for label, c, o in report.PLAN + published.PLAN
+                                 if label == rest[2])
         else:
             case, options = rest[1], _options(rest[2:])
         model = export(case, **options)

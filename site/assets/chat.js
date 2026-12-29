@@ -892,7 +892,7 @@ function renderResults() {
       : t("c.run.running", { phase: stt.phase || "", s });
   }
   else if (stt.state === "error") { status.textContent = t("c.run.error", { error: stt.error }); status.classList.add("bad"); }
-  else status.textContent = t("c.run.done", { cells: (stt.cells || 0).toLocaleString(), steps: (stt.time_steps || 0).toLocaleString(), s: stt.seconds });
+  else status.textContent = t(stt.where === "node" ? "c.run.done.node" : "c.run.done", { cells: (stt.cells || 0).toLocaleString(), steps: (stt.time_steps || 0).toLocaleString(), s: stt.seconds });
   if (stt.state !== "done" || !d.results) return;
 
   const res = d.results, plots = node("div", { class: "plots" });
@@ -1101,6 +1101,15 @@ $("delete").addEventListener("click", async () => {
   if (projects.length) await openProject(projects[0].id); else await newProject();
 });
 
+// An invitation in the address (#token=...) was for the sign-in: it is not the name of a
+// project, and it does not stay in the address.
+function dropInvitation() {
+  if (location.hash.startsWith("#token=")) {
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+}
+window.addEventListener("hashchange", dropInvitation);
+
 if (local) {
   const info = await api("GET", "api/studio");
   S.model = info.model;
@@ -1109,8 +1118,18 @@ if (local) {
   pill.classList.toggle("on", !!info.model);
   pill.title = t("c.model.data", { path: info.data });
   if (!info.model) $("chat-note").textContent = t("c.model.how");
+  if (info.nodes) {                          // the larger runs go to a compute node
+    const run = $("run");
+    run.dataset.i18n = "c.run.go.nodes";
+    run.textContent = t("c.run.go.nodes");
+    run.title = t("c.run.nodes.tip", { cells: info.nodes.max_cells.toLocaleString() });
+    const lead = document.querySelector('[data-i18n="c.lead"]');
+    lead.dataset.i18n = "c.lead.nodes";
+    lead.textContent = t("c.lead.nodes");
+  }
   projects = (await api("GET", "api/projects")).projects;
   renderProjects();                          // the list shows while the first project is meshed
+  dropInvitation();
   const wanted = location.hash.slice(1);
   if (projects.some((p) => p.id === wanted)) await openProject(wanted);
   else if (projects.length) await openProject(projects[0].id);

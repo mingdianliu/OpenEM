@@ -1,0 +1,52 @@
+{
+ "solver": "openems",
+ "version": "0.37.0",
+ "engine": "multithreaded",
+ "end": 1e-06,
+ "case": "tutorial",
+ "options": {
+  "which": "monopole",
+  "cells_per_wavelength": 20,
+  "cells_h": 3,
+  "cells_w": 6,
+  "cells_l": 50
+ },
+ "grid": [
+  90,
+  128,
+  69
+ ],
+ "impedances": [
+  50.0
+ ],
+ "port_capacitance_f": [
+  4.0201878752957224e-14
+ ],
+ "seconds": 15.39,
+ "far_field_hz": [
+  3500000000.0,
+  4000000000.0,
+  4500000000.0
+ ],
+ "directivity_dbi": [
+  2.691064015911734,
+  2.988544893836303,
+  3.261217929098643
+ ],
+ "radiation_efficiency": [
+  0.9964525817579902,
+  0.9966413109156897,
+  0.9963756457930756
+ ],
+ "directivity_own_dbi": [
+  2.685702612777961,
+  2.9839872002971966,
+  3.2597598275039297
+ ],
+ "radiation_efficiency_own": [
+  0.9976834809714658,
+  0.9976878052158654,
+  0.9967102162998197
+ ],
+ "cells": 794880
+}

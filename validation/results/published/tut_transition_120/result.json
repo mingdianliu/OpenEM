@@ -1,0 +1,27 @@
+{
+ "case": "tutorial",
+ "which": "transition",
+ "options": {
+  "cells_per_wavelength": 120,
+  "cells_w": 12,
+  "cells_h": 6,
+  "cells_via": 36
+ },
+ "cells": 1736448,
+ "grid": [
+  266,
+  128,
+  51
+ ],
+ "time_steps": 3756688,
+ "warnings": [],
+ "seconds": 17.29,
+ "s11_max_db": -19.985193277046346,
+ "s11_max_hz": 10000000000.0,
+ "s21_min_db": -0.47735949318941145,
+ "s11_at_5ghz_db": -29.592752626240262,
+ "s21_at_5ghz_db": -0.22471109612823867,
+ "s11_at_10ghz_db": -19.985193277046346,
+ "s21_at_10ghz_db": -0.47735949318941145,
+ "plane_wave_max_db": -29.78967397220422
+}

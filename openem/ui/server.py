@@ -18,6 +18,10 @@ forwards a path of its site to this server (which still listens on 127.0.0.1 onl
 ``openem serve --public-origin https://example.org --auth-url http://127.0.0.1:PORT/...`` names
 the origin the pages are then served from and where to ask whether a visitor is signed in. See
 :class:`Access` for the rules; ``docs/chat.md`` has a worked example.
+
+**Compute nodes.** With ``--node-token-file`` the requests under ``/api/nodes/`` are answered
+as well: they come from other machines that solve runs for this server and are let in by the
+secret in that file instead of a sign-in (:mod:`openem.ui.nodes`).
 """
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ import http.server
 import json
 import pathlib
 import queue
+import re
 import threading
 import time
 import traceback
@@ -37,6 +42,7 @@ from functools import partial
 
 import numpy as np
 
+from openem.ui import nodes as compute
 from openem.ui import studio as chat_runs
 from openem.ui import templates as tpl
 from openem.ui.api import Studio
@@ -86,10 +92,17 @@ class Access:
 
     ``auth_url`` has to be on this machine, since it is handed the visitors' cookies, and a
     public origin without it is refused: the server would be open to everybody.
+
+    With ``invite_path`` a link to a page of this server can carry an invitation of the site:
+    ``https://example.org/openem/chat.html#token=...``. The page that asks for the sign-in
+    (:func:`sign_in_page`) then sends ``{"token": ...}`` as JSON to that path of the site and
+    loads the page again once the site has answered with success, which is how the site
+    signs a visitor in with its own cookie. The token stays in the browser until then: the
+    part of an address behind ``#`` is not sent to a server.
     """
 
     def __init__(self, port: int, public_origins=(), auth_url: str | None = None,
-                 cache_seconds: float = 30.0) -> None:
+                 cache_seconds: float = 30.0, invite_path: str | None = None) -> None:
         self.port = port
         self.origins = set()
         for origin in public_origins or ():
@@ -108,6 +121,13 @@ class Access:
             if u.scheme != "http" or u.hostname not in LOOPBACK:
                 raise ValueError("--auth-url has to be an http address on this machine "
                                  f"(127.0.0.1 or localhost), got {auth_url!r}")
+        if invite_path is not None:
+            if not auth_url:
+                raise ValueError("--invite-path needs --auth-url: there is no sign-in to invite to")
+            if not re.fullmatch(r"/[A-Za-z0-9._~-][A-Za-z0-9._~/-]*", invite_path):
+                raise ValueError("--invite-path is a path of the site such as /api/join, got "
+                                 f"{invite_path!r}")
+        self.invite_path = invite_path
         self.cache_seconds = cache_seconds
         self._cache: dict = {}
         self._lock = threading.Lock()
@@ -170,10 +190,40 @@ SIGN_IN_PAGE = """<!doctype html>
 <style>body{font:16px/1.6 system-ui,sans-serif;max-width:34em;margin:18vh auto;padding:0 1.2em;
 color:#1c1c1c}a{color:#0b57d0}</style></head><body>
 <h1>OpenEM</h1>
-<p>This page is for signed-in members. <a href="/">Sign in to the site</a> first, then
+<p id="note">This page is for signed-in members. <a href="/">Sign in to the site</a> first, then
 <a href="">open this page again</a>.</p>
 </body></html>
 """
+
+# For a link with an invitation (#token=...): take the token out of the address, hand it to the
+# site, and load the page again once the site has signed the visitor in.
+INVITED = """<script>
+(async () => {
+  const token = new URLSearchParams(location.hash.slice(1)).get("token");
+  if (!token) return;
+  history.replaceState(null, "", location.pathname + location.search);
+  const note = document.getElementById("note");
+  note.textContent = "Signing you in ...";
+  let ok = false;
+  try {
+    ok = (await fetch(JOIN, {method: "POST", headers: {"Content-Type": "application/json"},
+                             body: JSON.stringify({token})})).ok;
+  } catch (error) {}
+  if (ok) location.reload();
+  else note.textContent = "This invitation link did not work. Open it once more, or ask for " +
+                          "a new one.";
+})();
+</script>
+"""
+
+
+def sign_in_page(invite_path: str | None = None) -> str:
+    """The page for a visitor who is not signed in. With ``invite_path`` it also signs in a
+    visitor whose link carries an invitation (see :class:`Access`)."""
+    if not invite_path:
+        return SIGN_IN_PAGE
+    script = INVITED.replace("JOIN", json.dumps(invite_path))
+    return SIGN_IN_PAGE.replace("</body>", script + "</body>")
 
 
 def _plane(arr, axes):
@@ -291,13 +341,32 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     studio: Studio
     port: int
     access: Access
+    nodes: compute.Nodes | None = None
+
+    def _node(self) -> None:
+        """A request of a compute node: let in by its token, not by a sign-in. It has to name
+        this server like every other request, on this machine or through the proxy."""
+        if self.nodes is None:
+            return self._json(404, {"error": "not found"})
+        hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"} | self.access.hosts
+        if self.headers.get("Host") not in hosts:
+            return self._json(403, {"error": "forbidden host"})
+
+        def read(limit: int):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return None
+            return self.rfile.read(n) if 0 <= n <= limit else None
+
+        self._json(*self.nodes.handle(self.path, self.headers, read))
 
     def _refused(self, verdict: tuple[int, str]) -> None:
         """Answer a request that :class:`Access` turned away: JSON for the API, and for a page
         that needs a sign-in, a page that says so."""
         code, reason = verdict
         if code == 401 and self.command == "GET" and "/api/" not in self.path:
-            body = SIGN_IN_PAGE.encode()
+            body = sign_in_page(self.access.invite_path).encode()
             self.send_response(401)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -383,6 +452,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         return super().do_HEAD()
 
     def do_POST(self):  # noqa: N802
+        if self.path.startswith("/api/nodes/"):
+            return self._node()
         verdict = self.access.check(self.headers, post=True)
         if verdict:
             return self._refused(verdict)
@@ -418,24 +489,40 @@ def find_site() -> pathlib.Path:
 
 def make_server(port: int = 8765, site: pathlib.Path | None = None, data="openem_projects",
                 model=None, runner=None, public_origins=(), auth_url: str | None = None,
-                max_cells: int | None = None,
-                max_minutes: float | None = None) -> http.server.ThreadingHTTPServer:
+                invite_path: str | None = None,
+                max_cells: int | None = None, max_minutes: float | None = None,
+                node_token_file=None, node_max_cells: int | None = None,
+                node_max_minutes: float | None = None) -> http.server.ThreadingHTTPServer:
     """The server, not yet serving.
 
     Args:
         port: Port on 127.0.0.1; 0 picks a free one.
         model, runner: Replace the language model and the solver of the chat page (see
             :class:`openem.ui.api.Studio`).
-        public_origins, auth_url: For use behind a reverse proxy, see :class:`Access`.
+        public_origins, auth_url, invite_path: For use behind a reverse proxy, see
+            :class:`Access`.
         max_cells: Largest grid a run may have, absorber included (default :data:`MAX_CELLS`).
         max_minutes: Longest a run may take; it is stopped after that. Only the numpy solver
             (``OPENEM_ENGINE=cpu``) can be stopped, so with the GPU solver this is refused.
+        node_token_file: File with the secret of the compute nodes; with it the runs of the
+            chat page may go to them (:mod:`openem.ui.nodes`).
+        node_max_cells, node_max_minutes: Largest grid and longest solving time of a run on a
+            compute node (defaults: those of :class:`openem.ui.nodes.Nodes`).
     """
     from openem import knobs
 
     if max_minutes is not None and knobs.env("ENGINE") != "cpu":
         raise ValueError("a time limit for runs needs the numpy solver (OPENEM_ENGINE=cpu): the "
                          "GPU solver cannot be stopped in the middle of a run")
+    nodes = None
+    if node_token_file is not None:
+        try:
+            token = pathlib.Path(node_token_file).read_text()
+        except OSError as exc:
+            raise ValueError(f"the token file of the compute nodes cannot be read: {exc}") from None
+        limits = {"max_cells": node_max_cells,
+                  "max_seconds": None if node_max_minutes is None else 60.0 * node_max_minutes}
+        nodes = compute.Nodes(token, **{k: v for k, v in limits.items() if v is not None})
     site = site or find_site()
     if not (site / "data" / "templates.json").exists():
         import subprocess
@@ -448,11 +535,13 @@ def make_server(port: int = 8765, site: pathlib.Path | None = None, data="openem
     cells = MAX_CELLS if max_cells is None else int(max_cells)
     Bound.jobs = Jobs(cells, None if max_minutes is None else 60.0 * max_minutes)
     Bound.studio = Studio(data, model=model, gpu=GPU, runner=runner, max_cells=cells,
-                          max_seconds=None if max_minutes is None else 60.0 * max_minutes)
+                          max_seconds=None if max_minutes is None else 60.0 * max_minutes,
+                          nodes=nodes)
+    Bound.nodes = nodes
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), partial(Bound, directory=str(site)))
     Bound.port = httpd.server_address[1]
-    Bound.access = Access(Bound.port, public_origins, auth_url)
-    httpd.studio, httpd.access = Bound.studio, Bound.access
+    Bound.access = Access(Bound.port, public_origins, auth_url, invite_path=invite_path)
+    httpd.studio, httpd.access, httpd.nodes = Bound.studio, Bound.access, nodes
     return httpd
 
 
@@ -485,6 +574,12 @@ def banner(httpd) -> str:
     if httpd.access.origins:
         lines.append(f"  also served at: {', '.join(sorted(httpd.access.origins))} through a reverse "
                      f"proxy, to visitors signed in according to {httpd.access.auth_url}")
+    if httpd.access.invite_path:
+        lines.append("  invitations:    a link to a page that ends in #token=... signs the "
+                     f"visitor in at {httpd.access.invite_path} of the site")
+    if httpd.nodes is not None:
+        lines.append(f"  compute nodes:  take runs of up to {httpd.nodes.max_cells:,} cells and "
+                     f"{httpd.nodes.max_seconds / 60:g} minutes of solving (openem node)")
     return "\n".join(lines)
 
 

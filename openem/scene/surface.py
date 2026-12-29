@@ -87,7 +87,7 @@ from openem.grid import ABSORBING, unravel_cells
 from openem.model import SurfaceLoss
 from openem.scene import media, rim
 from openem.scene import wideband as scene_wideband
-from openem.scene._util import COORD_KEYS, E_KEYS
+from openem.scene._util import E_KEYS
 from openem.units import UM
 
 __all__ = ["build", "edge_resistance", "edge_thickness", "foil_thickness",
@@ -117,18 +117,6 @@ def surface_resistance(medium, freq: float | None = None) -> float:
     return math.sqrt(math.pi * f0 * MU_0 / (float(medium.conductivity) * 1e6))
 
 
-def _owner_sim(sim: td.Simulation, kind) -> td.Simulation:
-    """A copy for point sampling in which only the structures of the medium ``kind`` are perfect
-    conductors. The other conductors turn into air where they lie, so that they still take the
-    points they cover away from what was listed before them."""
-    sts = [s.updated_copy(medium=td.PECMedium() if s.medium == kind else td.Medium())
-           if media.is_pec_like(s.medium) else s for s in sim.structures]
-    out = sim.updated_copy(subpixel=False, structures=sts,
-                           grid_spec=td.GridSpec.from_grid(sim.grid))
-    media._assert_same_grid(sim, out, "telling the conductors apart")
-    return out
-
-
 def foil_thickness(medium) -> float:
     """The thickness of the foil that a sheet of a lossy metal stands for, in metres; 0 when
     the medium gives none."""
@@ -138,7 +126,8 @@ def foil_thickness(medium) -> float:
 def _owners(sim: td.Simulation, pec: dict | None) -> tuple[list, dict | None]:
     """The lossy metals of a simulation, and for every cell of the PEC masks ``pec`` which of
     them it belongs to (-1 for a perfect conductor), per component in the order of the mask.
-    Without a lossy metal the list is empty."""
+    Where conductors meet, a component belongs to the one that is listed last
+    (:func:`openem.scene.media.conductors_at`). Without a lossy metal the list is empty."""
     kinds: list = []
     if pec is None:
         return kinds, None
@@ -150,15 +139,14 @@ def _owners(sim: td.Simulation, pec: dict | None) -> tuple[list, dict | None]:
     perfect = any(type(st.medium) is td.PECMedium for st in sim.structures)
     if len(kinds) == 1 and not perfect:
         return kinds, {key: np.zeros(pec[key].size, dtype=np.int64) for key in E_KEYS}
-    out = {key: np.full(pec[key].size, -1, dtype=np.int64) for key in E_KEYS}
+    # The metal of the structure at every place; the last entry, read by -1, is for none.
+    metal = np.full(len(sim.structures) + 1, -1, dtype=np.int64)
+    for place, st in enumerate(sim.structures):
+        if media.is_lossy_metal(st.medium):
+            metal[place] = next(i for i, kind in enumerate(kinds) if st.medium == kind)
     freq, _ = media.reference_freq_pair(sim)
-    for index, kind in enumerate(kinds):
-        copy = _owner_sim(sim, kind)
-        for coord_key, key in zip(COORD_KEYS, E_KEYS):
-            with media.local_subpixel(False):       # point sampling, as for the masks
-                eps = np.real(media.epsilon_complex(copy, coord_key, freq))
-            out[key][(eps <= media.PEC_EPS_THRESHOLD).ravel()[pec[key]]] = index
-    return kinds, out
+    places = media.conductors_at(sim, pec, freq)
+    return kinds, {key: metal[places[key]] for key in E_KEYS}
 
 
 def _per_edge(owner: dict, values: list) -> dict:

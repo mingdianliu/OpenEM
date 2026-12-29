@@ -9,6 +9,7 @@ are re-exported here under the same names).
 from __future__ import annotations
 
 import hashlib
+import itertools
 import pathlib
 
 import numpy as np
@@ -319,7 +320,72 @@ def has_pec(sim: td.Simulation) -> bool:
     return any(is_pec_like(st.medium) for st in sim.structures)
 
 
-def pec_point_sample_sim(sim: td.Simulation) -> td.Simulation:
+#: A field component belongs to a conductor that is there or begins there. Whether it does is
+#: asked this part of the smallest cell to either side of it along every axis, see
+#: :func:`conducting`.
+SURFACE_MARGIN = 1e-6
+
+#: In the copy that tells the conductors apart (:func:`pec_point_sample_sim` with ``marked``) the
+#: conductor at place ``i`` of the structures is a plain medium of the permittivity
+#: ``CONDUCTOR_MARK + i``: above the permittivity of every material, and exact as a number.
+CONDUCTOR_MARK = 1e9
+
+
+def surface_margins(sim: td.Simulation) -> tuple[float, float, float]:
+    """Per axis, how far from a field component the conductors are looked for
+    (:data:`SURFACE_MARGIN`)."""
+    sizes = sim.grid.sizes
+    return tuple(SURFACE_MARGIN * float(np.min(np.asarray(getattr(sizes, a)))) for a in "xyz")
+
+
+def with_thickness(geometry, margins):
+    """``geometry`` with a thickness of four ``margins`` along an axis where it has none: a box
+    without a size, a cylinder or a polygon slab without a length, and the same in the parts of a
+    group. The points that :func:`conducting` asks lie beside the plane of a sheet, and with this
+    they lie in the sheet. Any other geometry is returned as it is."""
+    kind = type(geometry)
+    if kind is td.Box and not all(geometry.size):
+        return geometry.updated_copy(
+            size=tuple(s if s else 4 * m for s, m in zip(geometry.size, margins)))
+    if kind is td.Cylinder and not geometry.length:
+        return geometry.updated_copy(length=4 * margins[geometry.axis])
+    if kind is td.PolySlab and geometry.slab_bounds[1] <= geometry.slab_bounds[0]:
+        lo, hi = geometry.slab_bounds
+        m = margins[geometry.axis]
+        return geometry.updated_copy(slab_bounds=(lo - 2 * m, hi + 2 * m))
+    if kind is td.GeometryGroup:
+        parts = tuple(with_thickness(g, margins) for g in geometry.geometries)
+        if any(new is not old for new, old in zip(parts, geometry.geometries)):
+            return geometry.updated_copy(geometries=parts)
+    return geometry
+
+
+def with_round_surface_out(geometry, margins):
+    """``geometry`` with its round surface two ``margins`` further out: the radius of a cylinder
+    or a sphere, and the same in the parts of a group. Any other geometry is returned as it is.
+
+    This is for the structures that are no conductors. A round surface holds the points that
+    lie on it, whatever it bounds: on a round conductor they are conducting, and on the wall of a
+    round opening in a conductor they are free, as Tidy3D has them where the numbers are exact.
+    The staircase of a round shape is then the same in both, the one that has the right area on
+    the average. The eight points that :func:`conducting` asks beside such a point all lie in
+    the opening once its radius is two margins larger, so the point is free whichever way the
+    last bit falls. A later round shape that only touches a conductor from outside takes the
+    line or the point of contact in the same way, where that lies on the grid."""
+    kind = type(geometry)
+    if kind is td.Cylinder:
+        across = max(m for axis, m in enumerate(margins) if axis != geometry.axis)
+        return geometry.updated_copy(radius=geometry.radius + 2 * across)
+    if kind is td.Sphere:
+        return geometry.updated_copy(radius=geometry.radius + 2 * max(margins))
+    if kind is td.GeometryGroup:
+        parts = tuple(with_round_surface_out(g, margins) for g in geometry.geometries)
+        if any(new is not old for new, old in zip(parts, geometry.geometries)):
+            return geometry.updated_copy(geometries=parts)
+    return geometry
+
+
+def pec_point_sample_sim(sim: td.Simulation, marked: bool = False) -> td.Simulation:
     """The copy used for PEC mask queries: ``subpixel=False``, plain Yee point sampling.
 
     For PEC we only do **staircasing**: if the Yee sample point of that component falls inside PEC,
@@ -336,20 +402,133 @@ def pec_point_sample_sim(sim: td.Simulation) -> td.Simulation:
     ``timestep_reduction`` of PECConformal has to be kept to stay step-for-step aligned with the
     reference implementation). subpixel does not affect the grid, which is asserted here as well
     (fail closed).
+
+    The copy is asked through :func:`conducting`, which is why the structures without a thickness
+    get one here (:func:`with_thickness`) and the round ones that are no conductors a little
+    more radius (:func:`with_round_surface_out`). With ``marked`` the conductors are no perfect
+    conductors but each a medium of its own (:data:`CONDUCTOR_MARK`), for
+    :func:`conductors_at` to tell them apart.
     """
-    sts = list(sim.structures)
-    if any(is_lossy_metal(s.medium) for s in sts):
-        # LossyMetal → PECMedium: only point sampling returns pec_val, which is what enters the
-        # mask. Changing a medium makes AutoGrid move the grid, so pin it to the original grid.
-        sts = [s.updated_copy(medium=td.PECMedium()) if is_lossy_metal(s.medium) else s
-               for s in sts]
-        sim2 = sim.updated_copy(subpixel=False, structures=sts,
-                                grid_spec=td.GridSpec.from_grid(sim.grid))
-        _assert_same_grid(sim, sim2, "turning subpixel off + LossyMetal→PEC + from_grid")
-        return sim2
-    sim2 = sim.updated_copy(subpixel=False)
-    _assert_same_grid(sim, sim2, "turning subpixel off")
+    # LossyMetal → PECMedium: only point sampling returns pec_val, which is what enters the mask.
+    # Changing a structure makes AutoGrid move the grid, so pin it to the original grid.
+    margins = surface_margins(sim)
+
+    def for_sampling(place, st):
+        if isinstance(st.medium, td.Medium2D):       # tidy3d gives these a thickness itself
+            return st
+        geometry, medium = with_thickness(st.geometry, margins), st.medium
+        if not is_pec_like(medium):
+            geometry = with_round_surface_out(geometry, margins)
+        elif marked:
+            medium = td.Medium(permittivity=CONDUCTOR_MARK + place)
+        elif is_lossy_metal(medium):
+            medium = td.PECMedium()
+        if geometry is st.geometry and medium is st.medium:
+            return st
+        return st.updated_copy(geometry=geometry, medium=medium)
+
+    sts = [for_sampling(place, st) for place, st in enumerate(sim.structures)]
+    sim2 = sim.updated_copy(subpixel=False, structures=sts,
+                            grid_spec=td.GridSpec.from_grid(sim.grid))
+    _assert_same_grid(sim, sim2, "turning subpixel off + LossyMetal→PEC + sheets + from_grid")
     return sim2
+
+
+def _conductor_cells(sim: td.Simulation) -> list | None:
+    """Per axis, the first cell and one past the last cell that a conductor of ``sim`` can reach;
+    None without any."""
+    lines = [np.asarray(getattr(sim.grid.boundaries, a), dtype=float) for a in "xyz"]
+    margins = surface_margins(sim)
+    lo, hi = [len(v) for v in lines], [0, 0, 0]
+    for st in sim.structures:
+        if not is_pec_like(st.medium):
+            continue
+        low, high = st.geometry.bounds
+        for a in range(3):
+            first = int(np.searchsorted(lines[a], low[a] - margins[a], side="left")) - 1
+            last = int(np.searchsorted(lines[a], high[a] + margins[a], side="right")) + 1
+            lo[a] = min(lo[a], max(first, 0))
+            hi[a] = max(hi[a], min(last, len(lines[a]) - 1))
+    if any(b <= a for a, b in zip(lo, hi)):
+        return None
+    return list(zip(lo, hi))
+
+
+def _beside(copy: td.Simulation, coord_key: str, freq: float | None, cells: list):
+    """The real part of the permittivity of a sampling copy at the eight points that lie
+    :data:`SURFACE_MARGIN` of the smallest cell to either side of every field component of
+    ``coord_key`` in the ``cells``, along every axis: eight arrays of those cells, one after
+    another.
+
+    The query must **turn off** the extras global knob: with it on, even a sim with
+    subpixel=False goes through the C++ engine and what gets marked is not the point-sampling
+    convention (432 vs 368, see :func:`pec_point_sample_sim`).
+    """
+    lines = [np.asarray(getattr(copy.grid.boundaries, a), dtype=float) for a in "xyz"]
+    margins = surface_margins(copy)
+    part = [v[lo:hi + 1] for v, (lo, hi) in zip(lines, cells)]
+    shape = tuple(hi - lo for lo, hi in cells)
+    for signs in itertools.product((-1.0, 1.0), repeat=3):
+        moved = td.Grid(boundaries=td.Coords(
+            **{a: v + sign * m for a, v, sign, m in zip("xyz", part, signs, margins)}))
+        with local_subpixel(False):
+            eps = copy.epsilon_on_grid(grid=moved, coord_key=coord_key, freq=freq)
+        yield np.real(np.asarray(eps.values)).reshape(shape)
+
+
+def conducting(sim_mask: td.Simulation, coord_key: str, freq: float | None = None) -> np.ndarray:
+    """Whether the field components of ``coord_key`` are conducting: a boolean array of the grid,
+    for a copy that :func:`pec_point_sample_sim` has made.
+
+    A field component belongs to a conductor that is there or begins there. Asked at the place of
+    the component, that is a matter of the last bit wherever a surface lies on a grid line, and
+    grid lines are where the mesh generator puts the surfaces of conductors: Tidy3D takes a point
+    as inside a box when its distance from the centre is at most half the size, and of the points
+    on the faces of boxes with arbitrary bounds it leaves a quarter out. So the eight points
+    beside the component are asked (:func:`_beside`). None of them is on a surface, and the
+    component is conducting when one of them is in a conductor by Tidy3D's own rule, the later
+    structure winning. Then
+
+    - a face, an edge or a corner of a conductor on a grid line belongs to the conductor, also
+      where a dielectric that is listed later touches it;
+    - an opening that a later structure cuts into a conductor is as wide and as deep as it is
+      drawn: its flat walls are conducting, and its mouth is open also where the end of the
+      opening and the face of the conductor are one plane;
+    - a sheet keeps its components where a later structure lies against one side of it, and
+      loses them where a later structure holds it in its inside or is a sheet in its plane;
+    - a point on a round surface belongs to the round shape: conducting on a round conductor,
+      free on the wall of a round opening (:func:`with_round_surface_out`).
+    """
+    out = np.zeros(tuple(int(n) for n in sim_mask.grid.num_cells), dtype=bool)
+    cells = _conductor_cells(sim_mask)
+    if cells is None:
+        return out
+    window = out[tuple(slice(lo, hi) for lo, hi in cells)]       # a view: written in place
+    for eps in _beside(sim_mask, coord_key, freq, cells):
+        window |= eps <= PEC_EPS_THRESHOLD
+    return out
+
+
+def conductors_at(sim: td.Simulation, pec: dict, freq: float | None = None) -> dict:
+    """For the conducting field components ``pec`` (flat indices per key of ``E_KEYS``), the
+    place in ``sim.structures`` of the conductor each belongs to, and -1 where none of the
+    conducting structures has it. Asked as in :func:`conducting`; where conductors meet, the
+    component belongs to the one that is listed last, as a point that two structures cover does.
+    """
+    cells = _conductor_cells(sim)
+    if cells is None:
+        return {key: np.full(pec[key].size, -1, dtype=np.int64) for key in E_KEYS}
+    copy = pec_point_sample_sim(sim, marked=True)
+    shape = tuple(int(n) for n in sim.grid.num_cells)
+    out = {}
+    for coord_key, key in zip(COORD_KEYS, E_KEYS):
+        place = np.full(tuple(hi - lo for lo, hi in cells), -1, dtype=np.int64)
+        for eps in _beside(copy, coord_key, freq, cells):
+            marks = np.where(eps >= CONDUCTOR_MARK - 0.5, np.rint(eps - CONDUCTOR_MARK), -1.0)
+            np.maximum(place, marks.astype(np.int64), out=place)
+        index = np.unravel_index(pec[key], shape)
+        out[key] = place[tuple(i - lo for i, (lo, _) in zip(index, cells))]
+    return out
 
 
 def pec_free_sim(sim: td.Simulation) -> td.Simulation:
@@ -778,8 +957,8 @@ def epsilon_and_sigma(
 
     - **ε** comes from :func:`pec_free_sim` (PEC structures deleted): the subpixel averaging
       between media is kept exactly as it was, and no pec_val or mixed value gets in;
-    - **the mask** comes from :func:`pec_point_sample_sim` (point sampling on the complete sim):
-      cells with ``ε ≤`` :data:`PEC_EPS_THRESHOLD` are recorded as flat indices for that component,
+    - **the mask** comes from :func:`conducting` (point sampling on the complete sim, beside
+      every component): the conducting cells are recorded as flat indices for that component,
       and structure priority is handled by tidy3d's own sampling.
 
     Masked cells are refilled with 1.0 in the ε array and 0 in σ: E is identically 0 on those
@@ -810,13 +989,7 @@ def epsilon_and_sigma(
                 "copy is wrong")
         if sim_mask is None:
             continue
-        # The mask query must **turn off** the extras global knob: with it on, even a sim with
-        # subpixel=False goes through the C++ engine and what gets marked is not the point-sampling
-        # convention (432 vs 368, see :func:`pec_point_sample_sim`). The knob is part of the cache
-        # key, so the two conventions cannot contaminate each other.
-        with local_subpixel(False):
-            m_eps = np.real(epsilon_complex(sim_mask, COORD_KEYS[i], freq))
-        mask = m_eps <= PEC_EPS_THRESHOLD
+        mask = conducting(sim_mask, COORD_KEYS[i], freq)
         eps[key] = np.where(mask, 1.0, eps[key])
         if sigma[key] is not None:
             sigma[key] = np.where(mask, 0.0, sigma[key])

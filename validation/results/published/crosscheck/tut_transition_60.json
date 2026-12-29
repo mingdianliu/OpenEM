@@ -1,0 +1,38 @@
+{
+ "case": "tutorial",
+ "s": {
+  "S11": {
+   "max_difference": 0.03147110416617865,
+   "rms_difference": 0.003235601941533338
+  },
+  "S21": {
+   "max_difference": 0.01072264514458512,
+   "rms_difference": 0.00671290828338038
+  },
+  "S31": {
+   "max_difference": 0.019964767138978337,
+   "rms_difference": 0.008797609648488023
+  },
+  "S12": {
+   "max_difference": 0.01220493843350267,
+   "rms_difference": 0.00781386400739791
+  },
+  "S22": {
+   "max_difference": 0.004424660947572771,
+   "rms_difference": 0.002067226594035431
+  },
+  "S32": {
+   "max_difference": 0.014417377526109528,
+   "rms_difference": 0.0075839502170942374
+  }
+ },
+ "resonance": {},
+ "cells": {
+  "openem": 484848,
+  "openems": 484848
+ },
+ "seconds": {
+  "openem": 8.71,
+  "openems": 275.9
+ }
+}

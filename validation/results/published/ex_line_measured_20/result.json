@@ -1,0 +1,89 @@
+{
+ "case": "example",
+ "which": "via_fence_line",
+ "options": {
+  "model": "measured",
+  "cells_per_wavelength": 20,
+  "refine": 1.0
+ },
+ "cells": 434484,
+ "grid": [
+  54,
+  298,
+  27
+ ],
+ "time_steps": 879901,
+ "warnings": [
+  "copper: a foil 17.78 um thick is not thin against a sheet 177.8 um wide. Such a foil carries its current over more surface than a sheet, and the loss comes out too high by about 1.5 times the thickness over the width (15 %)"
+ ],
+ "seconds": 9.92,
+ "notches": [
+  [
+   36074304314.5823,
+   -14.181117913804805
+  ],
+  [
+   39153731597.49055,
+   -12.97239122782157
+  ]
+ ],
+ "s21_db": {
+  "10": -0.108176483035333,
+  "20": -0.2013469284113001,
+  "33": -0.7155775997629525,
+  "37": -5.265507793195342
+ },
+ "s21_lowest": [
+  36100000000.0,
+  -14.119769673430174
+ ],
+ "s21_ends_db": [
+  -0.02598904526936473,
+  -2.807740302192079
+ ],
+ "s11_max_db": -2.0223977536735744,
+ "published": {
+  "notches": [
+   [
+    35550000000.0,
+    -10.1
+   ],
+   [
+    38640000000.0,
+    -14.0
+   ]
+  ],
+  "s21_db": {
+   "10": -0.13,
+   "20": -0.17,
+   "33": -0.77,
+   "37": -4.4
+  },
+  "paper": {
+   "finite elements": {
+    "notches": [
+     [
+      35660000000.0,
+      -9.0
+     ],
+     [
+      38670000000.0,
+      -12.3
+     ]
+    ]
+   },
+   "measured": {
+    "notches": [
+     [
+      38600000000.0,
+      -5.6
+     ]
+    ],
+    "s21_db": {
+     "20": -0.47,
+     "36.7": -3.8
+    }
+   }
+  }
+ }
+}

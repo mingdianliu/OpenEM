@@ -1,0 +1,8 @@
+{
+ "which": "patch",
+ "script": "Simple_Patch_Antenna.py",
+ "seconds": 17.4,
+ "far_field_hz": 2455000000.0,
+ "directivity_dbi": 6.783894809571431,
+ "radiated_power_w": 3.5332468230545436e-26
+}

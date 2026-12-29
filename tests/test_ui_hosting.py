@@ -109,6 +109,38 @@ def test_a_public_origin_needs_a_sign_in_check_on_this_machine(sign_in):
             server.Access(8765, **bad)
 
 
+def test_a_link_with_an_invitation_signs_the_visitor_in_at_the_site(tmp_path, sign_in,
+                                                                     monkeypatch):
+    """With an invite path, the page that asks for the sign-in hands the token of the link to
+    that path of the site; without one it has no script at all."""
+    url, _ = sign_in
+    assert "<script" not in server.sign_in_page() and "signed-in members" in server.sign_in_page()
+    page = server.sign_in_page("/api/join")
+    assert page.count("<script>") == 1 and 'fetch("/api/join", {method: "POST"' in page
+    assert 'get("token")' in page and "history.replaceState" in page and "JOIN" not in page
+    for bad in ("api/join", "//other.example.org/join", "https://other.example.org/join",
+                "/a b", '/a"b', "/a?b=1", "/</script>", ""):
+        with pytest.raises(ValueError, match="invite-path"):
+            server.Access(8765, [PUBLIC], url, invite_path=bad)
+    with pytest.raises(ValueError, match="invite-path"):
+        server.Access(8765, invite_path="/api/join")           # no sign-in to invite to
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    httpd = server.make_server(0, _site(tmp_path), tmp_path / "projects", runner=_nothing,
+                               public_origins=[PUBLIC], auth_url=url, invite_path="/api/join")
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        assert "#token=" in server.banner(httpd) and "/api/join" in server.banner(httpd)
+        req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}/chat.html",
+                                     headers={"Host": HOST, "X-Forwarded-For": "203.0.113.9"})
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(req, timeout=30)
+        assert refused.value.code == 401
+        assert b'fetch("/api/join"' in refused.value.read()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 def _site(tmp_path):
     site = tmp_path / "site"
     (site / "data").mkdir(parents=True, exist_ok=True)

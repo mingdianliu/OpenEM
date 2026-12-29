@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import threading
 import time
 
 import numpy as np
@@ -27,6 +28,11 @@ FIELD_MAX = 240            # longest side of a field image kept for the page
 TIME_MAX = 800             # samples of a port voltage kept for the page
 CURVE_MAX = 41             # values of a curve handed to the language model at once
 PLOT_MAX = 400             # points of a curve drawn in the conversation
+
+
+#: A solve keeps the folder it works in and the function it reports its progress to in the
+#: modules of the solver, so two solves of one process take turns.
+_ONE_SOLVE = threading.Lock()
 
 
 class RunStopped(Exception):
@@ -199,32 +205,34 @@ def run_built(built, folder, progress=lambda phase, step=None, steps=None: None)
     from openem.nb import backend, solve_worker
 
     folder = pathlib.Path(folder)
-    backend.WORK_DIR = folder / "work"
     out = {"cells": int(np.prod(built.sim.grid.num_cells)),
            "time_steps": int(built.sim.num_time_steps)}
-    t0 = time.time()
     phase = ["solving"]
     ports = None
-    solve_worker.on_progress = lambda step, steps: progress(phase[0], int(step), int(steps))
-    try:
-        if built.ports:
-            def one(sim, task_name, verbose):
-                phase[0] = f"solving, port {task_name.split('-', 1)[1]} driven"
-                progress(phase[0])
-                return backend.run(sim, task_name=task_name, verbose=verbose)
+    with _ONE_SOLVE:
+        backend.WORK_DIR = folder / "work"
+        t0 = time.time()
+        solve_worker.on_progress = lambda step, steps: progress(phase[0], int(step), int(steps))
+        try:
+            if built.ports:
+                def one(sim, task_name, verbose):
+                    phase[0] = f"solving, port {task_name.split('-', 1)[1]} driven"
+                    progress(phase[0])
+                    return backend.run(sim, task_name=task_name, verbose=verbose)
 
-            data = rf.solve(built.sim, built.ports, built.freqs, drive=built.drive,
-                            task_name="port", verbose=False, run=one)
-            data.save(folder / "ports.npz")
-            if not np.any(np.isnan(data.s)) and np.allclose(data.impedances, data.impedances[0]):
-                data.to_touchstone(folder / f"result.s{len(built.ports)}p")
-            sims, ports = data.sim_data, data
-        else:
-            progress(phase[0])
-            sims = {"": backend.run(built.sim, task_name="run", verbose=False)}
-    finally:
-        solve_worker.on_progress = None
-    out["seconds"] = round(time.time() - t0, 2)
+                data = rf.solve(built.sim, built.ports, built.freqs, drive=built.drive,
+                                task_name="port", verbose=False, run=one)
+                data.save(folder / "ports.npz")
+                if (not np.any(np.isnan(data.s))
+                        and np.allclose(data.impedances, data.impedances[0])):
+                    data.to_touchstone(folder / f"result.s{len(built.ports)}p")
+                sims, ports = data.sim_data, data
+            else:
+                progress(phase[0])
+                sims = {"": backend.run(built.sim, task_name="run", verbose=False)}
+        finally:
+            solve_worker.on_progress = None
+        out["seconds"] = round(time.time() - t0, 2)
     progress("saving")
     _monitor_data(built, sims, folder, ports)
     return out

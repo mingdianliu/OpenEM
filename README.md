@@ -235,6 +235,16 @@ about twenty-five minutes on one GPU.
   ports and 28 million cells the time loop takes 21 s on one H800 and the whole run 73 to
   110 s; for the same simulated time the fastest processor engine of openEMS on 60 cores takes
   8 times as long.
+- **Structures that other programs publish.** Six of the tutorials of openEMS and five microwave
+  examples from the pages of Tidy3D (patches, filters, a transition, a horn, a sphere, a
+  coplanar line with a fence of vias): sixty-four runs on two to four meshes each, set beside
+  the tutorial's own script or the numbers of the page. Fourteen of them were repeated by
+  openEMS on OpenEM's grid, with the complex S-parameters within 0.076. On one of those boards
+  the second solver showed a defect of OpenEM, since corrected: a conductor whose surface lies
+  on grid lines could lose the field components on it to rounding. All 243 validation runs were
+  repeated with the correction; 210 are the same to the last bit, and in thirteen of those
+  fourteen grids the two solvers now hold the same conducting edges inside the outer faces of
+  the grid, edge for edge.
 
 **The assistant, measured.** [`evaluation/`](evaluation/README.md) lets a scripted user give the
 assistant of the chat interface thirty tasks (nine antennas, twelve lines and circuits, five
@@ -414,7 +424,7 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 | [`docs/validation.md`](docs/validation.md) | the 128-notebook comparison, one row per notebook |
 | [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 6,003 paired numbers and 1,125 figures, one page and one JSON file per notebook |
 | [`docs/performance.md`](docs/performance.md) | per-example timing against the reference implementation |
-| [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS |
+| [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D |
 | [`evaluation/README.md`](evaluation/README.md) | the assistant of the chat interface measured on 30 tasks with two language models |
 | [`benchmarks/README.md`](benchmarks/README.md) | throughput against FDTDX, gprMax, openEMS and Meep, and against the memory bandwidth of the card |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | the rule for changing solver code: the golden set must stay bit for bit identical |

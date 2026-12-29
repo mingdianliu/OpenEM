@@ -193,6 +193,12 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
   相差不超过 0.008 dB，阵元工作频段内的有源反射系数相差不超过 0.017。256 个端口、2,800 万格时，一张 H800
   上时间循环 21 秒，整次运行 73 到 110 秒；仿真同样长的时间，60 个处理器核上 openEMS 最快的引擎要用 8 倍
   的时间。
+- **别的程序公开的例子。** openEMS 自带教程里的 6 个，加上 Tidy3D 网页上的 5 个微波例子（贴片、滤波器、
+  转接、喇叭、金属球、带过孔栅栏的共面线），每个结构用 2 到 4 套网格，一共 64 次运行，和教程脚本自己的
+  结果或网页上的数字放在一起比。其中 14 次在同一套网格上用 openEMS 又算了一遍，复数 S 参数最多相差
+  0.076。这项对比还查出 OpenEM 的一个缺陷，已经改正：表面正好压在网格线上的导体，表面上的场分量会因为
+  浮点舍入被漏掉。改正后 243 次验证运行全部重算，其中 210 次和原来逐位相同；那 14 套同网格的算例里，
+  有 13 套两个求解器认定的导体边逐条相同（网格最外层的面不算）。
 
 **助手的评测。** [`evaluation/`](evaluation/README.md) 让一个按脚本说话的用户，把 30 个任务（9 个天线、
 12 个传输线和电路、5 个平面波问题、4 个波导和谐振腔）分别用详细和粗略两种说法交给对话界面里的助手，
@@ -323,7 +329,7 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
 | [`docs/validation.md`](docs/validation.md) | 128 本 notebook 的逐本对照 |
 | [`docs/comparisons/`](docs/comparisons/) | 同一批对照的完整数据：6,003 个配对数字、1,125 张图，一本一页外加一份 JSON |
 | [`docs/performance.md`](docs/performance.md) | 与参考实现的逐例耗时对照 |
-| [`validation/README.md`](validation/README.md) | 179 个传输线、电路、过孔、天线、金属壁面和整个频段上的损耗的算例对照解析公式、实测和功率守恒，其中 33 个还对照了 openEMS |
+| [`validation/README.md`](validation/README.md) | 179 个传输线、电路、过孔、天线、金属壁面和整个频段上的损耗的算例对照解析公式、实测和功率守恒，其中 33 个还对照了 openEMS；另有 64 次运行取自 openEMS 教程和 Tidy3D 例子网页上的结构 |
 | [`evaluation/README.md`](evaluation/README.md) | 对话界面里的助手在 30 个任务上、用两个语言模型做的评测 |
 | [`benchmarks/README.md`](benchmarks/README.md) | 和 FDTDX、gprMax、openEMS、Meep 比每秒更新的格数，以及和显卡内存带宽的上限比 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 改求解器代码的规矩：金标准必须保持按位相同 |

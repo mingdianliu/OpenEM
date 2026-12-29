@@ -1,0 +1,5 @@
+{
+ "which": "notch_filter",
+ "script": "MSL_NotchFilter.py",
+ "seconds": 7.9
+}

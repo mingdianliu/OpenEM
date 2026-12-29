@@ -1,0 +1,23 @@
+{
+ "case": "tutorial",
+ "which": "notch_filter",
+ "options": {
+  "cells_per_wavelength": 50,
+  "cells_w": 6,
+  "cells_h": 4
+ },
+ "cells": 514176,
+ "grid": [
+  208,
+  103,
+  24
+ ],
+ "time_steps": 2033669,
+ "warnings": [],
+ "seconds": 4.78,
+ "notch_hz": 3673127511.6125627,
+ "notch_s21_db": -48.305600357636884,
+ "s11_at_notch_db": -0.017178003570466033,
+ "s21_at_1ghz_db": -0.28327819676688454,
+ "s21_at_7ghz_db": -0.09340707723937912
+}
