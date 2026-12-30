@@ -81,6 +81,7 @@ openem/
 ├── apodization.py         切趾：频域监视器 DFT 累加的时间窗
 ├── tfsf1d.py              TFSF 盒的 1D 辅助网格
 ├── tfsf_oblique.py        斜入射 TFSF：辅助线沿 k̂，盒壳按投影位置插值
+├── oblique.py             周期单元里斜入射的平面波：每个频率的角度、一次运行能覆盖的频段、源随频率的修正（只见 numpy）
 ├── waveform.py            源的时间波形与频谱，转调 Tidy3D 不自己实现
 ├── serialize.py           Scene 的 npz 存取
 ├── results.py             求解结果的数据类
@@ -104,7 +105,7 @@ openem/
 │   ├── templates.py       搭建器的场景模板（和网站共用 templates.json）
 │   ├── store.py           项目、每次运行和对话记录在硬盘上怎么放：一个项目一个文件夹
 │   ├── studio.py          对话界面拿一份仿真描述做的三件事：画出模型和网格、在 GPU 上求解、把结果读回来
-│   ├── assistant.py       两个对话框背后的语言模型：chat-completions 接口，只能调用十个工具
+│   ├── assistant.py       两个对话框背后的语言模型：chat-completions 接口，只能调用十一个工具
 │   ├── codex.py           改用 Codex 命令行工具回答（用它自己的登录），它自带的能力全部关掉
 │   ├── command.py         改用任意一个命令行程序回答
 │   └── api.py             对话页面的请求：项目、描述、对话、运行
@@ -136,7 +137,8 @@ openem/
 `examples/`（可直接跑的小例子）、`docs/`，以及三个各带一份 README 的目录：
 
 - `validation/`：微带线、耦合线、共面线、带状线、滤波器、耦合器、过孔、天线、金属壁面和整个频段上的损耗共 179 个算例，和闭式公式、
-  发表的实测数据、功率守恒对照；其中 33 个还用 openEMS 在同一套网格线上算了一遍。
+  发表的实测数据、功率守恒对照；其中 33 个还用 openEMS 在同一套网格线上算了一遍。另有 42 次周期单元的运行
+  （`periodic.py`：斜入射的平面波、相控阵单元、衍射级次）和 64 次别的程序公开的例子（`published.py`）。
 - `evaluation/`：对话助手的评测。脚本扮演用户提需求、回答追问、点运行、问结果，助手给出的每个数字都由
   程序和运行的数据核对。另有一组对照不走对话界面，由模型直接写 Python 脚本（`evaluation/script.py`）。
 - `benchmarks/`：五个标准问题上的吞吐量测试，以及 FDTDX、gprMax、Meep、openEMS 在同样问题上的测法。

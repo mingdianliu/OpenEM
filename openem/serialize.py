@@ -262,6 +262,8 @@ def _save_mode_sources(d: dict, sc: Scene) -> None:
             v = getattr(m, f, None)
             if v is not None:
                 d[f"msrc{i}_{f}"] = v
+        if m.bb_complex:
+            d[f"msrc{i}_bb_complex"] = np.array(True)
 
 
 def _load_mode_sources(z) -> list:
@@ -276,6 +278,7 @@ def _load_mode_sources(z) -> list:
             ey_inc=z[f"msrc{i}_ey_inc"], ez_inc=z[f"msrc{i}_ez_inc"],
             hy_inc=z[f"msrc{i}_hy_inc"], hz_inc=z[f"msrc{i}_hz_inc"],
             amp_e=z[f"msrc{i}_amp_e"], amp_h=z[f"msrc{i}_amp_h"],
+            bb_complex=f"msrc{i}_bb_complex" in z,
             **{f: z[f"msrc{i}_{f}"] for f in _MSRC_BB_FIELDS
                if f"msrc{i}_{f}" in z}))
     return mode_sources

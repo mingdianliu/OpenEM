@@ -1,0 +1,21 @@
+{
+ "case": "periodic_row",
+ "options": {
+  "phase_x": 120.0
+ },
+ "cells": 5292,
+ "time_steps": 10492,
+ "seconds": 4.67,
+ "engine": "cpu",
+ "truncation": {
+  "feed": 8.32777568538491e-06
+ },
+ "freq_hz": [
+  10000000000.0,
+  12000000000.0
+ ],
+ "ports": 1,
+ "coupling_db": [
+  -2.34710237731611
+ ]
+}

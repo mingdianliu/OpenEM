@@ -191,6 +191,26 @@ def test_a_model_with_a_magnetic_wall_is_mirrored_in_it():
     assert crosscheck.unfold(whole) == whole                     # no magnetic wall is left
 
 
+def test_the_measured_line_is_compared_with_the_curves_of_its_paper(tmp_path):
+    done = report.results(STORED, published.PLAN)
+    z = published._curves(STORED, "ex_line_measured_20")
+    ghz, db = z["freq"] / 1e9, run._db(z["s21"])
+    # two curves made from a stored run: beside it up to 30 GHz and far from it above
+    points = np.linspace(2.0, 39.0, 38)
+    for name, below in (("measured.csv", 0.1), ("simulated.csv", -0.25)):
+        level = np.interp(points, ghz, db) - np.where(points <= 30.0, below, 5.0)
+        np.savetxt(tmp_path / name, np.c_[points, level], delimiter=",", header="x, y",
+                   comments="")
+    rows = published.table_paper(done, STORED, tmp_path / "measured.csv",
+                                 tmp_path / "simulated.csv")
+    assert rows[1][0] == "paper: finite elements" and rows[1][4:] == ["0.35 / 0.35", "n/a"]
+    row = next(r for r in rows if r[0] == "ex_line_measured_20")
+    assert row[1:4] == ["copper, sheets", "square posts", "434,484"]
+    assert row[4:] == ["0.10 / 0.10", "0.25 / 0.25"]
+    # the board that was measured only: fourteen runs
+    assert len(rows) - 2 == 14 and all(r[0].startswith("ex_line_measured") for r in rows[2:])
+
+
 def test_the_tables_of_the_page_come_from_the_stored_results():
     done, refs = report.results(STORED, published.PLAN), published.references(STORED)
     assert len(done) == len(published.PLAN) and set(refs) == set(tutorials.SCRIPTS)

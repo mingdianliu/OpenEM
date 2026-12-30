@@ -1,0 +1,23 @@
+{
+ "solver": "openems",
+ "version": "0.37.0",
+ "engine": "multithreaded",
+ "end": 1e-06,
+ "case": "periodic_walls",
+ "options": {
+  "walls": true
+ },
+ "grid": [
+  38,
+  38,
+  58
+ ],
+ "impedances": [
+  50.0
+ ],
+ "port_capacitance_f": [
+  1.779886045831168e-15
+ ],
+ "seconds": 0.93,
+ "cells": 83752
+}

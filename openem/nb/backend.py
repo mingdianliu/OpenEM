@@ -2034,8 +2034,9 @@ def _fieldtime_data(sim, sc, mon, ours):
             tgt.append(np.clip(s_m, float(sa.min()), float(sa.max())))
         v = colocate.interp_to(v, src, tgt)               # (nslots, x, y, z)
         v = np.moveaxis(v, 0, -1)                          # (x, y, z, t)
+        # a run with a phase shift between the cells of a periodic axis records complex fields
         comps[comp] = ScalarFieldTimeDataArray(
-            v.astype(float),
+            v.astype(complex) if np.iscomplexobj(v) else v.astype(float),
             coords=dict(x=xc, y=yc, z=zc, t=ts))
     if not comps:
         return None

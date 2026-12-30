@@ -28,15 +28,22 @@ It covers what a port or dipole driven structure of conductors and plain dielect
 - dispersive media whose cells take the poles of the permittivity
   (:class:`openem.model.Dispersion`), which is also how a loss tangent is held over a band
   (:mod:`openem.scene.wideband`);
-- absorbing (PML), conducting, magnetic-wall and periodic boundaries;
-- point dipoles (electric and magnetic, which is also how a lumped port drives), and plane waves
-  along z;
+- absorbing (PML), conducting, magnetic-wall and periodic boundaries, and periodic boundaries
+  with a phase shift from one cell to the next (Bloch boundaries);
+- point dipoles (electric and magnetic, which is also how a lumped port drives), plane waves
+  along z, and sources injected as a field profile on one plane (mode sources, beams, and plane
+  waves at an angle or along x or y);
 - frequency-domain field monitors and flux monitors with apodization, and field time monitors.
 
+With a phase shift between cells the fields are complex (:data:`C64`): the same step runs on
+complex arrays, the phase enters only where a difference wraps round the period, and everything
+else has real coefficients and so acts on the real and the imaginary part alike. It follows
+``solver._run_bloch`` and kernels/bloch.cu in what is injected and sampled when.
+
 Everything else raises ``NotImplementedError`` before the first step (:func:`refuse_unsupported`):
-dispersive media on an oblique interface, time-varying and fully anisotropic media, Bloch
-boundaries, total-field/scattered-field boxes, mode sources, flux time monitors and absorber
-slabs. Run those on the GPU solver.
+dispersive media on an oblique interface, time-varying and fully anisotropic media,
+total-field/scattered-field boxes, flux time monitors and absorber slabs. Run those on the GPU
+solver.
 
 Speed: about fifty whole-array passes per step, so of the order of ten million cell updates per
 second on one core. A structure of a few hundred thousand cells takes a few minutes.
@@ -68,17 +75,17 @@ PSI_AXIS = (1, 2, 2, 0, 0, 1)
 #: Memory a frequency-domain monitor may use for the steps it holds back between two batches.
 DFT_RING_BYTES = 32e6
 F32 = np.float32
+#: The fields of a run with a phase shift between cells
+C64 = np.complex64
 
 
 def refuse_unsupported(sc: Scene) -> None:
     """Raise ``NotImplementedError`` when the scene needs something this solver does not have."""
     missing = [what for flag, what in (
-        (sc.any_bloch, "Bloch boundaries"),
         (sc.any_dispersion_mix, "dispersive media on an oblique interface"),
         (sc.any_modulation, "time-varying media"),
         (sc.any_tensor, "fully anisotropic media"),
         (bool(sc.tfsf_sources), "total-field/scattered-field sources"),
-        (bool(sc.mode_sources), "mode sources"),
         (bool(sc.flux_time_monitors), "flux time monitors"),
         (bool(sc.absorbers), "absorber boundaries (use PML)"),
     ) if flag]
@@ -86,6 +93,17 @@ def refuse_unsupported(sc: Scene) -> None:
         raise NotImplementedError(
             "the CPU solver (OPENEM_ENGINE=cpu) does not cover: " + ", ".join(missing)
             + ". Run this simulation on the GPU solver")
+    if sc.any_bloch and sc.sources:
+        # the same wave in every cell cannot go with a phase shift from one cell to the next
+        raise NotImplementedError(
+            "a plane wave at normal incidence together with a phase shift between the cells of a "
+            "periodic axis: the wave has the same phase in every cell. Give the plane wave the "
+            "angle that goes with the phase shift, or take the phase shift away")
+    if sc.any_bloch and any(m.real_fields_only for m in sc.mode_sources):
+        # those terms were only ever checked on real fields (model.ModeSource.bb_complex)
+        raise NotImplementedError(
+            "a mode source with a profile that changes over the band together with a phase shift "
+            "between the cells of a periodic axis")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -148,10 +166,15 @@ def _e_coeffs(sc: Scene) -> tuple[list, list]:
     return ca, cb
 
 
-def _poles(sc: Scene) -> list:
+def _poles(sc: Scene, parts: int = 1) -> list:
     """Per E component that has dispersive cells: their flat indices, the first pole of every
     cell, the cell of every pole, and the coefficients and the state of the poles
-    (:class:`openem.model.Dispersion`, stepped as in kernels/dispersion.cu)."""
+    (:class:`openem.model.Dispersion`, stepped as in kernels/dispersion.cu).
+
+    The polarization of a cell is twice the real part of its poles, which is linear over the
+    reals only. A complex field therefore keeps two states (``parts=2``): one driven by its real
+    part and one by its imaginary part.
+    """
     if not sc.any_dispersion:
         return []
     d = sc.dispersion
@@ -172,7 +195,7 @@ def _poles(sc: Scene) -> list:
             comp=c, cells=np.ascontiguousarray(d.cell[mine], dtype=np.int64),
             first=first, owner=np.repeat(np.arange(mine.size), n),
             am1=d.am1[poles].astype(np.complex64), b=d.b[poles].astype(np.complex64),
-            p=np.zeros(poles.size, np.complex64)))
+            p=np.zeros(poles.size if parts == 1 else (parts, poles.size), np.complex64)))
     return out
 
 
@@ -188,11 +211,11 @@ def _surface_loss(sc: Scene) -> list:
              g[loss.comp == c]) for c in range(3) if np.any(loss.comp == c)]
 
 
-def _surface_wide(sc: Scene) -> tuple[list, list]:
+def _surface_wide(sc: Scene, dtype=F32) -> tuple[list, list]:
     """The loss of conductors that is stepped after the curl (:class:`openem.model.SurfaceLoss`
     with relaxation terms, or of one frequency with stiff faces; as in kernels/surface.cu):
     per H component next to a lossy face, and per E component with edges on a rim over a
-    band, the cells, the coefficients and the state of the terms."""
+    band, the cells, the coefficients and the state of the terms (of the type of the fields)."""
     loss = sc.surface_loss
     if loss is None or not loss.after_curl(sc.dt):
         return [], []
@@ -206,7 +229,7 @@ def _surface_wide(sc: Scene) -> tuple[list, list]:
         faces.append(SimpleNamespace(
             comp=c, cells=np.ascontiguousarray(loss.cell[pick], dtype=np.int64), kb=kb,
             g=(scale[pick] * total).astype(F32), am1=am1.astype(F32),
-            m=np.zeros(kb.shape, F32), prev=np.zeros(kb.shape[0], F32)))
+            m=np.zeros(kb.shape, dtype), prev=np.zeros(kb.shape[0], dtype)))
     edges = []
     if not loss.wide:                              # edges of one frequency are in ca and cb
         return faces, edges
@@ -219,43 +242,48 @@ def _surface_wide(sc: Scene) -> tuple[list, list]:
         edges.append(SimpleNamespace(
             comp=c, cells=np.ascontiguousarray(loss.edge_cell[pick], dtype=np.int64),
             scale=scale[pick].astype(F32), q=q[pick].astype(F32), am1=am1.astype(F32),
-            d=d.astype(F32), now=F32(now), psi=np.zeros((n, d.size), F32),
-            prev=np.zeros(n, F32), e=np.zeros(n, F32)))
+            d=d.astype(F32), now=F32(now), psi=np.zeros((n, d.size), dtype),
+            prev=np.zeros(n, dtype), e=np.zeros(n, dtype)))
     return faces, edges
 
 
-def _axis_tables(sc: Scene) -> list:
+def _axis_tables(sc: Scene, complex_fields: bool = False) -> list:
     """Per axis: the inverse spacings and what the two ends of the axis do to a difference.
 
     Inside the axis the neighbour of cell ``i`` is ``i+1`` (``i-1``) with weight one for every
     kind of boundary; only the last forward difference and the first backward difference read the
     tables. That is checked here, so a change of the tables cannot go unnoticed.
+
+    With ``complex_fields`` the tables carry the phase shift between cells of the axis
+    (``sc.bloch_k``), which sits in exactly those two weights.
     """
     out = []
     for ax, axis in enumerate(sc.grid.axes):
-        t = axis.index_tables()
+        shift = float(sc.bloch_k[ax]) if complex_fields else 0.0
+        t = axis.index_tables(bloch_k=shift) if shift else axis.index_tables()
         n = axis.n
         i = np.arange(n)
         inner_ok = (np.array_equal(t["nxt"][:-1], i[1:]) and np.all(t["mnx"][:-1] == 1.0)
                     and np.array_equal(t["prv"][1:], i[:-1]) and np.all(t["mpv"][1:] == 1.0))
-        if not inner_ok or np.iscomplexobj(t["mnx"]):
+        if not inner_ok or (np.iscomplexobj(t["mnx"]) and not complex_fields):
             raise NotImplementedError(
                 f"axis {'xyz'[ax]}: the boundary tables are not of the form this solver knows")
+        weight = C64 if complex_fields else F32
         out.append(SimpleNamespace(
             n=n,
             idl_p=_along(1.0 / axis.dl, ax),
             idl_d=_along(1.0 / axis.dl_dual, ax),
-            nxt_last=int(t["nxt"][n - 1]), mnx_last=F32(t["mnx"][n - 1]),
-            prv_first=int(t["prv"][0]), mpv_first=F32(t["mpv"][0]),
+            nxt_last=int(t["nxt"][n - 1]), mnx_last=weight(t["mnx"][n - 1]),
+            prv_first=int(t["prv"][0]), mpv_first=weight(t["mpv"][0]),
             pec_zero=np.flatnonzero(np.asarray(t["pec"]) == 0.0),
         ))
     return out
 
 
-def _pml_slabs(sc: Scene, at: str) -> list:
+def _pml_slabs(sc: Scene, at: str, dtype=F32) -> list:
     """Per axis, the absorber layers at its two ends for the ``at`` ("E" or "H") update: where
-    they are, their three coefficient arrays, and one psi array per psi slot that differentiates
-    along this axis."""
+    they are, their three coefficient arrays, and one psi array (of the type of the fields) per
+    psi slot that differentiates along this axis."""
     nx, ny, nz = sc.shape
     out = []
     for ax in range(3):
@@ -277,7 +305,7 @@ def _pml_slabs(sc: Scene, at: str) -> list:
                 a=_along(getattr(c, f"a_{at}"), ax),
                 b=_along(getattr(c, f"b_{at}"), ax),
                 invk=_along(getattr(c, f"inv_kappa_{at}"), ax),
-                psi={q: np.zeros(shape, F32) for q in range(6) if PSI_AXIS[q] == ax},
+                psi={q: np.zeros(shape, dtype) for q in range(6) if PSI_AXIS[q] == ax},
             ))
         out.append(slabs)
     return out
@@ -321,11 +349,22 @@ def _backward(f: np.ndarray, ax: int, t, out: np.ndarray) -> None:
 # Sources
 # ---------------------------------------------------------------------------------------------
 
-def _dipole_table(dipoles: list, n_total: int, num_time_steps: int, half: bool) -> list:
-    """Point dipoles as ``(component, flat indices, coefficients, amplitude table)`` groups."""
+def _dipole_table(dipoles: list, n_total: int, num_time_steps: int, half: bool,
+                  complex_fields: bool = False) -> list:
+    """Point dipoles as ``(component, flat indices, coefficients, amplitude table)`` groups. With
+    complex fields the table is the complex amplitude of the source (as inject_dipole_c takes
+    it), otherwise its real part."""
     out = []
     for d in dipoles:
-        amp = np.asarray(d.waveform.amp_half if half else d.waveform.amp_int, dtype=np.float64)
+        if complex_fields:
+            amp = d.waveform.amp_half_complex if half else d.waveform.amp_int_complex
+            if amp is None:
+                raise ValueError("the waveform of a dipole has no complex samples at the half "
+                                 "steps (an old scene file): build the scene again")
+            amp = np.asarray(amp, dtype=np.complex128)
+        else:
+            amp = np.asarray(d.waveform.amp_half if half else d.waveform.amp_int,
+                             dtype=np.float64)
         # The waveform is sampled out to the nominal step count only; running longer would need
         # more samples, and padding with zeros would quietly switch a continuous wave off.
         if n_total > amp.size - 1:
@@ -335,7 +374,8 @@ def _dipole_table(dipoles: list, n_total: int, num_time_steps: int, half: bool) 
         if not 0 <= int(d.component) <= 2:
             raise ValueError(f"dipole component {d.component}: expected 0, 1 or 2 (x, y, z)")
         out.append((int(d.component), np.asarray(d.indices, dtype=np.int64),
-                    np.asarray(d.coef, dtype=np.float64).astype(F32), amp.astype(F32)))
+                    np.asarray(d.coef, dtype=np.float64).astype(F32),
+                    amp.astype(C64 if complex_fields else F32)))
     return out
 
 
@@ -377,6 +417,54 @@ def _plane_waves(sc: Scene, n_total: int) -> list:
     return out
 
 
+def _on_plane(f: np.ndarray, axis: int, k: int) -> np.ndarray:
+    """The plane ``k`` of a field array along ``axis`` as a view whose two dimensions are the
+    tangential axes in cyclic order, ``((axis + 1) % 3, (axis + 2) % 3)``: the layout of the
+    profiles of a :class:`openem.model.ModeSource`."""
+    plane = f[_take(axis, k)]
+    return plane.T if axis == 1 else plane          # (x, z) of a y normal becomes (z, x)
+
+
+def _profile_sources(sc: Scene, n_total: int) -> list:
+    """Sources injected as a field profile on one plane (:class:`openem.model.ModeSource`: modes,
+    beams and plane waves at an angle), one entry per source and per broadband term: the planes,
+    the four profiles, the two pairs of coefficients (sources_setup._mode_source_entry) and the
+    two amplitude tables. Injection adds up, so the entries need no merging."""
+    out = []
+    for m in sc.mode_sources:
+        axis = sc.grid.axes[m.axis]
+        ks = int(m.plane_index)
+        kh = ks - 1 if m.direction > 0 else ks
+        # (H of t1, H of t2, E of t1, E of t2): solver's _MODE_SIGNS, one table for all normals
+        s1h, s2h, s1e, s2e = {+1: (-1.0, +1.0, +1.0, -1.0),
+                              -1: (+1.0, -1.0, +1.0, -1.0)}[int(m.direction)]
+        ch = sc.dt / cpml.MU_0 * float(1.0 / axis.dl[kh])
+        ce = float(1.0 / axis.dl_dual[ks])
+        terms = [(m.ey_inc, m.ez_inc, m.hy_inc, m.hz_inc, m.amp_e, m.amp_h)]
+        if m.bb_ey is not None:
+            terms += [(m.bb_ey[k], m.bb_ez[k], m.bb_hy[k], m.bb_hz[k], m.bb_amp_e[k],
+                       m.bb_amp_h[k]) for k in range(len(m.bb_ey))]
+        for e1, e2, h1, h2, amp_e, amp_h in terms:
+            if n_total > min(len(amp_e), len(amp_h)):
+                raise ValueError(f"asked to run {n_total} steps, but the amplitude tables of a "
+                                 f"source only hold {min(len(amp_e), len(amp_h))} samples")
+            out.append(SimpleNamespace(
+                axis=int(m.axis), t=((m.axis + 1) % 3, (m.axis + 2) % 3), ks=ks, kh=kh,
+                e1=np.asarray(e1).astype(C64), e2=np.asarray(e2).astype(C64),
+                h1=np.asarray(h1).astype(C64), h2=np.asarray(h2).astype(C64),
+                coef_h=(F32(s1h * ch), F32(s2h * ch)), coef_e=(F32(s1e * ce), F32(s2e * ce)),
+                amp_e=np.asarray(amp_e).astype(C64), amp_h=np.asarray(amp_h).astype(C64)))
+    return out
+
+
+def _times(profile: np.ndarray, amp, complex_fields: bool) -> np.ndarray:
+    """Profile times amplitude as the fields take it: the product itself when they are complex,
+    its real part otherwise (inject_mode_h_c and inject_mode_h)."""
+    if complex_fields:
+        return profile * amp
+    return profile.real * amp.real - profile.imag * amp.imag
+
+
 # ---------------------------------------------------------------------------------------------
 # Monitors
 # ---------------------------------------------------------------------------------------------
@@ -389,18 +477,24 @@ class _Dft:
     the sums in one matrix product with the phase factors, which is the sum the GPU kernels
     accumulate one step at a time (accumulate_dft and accumulate_dft_box): the cosine goes to the
     real part and the sine to the imaginary part, each times the apodization window.
+
+    With ``complex_fields`` the values are complex and the sum is that of accumulate_dft_c: of
+    ``u (cos + i sin)``, so the imaginary part of ``u`` adds ``-sin`` to the real part of the sum
+    and ``cos`` to its imaginary part.
     """
 
     def __init__(self, freqs, apodization, n_e: int, n_h: int, points: int, dt: float,
-                 n_total: int):
+                 n_total: int, complex_fields: bool = False):
         self.freqs = np.asarray(freqs, dtype=np.float64)
         nf = self.freqs.size
         self.n_e, self.n_h, self.points = n_e, n_h, points
         self.T = int(max(1, min(64, DFT_RING_BYTES // (8 * max((n_e + n_h) * points, 1)))))
         self.held = 0
         self.first = 0                                     # step of the first one held back
-        self.snap_e = np.zeros((self.T, n_e * points))
-        self.snap_h = np.zeros((self.T, n_h * points))
+        kind = np.complex128 if complex_fields else np.float64
+        self.complex_fields = complex_fields
+        self.snap_e = np.zeros((self.T, n_e * points), kind)
+        self.snap_h = np.zeros((self.T, n_h * points), kind)
         self.re = np.zeros((n_e + n_h, nf, points))
         self.im = np.zeros((n_e + n_h, nf, points))
         self.dt = dt
@@ -431,8 +525,13 @@ class _Dft:
             sin = np.sin(arg) * win[:, None]
             part = snap[: self.held]
             shape = (nf, nc, self.points)
-            self.re[c0:c0 + nc] += (cos.T @ part).reshape(shape).transpose(1, 0, 2)
-            self.im[c0:c0 + nc] += (sin.T @ part).reshape(shape).transpose(1, 0, 2)
+            if self.complex_fields:
+                re = cos.T @ part.real - sin.T @ part.imag
+                im = sin.T @ part.real + cos.T @ part.imag
+            else:
+                re, im = cos.T @ part, sin.T @ part
+            self.re[c0:c0 + nc] += re.reshape(shape).transpose(1, 0, 2)
+            self.im[c0:c0 + nc] += im.reshape(shape).transpose(1, 0, 2)
         self.held = 0
 
     def phasors(self) -> np.ndarray:
@@ -440,7 +539,7 @@ class _Dft:
         return self.re + 1j * self.im
 
 
-def _plane_monitor(m, sc: Scene, n_total: int) -> SimpleNamespace:
+def _plane_monitor(m, sc: Scene, n_total: int, complex_fields: bool = False) -> SimpleNamespace:
     """A flux monitor: the four tangential components on the whole plane, H averaged onto the
     plane of E along the normal (kernels/source_dft.cu, accumulate_dft)."""
     t1, t2 = transverse_axes(m.axis)
@@ -451,20 +550,20 @@ def _plane_monitor(m, sc: Scene, n_total: int) -> SimpleNamespace:
     return SimpleNamespace(
         name=m.name, axis=int(m.axis), t=(t1, t2), shape=(n1, n2),
         here=_take(m.axis, km), below=_take(m.axis, km - 1),
-        dft=_Dft(m.freqs, m.apodization, 2, 2, n1 * n2, sc.dt, n_total))
+        dft=_Dft(m.freqs, m.apodization, 2, 2, n1 * n2, sc.dt, n_total, complex_fields))
 
 
-def _box_monitor(m, sc: Scene, n_total: int) -> SimpleNamespace:
+def _box_monitor(m, sc: Scene, n_total: int, complex_fields: bool = False) -> SimpleNamespace:
     """A field monitor: all six components on an index box, at their own Yee positions."""
     i0, j0, k0 = (int(v) for v in m.origin)
     ni, nj, nk = (int(v) for v in m.box)
     return SimpleNamespace(
         name=m.name, box=(ni, nj, nk),
         index=(slice(i0, i0 + ni), slice(j0, j0 + nj), slice(k0, k0 + nk)),
-        dft=_Dft(m.freqs, m.apodization, 3, 3, ni * nj * nk, sc.dt, n_total))
+        dft=_Dft(m.freqs, m.apodization, 3, 3, ni * nj * nk, sc.dt, n_total, complex_fields))
 
 
-def _time_monitor(m) -> SimpleNamespace:
+def _time_monitor(m, dtype=F32) -> SimpleNamespace:
     """A field time monitor: the buffer and the two weights of each component. E is taken whole
     at the step; H is the average of the two half steps around it, so half of it comes from the
     step itself and half from the next one (kernels/source_dft.cu, sample_time_box)."""
@@ -477,7 +576,7 @@ def _time_monitor(m) -> SimpleNamespace:
         index=(slice(i0, i0 + ni), slice(j0, j0 + nj), slice(k0, k0 + nk)),
         first=[F32(1.0 if c < 3 else 0.5) for c in comps],
         second=[F32(0.0 if c < 3 else 0.5) for c in comps],
-        buf=np.zeros((len(comps), int(m.num_slots), ni, nj, nk), F32))
+        buf=np.zeros((len(comps), int(m.num_slots), ni, nj, nk), dtype))
 
 
 def _sample_time(tm, m_step: int, fields: list) -> None:
@@ -516,13 +615,15 @@ def _time_mon_guard(sc: Scene) -> int:
 
 def _sum2(w: np.ndarray, a: np.ndarray) -> float:
     """Volume-weighted sum of squares: the products in single precision, the sum in double, as
-    solver._sum2 does it."""
+    solver._sum2 does it (of a complex field, the squares of both parts)."""
+    if np.iscomplexobj(a):
+        return float(np.sum(w * (a.real * a.real + a.imag * a.imag), dtype=np.float64))
     return float(np.sum(w * a * a, dtype=np.float64))
 
 
 def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbose: bool = True,
         return_fields: bool = False, policy: shutoff_mod.Policy | None = None,
-        progress=None) -> Result:
+        progress=None, force_complex: bool = False) -> Result:
     """Run one simulation on the CPU.
 
     Args:
@@ -533,41 +634,57 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
         policy: The early-termination criteria; :func:`openem.shutoff.default_policy` by default.
         progress: Called as ``progress(step, n_total)`` at every early-termination check (every
             400 steps), whether or not the run may end early.
+        force_complex: Hold complex fields although no axis has a phase shift between its cells
+            (for tests: the real part then has to be what the real run gives).
 
     Raises:
         NotImplementedError: the scene needs a feature this solver does not have.
     """
     refuse_unsupported(sc)
+    cplx = bool(sc.any_bloch or force_complex)
+    kind = C64 if cplx else F32
     n_total = int(num_steps if num_steps is not None else sc.num_time_steps)
     nx, ny, nz = sc.shape
-    ex, ey, ez, hx, hy, hz = (np.zeros((nx, ny, nz), F32) for _ in range(6))
+    ex, ey, ez, hx, hy, hz = (np.zeros((nx, ny, nz), kind) for _ in range(6))
     e, h = [ex, ey, ez], [hx, hy, hz]
     fields = [ex, ey, ez, hx, hy, hz]
-    tabs = _axis_tables(sc)
+    tabs = _axis_tables(sc, cplx)
     ca, cb = _e_coeffs(sc)
     plain = [bool(np.all(a == 1.0)) for a in ca]       # ca of one everywhere: nothing to multiply
     ch = F32(sc.dt / cpml.MU_0)
-    slabs_h, slabs_e = _pml_slabs(sc, "H"), _pml_slabs(sc, "E")
+    slabs_h, slabs_e = _pml_slabs(sc, "H", kind), _pml_slabs(sc, "E", kind)
     # tangential E is zero on the planes the boundary tables mark: Ex on y and z walls, and so on
     walls = [[(ax, tabs[ax].pec_zero) for ax in range(3) if ax != c and tabs[ax].pec_zero.size]
              for c in range(3)]
 
     dip_e = _dipole_table([d for d in sc.dipoles if not d.magnetic], n_total,
-                          sc.num_time_steps, half=True)
+                          sc.num_time_steps, half=True, complex_fields=cplx)
     dip_h = _dipole_table([d for d in sc.dipoles if d.magnetic], n_total,
-                          sc.num_time_steps, half=False)
+                          sc.num_time_steps, half=False, complex_fields=cplx)
     # the weight of an electric dipole carries cb of its cell, so a dipole on a conductor is off
     dip_e = [(c, idx, -(cb[c][tuple(idx.T)]) * coef, amp) for c, idx, coef, amp in dip_e]
     dip_h = [(c, idx, -ch * coef, amp) for c, idx, coef, amp in dip_h]
     waves = _plane_waves(sc, n_total)
+    profiles = _profile_sources(sc, n_total)
+    for m in profiles:
+        want = (sc.shape[m.t[0]], sc.shape[m.t[1]])
+        if any(a.shape != want for a in (m.e1, m.e2, m.h1, m.h2)):
+            raise ValueError(f"the profiles of a source on a plane normal to {'xyz'[m.axis]} are "
+                             f"{m.e1.shape}, the plane has {want} cells")
     surface = [(h[c].reshape(-1), idx, g) for c, idx, g in _surface_loss(sc)]
-    wide_faces, wide_edges = _surface_wide(sc)
-    poles = {t.comp: t for t in _poles(sc)}
+    wide_faces, wide_edges = _surface_wide(sc, kind)
+    poles = {t.comp: t for t in _poles(sc, 2 if cplx else 1)}
     eps0_dt = F32(cpml.EPSILON_0 / sc.dt)
 
-    planes = [_plane_monitor(m, sc, n_total) for m in sc.flux_monitors]
-    boxes = [_box_monitor(m, sc, n_total) for m in sc.field_monitors]
-    tmons = [_time_monitor(m) for m in sc.field_time_monitors]
+    def parts(v: np.ndarray) -> np.ndarray:
+        """What drives the poles: the field, or the real and the imaginary part of a complex
+        field in turn (see :func:`_poles`)."""
+        return np.stack([v.real, v.imag]) if cplx else v
+
+    planes = [_plane_monitor(m, sc, n_total, cplx) for m in sc.flux_monitors]
+    boxes = [_box_monitor(m, sc, n_total, cplx) for m in sc.field_monitors]
+    tmons = [_time_monitor(m, kind) for m in sc.field_time_monitors]
+    wide = np.complex128 if cplx else np.float64
 
     pol = policy or shutoff_mod.default_policy(sc.shutoff, interval=SHUTOFF_INTERVAL)
     source_end = shutoff_mod.source_end_step(sc)
@@ -577,8 +694,8 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
              for a in (sc.eps_ex, sc.eps_ey, sc.eps_ez)]
     trace: list = []
 
-    w1 = np.empty((nx, ny, nz), F32)
-    w2 = np.empty((nx, ny, nz), F32)
+    w1 = np.empty((nx, ny, nz), kind)
+    w2 = np.empty((nx, ny, nz), kind)
 
     def curl(f_a, ax_a, f_b, ax_b, diff, slabs, slot):
         """``stretched d f_a / d ax_a  -  stretched d f_b / d ax_b`` into ``w1``; the two psi
@@ -603,6 +720,10 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
         for w in waves:
             target = hy if w.pol == 0 else hx
             target[:, :, w.kh] += w.coef_h * w.ex_inc[n]
+        for m in profiles:                 # the profile of E, with the amplitude at the whole step
+            for comp, coef, profile in ((m.t[0], m.coef_h[0], m.e2), (m.t[1], m.coef_h[1], m.e1)):
+                view = _on_plane(h[comp], m.axis, m.kh)
+                view += coef * _times(profile, m.amp_e[n], cplx)
         for t in wide_faces:
             # mu0 d(H + sum M)/dt = -curl E with the magnetization terms M of the faces: the
             # update above made H* = H + (what the curl and the sources add); the terms take
@@ -622,9 +743,10 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
             t = poles.get(c)
             if t is not None:
                 # P <- A P + B E^n; the curl loses (eps0 / dt) times the change of 2 Re(P)
-                dp = t.am1 * t.p + t.b * e[c].reshape(-1)[t.cells][t.owner]
+                dp = t.am1 * t.p + t.b * parts(e[c].reshape(-1)[t.cells][t.owner])
                 t.p += dp
-                w1.reshape(-1)[t.cells] -= eps0_dt * np.add.reduceat(2.0 * dp.real, t.first)
+                lost = np.add.reduceat(2.0 * dp.real, t.first, axis=-1)
+                w1.reshape(-1)[t.cells] -= eps0_dt * (lost[0] + 1j * lost[1] if cplx else lost)
             np.multiply(w1, cb[c], out=w1)
             if not plain[c]:
                 np.multiply(e[c], ca[c], out=e[c])
@@ -634,6 +756,11 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
         for w in waves:
             target = ex if w.pol == 0 else ey
             target[:, :, w.ks] += cb[w.pol][:, :, w.ks] * w.coef_e * w.hy_inc[n]
+        for m in profiles:                 # the profile of H, with the amplitude at the half step
+            for comp, coef, profile in ((m.t[0], m.coef_e[0], m.h2), (m.t[1], m.coef_e[1], m.h1)):
+                view = _on_plane(e[comp], m.axis, m.ks)
+                view += (_on_plane(cb[comp], m.axis, m.ks) * coef
+                         * _times(profile, m.amp_h[n], cplx))
         for c, idx, weight, amp in dip_e:
             np.add.at(e[c], tuple(idx.T), weight * amp[n])
         for t in wide_edges:
@@ -651,14 +778,14 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
             t.prev[:] = taken
             t.e[:] = new
         for t in poles.values():           # P <- P + B E^{n+1}, with the sources in E
-            t.p += t.b * e[t.comp].reshape(-1)[t.cells][t.owner]
+            t.p += t.b * parts(e[t.comp].reshape(-1)[t.cells][t.owner])
 
     def accumulate(n: int) -> None:
         for m in planes:
             t1, t2 = m.t
-            e_vals = np.stack([e[t1][m.here], e[t2][m.here]]).astype(np.float64)
-            h_vals = 0.5 * (np.stack([h[t1][m.here], h[t2][m.here]]).astype(np.float64)
-                            + np.stack([h[t1][m.below], h[t2][m.below]]).astype(np.float64))
+            e_vals = np.stack([e[t1][m.here], e[t2][m.here]]).astype(wide)
+            h_vals = 0.5 * (np.stack([h[t1][m.here], h[t2][m.here]]).astype(wide)
+                            + np.stack([h[t1][m.below], h[t2][m.below]]).astype(wide))
             m.dft.add(n, e_vals, h_vals)
         for m in boxes:
             m.dft.add(n, np.stack([f[m.index] for f in e]), np.stack([f[m.index] for f in h]))
@@ -669,7 +796,7 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
         w_e = sum(_sum2(v * ep, a) for v, ep, a in zip(vols, eps32, e))
         w_h = sum(_sum2(v, a) for v, a in zip(vols, h))
         m_u = 0.5 * (cpml.EPSILON_0 * w_e + cpml.MU_0 * w_h)
-        if planes:
+        if planes and not cplx:            # as solver._run_bloch: complex runs go without it
             fl = np.concatenate([
                 flux_mod.plane_flux(m.dft.phasors().reshape(4, -1, *m.shape), sc.grid, axis=m.axis)
                 for m in planes])

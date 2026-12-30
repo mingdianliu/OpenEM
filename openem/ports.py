@@ -372,12 +372,19 @@ def terminal_report(grid: Grid, cells: PortCells, pec: dict | None) -> tuple[int
 # Post-processing: voltages in time -> S-parameters
 # ---------------------------------------------------------------------------------------------
 
+def _samples(x) -> np.ndarray:
+    """Samples in time as double precision: real, or complex when the run held complex fields
+    (a phase shift between the cells of a periodic axis)."""
+    x = np.asarray(x)
+    return x.astype(np.complex128) if np.iscomplexobj(x) else x.astype(np.float64)
+
+
 def transform(samples: np.ndarray, times: np.ndarray, freqs: np.ndarray) -> np.ndarray:
     """Discrete-time Fourier transform ``sum_n x[n] exp(-j 2 pi f t[n])`` along the last axis.
 
     No ``dt`` factor: only ratios of transforms taken with the same step are ever used.
     """
-    x = np.asarray(samples, dtype=np.float64)
+    x = _samples(samples)
     t = np.asarray(times, dtype=np.float64)
     f = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
     out = np.empty(x.shape[:-1] + (f.size,), dtype=np.complex128)
@@ -391,7 +398,7 @@ def transform(samples: np.ndarray, times: np.ndarray, freqs: np.ndarray) -> np.n
 def half_step_average(v: np.ndarray) -> np.ndarray:
     """``(V[n+1] + V[n]) / 2`` along the last axis: the voltage the resistor sees over step ``n``,
     which is the one that belongs with the source sample at ``n + 1/2``."""
-    v = np.asarray(v, dtype=np.float64)
+    v = _samples(v)
     return 0.5 * (v[..., 1:] + v[..., :-1])
 
 
@@ -423,7 +430,7 @@ def sampled_average_transform(v: np.ndarray, times: np.ndarray, dt: float,
     Returns:
         ``(..., nf)``, on the scale of :func:`transform` of the record of every step.
     """
-    v = np.asarray(v, dtype=np.float64)
+    v = _samples(v)
     t = np.asarray(times, dtype=np.float64)
     w = 2.0 * np.pi * np.atleast_1d(np.asarray(freqs, dtype=np.float64))
     m = int(round(float(t[1] - t[0]) / dt))
@@ -482,7 +489,7 @@ def truncation_error(v_step: np.ndarray, t_half: np.ndarray, vs_hat: np.ndarray,
         vs_hat: ``(nf,)`` transform of the source voltage of the driven port.
         freqs, impedances, driven: As in :func:`s_column`.
     """
-    v_step = np.atleast_2d(np.asarray(v_step, dtype=np.float64))
+    v_step = np.atleast_2d(_samples(v_step))
     t_half = np.asarray(t_half, dtype=np.float64)
     r = np.asarray(impedances, dtype=np.float64)
     n = v_step.shape[-1]

@@ -595,27 +595,19 @@ def _mode_source_launch(mode_src, nz, nzp) -> ModeLaunch:
     return ModeLaunch(g2ms, b2ms, dims, amp[0], amp[1], bb_amp)
 
 
-def _mode_launch_tables(sc: Scene, d: Dims, broadband_ok: bool = True) -> dict:
+def _mode_launch_tables(sc: Scene, d: Dims) -> dict:
     """Mode source tables plus one set of launch parameters per injection entry (several sources =
     per-entry injection; the kernel accumulates, so they superpose naturally).
 
     For normal x the second dimension of the profile is z, padded to (ny, nzp) (the kernel's
     o = o1*w2+o2); for the other normals the second dimension is not z and the row width is that
-    axis' own n_t2.
-    ``broadband_ok=False`` (the Bloch path): the complex injection kernel does not handle
-    broadband mode sources yet, so any correction term fails closed. Returns
-    ``{"mode_srcs", "ms_launch"}``, both None when there is no mode source.
+    axis' own n_t2. Returns ``{"mode_srcs", "ms_launch"}``, both None when there is no mode
+    source.
     """
     mode_srcs = _mode_source(sc)
     ms_launch = None
     if mode_srcs is not None:
         ms_launch = [_mode_source_launch(m, d.nz, d.nzp) for m in mode_srcs]
-        if not broadband_ok and any(launch.bb for launch in ms_launch):
-            raise NotImplementedError(
-                "the complex injection kernel of the Bloch path does not handle broadband mode "
-                f"sources yet ({sum(len(launch.bb) for launch in ms_launch)} correction terms). "
-                "Silently injecting only the base term would drop the profile corrections at both "
-                "edges of the band, so stop instead.")
     return {"mode_srcs": mode_srcs, "ms_launch": ms_launch}
 
 

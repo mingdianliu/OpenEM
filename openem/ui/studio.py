@@ -15,6 +15,7 @@ Lengths go to the page in the unit of the description, frequencies in hertz.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import threading
 import time
@@ -126,6 +127,35 @@ def _far_fields(built, run_name: str, data, ports, saved: list, arrays: dict) ->
                       "ground": [["xyz"[w[0]], w[2]] for w in record["walls"]]})
 
 
+def _orders(md, key: str, arrays: dict, ports, run_name: str) -> dict:
+    """Store the diffraction orders of one monitor that carry power at some frequency: their
+    numbers along the two axes across the monitor, the power of each at every frequency and its
+    angle from the axis of the monitor in degrees (NaN where the order does not travel).
+
+    The power is a share of that of the plane wave (``share_of`` "wave"). A run driven through
+    a port has no such wave: there it is divided by the power available from the port ("port").
+    """
+    f = np.asarray(md.Etheta.f.values, dtype=np.float64)
+    power = np.asarray(md.power.values, dtype=np.float64)                 # (orders, orders, f)
+    theta = np.degrees(np.asarray(md.angles[0].values, dtype=np.float64))
+    of = "wave"
+    if ports is not None and run_name in ports.v:
+        power = power / ports.power_available(run_name)
+        of = "port"
+    first = np.asarray(md.Etheta.orders_x.values).astype(int)
+    second = np.asarray(md.Etheta.orders_y.values).astype(int)
+    travels = np.isfinite(theta) & (power > 0)
+    kept = [(i, j) for i in range(first.size) for j in range(second.size)
+            if travels[i, j].any()]
+    arrays[f"{key}_f"] = f
+    arrays[f"{key}_orders"] = np.array([[first[i], second[j]] for i, j in kept],
+                                       dtype=np.int64).reshape(-1, 2)
+    arrays[f"{key}_power"] = np.array([power[i, j] for i, j in kept]).reshape(-1, f.size)
+    arrays[f"{key}_angle"] = np.array(
+        [np.where(travels[i, j], theta[i, j], np.nan) for i, j in kept]).reshape(-1, f.size)
+    return {"share_of": of}
+
+
 def _monitor_data(built, sims: dict, folder: pathlib.Path, ports=None) -> list[dict]:
     """Save what the monitors of the description recorded; returns one entry per saved array."""
     saved, arrays = [], {}
@@ -140,6 +170,11 @@ def _monitor_data(built, sims: dict, folder: pathlib.Path, ports=None) -> list[d
             if mon["type"] == "flux":
                 arrays[f"{key}_f"] = np.asarray(md.flux.f.values, dtype=np.float64)
                 arrays[f"{key}_v"] = np.asarray(md.flux.values, dtype=np.float64).ravel()
+                saved.append(entry)
+                continue
+            if mon["type"] == "diffraction":
+                entry.update(_orders(md, key, arrays, ports, run_name),
+                             axes="".join(a for a in "xyz" if a != mon["axis"]))
                 saved.append(entry)
                 continue
             flat = [i for i, s in enumerate(mon["size"]) if s == 0]
@@ -213,6 +248,9 @@ def run_built(built, folder, progress=lambda phase, step=None, steps=None: None)
         backend.WORK_DIR = folder / "work"
         t0 = time.time()
         solve_worker.on_progress = lambda step, steps: progress(phase[0], int(step), int(steps))
+        # a run that diverged is an error here, not a set of results with nothing in them
+        raise_before = os.environ.get("OPENEM_NB_DIVERGED_RAISE")
+        os.environ["OPENEM_NB_DIVERGED_RAISE"] = "1"
         try:
             if built.ports:
                 def one(sim, task_name, verbose):
@@ -222,6 +260,10 @@ def run_built(built, folder, progress=lambda phase, step=None, steps=None: None)
 
                 data = rf.solve(built.sim, built.ports, built.freqs, drive=built.drive,
                                 task_name="port", verbose=False, run=one)
+                pulse = 10.0 / (2.0 * np.pi * rf.default_source_time(built.freqs).fwidth)
+                if any(_grew(t, v, pulse) for t, v in data.voltage_time.values()):
+                    raise backend.DivergenceError(
+                        "a port voltage ends larger than it was while the source was on")
                 data.save(folder / "ports.npz")
                 if (not np.any(np.isnan(data.s))
                         and np.allclose(data.impedances, data.impedances[0])):
@@ -230,12 +272,40 @@ def run_built(built, folder, progress=lambda phase, step=None, steps=None: None)
             else:
                 progress(phase[0])
                 sims = {"": backend.run(built.sim, task_name="run", verbose=False)}
+        except backend.DivergenceError as exc:
+            raise RuntimeError(_diverged(built.sim)) from exc
         finally:
             solve_worker.on_progress = None
+            if raise_before is None:
+                os.environ.pop("OPENEM_NB_DIVERGED_RAISE", None)
+            else:
+                os.environ["OPENEM_NB_DIVERGED_RAISE"] = raise_before
         out["seconds"] = round(time.time() - t0, 2)
     progress("saving")
     _monitor_data(built, sims, folder, ports)
     return out
+
+
+def _grew(t, v, pulse: float) -> bool:
+    """Whether the port voltages ``v`` over the times ``t`` are larger in the last tenth of a
+    record than they were while the source was on, the first ``pulse`` seconds: the sign of a
+    field that grows by itself. A record shorter than two pulses is not judged."""
+    t, v = np.asarray(t, dtype=float), np.abs(np.atleast_2d(v))
+    on, last = t <= pulse, t >= t[-1] - 0.1 * (t[-1] - t[0])
+    return bool(t[-1] > 2.0 * pulse and on.any() and v[:, last].max() > v[:, on].max())
+
+
+def _diverged(sim) -> str:
+    """What to tell the user of a run whose field grew instead of dying away."""
+    text = ("the run diverged: the field grew by itself, which a structure without gain cannot "
+            "do, so there are no results")
+    sides = [getattr(sim.boundary_spec, axis).minus for axis in "xyz"]
+    if any(type(side).__name__ in ("Periodic", "BlochBoundary") for side in sides):
+        text += (". With periodic sides this happens at a frequency where a diffraction order "
+                 "starts to travel: its wave runs along the absorber, which does not take it up. "
+                 "Keep that frequency well outside the band, and leave half a wavelength of air "
+                 "or more between the structure and the absorber")
+    return text
 
 
 # ---------------------------------------------------------------------------------------------
@@ -266,7 +336,17 @@ def results(folder) -> dict:
     out = {"description": json.loads((folder / "description.json").read_text()),
            "files": sorted(p.name for p in folder.iterdir()
                            if p.suffix in (".npz",) or p.name.startswith("result.s")),
-           "fields": [], "flux": [], "far_fields": []}
+           "fields": [], "flux": [], "far_fields": [], "diffraction": []}
+    tilted = next((src for src in out["description"]["sources"] if "angle" in src), None)
+    if tilted is not None:
+        from openem import oblique
+        from openem import spec as sp
+
+        f = sp.frequencies(out["description"])
+        angles = np.degrees(oblique.angle(f, 0.5 * (f.min() + f.max()),
+                                          np.radians(tilted["angle"])))
+        out["incidence"] = {"freq": f.tolist(), "angle": np.round(angles, 6).tolist(),
+                            "axis": tilted["axis"], "towards": tilted["towards"]}
     data = _ports(folder)
     if data is not None:
         out["freq"] = data.freqs.tolist()
@@ -287,7 +367,9 @@ def results(folder) -> dict:
             out["voltage"][inp] = {"t": t[::step].tolist(), "tail": data.tail[inp],
                                    "truncation": _finite(data.truncation.get(inp)),
                                    "decayed": bool(data.decayed.get(inp, False)),
-                                   "v": [np.asarray(row[::step], dtype=float).tolist()
+                                   # with a phase between cells the record is complex:
+                                   # its real part is the voltage of the pulse as drawn
+                                   "v": [np.real(row[::step]).astype(float).tolist()
                                          for row in v]}
     listing = folder / "monitors.json"
     if listing.exists() and (folder / "monitors.npz").exists():
@@ -297,6 +379,12 @@ def results(folder) -> dict:
                 if e["type"] == "flux":
                     out["flux"].append({**e, "freq": z[f"{k}_f"].tolist(),
                                         "value": z[f"{k}_v"].tolist()})
+                elif e["type"] == "diffraction":
+                    out["diffraction"].append({
+                        **e, "freq": z[f"{k}_f"].tolist(), "orders": z[f"{k}_orders"].tolist(),
+                        "power": np.round(z[f"{k}_power"], 6).tolist(),
+                        "angle": [[_finite(a) if _finite(a) is None else round(float(a), 6)
+                                   for a in row] for row in z[f"{k}_angle"]]})
                 elif e["type"] == "far_field":
                     out["far_fields"].append({**e, "cuts": _cuts(z[f"{k}_theta"], z[f"{k}_phi"],
                                                                  z[f"{k}_d"])})
@@ -486,6 +574,53 @@ def flux(folder, monitor: str | None = None, f_min=None, f_max=None, points: int
             "flux_w": np.interp(at, f, v).tolist(),
             "note": "power through the monitor along its positive axis, in watts; a wave that "
                     "travels the other way counts negative"}
+
+
+def orders(folder, monitor: str | None = None, f_min=None, f_max=None, points: int = 11) -> dict:
+    """The diffraction orders of a monitor at recorded frequencies of a range, for the results
+    chat.
+
+    Args:
+        monitor: Name of the diffraction monitor; by default the first one.
+        f_min, f_max: The range in Hz; by default everything recorded.
+        points: The most frequencies to return, at most 21, spread evenly over the recorded
+            ones of the range.
+    """
+    folder = pathlib.Path(folder)
+    listing = folder / "monitors.json"
+    entries = [e for e in (json.loads(listing.read_text()) if listing.exists() else [])
+               if e["type"] == "diffraction"]
+    names = [e["monitor"] for e in entries]
+    if not entries:
+        raise ValueError("this run recorded no diffraction orders: add a diffraction monitor "
+                         "and run again")
+    picked = [e for e in entries if monitor is None or e["monitor"] == monitor]
+    if not picked:
+        raise ValueError(f"no diffraction monitor {monitor!r}; the diffraction monitors are "
+                         f"{names}")
+    e = picked[0]
+    with np.load(folder / "monitors.npz", allow_pickle=False) as z:
+        k = e["key"]
+        f, numbers, power, angle = (z[f"{k}_f"], z[f"{k}_orders"], z[f"{k}_power"],
+                                    z[f"{k}_angle"])
+    inside = np.flatnonzero((f >= (f.min() if f_min is None else float(f_min)))
+                            & (f <= (f.max() if f_max is None else float(f_max))))
+    if not inside.size:
+        raise ValueError(f"the monitor holds {f.min():.6g} to {f.max():.6g} Hz")
+    take = inside[np.unique(np.linspace(0, inside.size - 1,
+                                        max(1, min(int(points), 21))).round().astype(int))]
+    rows = [{"order": [int(m), int(n)], "power": np.round(power[i, take], 6).tolist(),
+             "angle_deg": [None if not np.isfinite(a) else round(float(a), 3)
+                           for a in angle[i, take]]}
+            for i, (m, n) in enumerate(numbers) if np.isfinite(angle[i, take]).any()]
+    of = ("the power available from the driven port" if e.get("share_of") == "port"
+          else "the power of the plane wave")
+    return {"monitor": e["monitor"], "run": e["run"], "frequency_hz": f[take].tolist(),
+            "orders": rows, "total": np.round(power[:, take].sum(axis=0), 6).tolist(),
+            "note": f"order: its numbers along {e['axes'][0]} and {e['axes'][1]}; power: the "
+                    f"share of {of} that the order carries through the monitor; angle_deg: the "
+                    "angle between its direction of travel and the axis of the monitor, null "
+                    "at a frequency where the order does not travel"}
 
 
 #: A minimum of a transmission curve counts as a notch when it lies this far below the highest

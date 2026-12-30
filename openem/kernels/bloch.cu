@@ -16,8 +16,13 @@
 // Bloch never compiles or launches them and is bitwise unchanged, on a single code path, the same
 // way the absorber and the modulation kernels do it.
 //
-// The complex subset excludes dispersion, tensors, modulation and loss (the host fails closed
-// otherwise), so update_e_c has no hist term and ca/cb are the explicit coefficients of a pure eps.
+// ca/cb are the real coefficients of the real path, with its conductivity, the implicit coupling
+// of dispersion, perfectly conducting cells and the edges on the rim of a foil. update_e_c has no
+// history term: the dispersive cells get theirs from the two kernels at the end of this file.
+// Everything else that is linear with real coefficients (the loss on conducting faces, the
+// absorber decay, the second pass of the dispersion) is the kernel of the real path, launched
+// once on the real parts and once on the imaginary parts. Tensors, time-varying media and mixed
+// dispersive cells stay out (the host fails closed).
 //
 // Memory layout and launch match yee.cu: C order (nx, ny, nz), with the thread x dimension mapped
 // to k.
@@ -122,9 +127,9 @@ extern "C" __global__ void update_h_c(
     }
 }
 
-// Complex variant of the E update. The subset is lossless and non-dispersive, so ca/cb are the
-// explicit coefficients of a pure eps, real and per cell, and there is no hist term. pec is a real
-// mask and behaves as in yee.cu.
+// Complex variant of the E update. ca/cb are real and per cell, as on the real path; there is no
+// hist term here (dispersion_pre_part / dispersion_lost_part below). pec is a real mask and
+// behaves as in yee.cu.
 extern "C" __global__ void update_e_c(
     float* __restrict__ Exr, float* __restrict__ Exi,
     float* __restrict__ Eyr, float* __restrict__ Eyi,
@@ -478,4 +483,83 @@ extern "C" __global__ void accumulate_dft_c(
         re[o] += vr[cc] * cr - vi[cc] * si;
         im[o] += vr[cc] * si + vi[cc] * cr;
     }
+}
+
+
+// ---- Dispersive media under complex fields ----
+// The polarization of a cell is twice the real part of its poles (kernels/dispersion.cu), which is
+// linear over the reals only. A complex field therefore keeps two sets of pole states, one driven
+// by its real part and one by its imaginary part, and every kernel of the dispersion is launched
+// once per part, on that part's three field arrays and that part's states.
+//
+// update_e_c has no history term, so the two kernels below put it around that update:
+//
+//   dispersion_pre_part    before update_e_c: P <- A P + B E^n, and keep per entry what the
+//                          update is going to miss, lost = cb (eps0/dt) sum 2 Re(P_half - P^n)
+//   update_e_c             E* = ca E^n + cb curl H
+//   dispersion_lost_part   E^{n+1} = E* - lost
+//   dispersion_post        the kernel of the real path, after the sources of the E step:
+//                          P <- P + B E^{n+1}
+//
+// Together that is E^{n+1} = ca E^n + cb (curl H - (eps0/dt) W) of the real path. The history is
+// kept per entry and not in three dense arrays as there: two parts would take six of them.
+//
+// On a conducting wall the real path multiplies the whole update by the wall mask; lost gets the
+// same mask here, so a dispersive cell on a wall stays at zero. The flat index is that of the
+// fields, (i*ny + j)*nz + k with nz the allocated length along z.
+extern "C" __global__ void dispersion_pre_part(
+    float* __restrict__ p_re, float* __restrict__ p_im,
+    float* __restrict__ lost,          // (n_entry,) what dispersion_lost_part takes off E
+    const float* __restrict__ lut_am1_re, const float* __restrict__ lut_am1_im,
+    const float* __restrict__ lut_b_re, const float* __restrict__ lut_b_im,
+    const int* __restrict__ cidx,
+    const int* __restrict__ comp, const int* __restrict__ cell,
+    const int* __restrict__ ofs,
+    const float* __restrict__ Ex, const float* __restrict__ Ey,
+    const float* __restrict__ Ez,      // one part of the field: the three real or imaginary arrays
+    const float* __restrict__ cbx, const float* __restrict__ cby,
+    const float* __restrict__ cbz,
+    const float* __restrict__ pec_x, const float* __restrict__ pec_y,
+    const float* __restrict__ pec_z,
+    const float cw,                    // eps0 / dt
+    const int ny, const int nz, const int n_entry)
+{
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= n_entry) return;
+
+    const int c = comp[e], id = cell[e];
+    const float en = (c == 0) ? Ex[id] : ((c == 1) ? Ey[id] : Ez[id]);
+    float w = 0.0f;
+    for (int t = ofs[e]; t < ofs[e + 1]; ++t) {
+        // the increment (A-1) P + B E, as in dispersion_pre and for the reason given there
+        const float pr = p_re[t], pi = p_im[t];
+        const int ci = cidx[t];
+        const float ar = lut_am1_re[ci], ai = lut_am1_im[ci];
+        const float dr = ar * pr - ai * pi + lut_b_re[ci] * en;
+        const float di = ar * pi + ai * pr + lut_b_im[ci] * en;
+        p_re[t] = pr + dr;
+        p_im[t] = pi + di;
+        w += 2.0f * dr;                 // the physical polarization is 2 Re(P)
+    }
+    const int k = id % nz, j = (id / nz) % ny, i = id / (nz * ny);
+    const float cb = (c == 0) ? cbx[id] : ((c == 1) ? cby[id] : cbz[id]);
+    const float wall = (c == 0) ? pec_y[j] * pec_z[k]
+                     : ((c == 1) ? pec_z[k] * pec_x[i] : pec_x[i] * pec_y[j]);
+    lost[e] = cb * (cw * w) * wall;
+}
+
+// A pair (comp, cell) appears in one entry only, so no two threads write the same value.
+extern "C" __global__ void dispersion_lost_part(
+    float* __restrict__ Ex, float* __restrict__ Ey, float* __restrict__ Ez,
+    const float* __restrict__ lost,
+    const int* __restrict__ comp, const int* __restrict__ cell,
+    const int n_entry)
+{
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= n_entry) return;
+
+    const int c = comp[e], id = cell[e];
+    if (c == 0)      Ex[id] -= lost[e];
+    else if (c == 1) Ey[id] -= lost[e];
+    else             Ez[id] -= lost[e];
 }

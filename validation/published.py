@@ -10,13 +10,16 @@ Tidy3D (``examples.py``).
                                                                     the tutorials' own scripts
                                                                     (needs openEMS)
     python -m validation.published show FOLDER [--json FILE]        the tables, from the results
+    python -m validation.published paper FOLDER MEASURED SIMULATED  the measured coplanar line
+                                                                    against the curves of its paper
 
 ``run`` writes ``FOLDER/<label>/result.json`` and ``curves.npz`` as ``validation.report`` does.
 ``scripts`` runs the tutorial scripts unchanged, as openEMS installs them in ``TUTORIALS``
 (its ``share/openEMS/python/Tutorials``), and keeps their numbers and curves in
 ``FOLDER/scripts/<tutorial>/``. ``show`` also lists the runs that openEMS repeated on OpenEM's
 own grid (``validation.crosscheck``): those with a comparison in ``FOLDER/crosscheck/`` and the
-result of openEMS in ``FOLDER/openems/<label>/``.
+result of openEMS in ``FOLDER/openems/<label>/``. ``paper`` takes the two files with the curves
+of the paper of the coplanar line (``examples.PAPER_CURVES``), which are not kept here.
 """
 
 from __future__ import annotations
@@ -391,12 +394,50 @@ def table_example_line(done: dict, refs: dict, folder) -> list:
             rows += [[name, "copper, 17.78 thick", "none" if model == "open" else "round",
                       "n/a", "n/a", notches(curve.get("notches", [])),
                       levels(curve.get("s21_db", {}))] for name, curve in shown.items()]
-        metal = "copper" if o.get("conductor", "copper") == "copper" else "perfect"
-        vias = ("none" if model == "open" else
-                "round, in steps" if o.get("posts") == "round" else "square posts")
         head = _head(done, label)
-        rows.append(head[:1] + [f"{metal}, {'17.78 thick' if o.get('thick') else 'sheets'}",
-                                vias] + head[1:] + [notches(r["notches"]), levels(r["s21_db"])])
+        rows.append(head[:1] + _line_build(o) + head[1:]
+                    + [notches(r["notches"]), levels(r["s21_db"])])
+    return rows
+
+
+def _line_build(options: dict) -> list:
+    """How a board of the coplanar line is drawn: its conductors and its vias."""
+    metal = "copper" if options.get("conductor", "copper") == "copper" else "perfect"
+    vias = ("none" if options.get("model", "fence") == "open" else
+            "round, in steps" if options.get("posts") == "round" else "square posts")
+    return [f"{metal}, {'17.78 thick' if options.get('thick') else 'sheets'}", vias]
+
+
+def table_paper(done: dict, folder, measured, simulated, below: float = 30.0) -> list:
+    """The board of the coplanar line that was measured, against the two curves of its paper:
+    the largest and the root-mean-square difference of S21 in dB up to ``below`` GHz, where the
+    side grounds do not resonate yet, taken at the points of the curve of the paper.
+
+    Args:
+        measured, simulated: The files of ``examples.PAPER_CURVES``: a line of names, then
+            frequency in GHz and S21 in dB.
+    """
+    paper = {name: np.loadtxt(file, delimiter=",", skiprows=1)
+             for name, file in (("measured", measured), ("finite elements", simulated))}
+
+    def apart(ghz, db, name) -> str:
+        theirs = paper[name][paper[name][:, 0] <= below]
+        d = np.interp(theirs[:, 0], ghz, db) - theirs[:, 1]
+        return f"{np.abs(d).max():.2f} / {np.sqrt((d ** 2).mean()):.2f}"
+
+    rows = [["case", "conductors", "vias", "cells",
+             f"S21 from the measurement up to {below:g} GHz, largest / rms dB",
+             "from the finite elements"],
+            ["paper: finite elements", "copper, 17.78 thick", "round", "n/a",
+             apart(*paper["finite elements"].T, "measured"), "n/a"]]
+    for label, _ in _of(done, "via_fence_line"):
+        options = done[label]["options"]
+        if options.get("model") != "measured":
+            continue
+        z = _curves(folder, label)
+        mine = z["freq"] / 1e9, cases._db(z["s21"])
+        rows.append([label] + _line_build(options) + [f"{done[label]['cells']:,}"]
+                    + [apart(*mine, name) for name in paper])
     return rows
 
 
@@ -472,6 +513,10 @@ def main(argv) -> int:
         return 0
     if argv[0] == "show":
         show(argv[1], argv[argv.index("--json") + 1] if "--json" in argv else None)
+        return 0
+    if argv[0] == "paper":
+        report.print_table("The measured coplanar line against the curves of its paper",
+                           table_paper(report.results(argv[1], PLAN), *argv[1:4]))
         return 0
     raise SystemExit(f"cannot read the argument {argv[0]!r}")
 

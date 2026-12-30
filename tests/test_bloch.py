@@ -28,11 +28,13 @@ import pytest
 
 cp = pytest.importorskip("cupy")
 
-from openem import cpml, serialize, solver
+from openem import cpml, cpu_solver, serialize, solver
 from openem.grid import Axis, Grid
-from openem.model import (FieldTimeMonitor, FluxMonitor, FluxTimeMonitor,
+from openem.model import (AbsorberSlab, FieldTimeMonitor, FluxMonitor, FluxTimeMonitor,
                              PointDipole, Scene)
 from openem.waveform import Waveform
+
+from test_cpu_bloch import FACES, _all, _cell, _close
 
 C0 = cpml.C_0
 
@@ -116,7 +118,7 @@ def test_kernel_count_and_complex_variants(kernels):
     names = kernels.names
     # 37 + 4 (update_e_ade_lean / update_e_lut_shell / update_h_lean / update_h_shell:
     # the interior/boundary-shell split, measured)
-    assert len(names) == 62, names  # +4: sample_time_batch(P27), dft_*_sub(P33),
+    assert len(names) == 64, names  # +4: sample_time_batch(P27), dft_*_sub(P33),
                                     #     absorb_batch(P36)
                                     # +2: update_he_fused / update_e_lut_edge
                                     #     (P41 H/E fusion, off by default, measured)
@@ -128,6 +130,8 @@ def test_kernel_count_and_complex_variants(kernels):
                                     #     (the surface resistance of real metals)
                                     # +2: surface_wide_h / surface_wide_e
                                     #     (the surface impedance of a metal over a band)
+                                    # +2: dispersion_pre_part / dispersion_lost_part
+                                    #     (dispersive media under complex fields)
     for _n in ("surface_loss_h", "surface_wide_h", "surface_wide_e"):
         assert _n in names, _n
     assert "absorb_batch" in names
@@ -216,6 +220,71 @@ def test_k0_complex_equals_real_re_plus_im(kernels):
     scale = max(float(np.max(np.abs(tr))), 1e-30)
     assert float(np.max(np.abs(tc.real - tr))) / scale < 1e-6
     assert float(np.max(np.abs(tc.imag - ti))) / scale < 1e-6
+
+
+# ------------------------------------------- the same on a cell with every term of the step
+
+@pytest.mark.parametrize("faces", ("",) + FACES)
+def test_the_complex_path_agrees_with_the_numpy_solver(faces, kernels):
+    """A cell with a phase shift, uneven mesh lines, conductivity, perfect conductors, a
+    dispersive patch and lossy conductor faces of each kind: the two solvers hold the same
+    fields, phasors and time samples, to the rounding of single precision. The numpy solver has
+    the statements that fix the sign of the phase and the two states of the poles
+    (tests/test_cpu_bloch.py); this carries them over."""
+    steps = 300
+    run = dict(num_steps=steps, use_shutoff=False, verbose=False, return_fields=True)
+    sc = _cell(shift=0.25, steps=steps, faces=faces)
+    want = _all(cpu_solver.run(sc, **run))
+    got = _all(solver.run(sc, kernels=kernels, **run))
+    assert set(want) == set(got)
+    for name in want:
+        assert np.iscomplexobj(got[name]), name
+        _close(want[name], got[name], 1e-4, name)
+
+
+@pytest.mark.parametrize("faces", FACES)
+def test_k0_complex_equals_real_with_every_term(faces, kernels):
+    """Forced complex fields without a phase shift on that cell: the real part is the real path,
+    the imaginary part the real path of the source a quarter period later."""
+    steps, phase = 300, 0.7
+    run = dict(num_steps=steps, use_shutoff=False, verbose=False, return_fields=True,
+               kernels=kernels)
+    both = _all(solver.run(_cell(steps=steps, phase=phase, faces=faces), force_complex=True,
+                           **run))
+    re = _all(solver.run(_cell(steps=steps, phase=phase, faces=faces), **run))
+    im = _all(solver.run(_cell(steps=steps, phase=phase - np.pi / 2, faces=faces), **run))
+    assert set(both) == set(re)
+    for name in both:
+        _close(re[name] + 1j * im[name], both[name], 1e-4, name)
+
+
+@pytest.mark.parametrize("slabs", [1, 2])
+def test_absorber_slabs_decay_complex_fields_as_real_ones(slabs, kernels):
+    """Absorber slabs multiply the real and the imaginary parts by the same factors, with one
+    slab (launched slab by slab) as with two (one batched launch), and the poles inside a slab
+    decay with their field. With a single slab the complex path used to skip the decay."""
+    from dataclasses import replace
+
+    steps, phase = 300, 0.7
+    decay = np.array([0.99, 0.96, 0.9, 0.8, 0.7])
+    # the first slab holds two of the dispersive cells (z = 10) and the flux plane (z = 11)
+    layers = [AbsorberSlab(axis=2, g0=8, decay_int=decay, decay_half=np.sqrt(decay)),
+              AbsorberSlab(axis=1, g0=1, decay_int=decay[:2], decay_half=np.sqrt(decay[:2]))]
+    run = dict(num_steps=steps, use_shutoff=False, verbose=False, return_fields=True,
+               kernels=kernels)
+
+    def cell(ph, absorb=True):
+        sc = _cell(steps=steps, phase=ph, faces="wide")
+        return replace(sc, absorbers=layers[:slabs]) if absorb else sc
+
+    both = _all(solver.run(cell(phase), force_complex=True, **run))
+    re = _all(solver.run(cell(phase), **run))
+    im = _all(solver.run(cell(phase - np.pi / 2), **run))
+    for name in both:
+        _close(re[name] + 1j * im[name], both[name], 1e-4, name)
+    # and the slabs do take something away
+    free = _all(solver.run(cell(phase, absorb=False), force_complex=True, **run))
+    assert np.linalg.norm(free["plane"] - both["plane"]) > 0.05 * np.linalg.norm(free["plane"])
 
 
 # ------------------------------------------------------------ criterion 2a: k=0.5 antiperiodic

@@ -106,15 +106,28 @@ PUBLISHED = {
         "measured": {
             "notches": [[35.55e9, -10.1], [38.64e9, -14.0]],
             "s21_db": {"10": -0.13, "20": -0.17, "33": -0.77, "37": -4.4},
-            # the two curves of Sain and Melde that the page draws with its own, read less
-            # surely (to 0.1 GHz and 0.5 dB or so): their finite-element solver, dotted, and
-            # their measurement, dashed, where the first notch is a shoulder at 36.7 GHz
-            "paper": {"finite elements": {"notches": [[35.66e9, -9.0], [38.67e9, -12.3]]},
-                      "measured": {"notches": [[38.6e9, -5.6]],
-                                   "s21_db": {"20": -0.47, "36.7": -3.8}}},
+            # the two curves of Sain and Melde that the page draws with its own, from the files
+            # its notebook reads them from (PAPER_CURVES): their finite-element solver, with a
+            # point every 0.08 to 0.17 GHz around its notches, and their measurement, where
+            # the first notch is a shoulder of -3.8 dB from 36.5 to 37.2 GHz. The lowest
+            # points of the files, and their levels between two points
+            "paper": {"finite elements": {"notches": [[35.69e9, -9.07], [38.78e9, -12.48]],
+                                          "s21_db": {"10": -0.04, "20": -0.10, "33": -0.77,
+                                                     "37": -4.71}},
+                      "measured": {"notches": [[38.67e9, -5.57]],
+                                   "s21_db": {"10": -0.13, "20": -0.49, "33": -0.95,
+                                              "37": -3.82}}},
         },
     },
 }
+
+#: Where the notebook of the coplanar line keeps the two curves of Sain and Melde for the board
+#: that was measured, as frequency in GHz and S21 in dB: their measurement and their
+#: finite-element solver. The files are not copied into this repository;
+#: ``python -m validation.published paper`` compares the stored runs with them when it is given
+#: them.
+PAPER_CURVES = tuple("https://github.com/flexcompute/tidy3d-notebooks/blob/pre/2.10/misc/" + name
+                     for name in ("gcpw_sain_experimental.csv", "gcpw_sain_simulated.csv"))
 
 #: The frequencies, in GHz, at which the circularly polarized patch has its far field taken:
 #: every 25 MHz of its band.

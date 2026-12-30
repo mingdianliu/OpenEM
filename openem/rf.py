@@ -248,7 +248,16 @@ def _record_on_the_port_planes(sim, ports):
 
 
 def _port_voltage(sim_data, grid, port) -> tuple[np.ndarray, np.ndarray]:
-    """``(t, V)``: the voltage of ``port`` at every recorded step, in volts."""
+    """``(t, V)``: the voltage of ``port`` at every recorded step, in volts.
+
+    A run with a phase shift between the cells of a periodic axis records complex fields, with
+    ``u(x + L) = u(x) exp(+2 pi i k)`` for the shift ``k`` in turns. Read with the time dependence
+    ``exp(-i w t)`` that is a wave travelling towards ``+x``: every cell lags the one before it.
+    The transforms of this module belong to the time dependence ``exp(+j w t)``, so the voltage
+    returned is the conjugate of the record, and what is derived from it describes that same
+    wave: the S-parameters of a cell are ``sum_m S[cell m, cell 0] exp(+2 pi j k m)`` of the
+    array without a shift (tests/test_periodic.py).
+    """
     cells = _core.locate(grid, port)
     ax = cells.axis
     arr = getattr(sim_data[_core.monitor_name(port.name)], "E" + "xyz"[ax])
@@ -265,7 +274,9 @@ def _port_voltage(sim_data, grid, port) -> tuple[np.ndarray, np.ndarray]:
                 f"port '{port.name}': the recorded field does not cover the port cells along "
                 f"{key} (wanted {want.tolist()}, the monitor has {have.tolist()})")
         pick.append(j)
-    vals = np.asarray(arr.values, dtype=np.float64)[np.ix_(*pick)]        # (n0, n1, n2, nt), V/um
+    vals = np.asarray(arr.values)
+    vals = np.conj(vals) if np.iscomplexobj(vals) else vals.astype(np.float64)
+    vals = vals[np.ix_(*pick)]                                            # (n0, n1, n2, nt), V/um
     volts = np.tensordot(cells.voltage_weights(), vals, axes=([0, 1, 2], [0, 1, 2])) / UM
     return np.asarray(arr.coords["t"].values, dtype=np.float64), volts
 

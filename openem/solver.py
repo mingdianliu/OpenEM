@@ -44,7 +44,7 @@ from openem.device_tables import (
     _alloc_fields,
     _alloc_fields_c,
     _axis_device_tables,
-    _bloch_e_coeffs,
+    _dispersion_entries,
     _dispersion_tables,
     _dual_volumes_eps,
     _e_coeff_tables,
@@ -1255,41 +1255,35 @@ def _time_loop(P: StepPlan, S: SimpleNamespace, use_shutoff: bool) -> tuple[int,
 
 
 def _refuse_unsupported_bloch(sc: Scene) -> None:
-    """The complex-field path only covers the Bandstructure-shaped subset; anything else fails
-    closed.
+    """What the complex-field path has no variant of fails closed: running it would drop that
+    physics without a word.
 
-    Supported: electric and magnetic point dipoles, FieldTimeMonitor, CPML (a z-PML, say),
-    periodic / Bloch axes, symmetry planes (the solver is unaware of them; the mirror images are
-    already folded into the Scene's dipole table). The rest of the physics has no complex
-    variant, and running it silently would drop that physics without raising, so it must be
-    refused.
+    Covered: point dipoles (lumped ports with them) and sources on one plane (a plane wave at
+    an angle, a beam), conductivity, perfectly conducting cells and walls, the loss on
+    conducting faces, dispersive media, CPML, absorbers, periodic and Bloch axes, symmetry
+    planes (the solver is unaware of them; the mirror images are already folded into the Scene's
+    dipole table), and the monitors of fields and flux in time and frequency.
     """
     bad = []
     if sc.sources:
-        bad.append("plane wave sources")
+        # the same wave in every cell cannot go with a phase shift from one cell to the next
+        bad.append("plane waves at normal incidence (give the wave the angle that goes with "
+                   "the phase shift)")
     if sc.tfsf_sources:
         bad.append("TFSF sources")
-    # Mode sources (oblique plane wave / beam carriers) are supported
-    if sc.any_dispersion or sc.any_dispersion_mix:
-        bad.append("dispersive media")
+    if sc.any_dispersion_mix:
+        bad.append("dispersive media on an oblique interface")
     if sc.any_modulation:
         bad.append("time-varying media")
     if sc.any_tensor:
         bad.append("tensor media")
-    # Absorber is supported (solver._run_bloch runs absorb_batch once for re and once for im)
-    if sc.any_loss:
-        bad.append("conductivity")
-    if sc.any_pec:
-        bad.append("PEC cells")
-    # FluxMonitor with the complex colocated flux DFT is supported
-    # FieldMonitor frequency-domain accumulation is supported
     if sc.flux_time_monitors:
         bad.append("FluxTimeMonitor")
+    if any(m.real_fields_only for m in sc.mode_sources):
+        bad.append("mode sources with a profile that changes over the band")
     if bad:
         raise NotImplementedError(
-            "the Bloch complex-field path does not support: " + ", ".join(bad)
-            + ". The supported subset is point dipoles (electric/magnetic) + FieldTimeMonitor "
-            "+ CPML / periodic boundaries")
+            "the Bloch complex-field path does not support: " + ", ".join(bad))
     if not sc.dipoles and not sc.mode_sources:
         raise NotImplementedError(
             "the Bloch complex-field path needs a point dipole source or an (oblique) mode "
@@ -1308,12 +1302,15 @@ def _run_bloch(
     """Complex-field FDTD: Bloch boundaries with k≠0 (kernels/bloch.cu).
 
     It corresponds line by line to the real path of :func:`run` (same leapfrog timing, same
-    two-launch time average of H, same shutoff convention), with only three differences:
+    two-launch time average of H, same shutoff convention), with these differences:
 
     - the fields and psi are split into re/im pairs of float32 (twice the device memory);
     - the ``mnx``/``mpv`` masks turn complex through ``Axis.index_tables(bloch_k)``: the
       wrap-around phase exp(±i·2π·k) shows up here and nowhere else;
-    - the dipoles inject the full complex amplitude, and FieldTime samples are complex64.
+    - the dipoles inject the full complex amplitude, and FieldTime samples are complex64;
+    - what is linear with real coefficients and has a state of its own (the poles of dispersive
+      media, the terms of lossy conducting faces) keeps one state per part and is launched
+      once on the real parts and once on the imaginary parts.
 
     At k=0 every phase factor is 1+0i and the injected imaginary part corresponds to an
     independent real solution, so "complex solution = real solution of the Re injection +
@@ -1335,8 +1332,9 @@ def _run_bloch(
         ([_pml_axis_arrays(sc, a, "E") for a in range(3)],
          [_pml_axis_arrays(sc, a, "H") for a in range(3)]),
         P.dims, complex_masks=True))
-    P.update(_bloch_e_coeffs(sc, P.dims))                                 # ch ca cb
+    P.update(_e_coeff_tables(sc, P.tabs, P.dims))                         # ch ca cb (ten: None)
     P.update(_dipole_tables(sc, n_total, P.dims, complex_amp=True))        # dip dip_h g_dip g_dip_h
+    P.update(_parts_tables(sc, P.dims))                 # surface wide_parts disp disp_parts cw
 
     # ---- FieldTimeMonitor: entries as in _monitor_buffers, with two buffers, re and im ----
     P.tmons = [_tmon_entry(m, complex_buf=True) for m in sc.field_time_monitors]
@@ -1348,8 +1346,12 @@ def _run_bloch(
     # Absorber (MaxwellStressTensor: Bloch + Absorber): the decay is a real per-cell
     # multiplication of the field, which for a complex field just means multiplying re and im
     # separately, so the absorb_batch tables and kernel of the real path are reused as they are.
-    _abs_slabs = _absorber_slabs(sc)
-    P.absb = _absorber_batch(_abs_slabs, P.dims, verbose) if _abs_slabs else None
+    P.abs_slabs = _absorber_slabs(sc)
+    P.absb = _absorber_batch(P.abs_slabs, P.dims, verbose) if P.abs_slabs else None
+    # the poles inside an absorbing layer decay with their host E, as on the real path
+    P.pabs = _absorber_disp_decay(sc)
+    P.dec = P.pabs["dense"] if P.pabs is not None else cp.zeros(1, cp.float32)
+    P.has_dec = np.int32(1 if P.pabs is not None else 0)
     _bind_kernels_c(P)
     # ---- FluxMonitor complex colocated flux DFT (oblique T/R, the basis of
     # DiffractionMonitor) ----
@@ -1366,7 +1368,7 @@ def _run_bloch(
     # Reuses the _mode_source tables of the real path; the injection kernel is swapped for the
     # complex version (inject_mode_*_c), which writes the full complex product profile·amp into
     # the re and im halves. The padding is the same as on the main path.
-    P.update(_mode_launch_tables(sc, P.dims, broadband_ok=False))       # mode_srcs ms_launch
+    P.update(_mode_launch_tables(sc, P.dims))                           # mode_srcs ms_launch
 
     P.g3, P.b3 = grid_3d(P.nx, P.ny, P.nz)
     _plan_update_args_c(P)
@@ -1394,13 +1396,37 @@ def _run_bloch(
                    time_slots=tfill)
 
 
+def _parts_tables(sc: Scene, d) -> dict:
+    """What keeps a state of its own on the complex path, once per part of the field (real,
+    imaginary): the terms of lossy conducting faces and the poles of dispersive media. The
+    tables themselves are those of the real path.
+
+    Returns ``{"surface", "wide_parts", "disp", "disp_parts", "cw"}``: ``wide_parts`` is two
+    ``(faces, edges)`` pairs of :func:`_surface_wide_tables`, ``disp_parts`` two
+    ``(p_re, p_im, lost)`` triples (the pole states and the per-entry history term of
+    ``dispersion_pre_part``); ``disp`` is None without dispersion.
+    """
+    disp = _dispersion_entries(sc, d)
+    disp_parts = []
+    if disp is not None:
+        n = int(disp["n"])
+        disp_parts = [(disp["p_re"], disp["p_im"], cp.zeros(n, cp.float32)),
+                      (cp.zeros_like(disp["p_re"]), cp.zeros_like(disp["p_im"]),
+                       cp.zeros(n, cp.float32))]
+    return {"surface": _surface_loss_table(sc, d),
+            "wide_parts": [_surface_wide_tables(sc, d) for _ in range(2)],
+            "disp": disp, "disp_parts": disp_parts,
+            "cw": np.float32(cpml.EPSILON_0 / sc.dt)}
+
+
 def _bind_kernels_c(P: StepPlan) -> None:
-    """Kernel handles of the complex Bloch path (kernels/bloch.cu); only the batched absorber is
-    wired up."""
+    """Kernel handles of the complex Bloch path: the complex kernels of kernels/bloch.cu, and
+    the real ones that are launched once per part of the field."""
     k = P.k
     P.kh = k["update_h_c"]
     P.ke = k["update_e_c"]
     P.kabsb = k["absorb_batch"] if P.absb is not None else None
+    P.kabs = k["absorb_slab"]
     P.kdip = k["inject_dipole_c"]
     P.kdip_h = k["inject_dipole_h_c"]
     P.kmh_c = k["inject_mode_h_c"]
@@ -1408,6 +1434,10 @@ def _bind_kernels_c(P: StepPlan) -> None:
     P.kdft_c = k["accumulate_dft_box_c"]
     P.kflux_c = k["accumulate_dft_c"]
     P.ktime = k["sample_time_box_c"]
+    P.ksurface = k["surface_loss_h"]
+    P.kwide_h, P.kwide_e = k["surface_wide_h"], k["surface_wide_e"]
+    P.kdpre_part, P.kdlost_part = k["dispersion_pre_part"], k["dispersion_lost_part"]
+    P.kdpost = k["dispersion_post"]
 
 
 def _plan_update_args_c(P: StepPlan) -> None:
@@ -1438,11 +1468,49 @@ def _plan_update_args_c(P: StepPlan) -> None:
 
 
 def _launch_absorb_c(P: StepPlan, fr, fi, which: int) -> None:
-    """Absorber decay for Bloch: multiply re and im separately. Only the batched path is wired
-    up (the 1D premultiplied profile and slab-by-slab handles are passed as None); when absb is
-    None (fewer than two slabs) nothing decays, exactly as before the change."""
+    """Absorber decay for Bloch: multiply re and im separately, in one batched launch or, with
+    a single slab, slab by slab (the 1D premultiplied profile is not wired up here)."""
     for f3 in (fr, fi):
-        _launch_absorb((None, P.kabsb, None), P.absb, [], f3, which, P.n32)
+        _launch_absorb((None, P.kabsb, P.kabs), P.absb, P.abs_slabs, f3, which, P.n32)
+
+
+def _launch_wide_c(P: StepPlan, which: int) -> None:
+    """The loss of conductors that is stepped after the curl, once per part of the field with
+    that part's state: on H next to the faces (``which=0``, surface_wide_h) or on the edges of
+    a rim (``which=1``, surface_wide_e), with the arguments of the real path."""
+    for (faces, edges), h3, e3 in zip(P.wide_parts, (P.hr3, P.hi3), (P.er3, P.ei3)):
+        if which == 0 and faces is not None:
+            w = faces
+            P.kwide_h(w["launch"][0], w["launch"][1],
+                      (*h3, w["flat"], w["comp"], w["scale"], w["am1"], w["step"],
+                       w["terms"], w["prev"], w["total"], w["nterm"], w["n"]))
+        if which == 1 and edges is not None:
+            w = edges
+            P.kwide_e(w["launch"][0], w["launch"][1],
+                      (*e3, w["flat"], w["comp"], w["scale"], w["q"], w["am1"],
+                       w["step"], w["terms"], w["prev"], w["last"], w["total"], w["nterm"],
+                       w["n"]))
+
+
+def _launch_disp_c(P: StepPlan, stage: str) -> None:
+    """One of the three passes of the dispersion (the layout is at the end of
+    kernels/bloch.cu), once per part of the field with that part's pole states: ``"pre"``
+    before update_e_c, ``"lost"`` right after it, ``"post"`` after the sources of the E step."""
+    d = P.disp
+    for (p_re, p_im, lost), e3 in zip(P.disp_parts, (P.er3, P.ei3)):
+        if stage == "pre":
+            args = (p_re, p_im, lost, d["lut_am1_re"], d["lut_am1_im"], d["lut_b_re"],
+                    d["lut_b_im"], d["cidx"], d["comp"], d["cell"], d["ofs"], *e3, *P.cb,
+                    *P.pec, P.cw, np.int32(P.ny), np.int32(P.nzp), d["n"])
+            kern = P.kdpre_part
+        elif stage == "lost":
+            args = (*e3, lost, d["comp"], d["cell"], d["n"])
+            kern = P.kdlost_part
+        else:
+            args = (p_re, p_im, d["lut_b_re"], d["lut_b_im"], d["cidx"], d["comp"],
+                    d["cell"], d["ofs"], *e3, P.dec, P.has_dec, d["n"])
+            kern = P.kdpost
+        kern(d["launch"][0], d["launch"][1], args)
 
 
 def _sample_time_c(P: StepPlan, m_step: int) -> None:
@@ -1472,10 +1540,16 @@ def _sample_time_c(P: StepPlan, m_step: int) -> None:
 
 def _step_body_c(P: StepPlan, n: int) -> None:
     """Every kernel launch of one time step on the complex Bloch path (no graph; the step number
-    ``n`` is passed directly as an argument): update_h_c -> magnetic dipoles / mode source H
-    side -> H-family decay -> update_e_c -> electric dipoles / mode source E side -> E-family
-    decay -> time-domain sampling -> complex DFT of the field and flux monitors. The leapfrog
-    timing corresponds line by line to :func:`_step_body`."""
+    ``n`` is passed directly as an argument), in the order of :func:`_step_body`: the loss on
+    conducting faces -> update_h_c -> magnetic dipoles / mode source H side -> H-family decay
+    -> the faces that are stepped after the curl -> dispersion pre -> update_e_c -> dispersion
+    history -> electric dipoles / mode source E side -> the edges of a rim -> dispersion post
+    -> E-family decay -> time-domain sampling -> complex DFT of the field and flux monitors."""
+    if P.surface is not None:
+        sf = P.surface
+        for h3 in (P.hr3, P.hi3):
+            P.ksurface(sf["launch"][0], sf["launch"][1],
+                       (*h3, sf["flat"], sf["comp"], sf["g"], sf["n"]))
     P.kh(P.g3, P.b3, P.args_h)
     if P.dip_h is not None:
         dh = P.dip_h
@@ -1487,9 +1561,13 @@ def _step_body_c(P: StepPlan, n: int) -> None:
     if P.mode_srcs is not None:
         _launch_mode_inject(P.kmh_c, P.h3c, P.ms_launch, P.mode_srcs,
                             side="h", step=np.int32(n), n32=P.n32)
-    if P.kabsb is not None:
-        _launch_absorb_c(P, P.hr3, P.hi3, 0)
+    _launch_absorb_c(P, P.hr3, P.hi3, 0)
+    _launch_wide_c(P, 0)
+    if P.disp is not None:
+        _launch_disp_c(P, "pre")
     P.ke(P.g3, P.b3, P.args_e)
+    if P.disp is not None:
+        _launch_disp_c(P, "lost")
     if P.dip is not None:
         d = P.dip
         P.kdip(P.g_dip[0], P.g_dip[1],
@@ -1500,9 +1578,11 @@ def _step_body_c(P: StepPlan, n: int) -> None:
     if P.mode_srcs is not None:
         _launch_mode_inject(P.kme_c, P.e3c, P.ms_launch, P.mode_srcs,
                             side="e", step=np.int32(n), n32=P.n32, cb=P.cb)
-
-    if P.kabsb is not None:
-        _launch_absorb_c(P, P.er3, P.ei3, 1)
+    # after every source of the E step, as on the real path (_launch_post_e)
+    _launch_wide_c(P, 1)
+    if P.disp is not None:
+        _launch_disp_c(P, "post")
+    _launch_absorb_c(P, P.er3, P.ei3, 1)
     _sample_time_c(P, n + 1)
 
     for fm in P.fmons_c:

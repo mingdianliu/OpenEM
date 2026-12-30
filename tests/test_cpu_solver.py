@@ -320,9 +320,6 @@ def test_what_it_does_not_cover_is_refused_before_the_first_step():
     from openem.model import AbsorberSlab, FluxTimeMonitor
     sc = _box(shape=(8, 8, 12), kinds=("Periodic", "Periodic", "PML"), steps=50, n_pml=4,
               monitors=False)
-    bloch = dataclasses.replace(sc, bloch_k=(0.2, 0.0, 0.0))
-    with pytest.raises(NotImplementedError, match="Bloch"):
-        cpu_solver.run(bloch, verbose=False)
     ftm = FluxTimeMonitor(name="p", axis=2, plane_index=6, normal_dir=1, step_begin=0,
                           step_end=51, interval=1, num_slots=51)
     with pytest.raises(NotImplementedError, match="flux time monitors"):

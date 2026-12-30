@@ -106,11 +106,81 @@ def _broken(change):
     (lambda d: d.update(monitors=[{"name": "m", "type": "flux", "center": [0, 0, 5],
                                    "size": [10, 10, 10]}]), "exactly one size of 0"),
     (lambda d: d.update(background="pec"), "background cannot be a metal"),
+    (lambda d: d["boundaries"].update(phase={"x": 90}), 'only a "periodic" axis has a phase'),
+    (lambda d: d["boundaries"].update(phase={"u": 90}), "boundaries.phase has unknown entries"),
+    (lambda d: d["boundaries"].update(phase={"x": "a quarter"}),
+     "boundaries.phase.x must be a number"),
+    (lambda d: d.update(monitors=[{"name": "m", "type": "diffraction", "axis": "z",
+                                   "position": 5}]), "diffraction orders exist where"),
 ])
 def test_what_is_wrong_is_named(change, says):
     with pytest.raises(sp.SpecError) as err:
         sp.normalize(_broken(change))
     assert says in str(err.value)
+
+
+def cell(**source):
+    """One cell of a periodic structure under a plane wave: a slab in air, 12 by 8 mm across."""
+    return {
+        "unit": "mm", "frequency": {"min": 9.2, "max": 10.8, "unit": "GHz", "points": 9},
+        "materials": {"glass": {"permittivity": 4.0}},
+        "objects": [{"name": "slab", "shape": "box", "center": [0, 0, 15], "size": [12, 8, 10],
+                     "material": "glass"}],
+        "sources": [{"type": "plane_wave", "axis": "z", "position": -20, "polarization": "y",
+                     **source}],
+        "monitors": [{"name": "passed", "type": "flux", "center": [0, 0, 25],
+                      "size": [12, 8, 0]},
+                     {"name": "orders", "type": "diffraction", "axis": "z", "position": -25,
+                      "direction": "-"}],
+        "domain": {"center": [0, 0, 0], "size": [12, 8, 60]},
+        "boundaries": {"x": "periodic", "y": "periodic", "z": "pml"},
+    }
+
+
+def test_a_plane_wave_at_an_angle_and_a_phase_between_cells_are_checked():
+    # a wave head on is written as it always was, whatever "towards" says
+    out = sp.normalize(cell(angle=0, towards="x"))
+    assert out["sources"][0] == {"type": "plane_wave", "axis": "z", "direction": "+",
+                                 "position": -20.0, "polarization": "y"}
+    assert out["boundaries"] == {"x": ["periodic"] * 2, "y": ["periodic"] * 2,
+                                 "z": ["pml", "pml"]}
+    out = sp.normalize(cell(angle=-30, towards="x"))
+    assert out["sources"][0]["angle"] == -30.0 and out["sources"][0]["towards"] == "x"
+    assert out["monitors"][1] == {"name": "orders", "type": "diffraction", "axis": "z",
+                                  "position": -25.0, "direction": "-"}
+    assert sp.normalize(out) == out
+
+    def refused(d, says):
+        with pytest.raises(sp.SpecError) as err:
+            sp.normalize(d)
+        assert says in str(err.value)
+
+    refused(cell(angle=30), 'needs "towards"')
+    refused(cell(angle=30, towards="z"), "one of the two axes across its own")
+    refused(cell(angle=85, towards="x"), "80 degrees from its axis at most")
+    d = cell(angle=30, towards="x")
+    d["boundaries"]["y"] = "pec"
+    refused(d, 'needs "periodic" boundaries on the two axes across it')
+    d = cell(angle=30, towards="x")
+    d["sources"].append({"type": "dipole", "center": [0, 0, -10], "polarization": "y"})
+    refused(d, "has to be the only source")
+    d = cell()
+    d["boundaries"]["phase"] = {"x": 45}
+    refused(d, "the phase between the cells follows from the wave")
+
+    # a phase between the cells goes with ports or a dipole; none, or whole turns, is no phase
+    d = cell()
+    d["sources"] = [{"type": "dipole", "center": [0, 0, -10], "polarization": "y"}]
+    d["monitors"] = d["monitors"][:1]
+    d["boundaries"]["phase"] = {"x": 45, "y": 360}
+    out = sp.normalize(d)
+    assert out["boundaries"]["phase"] == {"x": 45.0}
+    assert sp.normalize(out) == out
+    d["boundaries"]["phase"] = {"x": 0}
+    assert "phase" not in sp.normalize(d)["boundaries"]
+    # a dipole radiates no known power to take shares of
+    d["monitors"] = cell()["monitors"]
+    refused(d, "shares of the power of a plane wave or of a driven port")
 
 
 def test_normalize_leaves_its_input_alone():
@@ -212,7 +282,10 @@ def test_sources_monitors_and_shapes():
     f0 = 0.5 * (b.freqs.min() + b.freqs.max())
     eps = sim.structures[1].medium.eps_model(f0)
     assert eps.real == pytest.approx(4.0) and eps.imag / eps.real == pytest.approx(0.02, rel=1e-6)
-    assert any("loss tangent 0.02 at" in n for n in b.notes) and b.warnings == []
+    # the cell is wider than the wavelengths of the band: orders start to travel inside it
+    (order,) = b.warnings
+    assert order.startswith("boundaries: diffraction orders start to travel at a wavelength of")
+    assert any("loss tangent 0.02 at" in n for n in b.notes)
     # over a wide band the loss is right at the middle only: the builder says what it is elsewhere
     wide = sp.build({**d, "wavelength": {"min": 0.3, "max": 0.9, "points": 5}})
     assert not any("loss tangent" in n for n in wide.notes)
@@ -228,6 +301,111 @@ def test_sources_monitors_and_shapes():
     assert cut.freqs[0] == pytest.approx(td.C_0 / 0.6)
     assert not b.ports and b.drive == []
     assert type(sim.boundary_spec.x.plus).__name__ == "Periodic"
+
+
+def test_a_plane_wave_at_an_angle_is_built():
+    td = pytest.importorskip("tidy3d")
+    from openem import oblique
+
+    # head on: nothing of what an angle brings
+    b = sp.build(cell())
+    assert not b.sim.attrs and isinstance(b.sim.boundary_spec.x.plus, td.Periodic)
+    assert b.sim.boundary_spec.z.plus.num_layers == td.PML().num_layers
+    assert b.sim.sources[0].angle_theta == 0 and b.sim.sources[0].num_freqs != 1
+    head_on_time = b.sim.run_time
+
+    f0 = 10e9
+    turns = 12e3 * f0 * np.sin(np.radians(40.0)) / td.C_0     # the phase across 12 mm, in turns
+    for source, theta, phi, pol, sign in (
+            ({"angle": 40, "towards": "x"}, 40.0, 0.0, np.pi / 2, 1.0),
+            ({"angle": -40, "towards": "x"}, -40.0, 0.0, np.pi / 2, -1.0),
+            ({"angle": 40, "towards": "x", "direction": "-", "position": 28,
+              "polarization": "x"}, -40.0, 0.0, 0.0, 1.0)):
+        b = sp.build(cell(**source))
+        src = b.sim.sources[0]
+        assert np.degrees(src.angle_theta) == pytest.approx(theta) and src.angle_phi == phi
+        assert src.pol_angle == pytest.approx(pol) and src.num_freqs == 1
+        # the wave travels towards +x for a positive angle, whichever way it goes along z
+        assert src._dir_vector[0] == pytest.approx(sign * np.sin(np.radians(40.0)))
+        x, y = b.sim.boundary_spec.x.plus, b.sim.boundary_spec.y.plus
+        assert isinstance(x, td.BlochBoundary) and x.bloch_vec == pytest.approx(sign * turns)
+        assert isinstance(y, td.Periodic)
+    assert b.sim.attrs == {"openem": {oblique.BAND: [9.2e9, 10.8e9]}}
+    # the pulse keeps its spectrum away from 6.43 GHz, where the wave runs along the surface;
+    # that makes it narrower in frequency than head on, and the run longer by as much
+    width = src.source_time.fwidth
+    assert width == pytest.approx((f0 - f0 * np.sin(np.radians(40.0))) / oblique.REACH)
+    assert width == pytest.approx(oblique.pulse_width(9.2e9, 10.8e9, np.radians(40.0)))
+    assert b.sim.run_time == pytest.approx(
+        head_on_time + 10 / (2 * np.pi) * (1 / width - 1 / (0.1 * f0)))
+    # the absorbers along the wave are thicker for the steepest angle of the band, 44.3 degrees
+    steepest = np.degrees(oblique.angle(9.2e9, f0, np.radians(40.0)))
+    assert b.sim.boundary_spec.z.minus.num_layers == int(
+        np.ceil(sp.PML_PER_COSINE / np.cos(np.radians(steepest))))
+    assert any("40 degrees from z at 10 GHz" in n and "44.32 degrees at 9.2 GHz" in n
+               and "36.53 degrees at 10.8 GHz" in n for n in b.notes)
+    assert any(n.startswith("boundaries: the fields of two neighbouring cells along x differ in "
+                            "phase by 92.6") for n in b.notes)
+    assert any(n.startswith("absorbers: 14 cells thick along z") for n in b.notes)
+    orders = b.sim.monitors[1]
+    assert isinstance(orders, td.DiffractionMonitor) and orders.normal_dir == "-"
+    assert len(orders.freqs) == 9 and orders.center[2] == pytest.approx(-25e3)
+
+    # towards the second of the two axes across the wave, with the field in the plane of incidence
+    b = sp.build(cell(angle=30, towards="y"))
+    src = b.sim.sources[0]
+    assert src.angle_phi == pytest.approx(np.pi / 2) and src.pol_angle == 0.0
+    assert isinstance(b.sim.boundary_spec.x.plus, td.Periodic)
+    assert b.sim.boundary_spec.y.plus.bloch_vec == pytest.approx(8e3 * f0 * 0.5 / td.C_0)
+
+    # a band that reaches too close to where the wave runs along the surface
+    with pytest.raises(sp.SpecError) as err:
+        sp.build(cell(angle=60, towards="x"))
+    assert "too wide for a plane wave at 60 degrees" in str(err.value)
+    assert "runs along the surface at 8.66025 GHz" in str(err.value)
+    assert "covers 9.33013 to 10.6699 GHz at most" in str(err.value)
+    # at a small angle the pulse is that of a wave head on, and so is the run time
+    d = cell(angle=10, towards="x")
+    b = sp.build(d)
+    assert b.sim.sources[0].source_time.fwidth == pytest.approx(0.1 * f0)
+    assert b.sim.run_time == pytest.approx(head_on_time)
+    # the wave has to start in the background
+    d = cell(angle=30, towards="x")
+    d["sources"][0]["position"] = 14
+    told = [w for w in sp.build(d).warnings if w.startswith("plane wave:")]
+    assert len(told) == 1 and "passes through slab" in told[0]
+    assert not [w for w in sp.build(cell(angle=30, towards="x")).warnings
+                if w.startswith("plane wave:")]
+
+
+def test_a_phase_between_cells_is_built():
+    td = pytest.importorskip("tidy3d")
+
+    d = {"unit": "mm", "frequency": {"min": 8, "max": 12, "unit": "GHz", "points": 9},
+         "objects": [{"name": "patch", "shape": "box", "center": [0, 0, 2], "size": [10, 8, 0],
+                      "material": "pec"}],
+         "ports": [{"name": "feed", "center": [-3, 0, 1], "size": [0, 0, 2], "voltage_axis": "z",
+                    "impedance": 50}],
+         "monitors": [{"name": "up", "type": "diffraction", "axis": "z", "position": 12}],
+         "domain": {"center": [0, 0, 8], "size": [16, 16, 16]},
+         "boundaries": {"x": "periodic", "y": "periodic", "z": ["pec", "pml"],
+                        "phase": {"x": 90, "y": -30}}}
+    b = sp.build(d)
+    edges = b.sim.boundary_spec
+    assert isinstance(edges.x.minus, td.BlochBoundary) and edges.x.plus.bloch_vec == 0.25
+    assert edges.y.plus.bloch_vec == pytest.approx(-30 / 360)
+    assert isinstance(edges.z.minus, td.PECBoundary) and isinstance(edges.z.plus, td.PML)
+    assert edges.z.plus.num_layers == td.PML().num_layers and not b.sim.attrs
+    assert sum(n.startswith("boundaries: the fields of two neighbouring cells")
+               for n in b.notes) == 2
+    up = b.sim.monitors[0]
+    assert isinstance(up, td.DiffractionMonitor) and up.normal_dir == "+" and len(up.freqs) == 9
+    # without a phase the cell is plainly periodic, as before
+    d["boundaries"].pop("phase")
+    assert isinstance(sp.build(d).sim.boundary_spec.x.plus, td.Periodic)
+    d["monitors"][0]["position"] = 40
+    with pytest.raises(sp.SpecError, match="lies outside the domain"):
+        sp.build(d)
 
 
 def test_what_does_not_fit_is_refused():
@@ -743,3 +921,38 @@ def test_a_sheet_on_the_surface_of_an_object_stays_metal():
     assert [s.name for s in b.sim.structures] == ["patch", "substrate", "ground", "line"]
     (warning,) = [w for w in b.warnings if "covers it" in w]
     assert warning.startswith("patch: substrate, which is listed after it, covers it completely")
+
+
+def test_an_order_that_starts_to_travel_in_the_band_is_warned_of():
+    """With periodic sides and an absorber, the frequencies at which a diffraction order starts
+    to travel are named when the pulse excites them well: in the band, or within one standard
+    deviation of its spectrum from it."""
+    pytest.importorskip("tidy3d")
+
+    def cell(period, phase=None, band=(8, 12), lid="pml"):
+        return {"unit": "mm", "frequency": {"min": band[0], "max": band[1], "unit": "GHz"},
+                "objects": [{"name": "patch", "shape": "box", "center": [0, 0, 2],
+                             "size": [10, 8, 0], "material": "pec"}],
+                "ports": [{"name": "feed", "center": [-3, 0, 1], "size": [0, 0, 2],
+                           "voltage_axis": "z", "impedance": 50}],
+                "domain": {"center": [0, 0, 8], "size": [period, period, 16]},
+                "boundaries": {"x": "periodic", "y": "periodic", "z": ["pec", lid],
+                               **({"phase": phase} if phase else {})}}
+
+    def told(description):
+        return [w for w in sp.build(description).warnings if "starts to travel" in w
+                or "start to travel" in w]
+
+    # 24 mm and 150 degrees: order -1 along x from 7.287 GHz, the first along y from 13.53 GHz
+    (one,) = told(cell(24, {"x": 150}))
+    assert "7.287 GHz (order -1 along x, 0 along y)" in one and "13.53 GHz" in one
+    assert "half a wavelength of air" in one
+    # 16 mm and 60 degrees: 3.12 and 15.6 GHz, more than a standard deviation outside 8 to 12
+    assert told(cell(16, {"x": 60})) == []
+    # no phase: one wavelength across the cell, here at 9.993 GHz
+    (plain,) = told(cell(30))
+    assert plain.startswith("boundaries: a diffraction order starts to travel at 9.993 GHz")
+    # a closed cell has no absorber for the wave to run along
+    assert told(cell(30, lid="pec")) == []
+    assert sp._order_starts({"x": (0.5, 0.03)}, 2.0, 1e9, 3e9) == [
+        (pytest.approx(sp.C0 / 0.12), (-1,)), (pytest.approx(sp.C0 / 0.12), (0,))]

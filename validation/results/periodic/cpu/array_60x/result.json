@@ -1,0 +1,34 @@
+{
+ "case": "periodic_array",
+ "options": {},
+ "cells": 6510,
+ "time_steps": 11319,
+ "seconds": 7.21,
+ "engine": "cpu",
+ "truncation": {
+  "feed": 0.0001345610928883756
+ },
+ "freq_hz": [
+  8000000000.0,
+  12000000000.0
+ ],
+ "orders": [
+  [
+   0,
+   0
+  ]
+ ],
+ "kept": [
+  0.2365795253717663,
+  0.7929619603161779
+ ],
+ "balance_off": 0.0017990396838221123,
+ "orders_travel_alike": true,
+ "order_angle_off_deg": 4.6150375965225976e-07,
+ "angle_deg": {
+  "0,0": [
+   22.976576,
+   15.084096
+  ]
+ }
+}

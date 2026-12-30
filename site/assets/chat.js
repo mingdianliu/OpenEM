@@ -14,9 +14,13 @@ async function api(method, path, body) {
     body: body ? JSON.stringify(body) : undefined });
   let j = {};
   try { j = await r.json(); } catch (e) { /* no JSON in the answer */ }
-  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(j.error || `HTTP ${r.status}`), { model: !!j.model });
   return j;
 }
+
+/** The words for a message that was not answered. A failure of the language model is said to be
+ *  one: it says nothing about the simulation or the solver. */
+const unanswered = (error, model) => t(model ? "c.chat.model" : "c.chat.failed", { error });
 
 const num = (v, digits = 4) => (Number.isFinite(v) ? String(Number(v.toPrecision(digits))) : "-");
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -110,7 +114,7 @@ function rich(text) {
 // ---------------------------------------------------------------------------------------------
 const TOOL_TEXT = { set_simulation: "c.tool.set", design_patch_antenna: "c.tool.patch", get_simulation: "c.tool.get",
                     get_overview: "c.tool.overview", get_curve: "c.tool.curve", find_in_curve: "c.tool.find",
-                    get_pattern: "c.tool.pattern", get_flux: "c.tool.flux", get_run_results: "c.tool.run",
+                    get_pattern: "c.tool.pattern", get_flux: "c.tool.flux", get_orders: "c.tool.orders", get_run_results: "c.tool.run",
                     show_plot: "c.tool.plot" };
 
 function chatMessages() {
@@ -180,7 +184,7 @@ function renderChat(waiting) {
     log.append(node("div", { class: "msg wait", text: t("c.chat.wait") + time }));
   } else if (failed) {
     log.append(node("div", { class: "msg user", text: failed.text }));
-    log.append(node("div", { class: "msg tool bad", text: "✗ " + t("c.chat.failed", { error: failed.error }) }));
+    log.append(node("div", { class: "msg tool bad", text: "✗ " + unanswered(failed.error, failed.model) }));
   }
   log.scrollTop = log.scrollHeight;
 
@@ -235,7 +239,7 @@ async function send(text) {
       }
     }
   } catch (e) {
-    $("chat-note").textContent = e.message;
+    $("chat-note").textContent = e.model ? unanswered(e.message, true) : e.message;
     $("chat-note").classList.add("bad");
   }
   S.busy = false;
@@ -524,7 +528,19 @@ class Viewer {
     side(bnd[AX[b]][1], this.X(dom[0]), this.Y(dom[3]), this.X(dom[1]), this.Y(dom[3]));
 
     const half = (c, size) => [c.map((x, i) => x - size[i] / 2), c.map((x, i) => x + size[i] / 2)];
+    // a plane across the whole cell at a position along an axis: a plane wave, a diffraction monitor
+    const across = (axis, at) => {
+      const d = AX.indexOf(axis);
+      g.beginPath();
+      if (d === a) { g.moveTo(this.X(at), this.Y(dom[2])); g.lineTo(this.X(at), this.Y(dom[3])); }
+      else if (d === b) { g.moveTo(this.X(dom[0]), this.Y(at)); g.lineTo(this.X(dom[1]), this.Y(at)); }
+      g.stroke();
+    };
     for (const m of pv.monitors) {
+      if (m.type === "diffraction") {
+        g.strokeStyle = mon; g.lineWidth = 2; g.setLineDash([5, 4]); across(m.axis, m.position); g.setLineDash([]);
+        continue;
+      }
       if (!m.center || !m.size) continue;
       const [lo, hi] = half(m.center, m.size);
       for (const sh of cutBox(lo, hi, a, b, n, this.pos, tol)) {
@@ -537,10 +553,19 @@ class Viewer {
         if (Math.abs(src.center[n] - this.pos) <= tol) { g.beginPath(); g.arc(this.X(src.center[a]), this.Y(src.center[b]), 4.5, 0, 2 * Math.PI); g.fill(); }
       } else {
         const d = AX.indexOf(src.axis);
-        g.beginPath();
-        if (d === a) { g.moveTo(this.X(src.position), this.Y(dom[2])); g.lineTo(this.X(src.position), this.Y(dom[3])); }
-        else if (d === b) { g.moveTo(this.X(dom[0]), this.Y(src.position)); g.lineTo(this.X(dom[1]), this.Y(src.position)); }
-        g.stroke();
+        across(src.axis, src.position);
+        if (d === n) continue;
+        // the way the wave travels: an arrow from the middle of its plane, tilted where it arrives at an angle
+        const th = (src.angle || 0) * Math.PI / 180, along = (src.direction === "-" ? -1 : 1) * Math.cos(th);
+        const tilt = (ax) => (src.towards === AX[ax] ? Math.sin(th) : 0);
+        const [du, dv] = d === a ? [along, tilt(b)] : [tilt(a), along];
+        const x0 = d === a ? this.X(src.position) : (this.X(dom[0]) + this.X(dom[1])) / 2;
+        const y0 = d === b ? this.Y(src.position) : (this.Y(dom[2]) + this.Y(dom[3])) / 2;
+        const x1 = x0 + 36 * du, y1 = y0 - 36 * dv, len = Math.hypot(du, dv) || 1, ex = du / len, ey = -dv / len;
+        g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+        g.beginPath(); g.moveTo(x1 + 5 * ex, y1 + 5 * ey);
+        g.lineTo(x1 - 5 * ex - 5 * ey, y1 - 5 * ey + 5 * ex); g.lineTo(x1 - 5 * ex + 5 * ey, y1 - 5 * ey - 5 * ex);
+        g.closePath(); g.fill();
       }
     }
     for (const p of pv.ports) {
@@ -941,6 +966,15 @@ function renderResults() {
     } else out.append(node("p", { class: "note", text: t("c.res.nodips") }));
   }
   for (const ff of res.far_fields || []) out.append(farField(ff));
+  if (res.incidence) {
+    const inc = res.incidence, fu = freqUnit(Math.max(...inc.freq)), last = inc.freq.length - 1;
+    const at = (k) => ({ a: num(inc.angle[k], 4), f: num(inc.freq[k] / fu.scale, 5) });
+    const lo = at(0), hi = at(last);
+    out.append(node("p", { class: "note", text: last > 0
+      ? t("c.res.incidence", { axis: inc.axis, towards: inc.towards, a0: lo.a, f0: lo.f, a1: hi.a, f1: hi.f, unit: fu.name })
+      : t("c.res.incidence.one", { axis: inc.axis, towards: inc.towards, a0: lo.a, f0: lo.f, unit: fu.name }) }));
+  }
+  for (const dd of res.diffraction || []) out.append(orders(dd));
   for (const fl of res.flux) {
     const fu = freqUnit(Math.max(...fl.freq));
     const c = chart([{ x: fl.freq.map((f) => f / fu.scale), y: fl.value, color: "--s1" }], t("c.res.freq", { unit: fu.name }), t("c.res.flux"));
@@ -963,6 +997,38 @@ function renderResults() {
     });
     out.append(p);
   }
+}
+
+/**
+ * The diffraction orders of one monitor: the power of the strongest ones over the frequency, and a
+ * table of every order that travels with its angle from the axis of the monitor.
+ */
+function orders(dd) {
+  const fu = freqUnit(Math.max(...dd.freq)), x = dd.freq.map((f) => f / fu.scale), colors = ["--s1", "--s2", "--s3", "--s4"];
+  const share = t(dd.share_of === "port" ? "c.res.share.port" : "c.res.share.wave");
+  const rows = dd.orders.map((o, i) => ({ o, power: dd.power[i], angle: dd.angle[i], top: Math.max(...dd.power[i]) }))
+    .sort((p, q) => q.top - p.top);
+  const box = node("div", {});
+  if (x.length > 1) {
+    const shown = rows.slice(0, 8);
+    const c = chart(shown.map((r, i) => ({ x, y: r.power, color: colors[i % 4], dashed: i >= 4 })), t("c.res.freq", { unit: fu.name }), share);
+    box.append(c.svg);
+  }
+  const range = (values, digits, unit) => {
+    const v = values.filter((y) => y !== null && Number.isFinite(y));
+    if (!v.length) return "-";
+    const lo = v[0], hi = v[v.length - 1];
+    return lo === hi ? `${num(lo, digits)}${unit}` : `${num(lo, digits)}${unit} → ${num(hi, digits)}${unit}`;
+  };
+  const travels = (r) => x.filter((_, k) => r.angle[k] !== null);
+  box.append(node("div", { class: "tablewrap" }, node("table", {},
+    node("thead", {}, node("tr", {}, ...[t("c.res.order", { axes: dd.axes.split("").join(", ") }), t("c.res.order.f", { unit: fu.name }), t("c.res.order.angle"), share].map((text) => node("th", { text })))),
+    node("tbody", {}, ...rows.slice(0, 40).map((r) => node("tr", {},
+      node("td", { text: `(${r.o[0]}, ${r.o[1]})` }), node("td", { text: range(travels(r), 5, "") }),
+      node("td", { text: range(r.angle, 4, "°") }),
+      node("td", { text: range(r.power.filter((_, k) => r.angle[k] !== null), 4, "") })))))));
+  const lgd = x.length > 1 ? legend(rows.slice(0, 8).map((r, i) => [`(${r.o[0]}, ${r.o[1]})`, colors[i % 4]])) : null;
+  return figure(t("c.res.orders", { monitor: dd.monitor }) + (dd.run ? ` · ${dd.run}` : ""), box, lgd);
 }
 
 const isLive = () => !!S.runData && ["queued", "running"].includes(S.runData.status.state);

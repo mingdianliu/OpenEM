@@ -193,6 +193,16 @@ class ModeSource:
     bb_hz: np.ndarray | None = None
     bb_amp_e: np.ndarray | None = None
     bb_amp_h: np.ndarray | None = None
+    #: Whether the broadband terms were made for complex fields: those of a plane wave at an
+    #: angle over a band are (scene/modes.py), those of a guided mode were only ever checked on
+    #: real fields.
+    bb_complex: bool = False
+
+    @property
+    def real_fields_only(self) -> bool:
+        """True when this source has broadband terms that were only checked on real fields; a
+        solver with complex fields refuses it."""
+        return self.bb_ey is not None and not self.bb_complex
 
 
 @dataclass(frozen=True)

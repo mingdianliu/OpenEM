@@ -1,0 +1,36 @@
+{
+ "case": "periodic_array",
+ "options": {
+  "phase_y": 90.0
+ },
+ "cells": 6510,
+ "time_steps": 11319,
+ "seconds": 1.52,
+ "engine": "gpu",
+ "truncation": {
+  "feed": 0.00046983546063025897
+ },
+ "freq_hz": [
+  8000000000.0,
+  12000000000.0
+ ],
+ "orders": [
+  [
+   0,
+   0
+  ]
+ ],
+ "kept": [
+  0.2903986867807058,
+  0.843545369272807
+ ],
+ "balance_off": 0.0020006307271930313,
+ "orders_travel_alike": true,
+ "order_angle_off_deg": 4.794808710073539e-07,
+ "angle_deg": {
+  "0,0": [
+   44.726393,
+   27.979008
+  ]
+ }
+}

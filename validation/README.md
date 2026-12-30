@@ -5,8 +5,11 @@ form, from a static solution of the cross section, from theory or from a publish
 is checked by the balance of power. A case takes 0.6 to 84 seconds on one GPU, all of them together
 about twenty-five minutes. Thirty-three of them are also solved by a second, independent solver on the
 same grid, and so is an antenna array with up to 256 driven elements (the section on the array).
-Sixty-four more runs take their structures from the tutorials of openEMS and from the example
-pages of Tidy3D, and are set beside what those report (the last section).
+Forty-two runs of cells with periodic sides, with a plane wave at an angle or a phase between
+the cells, are checked against formulas, against each other and against the second solver (the
+section on structures that repeat). Sixty-four more runs take their structures from the
+tutorials of openEMS and from the example pages of Tidy3D, and are set beside what those report
+(the last section).
 
 ```bash
 python -m validation.report list                 # the cases
@@ -20,11 +23,11 @@ python -m validation.edge_reach                  # the static study behind the m
 Every case writes `result.json` (the numbers that are compared) and `curves.npz` (the curves
 behind them) into its folder. The files behind the numbers on this page are in `results/`:
 `openem/<case>/` for the 179 cases, `openems/<case>/` and `crosscheck/<case>.json` for the
-cross-check, `array/` with the same three folders for the array, and `published/` for the last
-section. All structures are described in the same format the chat interface uses
-(`openem/spec.py`), so they are also examples of that format: `circuits.py`, `conductors.py`,
-`boards.py`, `radiators.py`, `arrays.py`, `tutorials.py`, `examples.py` and
-`openem/antennas.py`.
+cross-check, `array/` with the same three folders for the array, `periodic/` for the structures
+that repeat, and `published/` for the last section. All structures are described in the same
+format the chat interface uses (`openem/spec.py`), so they are also examples of that format:
+`circuits.py`, `conductors.py`, `boards.py`, `radiators.py`, `arrays.py`, `periodic.py`,
+`tutorials.py`, `examples.py` and `openem/antennas.py`.
 
 ## What is compared with what
 
@@ -47,6 +50,11 @@ section. All structures are described in the same format the chat interface uses
 | Strip dipole, strip monopole on a ground plane | resonance, resistance, directivity, pattern, radiation efficiency | thin-wire theory with a sinusoidal current; efficiency 1 for lossless metal |
 | Probe-fed patch | directivity, efficiency, front-to-back ratio | efficiency 1; pattern checks |
 | Array of 2 × 2 to 16 × 16 line-fed patches, all elements driven in one run | gain, beam, active reflection of every element | the sum of the runs with one element driven; the directivity of a uniform aperture; the array factor; openEMS on the same grid |
+| A plane wave at 27° to 82° through a cell with periodic sides: empty, with a slab, a lossy slab, a lossy slab on a conducting wall | reflected and passed share of the power, the diffraction orders | all of the power in the empty cell; the formula of a layer at the angle the wave has at each frequency; the flux through the cell |
+| A grating of conducting strips as wide as its gaps, two orders on each side | the power of every order, for both polarizations | Babinet's principle for a screen that is its own complement |
+| One cell of a phased array of patches, with a phase between the cells along one axis or both | the power and the angle of every order | the power the port does not get back; the grating equation |
+| A block of metal on a port, with a phase between the cells | reflection | the couplings of a row of six such cells with plain periodic sides, added up with that phase |
+| A monopole between neighbours in antiphase | reflection, the orders | the same cell between four conducting walls; openEMS on the same grid; the power the port does not get back |
 
 ## Results
 
@@ -1054,6 +1062,165 @@ Tidy3D data model that carries a simulation refuses more than 1,000 objects of o
 Its port voltages would not fit either, because a pulse from 1 to 20 GHz lets the record be
 thinned to every fourth step at most.
 
+## Structures that repeat
+
+Forty-two runs of cells with periodic sides (`periodic.py`): a plane wave that comes in at an
+angle, a phase between one cell and the next, and the diffraction orders that carry the power
+away. The structures are descriptions in the format of the chat interface and are run the way
+that interface runs them, so the numbers below are the ones its page shows. A run has 3,672 to
+113,390 cells and takes 0.3 to 4.1 seconds on one GPU, all of them together under 45 seconds;
+the numpy solver takes up to 42 seconds for one and under seven minutes for all.
+
+```bash
+python -m validation.periodic run out                           # forty-two runs
+OPENEM_ENGINE=cpu python -m validation.periodic run out/cpu     # the same on the numpy solver
+python -m validation.periodic show validation/results/periodic  # the tables, from the result files
+```
+
+Two things hold for all of them. The sides of a cell fix one phase between a cell and its
+neighbour, and a plane wave has that phase at a different angle at every frequency: with the
+angle θ0 at the middle of the band f0, sin θ falls as f0 / f, so a wave of 40° at 10 GHz comes
+in at 44.32° at 9.2 GHz and at 36.53° at 10.8 GHz. Every reference below is taken at the angle
+of its frequency. And a diffraction monitor splits the power that crosses a plane into the
+orders (m, n), the plane waves that the cell can send out; order (0, 0) is the wave itself, or
+the beam of an array. The power of an order is a share of the power of the wave, or of the power
+available from the port.
+
+**An empty cell.** Nine runs of a wave through a cell of air: along x, y and z, in both
+directions, in both polarizations, tilted towards either axis across it, at 27° to 82°. Less
+than 5 × 10⁻⁷ of the power comes back, and all of it goes on within 1.2 × 10⁻⁴. The diffraction
+monitor finds the one order, at the angle of the wave to the six decimals that the page keeps
+and with the power that the flux monitor has: within 2 × 10⁻⁵ up to 64°, within 3.3 × 10⁻⁴ at
+73° to 77° and within 2.1 × 10⁻³ at 78.5° to 82°.
+
+**A slab.** A slab of permittivity 4, 10 mm thick, at 40° and at 60°; the same with a loss
+tangent of 0.05; and with a loss tangent of 0.1 and a conducting wall behind it. The reference
+is the formula of a layer between two half spaces (Born and Wolf) at the angle of each
+frequency. The table has the largest distance over the band of the reflected and of the passed
+share of the power from the formula; behind the wall nothing passes.
+
+| Cell | Polarization | 20 cells per wavelength, reflected / passed | 40 cells per wavelength, reflected / passed |
+|---|---|---|---|
+| slab, 40° | s | 0.0043 / 0.0041 | 0.0008 / 0.0009 |
+| slab, 40° | p | 0.0010 / 0.0009 | 0.0001 / 0.0002 |
+| slab, 60° | s | 0.0050 / 0.0052 | 0.0012 / 0.0012 |
+| slab, 60° | p | 0.0008 / 0.0008 | 0.0002 / 0.0002 |
+| lossy slab, 40° | s | 0.0033 / 0.0030 | 0.0006 / 0.0007 |
+| lossy slab, 40° | p | 0.0008 / 0.0015 | 0.0001 / 0.0004 |
+| lossy slab on a wall, 40° | s | 0.0158 | 0.0044 |
+| lossy slab on a wall, 40° | p | 0.0109 | 0.0030 |
+
+Every entry falls by a factor of 3.5 or more when the cells are halved, as the second order of
+the scheme has it. Without loss the two shares add up to one within 3.7 × 10⁻⁴. The loss tangent
+of these slabs holds over the band (`"loss": "wideband"`). A material can do that only with a
+real part that falls with the frequency: here from 4.013 to 3.988 with a loss tangent of 0.05
+and from 4.025 to 3.977 with 0.1. The formula is given the permittivity that the material has
+at each frequency (`openem.wideband.permittivity`).
+
+**Strips as wide as the gaps.** A grating of conducting strips without thickness, 15 mm wide
+and 30 mm from one to the next, under a wave that is tilted across the strips, 30° at 10 GHz,
+from 9 to 11 GHz. Two orders travel on each side, (0, 0) and (−1, 0); "s" is the wave with its
+electric field along the strips. With metal and gaps exchanged this screen
+is itself again, half a period further on, and Babinet's principle (Booker) then ties what it
+does to the two polarizations: the share of the s wave that comes straight back is the share of
+the p wave that goes straight on, and the other way round, and every other order has the same
+power on both sides and for both polarizations. No number from elsewhere is needed. The s wave
+sends 0.36 to 0.45 straight back and 0.21 to 0.24 straight on, and each order (−1, 0) has 0.17
+to 0.20. Largest distances over the band:
+
+| Cells per wavelength | Cells | Back of s against on of p, order (0, 0) | On of s against back of p, order (0, 0) | Order (−1, 0), s against p | Order (−1, 0), one side against the other | All orders against the whole | Orders against the flux monitors |
+|---|---|---|---|---|---|---|---|
+| 20 | 9,522 | 0.0036 | 0.0019 | 0.0016 | 0.00024 | 0.00086 | 0.00054 |
+| 40 | 62,376 | 0.0023 | 0.0010 | 0.00057 | 0.00015 | 0.00055 | 0.00028 |
+
+**A cell of a phased array.** A patch of 10 by 8 mm, 2 mm over a ground plane and fed by a
+probe, in a cell of 16 mm, 8 to 12 GHz, with a phase between a cell and the next. Nothing in
+the cell is lossy, so what the port does not get back has to leave in the orders, and each
+order has to leave at the angle that the phase gives it: sin θ is `|φ / 360 + m| λ / L` for a
+phase of φ degrees along one axis, and the two axes add up like the sides of a right triangle.
+
+| Phase between the cells | Orders that travel | 1 − \|S11\|² over the band | Orders against it | Left by the end of the record |
+|---|---|---|---|---|
+| none | (0, 0) | 0.216 to 0.791 | 0.0018 | 9.2 × 10⁻⁷ |
+| 60° along x | (0, 0) | 0.237 to 0.793 | 0.0018 | 1.3 × 10⁻⁴ |
+| 120° along x | (0, 0) | 0.276 to 0.704 | 0.0046 | 0.011 |
+| 60° along x, 90° along y | (0, 0) | 0.290 to 0.844 | 0.0020 | 4.7 × 10⁻⁴ |
+| 150° along x, cells of 24 mm | (−1, 0), (0, 0) | 0.247 to 0.787 | 0.0026 | 0.019 |
+
+The angles agree with the formula to the six decimals that the page keeps: the beam of the cell
+with 60° goes from 22.98° at 8 GHz to 15.08° at 12 GHz, and order (−1, 0) of the wide cell from
+65.62° to 37.39°. The last column is the estimate of what the S-parameters lose by the end of
+the record. It is largest in the two cells that the builder warns of: an order starts to travel
+at 12.49 GHz in the cell with 120° and at 7.29 GHz in the wide one, next to the band, and a
+field at such a frequency dies away slowly (the end of this section).
+
+**A cell against a row of cells.** A phase between the cells can be checked without any
+formula. Six cells side by side with plain periodic sides are a ring of six ports, and the
+reflection of the single cell with a phase φ between the cells is the sum of the couplings from
+one driven port to the six, the one to the m-th cell turned by m φ, for every φ that is a
+multiple of 60°. The element is a block of metal on a port. With a box of air over every cell
+the mesher gives the row the grid of the single cell six times over and the same time step, and
+both run for 20 ns, 10,492 steps, without an earlier end, so the two computations differ in
+nothing but the boundary.
+
+| Phase between the cells | \|S11\| from 10 to 12 GHz | The cell against the row |
+|---|---|---|
+| none | 1.000 | 4.6 × 10⁻⁸ |
+| 60° | 0.952 to 0.961 | 3.5 × 10⁻⁸ |
+| 120° | 0.661 to 0.769 | 2.4 × 10⁻⁸ |
+| 180° | 0.588 to 0.695 | 2.5 × 10⁻⁸ |
+
+That is the rounding of single precision. (Without a phase the port gets everything back: the
+one order that travels leaves straight up, where the current of a cell that is the same on all
+sides of its port does not radiate.)
+
+**Antiphase and the walls it leaves.** A strip monopole, 2 mm wide and 5 mm high on a ground
+plane, in a cell of 24 mm whose neighbours along x and along y are driven in antiphase, 13 to
+15 GHz. Half way between two monopoles the field along the border of the cell vanishes, so the
+cell is the one between four conducting walls: a model without any phase, which OpenEM runs on
+the same grid, and which openEMS can be given as well. S11 goes from −5.21 dB to −1.85 dB.
+
+| | |
+|---|---|
+| S11 with the phase against S11 between the walls | 3.2 × 10⁻⁹ |
+| S11 between the walls, OpenEM against openEMS on the same 83,752 cells | within 0.0025, 0.0020 rms |
+| the four orders together over 1 − \|S11\|² | 1.0008 to 1.0011 |
+| one order against another | 1.6 × 10⁻⁵ |
+
+The four orders, (0, 0), (−1, 0), (0, −1) and (−1, −1), are mirror images of each other and
+each carries a quarter.
+
+**A port with width.** The port of that monopole is a single column of cells. With a port as
+wide as the strip, 2 mm and four columns, the orders carry only 0.9295 to 0.9602 of 1 − |S11|²
+(the run `walls_wide`). The rest is what the sheet of a port takes beyond its voltage, as in
+the section on the via: S11 comes from the voltage averaged over the columns of the port, and
+at the middle of the band the two columns at the edges of this strip have 1.23 times the
+voltage of the two between them. Worked out from the recorded voltages of the four columns in a
+run of its own, the sheet takes 0.025 to 0.040 of the available power in this way, and with
+that taken off the orders carry 0.9988 to 1.0007 of what is left. A single column has no such
+share. Where the balance of power counts, as in a radiation efficiency, a port should not be
+wider than the field across it is even.
+
+**The two solvers.** All forty-two runs were repeated on the numpy solver
+(`results/periodic/cpu`). The S-parameters and the flux are the same within 5 × 10⁻⁸. The
+power of an order is kept to six decimals by the page, and differs by one step of that at most.
+
+**The frequency at which an order starts to travel.** There the wave of the order runs along
+the cell, parallel to the absorber, which takes up nothing of it. Next to such a frequency the
+field of a cell dies away slowly, and at it the standard absorber can even feed the field: in
+the cell with the block and 60° between cells of 16 mm, driven from 8 to 12 GHz for a fixed
+24 ns, the voltage of the port grew again after the first third of the record, at 3.12 GHz,
+where the beam of the cell starts to travel, far below its band; over 40 ns the run diverged.
+With a conducting lid in place of the absorber the voltage did not grow, and neither did it
+with the `StablePML` of Tidy3D. A band that holds such a frequency gives curves that are wrong
+next to it: a patch cell with 180° between cells of 16 mm, from 8 to 12 GHz, where an order
+starts at 9.37 GHz, came out with |S11| up to 1.12. Three things are done about it. The builder
+names these frequencies in a warning when they lie in the band or within reach of the pulse;
+five cells of this section have one next to their band and none has one in it. A run of the
+chat interface whose field grows ends with an error and without results. And the guide of the
+description format asks for a band that is clear of these frequencies and for half a wavelength
+of air between the structure and the absorber.
+
 ## Examples that other programs publish
 
 The cases above were chosen by us. The sixty-four runs of this section take their structures
@@ -1291,7 +1458,12 @@ vias on either side 1.21 mm from the centre line, from 1 to 40 GHz; for it the p
 the measured curve and the finite-element curve of the paper. Every number of the page is
 taken off the pixels of its plots: a notch is where it is drawn to 0.2 GHz (0.1 GHz for the
 built board) and a level to 0.07 to 0.14 dB. A curve of the page has a point every 0.33 GHz
-(0.13 GHz), so a notch may be deeper than it is drawn.
+(0.13 GHz), so a notch may be deeper than it is drawn. The two curves of the paper are read
+from the files that the notebook of the page takes them from
+([measured](https://github.com/flexcompute/tidy3d-notebooks/blob/pre/2.10/misc/gcpw_sain_experimental.csv),
+[finite elements](https://github.com/flexcompute/tidy3d-notebooks/blob/pre/2.10/misc/gcpw_sain_simulated.csv)),
+which are not kept here: 52 and 59 points, the finite elements with one every 0.08 to 0.17 GHz
+around their notches.
 
 As on the page, one half of the line is solved, with a magnetic wall through the middle of the
 strip, and a lumped port of 100 Ω bridges the gap at either end. The conductors of the page are
@@ -1343,8 +1515,8 @@ The board that was built:
 | | Cells | Notches of S21 in GHz (dB) | S21 at 10, 20, 33 and 37 GHz |
 |---|---|---|---|
 | Page: its solver | | 35.55 (−10.1), 38.64 (−14.0) | −0.13, −0.17, −0.77, −4.40 dB |
-| Paper: finite elements | | 35.66 (−9.0), 38.67 (−12.3) | |
-| Paper: measured | | a shoulder of −3.8 dB at 36.7, then 38.60 (−5.6) | −0.47 dB at 20 GHz |
+| Paper: finite elements | | 35.69 (−9.1), 38.78 (−12.5) | −0.04, −0.10, −0.77, −4.71 dB |
+| Paper: measured | | a shoulder of −3.8 dB from 36.5 to 37.2, then 38.67 (−5.6) | −0.13, −0.49, −0.95, −3.82 dB |
 | OpenEM, sheets, square posts, 20 cells per wavelength | 0.43 million | 36.07 (−14.2), 39.15 (−13.0) | −0.11, −0.20, −0.72, −5.27 dB |
 | 30 | 0.87 million | 36.03 (−14.3), 39.11 (−13.1) | −0.11, −0.20, −0.73, −5.17 dB |
 | 40 | 1.61 million | 36.02 (−14.3), 39.09 (−13.1) | −0.11, −0.21, −0.74, −5.13 dB |
@@ -1362,14 +1534,29 @@ The board that was built:
 Both notches of the page are there in every row. On the finest mesh of each series of copper
 they are above the page's by 1.31 % and 1.16 % with sheets and square posts, by 0.77 % and
 0.87 % with blocks, and by 0.63 % and 0.53 % with round vias in steps; above the finite
-elements of the paper by 1.00 % and 1.09 %, by 0.45 % and 0.80 %, and by 0.32 % and 0.45 %.
+elements of the paper by 0.92 % and 0.80 %, by 0.37 % and 0.51 %, and by 0.24 % and 0.17 %.
 The first two series move by less than 0.06 % in their last step; the round vias still move
 by 0.17 % and 0.12 %, and by up to 1.04 % over their four meshes, where the square posts
 move by at most 0.20 %. At 10 and 20 GHz the level is within 0.04 dB of the page's with sheets and 0.04 to
 0.06 dB above it with blocks. At 37 GHz, on the slope between the two notches, it follows
 where the notches lie. The measured curve has more loss than any of the solvers, a shoulder
-where they have the first notch, and its second notch at 38.60 GHz, where the page's solver
-has 38.64, the finite elements 38.67 and OpenEM 38.84 to 39.09 GHz.
+where they have the first notch, and its second notch at 38.67 GHz, where the page's solver
+has 38.64, the finite elements 38.78 and OpenEM 38.84 to 39.09 GHz.
+
+Up to 30 GHz, below the resonances of the side grounds, the curves are compared point by
+point, at the points of the curve of the paper (`python -m validation.published paper`, with
+the two files):
+
+| S21 up to 30 GHz, largest and rms difference | From the measurement | From the finite elements of the paper |
+|---|---|---|
+| Paper: finite elements | 0.41 dB, 0.25 dB | |
+| OpenEM, copper as sheets (8 runs) | below 0.36 dB, 0.21 dB | below 0.12 dB, 0.07 dB |
+| OpenEM, copper as blocks (4 runs) | below 0.41 dB, 0.24 dB | below 0.06 dB, 0.03 dB |
+| OpenEM, perfect conductors (2 runs) | below 0.53 dB, 0.34 dB | below 0.19 dB, 0.11 dB |
+
+With the copper drawn as in the paper, as blocks 17.78 µm thick, OpenEM follows the finite
+elements of the paper within 0.06 dB, and it is as far from the measurement as they are. The
+mesh matters little here: over its meshes, each series moves by less than 0.06 dB.
 
 With the absorbing layers 1.5 mm further out on every open side, the S-parameters of the board
 without vias and of the built board change by less than 0.0005 and their notches by less than
@@ -1476,9 +1663,9 @@ shifted reference planes. `Parallel_Plate_Waveguide.py` only shows a field.
 
 Of the microwave examples of Tidy3D, the differential stripline is solved by mode ports alone,
 and the varactor-tuned patch needs lumped capacitors, which a description cannot hold yet. Of
-the coplanar line, the measured curve and the finite-element curve of the paper are known here
-as far as the plot of the page shows them; the files behind them were not taken. The sphere
-was not repeated in openEMS on OpenEM's grid.
+the coplanar line, the measured curve and the finite-element curve of the paper are read from
+the two files of the page's notebook, which are not kept here. The sphere was not repeated in
+openEMS on OpenEM's grid.
 
 ## References
 
@@ -1508,6 +1695,10 @@ was not repeated in openEMS on OpenEM's grid.
   conductor that is not round).
 - D. M. Pozar, "Microwave Engineering", Wiley (the loss in the walls of a rectangular waveguide
   and of a rectangular cavity).
+- M. Born and E. Wolf, "Principles of Optics", Cambridge University Press (what a layer between
+  two half spaces reflects and passes).
+- H. G. Booker, "Slot aerials and their relation to complementary wire aerials (Babinet's
+  principle)", J. Institution of Electrical Engineers Part IIIA 93, 620-626, 1946.
 - T. Liebig, A. Rennings, S. Held and D. Erni, "openEMS – a free and open source equivalent-circuit
   (EC) FDTD simulation platform supporting cylindrical coordinates suitable for the analysis of
   traveling wave MRI applications", Int. J. Numerical Modelling 26, 2013.

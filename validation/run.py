@@ -19,7 +19,7 @@ import time
 
 import numpy as np
 
-from validation import arrays, boards, circuits, conductors, lines
+from validation import arrays, boards, circuits, conductors, lines, periodic
 
 C0 = 299_792_458.0
 
@@ -38,6 +38,8 @@ def _describe(case: str, o: dict) -> dict:
     from openem import antennas
     from validation import radiators
 
+    if case in periodic.DESCRIPTIONS:
+        return periodic.DESCRIPTIONS[case](**o)
     if case == "sheen_filter":
         return circuits.lowpass_filter(**o)
     if case == "sheen_coupler":
@@ -1947,7 +1949,7 @@ CASES = {"sheen_filter": sheen_filter, "sheen_coupler": sheen_coupler,
          "round_cavity_q": round_cavity_q, "coax_loss": coax_loss,
          "coax_resonance": coax_resonance, "microstrip_loss": microstrip_loss,
          "coupled_loss": coupled_loss, "board_loss": board_loss, "board_q": board_q,
-         "plate_q": plate_q}
+         "plate_q": plate_q, **periodic.CASES}
 
 
 def run(case: str, out: str, **options) -> dict:

@@ -1,0 +1,21 @@
+{
+ "case": "periodic_row",
+ "options": {
+  "phase_x": 180.0
+ },
+ "cells": 5292,
+ "time_steps": 10492,
+ "seconds": 1.18,
+ "engine": "gpu",
+ "truncation": {
+  "feed": 1.2190927482577726e-11
+ },
+ "freq_hz": [
+  10000000000.0,
+  12000000000.0
+ ],
+ "ports": 1,
+ "coupling_db": [
+  -3.7905015508485436
+ ]
+}

@@ -221,17 +221,34 @@ def _e_coeff_tables(sc: Scene, tabs, d: Dims) -> dict:
     return {"ch": ch, "ca": ca, "cb": cb, "ten": ten}
 
 
-def _bloch_e_coeffs(sc: Scene, d: Dims) -> dict:
-    """``ca ≡ 1`` and ``cb = dt/(ε₀ε)`` for the Bloch subset (lossless and dispersionless:
-    s = G = 0). Returns ``{"ch", "ca", "cb"}``."""
-    nz, nzp = d.nz, d.nzp
-    ch = np.float32(sc.dt / cpml.MU_0)
-    ca, cb = [], []
-    for eps in (sc.eps_ex, sc.eps_ey, sc.eps_ez):
-        den = eps  # the subset is lossless and dispersionless: s = G = 0
-        ca.append(_f32(_pad_z_to(np.ones_like(eps), nz, nzp)))
-        cb.append(_f32(_pad_z_to((sc.dt / cpml.EPSILON_0) / den, nz, nzp)))
-    return {"ch": ch, "ca": ca, "cb": cb}
+def _dispersion_entries(sc: Scene, d: Dims) -> dict | None:
+    """The entry table of the dispersive cells with the state of their poles, zero at the start
+    (the layout is at the top of kernels/dispersion.cu); None without dispersion."""
+    if not sc.any_dispersion:
+        return None
+    ny, nz, nzp = d.ny, d.nz, d.nzp
+    d = sc.dispersion
+    d.validate(sc.shape)
+    # Lossless deduplication of the (am1, b) pairs: the table holds the original values
+    # (unique does not touch a bit), so a lookup is bitwise identical. The index is int32;
+    # the table peaks at 8.4 MB (Topo) and lives in L2.
+    uniq, inv = _coef_lut(d.am1, d.b)
+    return {
+        "n": np.int32(d.n_entry),
+        "p_re": cp.zeros(d.n_pole, cp.float32),
+        "p_im": cp.zeros(d.n_pole, cp.float32),
+        "lut_am1_re": _f32(uniq["am1"].real),
+        "lut_am1_im": _f32(uniq["am1"].imag),
+        "lut_b_re": _f32(uniq["b"].real),
+        "lut_b_im": _f32(uniq["b"].imag),
+        # inv may already be on the device: astype works on both sides and asarray is a
+        # no-op for a device array
+        "cidx": cp.asarray(inv.astype(np.int32)),
+        "comp": cp.asarray(np.ascontiguousarray(d.comp, dtype=np.int32)),
+        "cell": cp.asarray(_repitch_cells(d.cell, ny, nz, nzp)),
+        "ofs": cp.asarray(np.ascontiguousarray(d.pole_ofs, dtype=np.int32)),
+        "launch": grid_1d(d.n_entry),
+    }
 
 
 def _dispersion_tables(sc: Scene, d: Dims) -> dict:
@@ -244,34 +261,12 @@ def _dispersion_tables(sc: Scene, d: Dims) -> dict:
     Returns ``{"hist", "disp", "hist_box", "cw"}``; ``disp`` is None without dispersion.
     """
     shape = d.shape
-    ny, nz, nzp = d.ny, d.nz, d.nzp
+    ny, nzp = d.ny, d.nzp
     zeros_hist = cp.zeros(shape, cp.float32)
     hist = (zeros_hist, zeros_hist, zeros_hist)
-    disp = None
-    if sc.any_dispersion:
-        d = sc.dispersion
-        d.validate(sc.shape)
+    disp = _dispersion_entries(sc, d)
+    if disp is not None:
         hist = tuple(cp.zeros(shape, cp.float32) for _ in range(3))
-        # Lossless deduplication of the (am1, b) pairs: the table holds the original values
-        # (unique does not touch a bit), so a lookup is bitwise identical. The index is int32;
-        # the table peaks at 8.4 MB (Topo) and lives in L2.
-        uniq, inv = _coef_lut(d.am1, d.b)
-        disp = {
-            "n": np.int32(d.n_entry),
-            "p_re": cp.zeros(d.n_pole, cp.float32),
-            "p_im": cp.zeros(d.n_pole, cp.float32),
-            "lut_am1_re": _f32(uniq["am1"].real),
-            "lut_am1_im": _f32(uniq["am1"].imag),
-            "lut_b_re": _f32(uniq["b"].real),
-            "lut_b_im": _f32(uniq["b"].imag),
-            # inv may already be on the device: astype works on both sides and asarray is a
-            # no-op for a device array
-            "cidx": cp.asarray(inv.astype(np.int32)),
-            "comp": cp.asarray(np.ascontiguousarray(d.comp, dtype=np.int32)),
-            "cell": cp.asarray(_repitch_cells(d.cell, ny, nz, nzp)),
-            "ofs": cp.asarray(np.ascontiguousarray(d.pole_ofs, dtype=np.int32)),
-            "launch": grid_1d(d.n_entry),
-        }
     # Bounding box of the dispersion hist (dispersion only writes the cells it has entries
     # for). An empty box means no dispersion, and update_e skips the hist read everywhere.
     # cell has already been re-encoded on nzp, so it is decoded with the same stride.

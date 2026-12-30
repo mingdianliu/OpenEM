@@ -38,13 +38,14 @@ under an object that is cut into the block or lies on it (:func:`faces_on_metal`
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import math
 from dataclasses import dataclass, field
 
 import numpy as np
 
-from openem import mesh, wideband
+from openem import mesh, oblique, wideband
 from openem.ports import ATTRS_KEY
 
 __all__ = ["GUIDE", "Built", "SpecError", "bounds", "build", "faces_on_metal", "frequencies",
@@ -87,11 +88,25 @@ drive        the ports to excite, one run each: a name, a list of names or "all"
 sources      instead of ports, for scattering and optics:
              {"type": "plane_wave", "axis": "z", "direction": "+", "position": z0,
               "polarization": "x"}
+             With "angle": 30, "towards": "x" the wave arrives at an angle: its direction of
+              travel is tilted from its axis by so many degrees (up to 80) towards +x, and
+              towards -x for a negative angle. The two axes across the wave then have to be
+              "periodic". A polarization along "towards" puts the electric field in the plane
+              of incidence (p, TM); along the other axis, across it (s, TE). The angle is that
+              of the middle of the band: the cells keep one phase between them at every
+              frequency, so the wave is steeper at lower frequencies, and a steep angle needs a
+              narrow band (an error names the widest one).
              {"type": "dipole", "center": [x, y, z], "polarization": "z"}
 monitors     {"name": "cut", "type": "field", "center": [x, y, z], "size": [sx, 0, sz],
               "frequencies": [f1, f2]}  the field on a plane (one size 0) or in a box, at
               frequencies of the band in its unit (default: the middle of the band)
              {"name": "through", "type": "flux", "center": [x, y, z], "size": [sx, sy, 0]}
+             {"name": "orders", "type": "diffraction", "axis": "z", "position": z1,
+              "direction": "+"}  for a structure with "periodic" boundaries on the two axes
+              across "axis": the power that each diffraction order carries through the plane at
+              "position" in the given direction, and the angle of each order, at the
+              frequencies of the band (or "frequencies"). The power is a share of that of the
+              plane wave, or of the power available from the driven port.
              {"name": "pattern", "type": "far_field", "frequencies": [f1]}  the radiation into
               open space at up to 8 frequencies of the band (default: the middle of the band):
               directivity, gain, radiation efficiency, beamwidths and pattern cuts. It takes no
@@ -104,6 +119,15 @@ domain       {"padding": "auto"}  (default) a quarter wavelength of air around e
 boundaries   {"x": "pml", "y": "pml", "z": ["pec", "pml"]}  per axis "pml" (open space, the
              default), "pec" (electric wall), "pmc" (magnetic wall) or "periodic"; a pair gives
              the low side and the high side.
+             "phase": {"x": 90} with ports or a dipole: one cell of a phased array, in which
+              each cell along x is driven 90 degrees later than its neighbour on the low side.
+              The S-parameters are then those of the element inside the scanned array (its
+              active reflection). The array radiates at the angle from the normal whose sine is
+              phase / 360 * wavelength / period.
+             A cell with periodic sides needs half a wavelength of air or more between the
+              structure and an absorber, and a band clear of the frequencies at which a
+              diffraction order starts to travel: there its wave runs along the absorber and
+              the run does not settle (a warning names those frequencies).
 mesh         {"cells_per_wavelength": 20, "min_cells": {"substrate": [0, 0, 3]},
               "max_cells": 50000000}  min_cells asks for a least number of cells across a named
               object along x, y and z (0 asks for nothing). Layers that are thin against the
@@ -155,6 +179,12 @@ FOIL_CELLS = 2
 
 
 FAR_FIELD_FREQUENCIES = 8      # most frequencies of one far_field monitor
+#: The largest angle of a plane wave from its axis, in degrees, at the middle of the band.
+ANGLE_MAX = 80.0
+#: An absorber along the axis of a plane wave at an angle gets this many layers over the cosine
+#: of the largest angle in the band (and no fewer than Tidy3D's twelve): a wave close to grazing
+#: enters the absorber slowly and needs a thicker one for the same reflection.
+PML_PER_COSINE = 9.5
 # A loss tangent is simulated as the conductivity that gives it at the middle of the band, so the
 # loss is right there and off towards the edges. In a band wider than this ratio of its highest
 # to its lowest frequency (the loss tangent at the low edge is then more than half too large),
@@ -330,6 +360,56 @@ def _sides(v, path: str) -> list:
     return pair
 
 
+def _periodic_parts(out: dict, phase: dict) -> None:
+    """Check what only periodic boundaries can carry (a plane wave at an angle, a phase between
+    cells, diffraction orders) against the boundaries of the half-made description ``out``, and
+    keep the phases that are not zero in ``out["boundaries"]["phase"]``, in degrees."""
+    bnd = out["boundaries"]
+
+    def across(axis: str) -> list:
+        return [a for a in "xyz" if a != axis]
+
+    waves = [(i, s) for i, s in enumerate(out["sources"]) if s["type"] == "plane_wave"]
+    for i, s in waves:
+        if "angle" not in s:
+            continue
+        open_axes = [a for a in across(s["axis"]) if bnd[a][0] != "periodic"]
+        if open_axes:
+            raise SpecError(
+                f"sources[{i}]: a plane wave at an angle needs \"periodic\" boundaries on the "
+                f"two axes across it, {across(s['axis'])}; boundaries.{open_axes[0]} is "
+                f"{bnd[open_axes[0]]}")
+        if len(out["sources"]) > 1:
+            raise SpecError(f"sources[{i}]: a plane wave at an angle has to be the only source, "
+                            "because it sets the phase between the cells")
+    kept = {}
+    for a, v in phase.items():
+        degrees = _num(v, f"boundaries.phase.{a}")
+        if bnd[a][0] != "periodic":
+            raise SpecError(f"boundaries.phase.{a}: only a \"periodic\" axis has a phase "
+                            f"between its cells; boundaries.{a} is {bnd[a]}")
+        if degrees % 360.0:
+            kept[a] = degrees
+    if kept and waves:
+        raise SpecError(
+            "boundaries.phase: with a plane wave the phase between the cells follows from the "
+            'wave. Give the wave an "angle" (and "towards") instead of a phase')
+    if kept:
+        bnd["phase"] = kept
+    for i, m in enumerate(out["monitors"]):
+        if m["type"] != "diffraction":
+            continue
+        open_axes = [a for a in across(m["axis"]) if bnd[a][0] != "periodic"]
+        if open_axes:
+            raise SpecError(
+                f"monitors[{i}]: diffraction orders exist where the two axes across the "
+                f"monitor, {across(m['axis'])}, are \"periodic\"; boundaries.{open_axes[0]} is "
+                f"{bnd[open_axes[0]]}")
+        if not out["ports"] and not waves:
+            raise SpecError(f"monitors[{i}]: a diffraction monitor gives shares of the power "
+                            "of a plane wave or of a driven port; this simulation has neither")
+
+
 def normalize(spec: dict) -> dict:
     """The description with every default filled in, after checking all of it.
 
@@ -403,7 +483,8 @@ def normalize(spec: dict) -> dict:
         kind = _choice(s.get("type") if isinstance(s, dict) else None, f"{path}.type",
                        ("plane_wave", "dipole"))
         if kind == "plane_wave":
-            _keys(s, path, ("type", "axis", "direction", "position", "polarization"),
+            _keys(s, path, ("type", "axis", "direction", "position", "polarization", "angle",
+                            "towards"),
                   ("axis", "position", "polarization"))
             src = {"type": kind, "axis": _choice(s["axis"], f"{path}.axis", "xyz"),
                    "direction": _choice(s.get("direction", "+"), f"{path}.direction", "+-"),
@@ -411,6 +492,18 @@ def normalize(spec: dict) -> dict:
                    "polarization": _choice(s["polarization"], f"{path}.polarization", "xyz")}
             if src["polarization"] == src["axis"]:
                 raise SpecError(f"{path}: the polarization of a plane wave is across its axis")
+            angle = _num(s.get("angle", 0.0), f"{path}.angle")
+            if abs(angle) > ANGLE_MAX:
+                raise SpecError(f"{path}.angle: a plane wave may be tilted {ANGLE_MAX:g} degrees "
+                                f"from its axis at most, got {angle:g}")
+            if "towards" in s and _choice(s["towards"], f"{path}.towards", "xyz") == src["axis"]:
+                raise SpecError(f"{path}.towards: a plane wave is tilted towards one of the two "
+                                "axes across its own")
+            if angle != 0.0:               # a wave head on is written as it always was
+                if "towards" not in s:
+                    raise SpecError(f'{path}: a plane wave at an angle needs "towards", the axis '
+                                    "its direction of travel is tilted towards")
+                src.update(angle=angle, towards=s["towards"])
         else:
             _keys(s, path, ("type", "center", "polarization"), ("center", "polarization"))
             src = {"type": kind, "center": _vec(s["center"], f"{path}.center"),
@@ -426,10 +519,17 @@ def normalize(spec: dict) -> dict:
     for i, m in enumerate(spec.get("monitors", []) or []):
         path = f"monitors[{i}]"
         kind = _choice(m.get("type") if isinstance(m, dict) else None, f"{path}.type",
-                       ("field", "flux", "far_field"))
+                       ("field", "flux", "far_field", "diffraction"))
         if kind == "far_field":
             _keys(m, path, ("name", "type", "frequencies"), ("name",))
             mon = {"name": _name(m["name"], f"{path}.name"), "type": kind}
+        elif kind == "diffraction":
+            _keys(m, path, ("name", "type", "axis", "position", "direction", "frequencies"),
+                  ("name", "axis", "position"))
+            mon = {"name": _name(m["name"], f"{path}.name"), "type": kind,
+                   "axis": _choice(m["axis"], f"{path}.axis", "xyz"),
+                   "position": _num(m["position"], f"{path}.position"),
+                   "direction": _choice(m.get("direction", "+"), f"{path}.direction", "+-")}
         else:
             _keys(m, path, ("name", "type", "center", "size", "frequencies"),
                   ("name", "center", "size"))
@@ -472,8 +572,9 @@ def normalize(spec: dict) -> dict:
             else [_num(p, f"domain.padding[{i}]", low=0.0)] * 2 for i, p in enumerate(pad)]}
 
     bnd = spec.get("boundaries", {})
-    _keys(bnd, "boundaries", ("x", "y", "z"))
+    _keys(bnd, "boundaries", ("x", "y", "z", "phase"))
     out["boundaries"] = {a: _sides(bnd.get(a, "pml"), f"boundaries.{a}") for a in "xyz"}
+    _periodic_parts(out, _keys(bnd.get("phase", {}), "boundaries.phase", "xyz"))
 
     msh = spec.get("mesh", {})
     _keys(msh, "mesh", ("cells_per_wavelength", "min_cells", "grading", "max_cells",
@@ -787,11 +888,128 @@ def _geometry(o: dict, k: float):
                        slab_bounds=(o["range"][0] * k, o["range"][1] * k))
 
 
-def _boundary(name: str):
+def _boundary(name: str, layers: int | None = None):
+    """One side of the domain; ``layers`` is the thickness of an absorber in cells, where it is
+    not Tidy3D's own."""
     import tidy3d as td
 
+    if name == "pml" and layers is not None:
+        return td.PML(num_layers=layers)
     return {"pml": td.PML, "pec": td.PECBoundary, "pmc": td.PMCBoundary,
             "periodic": td.Periodic}[name]()
+
+
+def _duration(fwidth: float) -> float:
+    """How long a Gaussian pulse of Tidy3D lasts, in seconds, for the standard deviation
+    ``fwidth`` of its spectrum in Hz: its peak comes five standard deviations of its envelope
+    after the start, and it has gone as long after the peak."""
+    return 10.0 / (2.0 * math.pi * fwidth)
+
+
+def _tilt(s: dict) -> dict:
+    """The angles of Tidy3D for a plane wave source of a description that arrives at an angle.
+
+    Tidy3D tilts the direction of travel from the axis by ``angle_theta`` towards the first of
+    the two axes across it (``angle_phi`` 0) or the second (a quarter turn), and turns the whole
+    direction around for a wave that travels towards the low side; the description counts the
+    angle towards the high side of "towards" either way. ``pol_angle`` 0 is the electric field
+    in the plane of incidence, a quarter turn the field across it.
+    """
+    theta = math.radians(s["angle"])
+    first = [a for a in "xyz" if a != s["axis"]][0]
+    return {"angle_theta": theta if s["direction"] == "+" else -theta,
+            "angle_phi": 0.0 if s["towards"] == first else math.pi / 2,
+            "pol_angle": 0.0 if s["polarization"] == s["towards"] else math.pi / 2,
+            # Tidy3D's own handling of a band, which it refuses for a pulse this narrow; the
+            # solver holds the wave over the band itself (openem.oblique)
+            "num_freqs": 1}
+
+
+def _tilted_pulse(s: dict, f_lo: float, f_hi: float, f0: float, spec: dict, notes: list):
+    """The pulse of a plane wave at an angle, with a note on the angles over the band.
+
+    Raises:
+        SpecError: the band is too wide for the angle.
+    """
+    import tidy3d as td
+
+    theta = math.radians(s["angle"])
+    try:
+        width = oblique.pulse_width(f_lo, f_hi, theta)
+    except ValueError:
+        reach = oblique.EDGE * (f0 - oblique.grazing(f0, theta)) / oblique.REACH
+        unit = spec["frequency"]["unit"] if "frequency" in spec else "Hz"
+        per = FREQUENCY[unit]
+        raise SpecError(
+            f"the band is too wide for a plane wave at {abs(s['angle']):g} degrees. The cells "
+            "keep one phase between them at every frequency, so the wave is steeper at lower "
+            f"frequencies and runs along the surface at {oblique.grazing(f0, theta) / per:.6g} "
+            f"{unit}. Around the middle of this band, {f0 / per:.6g} {unit}, one run covers "
+            f"{(f0 - reach) / per:.6g} to {(f0 + reach) / per:.6g} {unit} at most: narrow the "
+            "band, or make the angle smaller") from None
+    if f_hi > f_lo:
+        low, high = (math.degrees(float(oblique.angle(f, f0, theta))) for f in (f_lo, f_hi))
+        notes.append(
+            f"plane wave: {s['angle']:g} degrees from {s['axis']} at {f0 / 1e9:.6g} GHz, the "
+            "middle of the band. The cells keep one phase between them, so the angle changes "
+            f"with the frequency: {low:.4g} degrees at {f_lo / 1e9:.6g} GHz and {high:.4g} "
+            f"degrees at {f_hi / 1e9:.6g} GHz")
+    return td.GaussianPulse(freq0=f0, fwidth=width)
+
+
+def _absorber_layers(tilted: dict | None, axis: str, f_lo: float, f0: float,
+                     notes: list) -> int | None:
+    """The thickness in cells of the absorbers along ``axis`` for a plane wave at an angle that
+    travels along it, or None for Tidy3D's own."""
+    if tilted is None or tilted["axis"] != axis:
+        return None
+    steepest = float(oblique.angle(f_lo, f0, math.radians(tilted["angle"])))
+    layers = max(12, math.ceil(PML_PER_COSINE / math.cos(steepest)))
+    if layers > 12:
+        notes.append(f"absorbers: {layers} cells thick along {axis} instead of 12, for a wave "
+                     f"that meets them at up to {math.degrees(abs(steepest)):.3g} degrees")
+    return layers
+
+
+def _order_starts(cell: dict, index: float, f_from: float, f_to: float) -> list:
+    """The diffraction orders of a cell with periodic sides that start to travel between two
+    frequencies: ``[(frequency in Hz, order)]`` by frequency, an order being one number per
+    periodic axis. Below that frequency the order dies away from the structure, above it the
+    order travels, and at it the order runs along the faces of the cell.
+
+    Args:
+        cell: ``{axis: (phase between two neighbouring cells along it in turns, length of the
+            cell along it in metres)}`` for every axis with periodic sides.
+        index: Refractive index of the background.
+    """
+    axes = sorted(cell)
+    most = [int(f_to * index * cell[a][1] / C0) + 2 for a in axes]
+    found = []
+    for order in itertools.product(*[range(-n, n + 1) for n in most]):
+        f = C0 / index * math.sqrt(sum(((cell[a][0] + n) / cell[a][1]) ** 2
+                                        for a, n in zip(axes, order)))
+        if f > 0.0 and f_from <= f <= f_to:
+            found.append((f, order))
+    return sorted(found)
+
+
+def _order_warning(starts: list, axes: list, called) -> str:
+    """The warning for the orders of :func:`_order_starts`, one frequency named once;
+    ``called(f)`` is what a frequency is called in the description."""
+    named = {}
+    for f, order in starts:
+        named.setdefault(called(f), order)
+    shown = [f"{f} (order {', '.join(f'{n:d} along {a}' for a, n in zip(axes, order))})"
+             for f, order in list(named.items())[:3]]
+    more = len(named) - len(shown)
+    return ("boundaries: " + ("diffraction orders start" if len(named) > 1
+                              else "a diffraction order starts")
+            + " to travel at " + " and at ".join(shown)
+            + (f" and at {more} more frequencies" if more else "")
+            + ", in the band or next to it. At such a frequency the wave of the order runs "
+            "along the absorber, which does not take it up: the run takes long to die away, "
+            "and the curves next to that frequency are not to be trusted. Leave half a "
+            "wavelength of air or more between the structure and the absorber")
 
 
 def far_field_box(name: str, freqs, spec: dict, parts_lo, parts_hi, d_lo, d_hi, k: float):
@@ -1443,11 +1661,11 @@ def build(spec: dict) -> Built:
                     f"{'xyz'[d]} = {end[d]:g} {spec['unit']}, does not touch a conductor. A "
                     "port has to span the gap between two conductors")
 
-    boundary_spec = td.BoundarySpec(**{
-        a: td.Boundary(minus=_boundary(spec["boundaries"][a][0]),
-                       plus=_boundary(spec["boundaries"][a][1])) for a in "xyz"})
-
     pulse = rf.default_source_time(freqs)
+    # a plane wave at an angle: the only source there is (normalize)
+    tilted = next((s for s in spec["sources"] if "angle" in s), None)
+    if tilted is not None:
+        pulse = _tilted_pulse(tilted, f_lo, f_hi, f0, spec, notes)
     sources = []
     for s in spec["sources"]:
         if s["type"] == "plane_wave":
@@ -1460,11 +1678,59 @@ def build(spec: dict) -> Built:
             first = [a for a in "xyz" if a != s["axis"]][0]
             sources.append(td.PlaneWave(center=tuple(pos), size=tuple(extent), source_time=pulse,
                                         direction=s["direction"],
-                                        pol_angle=0.0 if s["polarization"] == first else np.pi / 2))
+                                        **(_tilt(s) if "angle" in s else {
+                                            "pol_angle": 0.0 if s["polarization"] == first
+                                            else np.pi / 2})))
         else:
             sources.append(td.PointDipole(center=tuple(np.array(s["center"]) * k),
                                           polarization="E" + s["polarization"],
                                           source_time=pulse))
+
+    background = _medium(spec["background"], spec, (f_lo, f_hi))
+    edges = {}
+    cell = {}                        # of every axis with periodic sides: phase in turns, length
+    for d, a in enumerate("xyz"):
+        low, high = spec["boundaries"][a]
+        turns = spec["boundaries"].get("phase", {}).get(a, 0.0) / 360.0
+        if tilted is not None and a == tilted["towards"]:
+            # the phase the wave has across the cell at the middle of the band, as Tidy3D
+            # counts it
+            turns = float(td.Boundary.bloch_from_source(
+                source=sources[0], domain_size=float(size[d] * k), axis=d,
+                medium=background).minus.bloch_vec)
+        if turns:
+            edges[a] = td.Boundary.bloch(bloch_vec=turns)
+            notes.append(f"boundaries: the fields of two neighbouring cells along {a} differ in "
+                         f"phase by {360.0 * turns:.5g} degrees, at every frequency")
+        else:
+            layers = (_absorber_layers(tilted, a, f_lo, f0, notes) if "pml" in (low, high)
+                      else None)
+            edges[a] = td.Boundary(minus=_boundary(low, layers), plus=_boundary(high, layers))
+        if low == "periodic":
+            cell[a] = (turns, float(size[d] * k) * 1e-6)
+    boundary_spec = td.BoundarySpec(**edges)
+    if cell and any("pml" in spec["boundaries"][a] for a in "xyz"):
+        # what the pulse excites well: the band and one standard deviation of its spectrum more
+        starts = _order_starts(cell, float(np.sqrt(complex(background.eps_model(f0))).real),
+                               f_lo - pulse.fwidth, f_hi + pulse.fwidth)
+        if starts:
+            in_hz = "frequency" in spec
+            unit = spec["frequency"]["unit"] if in_hz else spec["unit"]
+            warnings.append(_order_warning(
+                starts, sorted(cell),
+                lambda f: (f"{f / FREQUENCY[unit]:.4g} {unit}" if in_hz
+                           else f"a wavelength of {C0 / f / (k * 1e-6):.4g} {unit}")))
+    if tilted is not None:
+        w = "xyz".index(tilted["axis"])
+        inside = [called(i) for i, o in enumerate(spec["objects"])
+                  if bounds(o)[0][w] < tilted["position"] < bounds(o)[1][w]
+                  and material_label(o["material"]) != material_label(spec["background"])]
+        if inside:
+            warnings.append(
+                f"plane wave: its plane at {tilted['axis']} = {tilted['position']:g} "
+                f"{spec['unit']} passes through {', '.join(inside)}. The angle and the phase "
+                "between the cells are those of a wave in the background material: start the "
+                "wave where there is nothing but the background")
 
     monitors = []
     unit_f = FREQUENCY[spec["frequency"]["unit"]] if "frequency" in spec else None
@@ -1476,12 +1742,26 @@ def build(spec: dict) -> Built:
             if np.any(mf < f_lo * (1 - 1e-9)) or np.any(mf > f_hi * (1 + 1e-9)):
                 raise SpecError(f"monitor {m['name']!r}: its frequencies must lie inside the band")
         else:
-            mf = freqs if m["type"] == "flux" else np.array([f0])
+            mf = freqs if m["type"] in ("flux", "diffraction") else np.array([f0])
         if m["type"] == "far_field":
             record, faces = far_field_box(m["name"], np.sort(mf), spec, parts_lo, parts_hi,
                                        d_lo, d_hi, k)
             far_fields.append(record)
             monitors += faces
+            continue
+        if m["type"] == "diffraction":
+            w = "xyz".index(m["axis"])
+            if not d_lo[w] < m["position"] < d_hi[w]:
+                raise SpecError(f"monitor {m['name']!r}: its position {m['axis']} = "
+                                f"{m['position']:g} lies outside the domain "
+                                f"({d_lo[w]:g} .. {d_hi[w]:g} {spec['unit']})")
+            pos = center * k
+            pos[w] = m["position"] * k
+            extent = [td.inf] * 3
+            extent[w] = 0
+            monitors.append(td.DiffractionMonitor(
+                center=tuple(pos), size=tuple(extent), freqs=list(np.sort(mf)), name=m["name"],
+                normal_dir=m["direction"]))
             continue
         c, s = tuple(np.array(m["center"]) * k), tuple(np.array(m["size"]) * k)
         cls = td.FluxMonitor if m["type"] == "flux" else td.FieldMonitor
@@ -1490,18 +1770,24 @@ def build(spec: dict) -> Built:
     time = spec["run"]["time"]
     if time == "auto":
         time = max(200.0 / f0, 30.0 / f_lo)
+        if tilted is not None:
+            # longer by what the pulse is longer than the longest one of a wave head on
+            time += max(0.0, _duration(pulse.fwidth) - _duration(0.1 * f0))
         notes.append(f"run time: up to {time * 1e9:.4g} ns; the run stops earlier once the "
                      f"field has decayed to {spec['run']['shutoff']:g} of its peak")
     # Metal is staircased here. Tidy3D's default would take 30 % off the time step for its
     # conformal treatment of perfect conductors, which only adds time steps.
+    # what the solver is asked to hold over the whole band
+    over_band = {key: [f_lo, f_hi] for key, wanted in (
+        (wideband.BAND, spec.get("loss") == "wideband"), (oblique.BAND, tilted is not None))
+        if wanted}
     sim = td.Simulation(center=tuple(center * k), size=tuple(size * k), run_time=float(time),
                         structures=structures, sources=sources, monitors=monitors,
-                        medium=_medium(spec["background"], spec, (f_lo, f_hi)),
+                        medium=background,
                         boundary_spec=boundary_spec, shutoff=spec["run"]["shutoff"],
                         subpixel=td.SubpixelSpec(pec=td.Staircasing()),
                         grid_spec=td.GridSpec.uniform(dl=float(np.max(size)) * k / 10),
-                        **({"attrs": {ATTRS_KEY: {wideband.BAND: [f_lo, f_hi]}}}
-                           if spec.get("loss") == "wideband" else {}))
+                        **({"attrs": {ATTRS_KEY: over_band}} if over_band else {}))
 
     ports = [rf.LumpedPort(name=p["name"], center=tuple(np.array(p["center"]) * k),
                            size=tuple(np.array(p["size"]) * k),

@@ -11,6 +11,7 @@ the cells of every driven one. The grid arithmetic lives in :mod:`openem.ports`.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import NamedTuple
 
 import numpy as np
@@ -129,11 +130,18 @@ def apply(sim: td.Simulation, grid: Grid, mats, sigma: dict, the_plan: PortPlan,
         if driven:
             src = next(s for s in sim.sources
                        if getattr(s, "name", None) == ports_core.source_name(port.name))
+            # The source voltage of a port is the real pulse (openem.rf takes its transform as
+            # such). A run with complex fields (a phase shift between cells) injects the complex
+            # samples of a waveform, so those are made the real pulse too.
+            pulse = waveform.sample(src.source_time, sim.dt, sim.num_time_steps)
+            pulse = dataclasses.replace(
+                pulse, amp_int_complex=pulse.amp_int.astype(np.complex128),
+                amp_half_complex=pulse.amp_half.astype(np.complex128))
             dipoles.append(PointDipole(
                 component=ax,
                 indices=cells.indices(),
                 coef=ports_core.source_coef(cells, port.impedance).ravel(),
-                waveform=waveform.sample(src.source_time, sim.dt, sim.num_time_steps)))
+                waveform=pulse))
         if verbose:
             lo_hit, hi_hit = ports_core.terminal_report(grid, cells, mats.pec)
             ncol = cells.frac[tuple(slice(0, 1) if d == ax else slice(None)

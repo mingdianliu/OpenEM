@@ -223,6 +223,21 @@ is left as it was; the reference values in its tables are those the episodes wer
 against. Graded against the new ones, none of the 136 checks that compare one of the 68
 episodes of the via with the reference run changes.
 
+Since then the description format has grown: a plane wave can arrive at an angle (`"angle"`,
+`"towards"`), a periodic axis can have a phase between its cells (`boundaries.phase`), and a
+`diffraction` monitor gives the power and the angle of every diffraction order
+(`validation/README.md`, Structures that repeat). The guide that the models get has their
+sentences, and the results chat an eleventh tool, `get_orders`. No episode saw any of this, and
+the episodes were not run again: what follows is the guide and the ten tools of their day. A
+description without the new keys is built as before. Of the 1,703 episodes that left a
+description, 1,653 get the same answer from the builder on the present code, word for word (one
+of them, of the pilot round, is refused in the same words as before). The other 50 are the
+descriptions of the task `fss`: they are built into the same simulation with the same notes and
+carry one warning more, as the reference description of that task does and none of the other
+twenty-nine. In the cell of the reference description, 24 mm wide and driven from 3 to 10 GHz,
+a diffraction order starts to travel at 12.49 GHz, next to the band, and the builder now says
+so.
+
 ### With every aid: 132 episodes
 
 Eleven tasks, two styles of request, three repeats, two models.

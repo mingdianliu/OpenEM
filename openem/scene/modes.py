@@ -847,11 +847,13 @@ def _beam_carrier(sim, src, grid, beam: _Beam, pl: _Plane) -> ModeSource:
                n_eff=complex(beam.n_bg))
 
 
-def _beam_source(sim: td.Simulation, src, grid, profile_cls, **extra) -> ModeSource:
+def _beam_source(sim: td.Simulation, src, grid, profile_cls, pol_angle=None,
+                 **extra) -> ModeSource:
     """The part shared by all beam-like sources (GaussianBeam / PlaneWave) on the way to a
     ModeSource carrier: the normal, the direction, the plane index, the background refractive
     index at the source center, and then building the analytic profile with ``profile_cls``
-    (``extra`` holds the fields specific to that profile class, such as the waist)."""
+    (``extra`` holds the fields specific to that profile class, such as the waist).
+    ``pol_angle`` stands in for the polarization angle of the source when given."""
     ax = normal_axis(src.size)
     direction = sign_of(src.direction)
     ks = plane_index(grid, ax, src.center[ax])
@@ -860,7 +862,7 @@ def _beam_source(sim: td.Simulation, src, grid, profile_cls, **extra) -> ModeSou
     prof_src = profile_cls(
         center=src.center, size=src.size, resolution=10.0, **extra,
         freqs=[f0], direction=str(src.direction),
-        pol_angle=float(src.pol_angle),
+        pol_angle=float(src.pol_angle if pol_angle is None else pol_angle),
         angle_theta=float(src.angle_theta),
         angle_phi=float(getattr(src, "angle_phi", 0.0)))
     return _beam_carrier(sim, src, grid, _Beam(prof_src, n_bg),
@@ -886,7 +888,102 @@ def plane_wave_beam(sim: td.Simulation, src, grid) -> ModeSource:
     auxiliary grid, which is cheaper); this only takes oblique incidence (angle_theta>0), whose
     profile carries a transverse phase and therefore has to take the complex Bloch path.
     """
-    return _beam_source(sim, src, grid, td.PlaneWaveBeamProfile)
+    base = _beam_source(sim, src, grid, td.PlaneWaveBeamProfile)
+    band = _plane_wave_band(sim)
+    return base if band is None else _over_band(sim, src, grid, base, band)
+
+
+def _plane_wave_band(sim: td.Simulation):
+    """The band ``(lowest, highest)`` in Hz over which the simulation asks its plane waves at an
+    angle to hold (:data:`openem.oblique.BAND` of ``sim.attrs["openem"]``), or None."""
+    from openem.oblique import BAND
+    from openem.ports import ATTRS_KEY
+    value = ((getattr(sim, "attrs", None) or {}).get(ATTRS_KEY) or {}).get(BAND)
+    if value is None:
+        return None
+    try:
+        lo, hi = (float(v) for v in value)
+    except (TypeError, ValueError):
+        lo = hi = float("nan")
+    if not 0.0 < lo <= hi:
+        raise ValueError(f"{ATTRS_KEY}.{BAND} must be (lowest, highest) in Hz, got {value!r}")
+    return lo, hi
+
+
+def _over_band(sim: td.Simulation, src, grid, base: ModeSource, band) -> ModeSource:
+    """``base``, the carrier of a plane wave at an angle with the profile of ``freq0``, made
+    the plane wave of every frequency of ``band`` (:mod:`openem.oblique`).
+
+    The wave is split into its s and its p part, whose impedances change differently with
+    frequency. Each part is the profile of that polarization, injected once more with the
+    filtered pulses of :func:`openem.oblique.corrections`; these go into the broadband terms of
+    the carrier, which the solvers add to the injection of the profile itself. The profile and
+    its pulse stay as they are, and so does everything that reads them (normalize.py).
+
+    The filtered pulses also turn the wave of the formulas into the wave of the grid, at
+    ``freq0`` too. That is exact for s and p in a grid that is uniform along the boundaries; a
+    wave whose plane of incidence lies across both of them keeps the directions of s and p of
+    the continuum, a difference of the order of the grid dispersion.
+
+    Left alone unless the simulation asks: an existing simulation with an angled plane wave
+    keeps the single profile and its results bit for bit.
+    """
+    import dataclasses
+
+    from openem import oblique
+    from openem.scene import boundaries as _bnd
+
+    if not any(k != 0.0 for k in _bnd.bloch_vector(sim)):
+        raise NotImplementedError(
+            "a plane wave at an angle over a band needs periodic boundaries with the phase "
+            "shift of the wave (td.Boundary.bloch); this simulation has none")
+    ax = normal_axis(src.size)
+    direction = sign_of(src.direction)
+    ks = plane_index(grid, ax, src.center[ax])
+    f0 = float(src.source_time.freq0)
+    centre = tuple(float(c) for c in src.center)
+    eps = [complex(_eps_at(sim, centre, f)) for f in (f0, band[0], band[1])]
+    if any(abs(e - eps[0]) > 1e-9 * abs(eps[0]) or abs(e.imag) > 1e-9 * abs(e) for e in eps):
+        raise NotImplementedError(
+            "a plane wave at an angle over a band: the material at the source plane has to be "
+            f"lossless and the same at all frequencies, but its permittivity is {eps[0]:.6g} at "
+            f"the centre and {eps[1]:.6g}, {eps[2]:.6g} at the two ends of the band")
+    index = float(np.sqrt(eps[0].real))
+    axis = grid.axes[ax]
+    plane_e = float(axis.edges[ks])
+    dz_h = abs(plane_e - float(axis.centers[upstream_h_index(ks, direction)]))
+    dz_e = direction * (plane_e - centre[ax] * UM)
+    n = np.arange(sim.num_time_steps + 1, dtype=np.float64)
+    dt = float(sim.dt)
+    whole = np.asarray(src.source_time.amp_time(n * dt), dtype=np.complex128)
+    half = np.asarray(src.source_time.amp_time((n + 0.5) * dt), dtype=np.complex128)
+    # the two components along the boundaries of the direction of travel, and the cell sizes
+    # there: where the cells of an axis are all the same, the wave of the grid is known exactly
+    tangential = cyclic_axes(ax)
+    sines = [float(src._dir_vector[t]) for t in tangential]
+    cells = []
+    for t in tangential:
+        dl = np.asarray(grid.axes[t].dl, dtype=np.float64)
+        cells.append(float(dl.mean()) if np.ptp(dl) <= 1e-9 * dl.max() else None)
+    pol = float(src.pol_angle)
+    terms = []
+    # Tidy3D counts the polarization angle from the plane of incidence: 0 is p, 90 degrees is s
+    for name, weight, at in (("p", np.cos(pol), 0.0), ("s", np.sin(pol), 0.5 * np.pi)):
+        if abs(weight) < 1e-9:
+            continue
+        part = _beam_source(sim, src, grid, td.PlaneWaveBeamProfile, pol_angle=at)
+        a_e, a_h = oblique.corrections(whole, half, dt, band, f0, sines, index, name, dz_h,
+                                       dz_e, cells)
+        terms.append((weight, part, a_e, a_h))
+
+    def stack(pick):
+        return np.ascontiguousarray(np.stack([pick(term) for term in terms]))
+
+    return dataclasses.replace(
+        base,
+        bb_ey=stack(lambda t: t[0] * t[1].ey_inc), bb_ez=stack(lambda t: t[0] * t[1].ez_inc),
+        bb_hy=stack(lambda t: t[0] * t[1].hy_inc), bb_hz=stack(lambda t: t[0] * t[1].hz_inc),
+        bb_amp_e=stack(lambda t: t[2]), bb_amp_h=stack(lambda t: t[3]), bb_complex=True)
 
 #: Frequency points whose source spectrum falls below this fraction of the peak stay out of the
 #: polynomial interpolation: Lₖ is a polynomial of degree K-1 and outside the band it amplifies

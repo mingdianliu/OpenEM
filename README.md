@@ -28,9 +28,10 @@ Requirements: Python ≥ 3.10, `tidy3d` ≥ 2.8, NumPy, SciPy, and an NVIDIA GPU
 plus `cupy-cuda12x` ≥ 13 (that is what the `gpu` extra pulls in). The CUDA kernels are compiled by
 cupy on first use, so there is no build step and no `nvcc` needed at install time. On a machine
 without a GPU the package still imports and the tests that do not need CUDA still run (that is the
-configuration CI uses). There, `OPENEM_ENGINE=cpu` selects a numpy solver that covers part of the
-problems (lumped ports, dipoles and normally incident plane waves in non-dispersive media) and is
-far slower; everything else needs the GPU. See [`docs/chat.md`](docs/chat.md).
+configuration CI uses). There, `OPENEM_ENGINE=cpu` selects a numpy solver that is far slower and
+covers most of what the chat interface builds (lumped ports, dipoles, plane waves at any angle,
+dispersive and lossy media, periodic boundaries with or without a phase between the cells);
+gradients and a few kinds of media and sources need the GPU. See [`docs/chat.md`](docs/chat.md).
 
 ## 30 seconds
 
@@ -114,9 +115,10 @@ through the chat-completions interface that most providers and local model serve
 | `OPENEM_LLM_API_KEY` | the key, sent as a bearer token and never written to disk; leave it unset for a local model server |
 | `OPENEM_LLM_PROVIDER` | `api` (the default) is the interface above. `codex` asks the Codex command-line tool instead, which uses its own login (`codex login`) and needs no key. `command` runs the command line in `OPENEM_LLM_COMMAND` once per answer. `OPENEM_LLM_MODEL` is optional for the last two |
 
-The model cannot touch the machine. It can only call ten tools — set or read the description, design a
+The model cannot touch the machine. It can only call eleven tools — set or read the description, design a
 patch antenna from the textbook formulas, read finished runs (the summary, a curve, a point on a
-curve, a cut of a radiation pattern, the power through a surface), and draw a chart of curves in the
+curve, a cut of a radiation pattern, the power through a surface, the diffraction orders of a
+periodic structure), and draw a chart of curves in the
 conversation, of one run or of two runs to compare — and the description it writes is
 data that OpenEM validates, never code that is executed. It cannot start a run. The Codex tool can do
 more on its own (run commands, read files, browse), so OpenEM starts it with all of that switched off and
@@ -134,6 +136,9 @@ The pieces behind the page also work on their own from Python:
   conducting sheets so that a strip acts as wide as it is drawn.
 - **Far field** (`openem.farfield`): radiation pattern, directivity, gain and radiation efficiency
   from the field on a box around the structure, with image theory for a ground plane.
+- **Periodic structures** in a description: a plane wave that arrives at an angle, a phase between
+  the cells of a phased array (the reflection of an element inside the scanned array), and the
+  power and angle of every diffraction order, on the GPU and on the numpy solver.
 - **Subpixel averaging** (`openem.mixing`): the permittivity of a cell cut by an interface, computed by
   OpenEM itself. It is used when `tidy3d-extras` is not installed or not licensed, and
   `OPENEM_SUBPIXEL=native` selects it in any case.
@@ -235,6 +240,15 @@ about twenty-five minutes on one GPU.
   ports and 28 million cells the time loop takes 21 s on one H800 and the whole run 73 to
   110 s; for the same simulated time the fastest processor engine of openEMS on 60 cores takes
   8 times as long.
+- **Structures that repeat.** Forty-two more runs are cells with periodic sides: a plane wave
+  at 27° to 82°, a phase between the cells of an array, and the diffraction orders. What a slab
+  reflects and passes at an angle is within 0.0052 of the formula of a layer with 20 cells per
+  wavelength and within 0.0012 with 40. A grating of strips as wide as its gaps does to the two
+  polarizations what Babinet's principle says, within 0.0024 with 40 cells per wavelength. The
+  reflection of a cell with a phase between the cells is the one that a row of six cells with
+  plain periodic sides gives, within 5 × 10⁻⁸, and a monopole between neighbours in antiphase is
+  within 0.0025 of openEMS on the same cell between four conducting walls. The numpy solver
+  gives the same S-parameters and fluxes within 5 × 10⁻⁸.
 - **Structures that other programs publish.** Six of the tutorials of openEMS and five microwave
   examples from the pages of Tidy3D (patches, filters, a transition, a horn, a sphere, a
   coplanar line with a fence of vias): sixty-four runs on two to four meshes each, set beside
@@ -424,7 +438,7 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 | [`docs/validation.md`](docs/validation.md) | the 128-notebook comparison, one row per notebook |
 | [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 6,003 paired numbers and 1,125 figures, one page and one JSON file per notebook |
 | [`docs/performance.md`](docs/performance.md) | per-example timing against the reference implementation |
-| [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D |
+| [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 42 runs of periodic cells (plane waves at an angle, phased-array cells, diffraction orders) against formulas, a row of cells and openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D |
 | [`evaluation/README.md`](evaluation/README.md) | the assistant of the chat interface measured on 30 tasks with two language models |
 | [`benchmarks/README.md`](benchmarks/README.md) | throughput against FDTDX, gprMax, openEMS and Meep, and against the memory bandwidth of the card |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | the rule for changing solver code: the golden set must stay bit for bit identical |

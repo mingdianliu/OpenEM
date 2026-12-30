@@ -441,6 +441,9 @@ def result_tools(folder, plot=None) -> tuple[list, dict]:
     def get_flux(monitor=None, f_min_hz=None, f_max_hz=None, points=21):
         return studio.flux(folder, monitor, f_min_hz, f_max_hz, int(points))
 
+    def get_orders(monitor=None, f_min_hz=None, f_max_hz=None, points=11):
+        return studio.orders(folder, monitor, f_min_hz, f_max_hz, int(points))
+
     def find_in_curve(quantity, port, kind="minimum", other_port=None, f_min_hz=None,
                       f_max_hz=None, level=None):
         return studio.feature(folder, quantity, port, other_port, f_min_hz, f_max_hz, kind, level)
@@ -488,9 +491,18 @@ def result_tools(folder, plot=None) -> tuple[list, dict]:
                "f_min_hz": {"type": "number"}, "f_max_hz": {"type": "number"},
                "points": {"type": "integer", "description": "At most 41, default 21."}},
               []),
+        _tool("get_orders",
+              "The diffraction orders of a diffraction monitor at recorded frequencies of a "
+              "range: for each order that travels, the share of the incident power it carries "
+              "and its angle from the axis of the monitor.",
+              {"monitor": {"type": "string", "description": "Default: the first one."},
+               "f_min_hz": {"type": "number"}, "f_max_hz": {"type": "number"},
+               "points": {"type": "integer", "description": "At most 21, default 11."}},
+              []),
     ]
     handlers = {"get_overview": get_overview, "get_curve": get_curve,
-                "find_in_curve": find_in_curve, "get_pattern": get_pattern, "get_flux": get_flux}
+                "find_in_curve": find_in_curve, "get_pattern": get_pattern, "get_flux": get_flux,
+                "get_orders": get_orders}
     if plot is not None:
         def show_plot(curves, title="", f_min_hz=None, f_max_hz=None):
             return plot(title, curves, f_min_hz, f_max_hz)

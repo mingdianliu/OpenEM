@@ -22,6 +22,8 @@ A chat message is answered in the background. The request waits a while for the 
 and the page reads the project (or the run) again until ``pending`` is gone. This keeps a slow
 model clear of the time limit that a proxy in front of the server puts on a request. An answer
 that failed after the request had returned is reported as ``chat_error`` until the next message.
+Either way the page is told the reason and whether the language model is to blame (``model``),
+and the log of the server keeps one line with the reason.
 
 :class:`Studio` answers them with ``(status code, JSON object)`` and knows nothing about HTTP,
 which is what the tests call. Runs go through one worker thread and share the lock of the GPU
@@ -36,6 +38,7 @@ import json
 import queue
 import re
 import shutil
+import sys
 import threading
 import time
 import traceback
@@ -115,12 +118,18 @@ class _Turn:
                     "chat_error": None}
         if self.error is None:
             return dict(_QUIET)
-        why = (str(self.error) if isinstance(self.error, (assistant.ModelError, StoreError))
-               else f"{type(self.error).__name__}: {self.error}")
-        return {"pending": None, "chat_error": {"text": self.text, "error": why}}
+        return {"pending": None, "chat_error": {"text": self.text, **_why(self.error)}}
 
 
 _QUIET = {"pending": None, "chat_error": None}
+
+
+def _why(error: Exception) -> dict:
+    """What the page is told of a message that could not be answered: the reason, and whether it
+    lies with the language model (then it has nothing to do with the simulation or the solver)."""
+    model = isinstance(error, assistant.ModelError)
+    plain = model or isinstance(error, StoreError)
+    return {"error": str(error) if plain else f"{type(error).__name__}: {error}", "model": model}
 
 
 class Studio:
@@ -180,7 +189,7 @@ class Studio:
         except (sp.SpecError, _Refused) as exc:
             return 400, {"error": str(exc)}
         except assistant.ModelError as exc:
-            return 502, {"error": str(exc)}
+            return 502, _why(exc)
         except ModuleNotFoundError as exc:
             return 500, {"error": f"the Python package {exc.name!r} is not installed on this "
                                   "machine"}
@@ -440,6 +449,11 @@ class Studio:
                 work(turn)
             except Exception as exc:  # reported to the user; the conversation stays as it was
                 turn.error = exc
+                # the log of the server keeps the reason: the page only shows it until the next
+                # message, and the conversation does not hold the message at all
+                print(f"chat of {'/'.join(key)}: a message of {len(text)} characters was not "
+                      f"answered after {time.time() - turn.started:.1f} s: "
+                      f"{_why(exc)['error'][:600]}", file=sys.stderr, flush=True)
             finally:
                 turn.done.set()
             if turn.error is None:

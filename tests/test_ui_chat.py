@@ -5,6 +5,7 @@ requests of the page, driven by a scripted model and a solver that only writes f
 
 import http.server
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -374,7 +375,7 @@ def test_a_point_of_a_curve_is_located(tmp_path):
 
     tools, handlers = assistant.result_tools(tmp_path)
     assert [t["function"]["name"] for t in tools] == [
-        "get_overview", "get_curve", "get_pattern", "find_in_curve", "get_flux"]
+        "get_overview", "get_curve", "get_pattern", "find_in_curve", "get_flux", "get_orders"]
     found = handlers["find_in_curve"]("s_db", "feed", "crossing", level=-10, f_max_hz=7.5e9)
     assert [c["direction"] for c in found["crossings"]] == ["falling"]
 
@@ -504,17 +505,14 @@ def test_power_and_patterns_are_read_back(tmp_path):
 # The requests of the page
 # ---------------------------------------------------------------------------------------------
 
-def test_a_run_writes_everything_with_a_stand_in_for_the_solver(tmp_path, monkeypatch):
-    """studio.run with the solver replaced by one that returns monitor data assembled the way the
-    real one assembles them. The port voltage is that of a lossy tank resonant at 7.5 GHz, cut
-    off long before run_time, as a run that stops at its shutoff level is. Everything after the
-    solver is the real thing: the S-parameters from the record, the files, and what the page and
-    the language model are told."""
-    td = pytest.importorskip("tidy3d")
+def _tank(td, f0: float, q_loaded: float, grows: float = 0.0):
+    """A stand-in for the solver that returns monitor data assembled the way the real one
+    assembles them. The port voltage is that of a lossy tank resonant at ``f0``, cut off long
+    before run_time, as a run that stops at its shutoff level is; with ``grows`` it gains that
+    many times ``e`` over the record on top, as the field of a run that diverges does."""
     from openem import ports as pc
     from openem import scene
     from openem.nb import backend
-    f0, q_loaded = 7.5e9, 20.0
 
     def solver(sim, task_name="", verbose=False):
         sc = scene.from_simulation(sim)
@@ -534,11 +532,24 @@ def test_a_run_writes_everything_with_a_stand_in_for_the_solver(tmp_path, monkey
             cur += sc.dt / ind * volts[k]
             volts[k + 1] = (((cap / sc.dt - 1.0 / r) * volts[k] + vs[k] / r - cur)
                             / (cap / sc.dt + 1.0 / r))
+        volts = volts * np.exp(grows * np.arange(n) / n)
         per_volt = 1.0 / pc.locate(sc.grid, port).voltage_weights().sum()
         raw = np.zeros((1, n) + tuple(spec.box))                       # V/m, as the solver gives
         raw[0] = (volts * per_volt)[:, None, None, None]
         data = backend._fieldtime_data(sim, sc, mon, {f"tim:{name}": raw})
         return td.SimulationData(simulation=sim, data=[data])
+
+    return solver
+
+
+def test_a_run_writes_everything_with_a_stand_in_for_the_solver(tmp_path, monkeypatch):
+    """studio.run with the solver replaced by a stand-in (:func:`_tank`). Everything after the
+    solver is the real thing: the S-parameters from the record, the files, and what the page and
+    the language model are told."""
+    td = pytest.importorskip("tidy3d")
+    from openem.nb import backend
+    f0, q_loaded = 7.5e9, 20.0
+    solver = _tank(td, f0, q_loaded)
 
     from openem.nb import solve_worker
 
@@ -575,6 +586,49 @@ def test_a_run_writes_everything_with_a_stand_in_for_the_solver(tmp_path, monkey
     assert feed["lowest_reflection"]["frequency_hz"] == pytest.approx(f0, rel=1e-2)
     # at the dip the tank is its loss resistor alone
     assert feed["lowest_reflection"]["input_impedance_ohm"][0] == pytest.approx(50.0, rel=0.1)
+
+
+def test_a_run_whose_field_grows_is_an_error(tmp_path, monkeypatch):
+    """A run ends with an error and without results when the solver finds that it diverged, and
+    when a port voltage ends larger than it was while the source was on. With periodic sides
+    the error says where that comes from."""
+    td = pytest.importorskip("tidy3d")
+    from openem.nb import backend
+
+    def diverging(sim, task_name="", verbose=False):
+        assert os.environ.get("OPENEM_NB_DIVERGED_RAISE") == "1"
+        raise backend.DivergenceError("the total energy exploded after the source stopped")
+
+    monkeypatch.delenv("OPENEM_NB_DIVERGED_RAISE", raising=False)
+    monkeypatch.setattr(backend, "run", diverging)
+    with pytest.raises(RuntimeError, match="the run diverged") as caught:
+        studio.run(patch(), tmp_path)
+    assert "periodic" not in str(caught.value)
+    assert "OPENEM_NB_DIVERGED_RAISE" not in os.environ and not (tmp_path / "ports.npz").exists()
+
+    cell = {"unit": "mm", "frequency": {"min": 8, "max": 12, "unit": "GHz"},
+            "objects": [{"name": "patch", "shape": "box", "center": [0, 0, 2],
+                         "size": [10, 8, 0], "material": "pec"}],
+            "ports": [{"name": "feed", "center": [-3, 0, 1], "size": [0, 0, 2],
+                       "voltage_axis": "z", "impedance": 50}],
+            "domain": {"center": [0, 0, 8], "size": [16, 16, 16]},
+            "boundaries": {"x": "periodic", "y": "periodic", "z": ["pec", "pml"],
+                           "phase": {"x": 60}}}
+    with pytest.raises(RuntimeError, match="the run diverged.*a diffraction order starts"):
+        studio.run(cell, tmp_path)
+
+    # a gain of e to the 16 over the record, against the e to the 10 that the tank loses in
+    # it: the voltage ends far above what the source put there
+    monkeypatch.setattr(backend, "run", _tank(td, 7.5e9, 20.0, grows=16.0))
+    with pytest.raises(RuntimeError, match="the run diverged"):
+        studio.run(patch(), tmp_path)
+    assert not (tmp_path / "ports.npz").exists()
+    # and a record that only rings down is judged by its own end
+    t = np.linspace(0.0, 10.0, 1001)
+    ringing = np.exp(-t) * np.cos(40 * t)
+    assert not studio._grew(t, ringing, pulse=1.0)
+    assert studio._grew(t, ringing + 1e-3 * np.exp(t), pulse=1.0)
+    assert not studio._grew(t[:150], (ringing + 1e-3 * np.exp(t))[:150], pulse=1.0)
 
 
 def test_two_solves_of_one_process_take_turns(tmp_path, monkeypatch):
@@ -618,7 +672,7 @@ def _wait(app, project, run, state="done", seconds=30):
     raise AssertionError("the run did not finish")
 
 
-def test_requests_that_need_no_solver_and_no_mesh(tmp_path):
+def test_requests_that_need_no_solver_and_no_mesh(tmp_path, capsys):
     app = Studio(tmp_path, model=fake_llm.reply, runner=write_results)
     assert app.handle("GET", "/api/elsewhere") == (404, {"error": "not found"})
     code, out = app.handle("GET", "/api/studio")
@@ -645,7 +699,11 @@ def test_requests_that_need_no_solver_and_no_mesh(tmp_path):
 
     app.model = down
     code, out = app.handle("POST", f"/api/projects/{pid}/chat", {"message": "again"})
-    assert code == 502 and "cannot be reached" in out["error"]
+    assert code == 502 and "cannot be reached" in out["error"] and out["model"] is True
+    # and the log of the server keeps the reason, without the words of the message
+    logged = capsys.readouterr().err
+    assert f"chat of {pid}: a message of 5 characters was not answered" in logged
+    assert "the language model cannot be reached" in logged and "again" not in logged
     assert len(app.handle("GET", f"/api/projects/{pid}")[1]["chat"]) == 2
     assert app.handle("POST", f"/api/projects/{pid}/delete")[1] == {"ok": True}
     assert app.handle("GET", "/api/projects")[1]["projects"] == []
@@ -703,14 +761,17 @@ def test_an_answer_that_takes_long_is_fetched_by_asking_again(tmp_path):
     assert done["chat"][0]["text"] == "what is set up?" and done["chat_error"] is None
 
     # an answer that fails after the request has returned is reported until the next message
-    for text, why in (("please fail", "the model is down"),
-                      ("please break", "ZeroDivisionError: a mistake in the program")):
+    # (whether the language model is the reason is said too: the page words it differently)
+    broken = "ZeroDivisionError: a mistake in the program"
+    for text, why, model in (("please fail", "the model is down", True),
+                             ("please break", broken, False)):
         go.clear()
         code, out = app.handle("POST", chat, {"message": text})
         assert code == 200 and out["pending"]["text"] == text
         go.set()
         done = _until(idle)
-        assert done["chat_error"] == {"text": text, "error": why} and len(done["chat"]) == 3
+        assert done["chat_error"] == {"text": text, "error": why, "model": model}
+        assert len(done["chat"]) == 3
     app.model = fake_llm.reply
     code, out = app.handle("POST", chat, {"message": "hello"})
     assert code == 200 and out["pending"] is None and out["chat_error"] is None
