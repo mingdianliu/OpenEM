@@ -21,7 +21,8 @@ cd OpenEM
 pip install -e ".[gpu]"      # 已经装好 cupy 的话，pip install -e . 就够
 ```
 
-需要 Python ≥ 3.10、`tidy3d` ≥ 2.8、NumPy、SciPy，以及一张 CUDA 12 及以上的 NVIDIA GPU 和
+需要 Python ≥ 3.10、`tidy3d` 2.12.0（这里的全部结果都是在这个版本上验证的，安装时固定用它；2.13 还不支持）、
+NumPy、SciPy，以及一张 CUDA 12 及以上的 NVIDIA GPU 和
 `cupy-cuda12x` ≥ 13（`gpu` 这个 extra 装的就是它）。CUDA 内核由 cupy 在首次用到时编译，
 装的时候不需要编译步骤，也不需要 nvcc。没有 GPU 的机器上包仍然能 import，不依赖 CUDA 的测试也能跑
 （CI 就是这么配的）。在这样的机器上设 `OPENEM_ENGINE=cpu`，可以用一个 numpy 求解器，速度慢得多，对话界面

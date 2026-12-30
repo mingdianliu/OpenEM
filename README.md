@@ -24,7 +24,9 @@ cd OpenEM
 pip install -e ".[gpu]"      # or: pip install -e .   if cupy is already installed
 ```
 
-Requirements: Python ≥ 3.10, `tidy3d` ≥ 2.8, NumPy, SciPy, and an NVIDIA GPU with CUDA 12 or newer
+Requirements: Python ≥ 3.10, `tidy3d` 2.12.0 (the version everything here was validated with, and
+the one the install asks for; 2.13 is not supported yet), NumPy, SciPy, and an NVIDIA GPU with
+CUDA 12 or newer
 plus `cupy-cuda12x` ≥ 13 (that is what the `gpu` extra pulls in). The CUDA kernels are compiled by
 cupy on first use, so there is no build step and no `nvcc` needed at install time. On a machine
 without a GPU the package still imports and the tests that do not need CUDA still run (that is the

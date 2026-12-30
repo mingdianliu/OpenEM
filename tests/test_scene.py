@@ -29,12 +29,11 @@ def test_tidy3d_version_is_2_12():
     """OpenEM has to run in the same environment as the validation set (tidy3d 2.12.0).
 
     Every conclusion in the validation set was measured on 2.12.0; changing the version turns
-    what has been verified back into an unknown. The FDTDX venv has 2.10.0 and cannot be used to
-    run OpenEM.
+    what has been verified back into an unknown. pyproject.toml asks for that version.
     """
     assert td.__version__.startswith("2.12"), (
         f"tidy3d is {td.__version__}, OpenEM requires 2.12.x: "
-        "use /usr/bin/python3, not the FDTDX venv"
+        'pip install "tidy3d==2.12.0"'
     )
 
 
