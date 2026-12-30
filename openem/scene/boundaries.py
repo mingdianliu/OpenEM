@@ -6,11 +6,13 @@ topology.
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import numpy as np
 import tidy3d as td
 
 from openem import cpml, knobs
-from openem.grid import ABSORBING, Axis, Grid, unravel_cells
+from openem.grid import ABSORBING, Axis, Grid
 from openem.scene._util import E_KEYS
 from openem.units import UM
 
@@ -309,17 +311,13 @@ def _pml_disp_alpha() -> float:
     return float(knobs.env("PML_DISP_ALPHA"))     # default registered in knobs.KNOBS, equal to PML_DISP_ALPHA (locked by tests/test_knobs_scene.py)
 
 
-def _band_has_poles(disp_cells: np.ndarray | None, grid: Grid, ax: int,
+def _band_has_poles(poled: np.ndarray | None, grid: Grid, ax: int,
                     side: str, n_layers: int) -> bool:
     """Whether the layer band of this PML face contains any cell carrying poles."""
-    if disp_cells is None or disp_cells.size == 0 or n_layers <= 0:
+    if poled is None or n_layers <= 0:
         return False
-    cells = np.asarray(disp_cells, dtype=np.int64)
-    coord = unravel_cells(cells, grid.shape)[ax]
-    n_ax = grid.shape[ax]
-    if side == "lo":
-        return bool(np.any(coord < n_layers))
-    return bool(np.any(coord >= n_ax - n_layers))
+    along = np.moveaxis(poled.reshape(grid.shape), ax, 0)
+    return bool((along[:n_layers] if side == "lo" else along[-n_layers:]).any())
 
 
 def _cfs_coeffs(params: cpml.PMLParams, dl: float, side: str, dt: float,
@@ -345,11 +343,11 @@ def _cfs_coeffs(params: cpml.PMLParams, dl: float, side: str, dt: float,
 
 def build_pml(
     sim: td.Simulation, grid: Grid, eps_normal: np.ndarray,
-    disp_cells: np.ndarray | None = None,
+    poled: np.ndarray | None = None,
 ) -> dict[tuple[int, str], cpml.PMLCoeffs]:
     """Recursion coefficients for each psi-PML face.
 
-    ``disp_cells`` is the set of flat cell indices carrying ADE poles anywhere in the scene
+    ``poled`` says of every cell, by its flat index, whether any component carries ADE poles
     (Dispersion together with DispersionMix). A psi-PML face whose layer band contains pole cells
     and whose user alpha_max is 0 gets a CFS alpha injected (:data:`PML_DISP_ALPHA`, the fix for
     the scheme-level instability); every other face is bitwise unchanged.
@@ -365,7 +363,7 @@ def build_pml(
         speed = _avg_speed(eps_normal, ax, side, params.num_layers)
         acoef = _pml_disp_alpha()
         if (acoef != 0.0 and params.alpha_max == 0.0 and params.alpha_min == 0.0
-                and _band_has_poles(disp_cells, grid, ax, side,
+                and _band_has_poles(poled, grid, ax, side,
                                     params.num_layers)):
             # Pole cells inside the band, so inject a CFS alpha; this is the scheme-level
             # instability between an alpha=0 psi recursion and the ADE
@@ -432,89 +430,50 @@ def _pml_depth_profiles(sim: td.Simulation, grid: Grid) -> list[np.ndarray] | No
     return prof if any_face else None
 
 
-def _damped_pole_arrays(am1: np.ndarray, b: np.ndarray, gd: np.ndarray,
-                        dt: float) -> tuple[np.ndarray, np.ndarray]:
-    """Shift the real part of a whole pole array by a per-pole gamma_d; entries with gamma_d=0 are
-    bitwise untouched.
+class PoleDamping(NamedTuple):
+    """How strongly the poles of every cell are damped (:data:`PML_POLE_DAMP`).
+
+    ``level`` is ``(ncell,)``, a small integer by flat cell index, 0 outside every psi-PML band;
+    ``gamma`` holds the damping of each level relative to |q|, with ``gamma[0] == 0``. There are
+    few levels, so the damped coefficients are worked out once per level and pole.
+    """
+
+    level: np.ndarray
+    gamma: np.ndarray
+
+
+def pole_damping(sim: td.Simulation, grid: Grid) -> PoleDamping | None:
+    """The depth-graded damping of the poles inside a psi-PML band; None when it is switched off or
+    no face is a psi-PML."""
+    gmax = _pml_pole_damp()
+    prof = _pml_depth_profiles(sim, grid) if gmax != 0.0 else None
+    if prof is None:
+        return None
+    # A cell is as deep as on the axis where it is deepest; the ranks of the depths compare alike
+    depths = np.unique(np.concatenate([[0.0], *prof]))
+    x, y, z = (np.searchsorted(depths, p).astype(np.uint16) for p in prof)
+    level = np.maximum(np.maximum(x[:, None, None], y[None, :, None]), z[None, None, :])
+    return PoleDamping(level.ravel(), gmax * depths ** 3)
+
+
+def damped_poles(am1: np.ndarray, gamma: np.ndarray, dt: float) -> tuple[np.ndarray, ...]:
+    """Poles whose real part is lowered by ``gamma*|q|``: the new ``A-1``, and ``u`` and ``v`` with
+    which ``B`` becomes ``B*u/v``. The arguments broadcast; gamma=0 leaves a pole as it is.
 
     ``(A-1, B)`` is modified directly in the discrete domain, by the same formula as the controlled
     experiment:
-      q = (2/dt) * am1/(am1+2), the inverse of the trapezoidal map; q' = q - gamma_d*|q|;
+      q = (2/dt) * am1/(am1+2), the inverse of the trapezoidal map; q' = q - gamma*|q|;
       am1' = (1 + q'*dt/2)/(1 - q'*dt/2) - 1; b' = b * (1 - q*dt/2)/(1 - q'*dt/2).
     """
-    m = gd > 0.0
-    if not np.any(m):
-        return am1, b
-    am1 = am1.copy()
-    b = b.copy()
-    a_ = am1[m]
     with np.errstate(divide="ignore", invalid="ignore"):
-        q = (2.0 / dt) * a_ / (a_ + 2.0)
-        q2 = q - gd[m] * np.abs(q)
-        den0 = 1.0 - q * dt / 2.0
-        den2 = 1.0 - q2 * dt / 2.0
-        a_new = (1.0 + q2 * dt / 2.0) / den2 - 1.0
-        b_new = b[m] * den0 / den2
+        q = (2.0 / dt) * am1 / (am1 + 2.0)
+        q2 = q - gamma * np.abs(q)
+        u = 1.0 - q * dt / 2.0
+        v = 1.0 - q2 * dt / 2.0
+        new = (1.0 + q2 * dt / 2.0) / v - 1.0
     # The inverse map is ill-conditioned when A is near -1 (omega*dt approaching pi), so that pole
     # is left untouched, failing closed to the old behaviour rather than writing an untrustworthy
     # coefficient
-    ok = np.isfinite(a_new) & np.isfinite(b_new)
-    am1[m] = np.where(ok, a_new, a_)
-    b[m] = np.where(ok, b_new, b[m])
-    return am1, b
-
-
-def _per_pole_gamma(gd_e: np.ndarray, ofs: np.ndarray) -> np.ndarray:
-    """Expand a per-entry gamma_d onto the per-pole slots; the CSR offsets ``ofs`` give the pole
-    count of each entry.
-    """
-    return np.repeat(gd_e, np.diff(ofs).astype(np.int64))
-
-
-def damp_pml_poles(sim: td.Simulation, grid: Grid, disp, disp_mix, dt: float):
-    """Inject depth-graded damping (:data:`PML_POLE_DAMP`) into the poles inside a psi-PML band,
-    returning a new table.
-
-    Entries outside the band, gamma_max=0, no psi-PML face, and no dispersion all leave everything
-    bitwise unchanged. ``Dispersion.g`` (= 2*sum Re(B)) is recomputed for the entries that changed.
-    """
-    import dataclasses
-
-    gmax = _pml_pole_damp()
-    if gmax == 0.0 or disp is None:
-        return disp, disp_mix
-    prof = _pml_depth_profiles(sim, grid)
-    if prof is None:
-        return disp, disp_mix
-    nx, ny, nz = grid.shape
-    # gamma_d per cell: take the max depth across axes, then cube it
-    depth = np.maximum.reduce([
-        prof[0][:, None, None] * np.ones((1, ny, nz)),
-        prof[1][None, :, None] * np.ones((nx, 1, nz)),
-        prof[2][None, None, :] * np.ones((nx, ny, 1))])
-    gd_cell = (gmax * depth ** 3).ravel()
-
-    if disp.n_entry:
-        gd_e = gd_cell[disp.cell.astype(np.int64)]
-        if np.any(gd_e > 0.0):
-            counts = np.diff(disp.pole_ofs).astype(np.int64)
-            am1, b = _damped_pole_arrays(disp.am1, disp.b, _per_pole_gamma(gd_e, disp.pole_ofs), dt)
-            g = disp.g.copy()
-            me = gd_e > 0.0
-            # g = 2 sum Re(B): recompute only the entries that changed
-            seg = np.add.reduceat(2.0 * b.real, disp.pole_ofs[:-1])
-            seg = np.where(counts > 0, seg, 0.0)
-            g[me] = seg[me]
-            disp = dataclasses.replace(disp, am1=am1, b=b, g=g)
-
-    if disp_mix is not None and disp_mix.n_entry:
-        gd_e = gd_cell[disp_mix.cell.astype(np.int64)]
-        if np.any(gd_e > 0.0):
-            pa, pb = _damped_pole_arrays(
-                disp_mix.pa, disp_mix.pb, _per_pole_gamma(gd_e, disp_mix.p_ofs), dt)
-            qa, qb = _damped_pole_arrays(
-                disp_mix.qa, disp_mix.qb, _per_pole_gamma(gd_e, disp_mix.q_ofs), dt)
-            disp_mix = dataclasses.replace(disp_mix, pa=pa, pb=pb, qa=qa, qb=qb)
-
-    return disp, disp_mix
+    ok = (gamma > 0.0) & np.isfinite(new) & np.isfinite(u) & np.isfinite(v)
+    return np.where(ok, new, am1), np.where(ok, u, 1.0), np.where(ok, v, 1.0)
 

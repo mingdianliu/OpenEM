@@ -43,7 +43,9 @@
     <div id="speed-chart"></div>
     <figcaption id="speed-cap" data-i18n-html="res.speed.cap">Each dot is one simulation. Horizontal: amount of work (cells times
       time steps). Vertical: OpenEM stepping time divided by the reference's stepping time, so below 1 means OpenEM is faster.
-      OpenEM ran on one NVIDIA H800; the reference service chooses its own hardware and runs large jobs on several devices.</figcaption>
+      OpenEM ran on one NVIDIA H800; the reference service chooses its own hardware and runs large jobs on several devices.
+      For simulations with planes of symmetry, most of these times are for the reduced domain; <code>openem.run</code> does not
+      reduce the domain yet and takes longer on them.</figcaption>
   </figure>
 
   <h2 data-i18n="res.table.h">All notebooks</h2>

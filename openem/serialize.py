@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import zipfile
 
 import numpy as np
 
@@ -675,8 +676,12 @@ def save(sc: Scene, path: str | pathlib.Path) -> pathlib.Path:
     # Atomic write: write a .part file in the same directory and rename it, so a reader never
     # sees half a file
     tmp = p.with_name(p.name + f".{os.getpid()}.part")
-    with open(tmp, "wb") as f:
-        np.savez_compressed(f, **d)
+    # The lowest compression level: the arrays are mostly runs of one value, and np.savez_compressed
+    # takes four times as long (3 GB) for a file of the same size
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+        for name, a in d.items():
+            with z.open(f"{name}.npy", "w", force_zip64=True) as f:
+                np.lib.format.write_array(f, np.asanyarray(a), allow_pickle=False)
     os.replace(tmp, p)
     return p
 

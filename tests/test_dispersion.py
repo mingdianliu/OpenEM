@@ -505,8 +505,7 @@ def test_mix_cell_accepts_marginal_zeta_pole_with_bounded_coeffs():
     sigma_of = np.array([0.0, 0.0])
     zeta_of = [(1.0, np.zeros(0, complex), np.zeros(0, complex)),
                dsp.zeta_poles(_MGF2_EPS_INF, _MGF2_POLES)]
-    mixp = {"cells": np.array([0]), "f": np.array([0.5]),
-            "beta": np.array([0.5]), "mi": np.array([1]), "mj": np.array([0])}
+    mixp = {"cells": np.array([0]), "frac": np.array([[0.5, 0.5]]), "beta": np.array([0.5])}
     out = dsp._mix_entries(0, mixp, kept, sigma_of, eps_inf_of, zeta_of, dt)
 
     qa = np.asarray(out["qa"])
@@ -741,7 +740,7 @@ def test_material_weights_are_nonnegative():
     Unconstrained least squares leaves noise weights of ±1e-6..1e-4 on materials that are not
     present, and the negative half of those has gain in the narrow k band where the pole crosses
     the grid dispersion branch: the SiO2 background cells of RingResonator carried cSi poles at
-    the −3e-6 level and overflowed to NaN at step 159,200. ``weights.decompose`` clamps the noisy
+    the −3e-6 level and overflowed to NaN at step 159,200. ``weights`` clamps the noisy
     negative weights to zero, and what is locked here is the product: within any pole family, the
     projection of every b onto the family's reference direction has to be non-negative.
     """

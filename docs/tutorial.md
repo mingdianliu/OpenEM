@@ -307,8 +307,8 @@ with this medium combination ...; rebuilding with subpixel=False`），以及 `L
 现象是 cupy 抛 `OutOfMemoryError`。能做的事，按性价比排：
 
 1. **减格数**——加大 `dl` 或缩小仿真区。场数组随格数线性增长，这是最直接的一项。
-2. **用对称性**。`td.Simulation(symmetry=...)` 声明的镜像对称会被折成半域 / 四分之一域 /
-   八分之一域，显存和时间一起省。
+2. **`symmetry` 目前省不了显存**。`td.Simulation(symmetry=...)` 声明的对称面，结果是按对称算对的，
+   但推进的仍是整个区域，显存和时间都不会少。
 3. **减频域监视器**。每个频点、每个分量、每个格子都要一份复数缓冲，宽频带的三维场监视器很吃显存。
    频点数和监视器体积都可以砍。
 4. **`OPENEM_SUBPROCESS=1`**（只对 `openem.run(...)` 那条路有效，见下一条）。一个脚本里连着解几十个
@@ -321,15 +321,26 @@ with this medium combination ...; rebuilding with subpixel=False`），以及 `L
 
 - **装了钩子之后的 `td.web.run`** 每次都真算。它在进程里直接建场景、跑求解器，不落中间文件，
   所以同一个仿真调两次就是解两次。
-- **`openem.run(sim)`** 走的是另一条路（`nb/backend.py`），会在工作目录里留下 `scene.npz`（输入）
-  和 `ours.npz`（原始输出），而且 **`ours.npz` 比 `scene.npz` 新就直接复用、不重算**。
+- **`openem.run(sim)`** 走的是另一条路（`nb/backend.py`），也是每次都真算，只是会在工作目录里留下
+  `simulation.hdf5`（仿真本身）和 `ours.npz`（求解器的原始输出），同名任务再跑一次就覆盖。
   工作目录根由 `OPENEM_WORK_DIR` 指定，默认是当前目录下的 `openem_runs/`。
-  反过来说：**改了求解器代码但场景没变，拿到的还是旧结果**——要强制重算就把对应的目录
-  （或整个 `openem_runs/`）删掉。这条路还认 `OPENEM_SUBPROCESS=1`：每次求解起一个子进程，
-  长脚本里能及时把显存还回去。
+  这条路还认 `OPENEM_SUBPROCESS=1`：每次求解起一个子进程，长脚本里能及时把显存还回去；
+  场景要先存成 `scene.npz` 给子进程读，上千万格的仿真会因此多花十几秒。
 
-两条路都会缓存模式基底（日志里的「模式缓存 命中 / miss」就是它）。`OPENEM_MODE_CACHE=0` 关掉，
-`OPENEM_MODE_CACHE_DIR` 指定存放位置。
+被复用的只有**波导模式**：两条路都会把解出来的模式存在磁盘上（日志里的 `mode cache hit / miss` 就是它），
+结构、网格、频率都不变时直接读出来。`OPENEM_MODE_CACHE=0` 关掉，`OPENEM_MODE_CACHE_DIR` 指定存放位置。
+
+### 模式监视器的频率很多，解模式要很久
+
+每个频率要解一次特征值问题，截面上的格子越多越慢：几千个格子时一个频率约 0.1 秒，两万个格子时约 2 秒。
+显卡在算场的时候，OpenEM 会另开几个进程先解这些模式，几十到一百个频率通常在场算完之前就解好了；
+频率有几百上千个时，还是要等。模式随频率变化得很平缓，可以少解几个频率再插值：
+
+```python
+mode_spec = td.ModeSpec(num_modes=1, interp_spec=td.ModeInterpSpec.cheb(num_points=9))
+```
+
+进程数默认是处理器核数减 2、最多 8 个，`OPENEM_MODE_PROCS` 可改，设成 0 就不另开进程。
 
 包里所有 `OPENEM_*` 开关都在 `openem/knobs.py` 登记了默认值和用途；性能类的开关切换后结果
 逐位不变。

@@ -13,6 +13,8 @@ slanted interface cells, the weighted sum of an arithmetic and a harmonic branch
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import numpy as np
 
 from openem import cpml, knobs
@@ -20,6 +22,7 @@ import tidy3d as td
 
 from openem.grid import Grid
 from openem.model import Dispersion, DispersionMix
+from openem.scene import boundaries
 from openem.scene import media as _media
 from openem.scene._util import COORD_KEYS, E_KEYS
 from openem.scene.poles import (
@@ -31,32 +34,61 @@ from openem.scene.weights import (
     scalar_pole_residue, widen_if_ill_conditioned)
 
 
-#: dtype of one component's CSR fragment, ``(comp, cell, pole_ofs count, am1, b, g)``.
-_ENTRY_DTYPES = (np.int32, np.int32, np.int64, np.complex128, np.complex128, np.float64)
+#: Cells whose poles are written at a time: few enough for the arrays in between to stay in the
+#: processor's cache.
+ROWS = 1 << 14
 
 
-def _empty_entries() -> tuple[np.ndarray, ...]:
-    """A component with no dispersive cells: six empty arrays."""
-    return tuple(np.zeros(0, t) for t in _ENTRY_DTYPES)
+def _write_poles(am1_out: np.ndarray, b_out: np.ndarray, am1: np.ndarray, b: np.ndarray,
+                 strength: np.ndarray, which: np.ndarray, level: np.ndarray | None,
+                 gamma: np.ndarray | None, dt: float) -> None:
+    """Write the ``(n, npole)`` pole coefficients of ``n`` cells that hold the same media.
 
-
-def _entries_for_component(
-    comp: int, w: np.ndarray, disp: list[tuple[int, np.ndarray, np.ndarray]],
-    pole_scale: np.ndarray | None = None,
-) -> tuple[np.ndarray, ...]:
-    """Every dispersive cell of one component, turned into a CSR fragment.
-
-    **Grouped by which set of dispersive materials is active**, then vectorized: within a group
-    every cell has the same number of poles in the same arrangement, so tile and repeat do it in
-    one go with no per-cell Python loop. The largest example in the validation set has several
-    million dispersive cells, where a loop would run all night.
+    ``am1`` and ``b`` are the ``(npole,)`` coefficients of those media, one medium after the other,
+    and ``which`` says whose each is. In a cell the ``B`` of a medium is multiplied by its
+    ``strength``, ``(n_media, n)``. ``level`` and ``gamma`` are the damping of the cells inside the
+    absorbing layers (:class:`openem.scene.boundaries.PoleDamping`), None where there is none.
     """
-    ncell = w.shape[1] * w.shape[2] * w.shape[3]
-    wf = w.reshape(w.shape[0], ncell)
+    if gamma is not None:
+        am1_at, up, down = boundaries.damped_poles(am1, gamma[:, None], dt)     # (levels, npole)
+    for lo in range(0, am1_out.shape[0], ROWS):
+        part = slice(lo, lo + ROWS)
+        b_part = b * strength[:, part].T[:, which]
+        if gamma is None:
+            am1_out[part] = am1
+        else:
+            at = level[part]
+            am1_out[part] = am1_at[at]
+            deep = np.flatnonzero(at)
+            b_part[deep] = b_part[deep] * up[at[deep]] / down[at[deep]]
+        b_out[part] = b_part
+
+
+class _Cells(NamedTuple):
+    """The cells of one component in which the same dispersive media are active: their flat
+    indices, those media as ``(A-1, B)`` of their poles, and ``(n_media, n)`` by which the ``B`` of
+    each is multiplied in a cell."""
+
+    comp: int
+    cells: np.ndarray
+    media: list[tuple[np.ndarray, np.ndarray]]
+    strength: np.ndarray
+
+
+def _dispersive_cells(comp: int, w: np.ndarray, harm: np.ndarray,
+                      disp: list[tuple[int, np.ndarray, np.ndarray]],
+                      pole_scale: np.ndarray | None = None) -> list[_Cells]:
+    """The dispersive cells of one component, **grouped by which set of dispersive materials is
+    active**: within a group every cell has the same poles in the same arrangement, so there is no
+    per-cell Python loop. The largest example in the validation set has several million dispersive
+    cells, where a loop would run all night. ``harm`` marks the cells that belong to the
+    :class:`DispersionMix` and are left out here.
+    """
+    wf = w.reshape(w.shape[0], -1)
     # For a Custom dispersive medium whose coefficients vary cell by cell, the pole table belongs to
     # a **reference cell**, so the residues are additionally multiplied by that cell's strength s_c.
     # The eps_inf term is not: the geometric weight already carries it.
-    sf = (np.ones_like(wf) if pole_scale is None
+    sf = (None if pole_scale is None
           else np.asarray(pole_scale, dtype=np.float64).reshape(wf.shape))
     # A dispersive material counts as "active" in a cell when its **actual residue strength** is
     # non-zero, i.e. geometric weight times per-cell strength s_c exceeds the floor, not merely the
@@ -65,45 +97,57 @@ def _entries_for_component(
     # to eps(omega). Such a cell must not enter the dispersive set, or a plane wave source plane
     # landing on it would be wrongly refused as "inside a dispersive medium"; that is exactly what
     # happened to the normalization run of an all-zero-density design. A non-per-cell medium has
-    # sf=1, which degenerates back to the original "geometric weight > floor".
-    sig = np.zeros(ncell, dtype=np.int64)
-    for bit, (i, _, _) in enumerate(disp):
-        sig |= (np.abs(wf[i] * sf[i]) > WEIGHT_FLOOR).astype(np.int64) << bit
+    # s_c=1, which degenerates back to the original "geometric weight > floor".
+    strength = [wf[i] if sf is None else wf[i] * sf[i] for i, _, _ in disp]
+    sig = np.zeros(wf.shape[1], dtype=np.uint8 if len(disp) <= 8 else np.int64)
+    for bit, s in enumerate(strength):
+        sig |= (np.abs(s) > WEIGHT_FLOOR).astype(sig.dtype) << bit
+    sig[harm.ravel()] = 0
 
-    out_cell, out_ofs, out_am1, out_b, out_g = [], [], [], [], []
+    out = []
     for s in np.unique(sig):
         if s == 0:
             continue
-        members = [d for bit, d in enumerate(disp) if s >> bit & 1]
+        members = [bit for bit in range(len(disp)) if int(s) >> bit & 1]
         cells = np.flatnonzero(sig == s)
-        am1_1 = np.concatenate([d[1] for d in members])            # (npole,)
-        b_base = np.concatenate([d[2] for d in members])
-        counts = [d[1].size for d in members]
-        npole = int(am1_1.size)
-        # The material weight for each pole slot of each cell
-        wrows = np.stack([wf[d[0]][cells] for d in members])       # (nmat_s, ncells)
-        srows = np.stack([sf[d[0]][cells] for d in members])
-        wpole = np.repeat(wrows * srows, counts, axis=0).T.ravel()  # (ncells*npole,)
-        out_cell.append(cells)
-        out_ofs.append(np.full(cells.size, npole, dtype=np.int64))
-        out_am1.append(np.tile(am1_1, cells.size))
-        out_b.append(np.tile(b_base, cells.size) * wpole)
-        # g = 2 sum Re(B), which is linear in the weights once aggregated by material
-        per_mat = np.array([2.0 * float(np.sum(d[2].real)) for d in members])
-        out_g.append(per_mat @ (wrows * srows))
-    if not out_cell:
-        return _empty_entries()
-    cell = np.concatenate(out_cell).astype(np.int32)
-    return (np.full(cell.size, comp, dtype=np.int32), cell,
-            np.concatenate(out_ofs), np.concatenate(out_am1),
-            np.concatenate(out_b), np.concatenate(out_g))
+        out.append(_Cells(comp, cells.astype(np.int32), [disp[m][1:] for m in members],
+                          np.stack([strength[m][cells] for m in members])))
+    return out
 
-def _arith_pole_terms(sigma: float, poles: list, wt: float, dt: float):
-    """The ``(a sequence, b sequence)`` of the arithmetic branch (the poles of **eps**) at fill
-    fraction ``wt``.
 
-    Both sequences have the same length and run in the order "sigma pole first, material poles
-    after". The concatenation order *is* the CSR order and must not be changed.
+def _table(groups: list[_Cells], damping, dt: float) -> Dispersion:
+    """The groups of all three components, one after the other, as one :class:`Dispersion`. The
+    arrays are allocated once and written in place: they take several GB in a large scene."""
+    n_pole = [sum(am1.size for am1, _ in gr.media) for gr in groups]
+    n = sum(gr.cells.size for gr in groups)
+    total = sum(gr.cells.size * k for gr, k in zip(groups, n_pole))
+    comp, cell = np.empty(n, dtype=np.int32), np.empty(n, dtype=np.int32)
+    ofs, g = np.zeros(n + 1, dtype=np.int32), np.empty(n)
+    am1, b = np.empty(total, dtype=np.complex128), np.empty(total, dtype=np.complex128)
+    e = p = 0
+    for gr, k in zip(groups, n_pole):
+        m = gr.cells.size
+        rows, slots = slice(e, e + m), slice(p, p + m * k)
+        comp[rows], cell[rows] = gr.comp, gr.cells
+        ofs[e + 1:e + m + 1] = p + k * np.arange(1, m + 1)
+        level = damping.level[gr.cells] if damping is not None else None
+        b_rows = b[slots].reshape(m, k)
+        _write_poles(am1[slots].reshape(m, k), b_rows,
+                     np.concatenate([a for a, _ in gr.media]), np.concatenate([r for _, r in gr.media]),
+                     gr.strength, np.repeat(np.arange(len(gr.media)), [a.size for a, _ in gr.media]),
+                     level, damping.gamma if damping is not None else None, dt)
+        # g = 2 sum Re(B): linear in the strengths, but where the poles were damped the sum itself
+        g[rows] = np.array([2.0 * float(np.sum(r.real)) for _, r in gr.media]) @ gr.strength
+        if level is not None:
+            deep = np.flatnonzero(level)
+            g[e + deep] = np.sum(2.0 * b_rows[deep].real, axis=1)
+        e, p = e + m, p + m * k
+    return Dispersion(comp=comp, cell=cell, pole_ofs=ofs, am1=am1, b=b, g=g)
+
+
+def _arith_pole_terms(sigma: float, poles: list, dt: float) -> tuple[np.ndarray, np.ndarray]:
+    """``(A-1, B)`` of a medium in the arithmetic branch (the poles of **eps**), the pole of its
+    conductivity first.
 
     Conductivity has to become a **pole** again here: the solver fills these cells' ``ca/cb`` with
     0/1, which disables the semi-implicit sigma path. sigma corresponds to a pole at ``s=0`` with
@@ -114,21 +158,13 @@ def _arith_pole_terms(sigma: float, poles: list, wt: float, dt: float):
     semi-implicit sigma (an integrator versus a semi-implicit update), and their agreement is held
     down by tests/test_dispersion.py::test_mix_sigma_beta_zero_matches_semi_implicit.
     """
-    a_l, b_l = [], []
-    if sigma:
-        a_dc, b_dc = trap_coeffs([(0.0, sigma / (2.0 * cpml.EPSILON_0))], dt)
-        a_l.append(a_dc)
-        b_l.append(b_dc * wt)
-    if poles:
-        a_, b_ = trap_coeffs(poles, dt)
-        a_l.append(a_)
-        b_l.append(b_ * wt)
-    return a_l, b_l
+    dc = [(0.0, sigma / (2.0 * cpml.EPSILON_0))] if sigma else []
+    return trap_coeffs(dc + list(poles), dt)
 
 
-def _harm_pole_terms(zeta, wt: float, dt: float):
-    """The ``(a sequence, b sequence)`` of the harmonic branch (the poles of **1/eps**) at fill
-    fraction ``wt``.
+def _harm_pole_terms(zeta, dt: float) -> tuple[np.ndarray, np.ndarray]:
+    """``(A-1, B)`` of a medium in the harmonic branch (the poles of **1/eps**); nothing for a
+    medium whose 1/eps cannot be used (:func:`_zeta_or_none`).
 
     Marginally stable zeta poles, the +-i*omega_L of a lossless material (see poles.zeta_poles),
     used to be rejected here on the grounds that long-term boundedness in fp32 had not been
@@ -154,60 +190,60 @@ def _harm_pole_terms(zeta, wt: float, dt: float):
     artificial decay of about 1e-7 per step, losing 2.5% over 250k steps, which is worse than this
     0.16% growth. tests/test_zeta_stability.py pins the property down.
     """
+    if zeta is None:
+        return np.zeros(0, np.complex128), np.zeros(0, np.complex128)
     _, pp, rr = zeta
-    if not pp.size:
-        return [], []
-    a2, b2 = trap_from_poles(pp, rr * wt, dt)
-    return [a2], [b2]
+    return trap_from_poles(pp, rr, dt)
 
 
 def _mix_entries(comp: int, mixp: dict, kept: list, sigma_of: np.ndarray,
-                 eps_inf_of: np.ndarray, zeta_of: list, dt: float) -> dict:
-    """The slanted-interface cells of one component, turned into the raw material for a
-    :class:`DispersionMix`.
+                 eps_inf_of: np.ndarray, zeta_of: list, dt: float, damping=None) -> dict:
+    """The mixed cells of one component, turned into the raw material for a
+    :class:`DispersionMix`. ``mixp`` is what :func:`openem.scene.weights.decompose_full` returns.
 
     The arithmetic branch uses the poles of **eps** (:func:`_arith_pole_terms`) and the harmonic
     branch the poles of **1/eps** (:func:`_harm_pole_terms`), with the residues of both scaled by
-    the fill fraction.
-
-    The four material tables are passed flat rather than as one group, because
-    tests/test_dispersion.py calls this positionally.
+    the fill fraction. The cells are grouped by the media they hold: within a group all have the
+    same poles in the same order.
     """
-    cells, f = mixp["cells"], mixp["f"]
-    beta = np.array(mixp["beta"], dtype=np.float64, copy=True)
-    mi, mj = mixp["mi"], mixp["mj"]
-    n = cells.size
-    p_cnt, q_cnt = np.zeros(n, np.int64), np.zeros(n, np.int64)
-    pa_l, pb_l, qa_l, qb_l = [], [], [], []
-    eps_inf = np.zeros(n)
-    zeta_inf = np.zeros(n)
-    for t in range(n):
-        i, j, ft = int(mi[t]), int(mj[t]), float(f[t])
-        if zeta_of[i] is None or zeta_of[j] is None:
-            beta[t] = 0.0            # harmonic branch unusable here: fall back to pure arithmetic
-        eps_inf[t] = ft * eps_inf_of[i] + (1 - ft) * eps_inf_of[j]
-        zeta_inf[t] = ft / eps_inf_of[i] + (1 - ft) / eps_inf_of[j]
-        for m, wt in ((i, ft), (j, 1.0 - ft)):
-            if abs(wt) <= WEIGHT_FLOOR:
-                continue
-            pa, pb = _arith_pole_terms(sigma_of[m], kept[m], wt, dt)
-            pa_l.extend(pa)
-            pb_l.extend(pb)
-            p_cnt[t] += sum(a.size for a in pa)
-            if zeta_of[m] is None:
-                continue                 # beta already 0, so skip the harmonic branch
-            qa, qb = _harm_pole_terms(zeta_of[m], wt, dt)
-            qa_l.extend(qa)
-            qb_l.extend(qb)
-            q_cnt[t] += sum(a.size for a in qa)
+    frac, beta = mixp["frac"], np.array(mixp["beta"], dtype=np.float64)
+    n_media = frac.shape[1]
+    there = np.abs(frac) > WEIGHT_FLOOR
+    # harmonic branch unusable for a medium of the cell: fall back to pure arithmetic
+    beta[there[:, [z is None for z in zeta_of]].any(axis=1)] = 0.0
+    arith = [_arith_pole_terms(sigma_of[m], kept[m], dt) for m in range(n_media)]
+    harm = [_harm_pole_terms(zeta_of[m], dt) for m in range(n_media)]
+
+    held = np.flatnonzero(there.any(axis=0))
+    if held.size > 63:
+        raise NotImplementedError(f"{held.size} media in mixed cells exceed the 63-bit limit of "
+                                  "the grouping signature")
+    sig = there[:, held] @ (1 << np.arange(held.size, dtype=np.int64))
+    order, p_cnt, q_cnt = [], [], []
+    poles: dict[str, list] = {"pa": [], "pb": [], "qa": [], "qb": []}
+    for s in np.unique(sig):
+        rows = np.flatnonzero(sig == s)
+        members = [int(m) for bit, m in enumerate(held) if s >> bit & 1]
+        order.append(rows)
+        level = damping.level[mixp["cells"][rows]] if damping is not None else None
+        for a_key, b_key, terms, count in (("pa", "pb", arith, p_cnt), ("qa", "qb", harm, q_cnt)):
+            sizes = [terms[m][0].size for m in members]
+            count.append(np.full(rows.size, sum(sizes), np.int64))
+            am1, b = np.empty((2, rows.size, sum(sizes)), dtype=np.complex128)
+            _write_poles(am1, b, np.concatenate([terms[m][0] for m in members]),
+                         np.concatenate([terms[m][1] for m in members]),
+                         frac[np.ix_(rows, members)].T, np.repeat(np.arange(len(members)), sizes),
+                         level, damping.gamma if damping is not None else None, dt)
+            poles[a_key].append(am1.ravel())
+            poles[b_key].append(b.ravel())
+    order = np.concatenate(order)
     return {
-        "comp": np.full(n, comp, np.int32), "cell": cells.astype(np.int32),
-        "p_cnt": p_cnt, "q_cnt": q_cnt,
-        "pa": np.concatenate(pa_l) if pa_l else np.zeros(0, np.complex128),
-        "pb": np.concatenate(pb_l) if pb_l else np.zeros(0, np.complex128),
-        "qa": np.concatenate(qa_l) if qa_l else np.zeros(0, np.complex128),
-        "qb": np.concatenate(qb_l) if qb_l else np.zeros(0, np.complex128),
-        "beta": beta, "eps_inf": eps_inf, "zeta_inf": zeta_inf,
+        "comp": np.full(order.size, comp, np.int32),
+        "cell": mixp["cells"][order].astype(np.int32),
+        "p_cnt": np.concatenate(p_cnt), "q_cnt": np.concatenate(q_cnt),
+        **{k: np.concatenate(v) for k, v in poles.items()},
+        "beta": beta[order], "eps_inf": (frac @ eps_inf_of)[order],
+        "zeta_inf": (frac @ (1.0 / eps_inf_of))[order],
     }
 
 def _staircase_weights(w: np.ndarray, harm: np.ndarray):
@@ -343,6 +379,8 @@ def build(
     entirely static media has a necessarily collinear design matrix, since the columns of lossless
     constant media are multiples of one another. That case is exactly what the already-verified
     static extraction handles, so it calls :func:`openem.scene.media.eps_and_sigma` directly.
+
+    Inside the psi-PML bands the poles get a damping on top (:data:`boundaries.PML_POLE_DAMP`).
     """
     axes: list[dict | None] = []
     for c in range(3):
@@ -366,14 +404,14 @@ def build(
 
     eps: dict[str, np.ndarray] = {}
     sigma: dict[str, np.ndarray | None] = {}
-    parts: list[tuple[np.ndarray, ...]] = []
+    groups_of: list[_Cells] = []
     mparts: list[dict] = []
+    damping = boundaries.pole_damping(sim, grid)
     for c, key in enumerate(E_KEYS):
         t = axes[c]
         if t is None:
             eps[key], sigma[key] = _media.eps_and_sigma(
                 sim, COORD_KEYS[c], freq_ref, freq2_ref)
-            parts.append(_empty_entries())
             continue
         w, mixp, harm, pole_scale = decompose_full(
             sim, COORD_KEYS[c], t["freqs"], t["mediums"], t["groups"])
@@ -386,24 +424,13 @@ def build(
         sig = np.tensordot(t["sigma_of"], w, axes=(0, 0))
         sigma[key] = sig if float(np.max(np.abs(sig))) > 0.0 else None
         # Harmonic cells take no part in the E form: the solver fills their ca/cb with 0/1
-        w_arith = w.copy()
-        w_arith[:, harm] = 0.0
-        parts.append(_entries_for_component(c, w_arith, t["disp"], pole_scale))
+        groups_of += _dispersive_cells(c, w, harm, t["disp"], pole_scale)
         if mixp is not None:
             mparts.append(_mix_entries(c, mixp, t["kept"], t["sigma_of"],
                                        t["eps_inf_of"], t["zeta_of"],
-                                       float(sim.dt)))
+                                       float(sim.dt), damping))
 
-    comp = np.concatenate([p[0] for p in parts])
-    cell = np.concatenate([p[1] for p in parts])
-    per = np.concatenate([p[2] for p in parts])
-    d = Dispersion(
-        comp=comp, cell=cell,
-        pole_ofs=np.concatenate([[0], np.cumsum(per)]).astype(np.int32),
-        am1=np.concatenate([p[3] for p in parts]),
-        b=np.concatenate([p[4] for p in parts]),
-        g=np.concatenate([p[5] for p in parts]),
-    )
+    d = _table(groups_of, damping, float(sim.dt))
     d.validate(grid.shape)
     mm = None
     if mparts:

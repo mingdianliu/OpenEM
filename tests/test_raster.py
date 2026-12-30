@@ -389,3 +389,109 @@ def test_polygon_edges_through():
     below = np.array([[2.9, 0.3], [3.3, 0.3], [3.3, 3.3 / 6], [2.9, 2.9 / 6]])
     assert raster.polygon_rect_area(tri, 2.9, 3.3, 0.3, 0.8) == pytest.approx(
         _clipped_area(cut, -9, 9, -9, 9) - _clipped_area(below, -9, 9, -9, 9), abs=1e-13)
+
+
+def _moved_out(vertices, dist):
+    """A counter-clockwise polygon with every edge moved out by ``dist`` (in, when negative)."""
+    v = np.asarray(vertices, dtype=float)
+    before, after = v - np.roll(v, 1, axis=0), np.roll(v, -1, axis=0) - v
+    n1, n2 = (np.stack([d[:, 1], -d[:, 0]], axis=1) / np.hypot(d[:, 0], d[:, 1])[:, None]
+              for d in (before, after))
+    miter = n1 + n2
+    return v + 2.0 * dist * miter / np.sum(miter * miter, axis=1)[:, None]
+
+
+ELL = np.array([[-0.6, -0.5], [0.55, -0.45], [0.6, 0.1], [0.1, 0.15], [0.05, 0.6], [-0.5, 0.55]])
+
+
+@pytest.mark.parametrize("dist", [-0.12, 0.09])
+@pytest.mark.parametrize("clockwise", [False, True])
+def test_slanted_walls_against_the_polygon_at_every_height(dist, clockwise):
+    """The cross-section, the points inside, and the cut across the polygon of a shape whose
+    outline changes with the height, against the routines for one polygon."""
+    low, high = ELL, _moved_out(ELL, dist)
+    if clockwise:
+        low, high = low[::-1], high[::-1]
+    walls = raster.Walls(low, high, -0.3, 0.4)
+    np.testing.assert_allclose(walls.outline(-0.3), low)
+    np.testing.assert_allclose(walls.outline(0.4), high)
+    np.testing.assert_allclose(walls.outline(0.05), 0.5 * (low + high))
+    rng = np.random.default_rng(6)
+    w = rng.uniform(-0.3, 0.4, 40)
+    p1, q1 = rng.uniform(-0.8, 0.5, (2, 40))
+    p2, q2 = p1 + rng.uniform(0.02, 0.5, 40), q1 + rng.uniform(0.02, 0.5, 40)
+    want = [_clipped_area(walls.outline(h), *r) for h, *r in zip(w, p1, p2, q1, q2)]
+    got = walls.rect_area(*(x[:, None] for x in (w, p1, p2, q1, q2)))[:, 0]
+    np.testing.assert_allclose(got, want, atol=1e-13)
+    pts, h = rng.uniform(-0.9, 0.9, (3000, 2)), rng.uniform(-0.3, 0.4, 3000)
+    want = [raster.polygon_contains(walls.outline(z), *pt) for z, pt in zip(h, pts)]
+    np.testing.assert_array_equal(walls.contains(pts[:, 0], pts[:, 1], h), want)
+    # the cut at one p: the chords of the polygons at many heights, added up
+    w1, w2 = np.sort(rng.uniform(-0.3, 0.4, (2, 40)), axis=0)
+    t = (np.arange(4000) + 0.5) / 4000
+    for walls_at, col in ((walls, 0), (walls.turned(), 1)):
+        want = []
+        for i in range(40):
+            chords = [raster.polygon_chord(walls.outline(z)[:, ::1 if col == 0 else -1],
+                                           p1[i], q1[i], q2[i])
+                      for z in w1[i] + (w2[i] - w1[i]) * t[::40]]
+            want.append(np.mean(chords) * (w2[i] - w1[i]))
+        got = walls_at.section_area(*(x[:, None] for x in (p1, q1, q2, w1, w2)))[:, 0]
+        np.testing.assert_allclose(got, want, atol=1e-3)
+
+
+def test_slanted_walls_through_a_box():
+    """Which walls pass through a box, against points on the walls."""
+    square = np.array([[0, 0], [4, 0], [4, 4], [0, 4]], dtype=float)
+    walls = raster.Walls(square, _moved_out(square, -1.0), 0.0, 2.0)
+    # the wall at p = 4 leans inwards by half the height
+    row, normal, level = walls.through([3.4], [3.6], [1.0], [2.0], [0.7], [0.9])
+    assert row.tolist() == [0]
+    np.testing.assert_allclose(normal, [np.array([2.0, 0.0, 1.0]) / np.sqrt(5)], atol=1e-15)
+    assert level[0] == pytest.approx(normal[0] @ [3.6, 1.0, 0.8])
+    # at the foot of the box it is still outside, at the head inside: nothing to see in between
+    assert walls.through([3.4], [3.6], [1.0], [2.0], [0.0], [0.7])[0].size == 0
+    assert walls.through([3.4], [3.6], [1.0], [2.0], [1.3], [2.0])[0].size == 0
+    # a thin box the wall crosses from side to side between its foot and its head
+    assert walls.through([3.49], [3.51], [1.0], [2.0], [0.0], [2.0])[0].tolist() == [0]
+    assert walls.through([3.2], [3.9], [3.2], [3.9], [0.8], [1.2])[0].tolist() == [0, 0]
+    rng = np.random.default_rng(8)
+    walls = raster.Walls(ELL, _moved_out(ELL, -0.12), -0.3, 0.4)
+    lo = rng.uniform([-0.8, -0.8, -0.3], [0.6, 0.6, 0.2], (300, 3))
+    hi = lo + rng.uniform(0.03, 0.2, (300, 3))
+    row, normal, level = walls.through(lo[:, 0], hi[:, 0], lo[:, 1], hi[:, 1], lo[:, 2], hi[:, 2])
+    found = np.zeros((300, len(ELL)), dtype=bool)
+    wall = np.argmin(np.abs(normal @ walls.normal.T - 1.0) + np.abs(level[:, None] - walls.level),
+                     axis=1)
+    found[row, wall] = True
+    t, h = np.meshgrid(np.linspace(0, 1, 401), np.linspace(-0.3, 0.4, 281))
+    for e in range(len(ELL)):
+        a, b = (np.stack([walls._at(np.array(v), c, h) for c in (0, 1)], axis=-1)
+                for v in (walls.start[e], walls.end[e]))
+        pts = np.concatenate([a + t[..., None] * (b - a), h[..., None]], axis=-1).reshape(-1, 3)
+        hit = np.array([np.any(np.all((pts > lo[i] + 1e-9) & (pts < hi[i] - 1e-9), axis=1))
+                        for i in range(300)])
+        # every box that holds a point of the wall is found; a box may be found that the wall
+        # only touches between two of the points
+        assert not np.any(hit & ~found[:, e])
+        assert np.sum(found[:, e] & ~hit) <= 3
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+@pytest.mark.parametrize("dist", [-0.12, 0.09])
+def test_slanted_fraction_against_sampling(axis, dist):
+    rng = np.random.default_rng(50 + axis)
+    walls = raster.Walls(ELL, _moved_out(ELL, dist), -0.33, 0.41)
+    for w in range(3):
+        p, q = raster.transverse(w)
+        vol = _random_volumes(rng, 30, axis)
+        vol.center *= 0.7
+        got = raster.slanted_fraction(vol, walls, w, -0.33, 0.41)
+        pts, _ = raster.sample_points(vol, 20000)
+        inside = (walls.contains(pts[..., p], pts[..., q], pts[..., w])
+                  & (pts[..., w] >= -0.33) & (pts[..., w] <= 0.41))
+        assert np.abs(got - inside.mean(axis=1)).max() < 6e-3
+        # hardly any slant: the straight polygon
+        near = raster.Walls(ELL, _moved_out(ELL, 1e-10), -0.33, 0.41)
+        np.testing.assert_allclose(raster.slanted_fraction(vol, near, w, -0.33, 0.41),
+                                   raster.polyslab_fraction(vol, ELL, w, -0.33, 0.41), atol=1e-8)

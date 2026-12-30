@@ -26,7 +26,42 @@
 那部分我们直接取用它客户端的结果，见 [validation.md](validation.md) 开头）。
 所以**端到端的比值不代表求解器快慢**，只有步进段是干净的对照。
 
-下表只列 [validation.md](validation.md) 里那 128 本对应的 simulation，按计算量从小到大。
+**「OpenEM 合计」不是从头等到尾的时间。** 它从场景建好、交给求解器的那一刻算起，包含编译内核、分配显存和
+上传、步进、读出监视器。另外三件事在处理器上做，不在里面：把仿真里的结构变成材料数组，解模式源和模式监视器
+要用的波导模式，把读出的数据整理成 `td.SimulationData`。它们要多久，看格子数、结构的种类和模式监视器的
+频率数，有的例子里比步进还长。下一节给出完整的时间。
+
+**有对称面的例子，表里多半是缩减后的区域上的时间。** 仿真声明了对称面（`symmetry`）时，参考实现只推进对称面
+一侧的区域；测速时，能缩减的例子 OpenEM 也这样做。表里 100 个 simulation 有 32 个带对称面。`openem.run` 现在
+还不做这种缩减，推进的是整个区域，所以自己跑这些例子会更久：EdgeCoupler 有两个对称面，表里的 5.0 秒有 4.3 秒
+是步进，下一节的步进是 13.4 秒；GroupDelayCalculation 有一个，表里的 44.2 秒有 37.8 秒是步进，下一节是 77.0 秒。
+
+再往后的几张表只列 [validation.md](validation.md) 里那 128 本对应的 simulation，按计算量从小到大。
+
+## 完整运行的时间
+
+从调用 `openem.run(sim)` 到拿到 `td.SimulationData` 的秒数，每个例子都是在新开的进程里跑第一次：内核现编译，
+没有任何缓存。机器是一张 H800 加 23 个处理器核；材料用 OpenEM 自己的 subpixel 平均（后面的表用的是附加包
+`tidy3d-extras`）。导入 `tidy3d` 和 `openem` 的 4 到 6 秒没有算进来。
+
+| 例子 | 格子数 | 步数 | 建场景 | 求解 | 其中步进 | 其余 | 合计 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| [GratingCoupler](https://www.flexcompute.com/tidy3d/examples/notebooks/GratingCoupler/) | 0.12 M | 18,400 | 0.9 | 7.5 | 2.5 | 0.4 | 8.8 |
+| [TidyFab0GC](https://www.flexcompute.com/tidy3d/examples/notebooks/TidyFab0GC/) | 0.65 M | 18,000 | 4.7 | 12.7 | 3.7 | 1.2 | 18.6 |
+| [BroadbandDirectionalCoupler](https://www.flexcompute.com/tidy3d/examples/notebooks/BroadbandDirectionalCoupler/) | 1.85 M | 19,522 | 6.4 | 18.8 | 7.4 | 4.8 | 30.0 |
+| [WaveguidePluginDemonstration](https://www.flexcompute.com/tidy3d/examples/notebooks/WaveguidePluginDemonstration/) | 6.80 M | 5,600 | 30.7 | 20.0 | 6.7 | 2.1 | 52.8 |
+| [EulerWaveguideBend](https://www.flexcompute.com/tidy3d/examples/notebooks/EulerWaveguideBend/) | 5.89 M | 8,000 | 2.7 | 12.2 | 5.8 | 1.1 | 16.0 |
+| [MetasurfaceHologram](https://www.flexcompute.com/tidy3d/examples/notebooks/MetasurfaceHologram/) | 0.52 M | 109,600 | 4.3 | 12.5 | 6.7 | 0.7 | 17.5 |
+| [WaveguideGratingAntenna](https://www.flexcompute.com/tidy3d/examples/notebooks/WaveguideGratingAntenna/) | 17.15 M | 4,400 | 15.5 | 29.3 | 12.7 | 0.4 | 45.2 |
+| [YJunction](https://www.flexcompute.com/tidy3d/examples/notebooks/YJunction/) | 10.77 M | 9,200 | 9.8 | 30.1 | 15.5 | 0.8 | 40.7 |
+| [PhaseChangeAntennas](https://www.flexcompute.com/tidy3d/examples/notebooks/PhaseChangeAntennas/) | 11.03 M | 11,200 | 4.1 | 15.6 | 8.7 | 0.2 | 19.9 |
+| [EdgeCoupler](https://www.flexcompute.com/tidy3d/examples/notebooks/EdgeCoupler/) | 16.31 M | 10,400 | 3.6 | 19.7 | 13.4 | 1.6 | 24.9 |
+| [8ChannelDemultiplexer](https://www.flexcompute.com/tidy3d/examples/notebooks/8ChannelDemultiplexer/) | 16.32 M | 16,000 | 5.8 | 24.9 | 18.6 | 1.4 | 32.1 |
+| [GroupDelayCalculation](https://www.flexcompute.com/tidy3d/examples/notebooks/GroupDelayCalculation/) | 37.82 M | 16,400 | 33.1 | 99.7 | 77.0 | 1.6 | 134.4 |
+
+「建场景」包括材料数组和模式源要解的模式；「求解」包括编译内核、上传、步进和读出；「其余」是等模式监视器的模式
+解完、算模式振幅、整理数据。模式监视器的模式在建场景的同时就开始解，由另外几个进程做，所以频率不太多的时候
+不用再等。处理器核少的机器上，建场景和解模式会慢一些。
 
 
 ## Tutorial（入门教程）（36 个）

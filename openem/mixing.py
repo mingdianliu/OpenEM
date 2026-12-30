@@ -48,7 +48,8 @@ import numpy as np
 from openem import raster
 from openem.raster import Volumes, transverse
 
-__all__ = ["Box", "Cylinder", "Lattice", "Layer", "Mix", "Prism", "Sampled", "Sphere", "mix"]
+__all__ = ["Box", "Cylinder", "Lattice", "Layer", "Mix", "Prism", "Sampled", "SlantedPrism",
+           "Sphere", "mix"]
 
 #: A fraction closer than this to 0 or 1 is taken as 0 or 1.
 TOL = 1e-9
@@ -493,6 +494,36 @@ class Cylinder(_Extruded):
         return [Box(lo, hi)]
 
 
+def _side_directions(f, row, normal, g, count) -> np.ndarray:
+    """The normal of the side wall in every volume times the part of the volume it cuts off,
+    without signs.
+
+    Args:
+        f: ``(n,)`` fraction of each volume between the walls.
+        row, normal: the walls that pass through the volumes, one entry per volume and wall.
+        g: fraction of the volume on the inner side of that wall alone.
+        count: ``(n,)`` number of walls per volume.
+    """
+    out = np.zeros((f.size, normal.shape[1]))
+    one = count[row] == 1
+    out[row[one]] = (1.0 - g[one])[:, None] * np.abs(normal[one])
+    # several walls: they cut off 1 - f, and the direction is that of the walls together, each
+    # weighing in with what it cuts off the volume by itself, as the faces of a box do (where the
+    # polygon is hollow: with what it leaves)
+    many = ~one
+    lo_g, hi_g = np.ones(f.size), np.zeros(f.size)
+    np.minimum.at(lo_g, row[many], g[many])
+    np.maximum.at(hi_g, row[many], g[many])
+    hollow = f > 0.5 * (lo_g + hi_g)
+    weight = np.where(hollow[row[many]], g[many], 1.0 - g[many])
+    square = np.zeros(out.shape)
+    np.add.at(square, row[many], (weight[:, None] * normal[many]) ** 2)
+    total = np.sqrt(square.sum(axis=1))
+    blend = np.flatnonzero((count > 1) & (total > 0))
+    out[blend] = ((1.0 - f[blend]) / total[blend])[:, None] * np.sqrt(square[blend])
+    return out
+
+
 class Prism(_Extruded):
     """A simple polygon extruded along the coordinate axis ``axis``. ``vertices`` are ``(nv, 2)``
     in the two transverse axes, in increasing order, in either orientation."""
@@ -534,28 +565,13 @@ class Prism(_Extruded):
              if row.size else np.zeros(0))
         count = np.bincount(row, minlength=vol.n)
         f = np.empty(vol.n)
-        side = np.zeros((vol.n, 2))
         # one straight edge: the volume holds a half space, which is exact and needs no slices
         one = count[row] == 1
         f[row[one]] = g[one]
-        side[row[one]] = (1.0 - g[one])[:, None] * np.abs(normal[one])
         rest = np.flatnonzero(count != 1)
         if rest.size:
             f[rest] = self._fraction(vol.take(rest), -np.inf, np.inf)
-        # a vertex or several edges: the wall cuts off what the slices say, and its direction is
-        # that of the edges together, each weighing in with what its line cuts off the volume, as
-        # the faces of a box do (where the polygon is hollow: with what its line leaves)
-        many = ~one
-        lo_g, hi_g = np.ones(vol.n), np.zeros(vol.n)
-        np.minimum.at(lo_g, row[many], g[many])
-        np.maximum.at(hi_g, row[many], g[many])
-        hollow = f > 0.5 * (lo_g + hi_g)
-        weight = np.where(hollow[row[many]], g[many], 1.0 - g[many])
-        square = np.zeros((vol.n, 2))
-        np.add.at(square, row[many], (weight[:, None] * normal[many]) ** 2)
-        total = np.sqrt(square.sum(axis=1))
-        blend = np.flatnonzero((count > 1) & (total > 0))
-        side[blend] = ((1.0 - f[blend]) / total[blend])[:, None] * np.sqrt(square[blend])
+        side = _side_directions(f, row, normal, g, count)
         # no edge through the volume itself (one passes its corner): the nearest edge
         lost = np.flatnonzero(~np.any(side > 0, axis=1) & (f > TOL) & (f < 1 - TOL))
         if lost.size:
@@ -584,6 +600,107 @@ class Prism(_Extruded):
                 lo[t], hi[t] = t1, t2
                 lo[w], hi[w] = self.lo_w, self.hi_w
                 out.append(Box(lo, hi))
+        return out
+
+
+class SlantedPrism:
+    """A polygon extruded along the coordinate axis ``axis`` with slanted side walls.
+
+    The cross-section is ``low`` at ``lo_w`` and ``high`` at ``hi_w``, two polygons with the same
+    vertices in the same order (``(nv, 2)``, in the two transverse axes in increasing order).
+    Between them every vertex runs straight, every edge stays parallel to itself, and the larger
+    cross-section contains the smaller one: the polygon is moved in or out evenly all around.
+    """
+
+    def __init__(self, low, high, axis: int, lo_w: float, hi_w: float):
+        self.axis = int(axis)
+        self.walls = raster.Walls(low, high, lo_w, hi_w)
+        ends = [Prism(v, axis, lo_w, hi_w) for v in (low, high)]
+        ends.sort(key=lambda end: float(np.prod(end.hi - end.lo)))
+        self._smallest, self._largest = ends
+        self.lo_w, self.hi_w = self._largest.lo_w, self._largest.hi_w
+        self.lo, self.hi, self.flat_box = (self._largest.lo, self._largest.hi,
+                                           self._largest.flat_box)
+
+    def relation(self, lo_b, hi_b) -> np.ndarray:
+        # undecided between the smallest and the largest cross-section, whatever the height
+        within, reach = self._smallest.relation(lo_b, hi_b), self._largest.relation(lo_b, hi_b)
+        return np.where(reach < 0, reach, np.maximum(within, 0))
+
+    def measure(self, vol: Volumes):
+        w = self.axis
+        p, q = transverse(w)
+        lo_b, hi_b = vol.bounds()
+        row, normal, level = self.walls.through(lo_b[:, p], hi_b[:, p], lo_b[:, q], hi_b[:, q],
+                                                lo_b[:, w], hi_b[:, w])
+        plane = np.empty(normal.shape)
+        plane[:, [p, q, w]] = normal
+        sub = vol.take(row)
+        # the part of the volume on the inner side of every wall that passes through it
+        g = (raster.halfspace_fraction(sub, plane, level - np.sum(plane * sub.center, axis=1))
+             if row.size else np.zeros(0))
+        count = np.bincount(row, minlength=vol.n)
+        f = np.zeros(vol.n)
+        # no wall: the volume is between them or outside, all of it
+        free = np.flatnonzero(count == 0)
+        f[free] = self.walls.contains(vol.center[free, p], vol.center[free, q],
+                                      np.clip(vol.center[free, w], self.lo_w, self.hi_w))
+        one = count[row] == 1
+        f[row[one]] = g[one]
+        many = np.flatnonzero(count > 1)
+        if many.size:
+            f[many] = raster.slanted_fraction(vol.take(many), self.walls, w, -np.inf, np.inf)
+        vec = _side_directions(f, row, plane, g, count)
+        flat = 1.0 - f <= TOL
+        # an end of the extrusion cuts the volume as well
+        ends = np.flatnonzero((f > TOL) & ((lo_b[:, w] < self.lo_w) | (hi_b[:, w] > self.hi_w)))
+        if ends.size:
+            cap = raster.box_fraction(vol.take(ends), *self.flat_box)
+            vec[ends, w] = np.hypot(vec[ends, w], 1.0 - cap)
+            f[ends] = cap
+            rim = ends[~flat[ends]]
+            if rim.size:
+                f[rim] = raster.slanted_fraction(vol.take(rim), self.walls, w, self.lo_w, self.hi_w)
+        return f, _squares(vec), flat
+
+    def inside(self, x, y, z) -> np.ndarray:
+        r = [np.asarray(c) for c in (x, y, z)]
+        w = self.axis
+        p, q = transverse(w)
+        # what the smallest cross-section holds, and what the largest one leaves out, is decided
+        # for a whole column of points along the extrusion
+        column = np.broadcast_arrays(r[p], r[q])
+        within, reach = (end._section_inside(*column) for end in (self._smallest, self._largest))
+        height = (r[w] >= self.lo_w) & (r[w] <= self.hi_w)
+        out = np.array(within & height)
+        rest = np.nonzero(reach & ~within & height)
+        if rest[0].size:
+            pts = [np.broadcast_to(r[d], out.shape)[rest] for d in (p, q, w)]
+            out[rest] = self.walls.contains(*pts)
+        return out
+
+    def sliced(self, d: int, value: float) -> list:
+        w = self.axis
+        if d == w:
+            if not self.lo_w <= value <= self.hi_w:
+                return []
+            return [Prism(self.walls.outline(value), w, -np.inf, np.inf)]
+        # between two heights at which a vertex passes the plane, the cut is made of trapezoids
+        walls = self.walls
+        col = transverse(w).index(d)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            pass_at = walls.w0 + (value - walls.low[:, col]) / walls.rate[:, col]
+        heights = np.unique(np.r_[self.lo_w, self.hi_w,
+                                  pass_at[(pass_at > self.lo_w) & (pass_at < self.hi_w)]])
+        turn = slice(None) if transverse(d)[1] == w else slice(None, None, -1)
+        out = []
+        for w1, w2 in zip(heights[:-1], heights[1:]):
+            low, high = walls.crossings(col, value, w1, w2)
+            for a, b, c, e in zip(low[0::2], low[1::2], high[1::2], high[0::2]):
+                corners = [(a, w1), (b, w1), (c, w2), (e, w2)]
+                corners = [pt for k, pt in enumerate(corners) if pt != corners[k - 1]]
+                if len(corners) >= 3:
+                    out.append(Prism(np.array(corners)[:, turn], d, -np.inf, np.inf))
         return out
 
 

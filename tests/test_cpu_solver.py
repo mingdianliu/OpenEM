@@ -14,6 +14,8 @@ Three layers:
 3. **Through the whole run path** (needs Tidy3D): ``OPENEM_ENGINE=cpu`` solves a simulation with a
    lumped port, and the result matches the exact answer of the discrete line.
 """
+import json
+
 import numpy as np
 import pytest
 
@@ -370,6 +372,24 @@ def test_a_plane_wave_through_a_slab_matches_the_thin_film_formula(monkeypatch, 
                                    rtol=0, atol=1e-4)
 
 
+def test_a_result_that_is_not_stored_is_not_replaced_by_an_earlier_one(monkeypatch, tmp_path):
+    """A result over the size limit is an error, also where a run of the same name left its own."""
+    td = pytest.importorskip("tidy3d")
+    from openem.nb import backend
+
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path)
+    pulse = td.GaussianPulse(freq0=2e14, fwidth=4e13)
+    sim = td.Simulation(
+        size=(1, 1, 1), grid_spec=td.GridSpec.uniform(dl=0.1), run_time=2e-14,
+        sources=[td.PointDipole(center=(0, 0, 0), source_time=pulse, polarization="Ez")],
+        monitors=[td.FluxMonitor(center=(0, 0, 0.3), size=(1, 1, 0), freqs=[2e14], name="top")])
+    assert backend.run(sim, task_name="box", verbose=False)["top"].flux.size == 1
+    monkeypatch.setenv("OPENEM_OUT_MAX_GB", "0")
+    with pytest.raises(RuntimeError, match="produced no"):
+        backend.run(sim, task_name="box", verbose=False)
+
+
 def test_engine_constants_match_the_gpu_modules():
     """The numpy solver repeats two constants of GPU modules it must not import (they pull in
     cupy). Read them from the source text so that a change on either side is noticed."""
@@ -414,6 +434,14 @@ def test_the_worker_runs_the_engine_it_is_told_to(tmp_path, monkeypatch):
         assert np.array_equal(z["tim:t"], direct.time_samples["t"])
         assert np.array_equal(z["mon:plane"], direct.phasors["plane"].data)
     assert {"fld:box", "tim:t", "mon:plane", "monf:plane", "mon:side", "__meta"} <= keys
+
+    # the scene handed over in memory: the same results, and no file is asked for
+    memory = tmp_path / "memory"
+    with np.load(solve_worker.solve_dir(memory, memory, steps=120, scene=sc)) as z, np.load(out) as f:
+        assert set(z.files) == keys and not (memory / "scene.npz").exists()
+        assert all(np.array_equal(z[k], f[k]) for k in keys - {"__meta"})
+        about = json.loads(z["__meta"].item())
+    assert about["shape"] == list(sc.shape) and about["num_time_steps"] == sc.num_time_steps
     monkeypatch.setenv("OPENEM_ENGINE", "fast")
     with pytest.raises(ValueError, match="OPENEM_ENGINE"):
         solve_worker.solve_dir(tmp_path, tmp_path, steps=120)

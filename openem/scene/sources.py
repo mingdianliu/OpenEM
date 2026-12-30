@@ -608,15 +608,15 @@ class MediaTables(NamedTuple):
     down, and spelling them out one by one in the signatures would drown the real parameters.
 
     ``eps`` / ``sigma`` are ``{"ex": ..., "ey": ..., "ez": ...}`` (the values of ``sigma`` may
-    all be None); ``disp_cells`` is the per-component set of flat indices of dispersive cells,
-    ``{comp: set}`` (a plane wave source checks against its own polarization component), and
-    ``disp_any`` is the union over all components (used when checking the TFSF box shell).
+    all be None); ``disp_cells`` says of every component and cell, ``(3, ncell)``, whether it is
+    dispersive (a plane wave source checks against its own polarization component), and
+    ``disp_any``, ``(ncell,)``, whether any component is (used when checking the TFSF box shell).
     """
 
     eps: dict[str, np.ndarray]
     sigma: dict[str, np.ndarray | None]
-    disp_cells: dict[int, set] | None = None
-    disp_any: set[int] | None = None
+    disp_cells: np.ndarray | None = None
+    disp_any: np.ndarray | None = None
 
 
 def _neg(arr):
@@ -666,7 +666,7 @@ def plane_wave(sim: td.Simulation, src, grid: Grid, med: MediaTables) -> PlaneWa
         raise NotImplementedError(
             f"the 1D auxiliary grid plane wave only supports a z normal, got axis {ax}")
     at = (0, 0, ks)
-    if med.disp_cells and _flat(at, grid.shape) in med.disp_cells.get(pol_axis, ()):
+    if med.disp_cells is not None and med.disp_cells[pol_axis, _flat(at, grid.shape)]:
         raise NotImplementedError(
             f"the source plane {at} of the plane wave lies in a **dispersive** medium: the "
             "incident wave impedance would need ε(ω), and the only complex ε supported so far "
@@ -919,7 +919,7 @@ def _oblique_background(med: MediaTables, shell: np.ndarray) -> float:
         if s is not None and float(np.abs(s[shell]).max()) > 0.0:
             raise NotImplementedError("oblique-incidence TFSF does not support a lossy box "
                                       "shell yet")
-    if med.disp_any:
+    if med.disp_any is not None and med.disp_any.any():
         raise NotImplementedError("oblique-incidence TFSF does not support a dispersive "
                                   "background yet")
     return float(ref)
@@ -1068,14 +1068,10 @@ def _tfsf_check_background(med: MediaTables, bx: _TfsfBox, grid) -> None:
                     f"sigma_{c} is transversely non-uniform on the TFSF box shell (relative "
                     f"deviation {dev / scale:.3e}): one 1D line cannot define a unique "
                     "incident field")
-    if med.disp_any:
-        shell = set()
-        idx3 = [0, 0, 0]
-        for i, j in zip(uu, vv):
-            for kk in range(c0, c1 + 1):
-                idx3[u], idx3[v], idx3[a] = int(i), int(j), int(kk)
-                shell.add(_flat(tuple(idx3), grid.shape))
-        if shell & med.disp_any:
+    if med.disp_any is not None:
+        at = [None, None, None]
+        at[u], at[v], at[a] = uu[:, None], vv[:, None], np.arange(c0, c1 + 1)
+        if med.disp_any[_flat(tuple(at), grid.shape)].any():
             raise NotImplementedError("the TFSF box shell or box column lies in a dispersive "
                                       "medium: not supported yet")
 

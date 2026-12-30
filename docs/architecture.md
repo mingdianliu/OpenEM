@@ -10,7 +10,7 @@ td.Simulation
    │  scene.from_simulation()          取用客户端算好的网格 / 光栅化 / 材料（没装附加包时材料由 OpenEM 自己平均），单位 µm → 米
    ▼
  Scene（纯 numpy 的数据模型，model.py）
-   │  serialize.save()                 → scene.npz（只有 openem.run 那条路会落盘）
+   │                                   在内存里直接交给求解器；只有 OPENEM_SUBPROCESS=1 时先存成 scene.npz
    ▼
  solver.run()                          建表 → 显存分配上传 → 主循环 → 监视器读出
    │                                   （device.py 是唯一发射内核的地方）
@@ -31,11 +31,12 @@ openem/
 │   ├── build.py           把 media / boundaries / sources / monitors 拼成一个 Scene
 │   ├── media.py           ε 与电导率，以及材料类型的 fail closed
 │   ├── poles.py           材料 → 极点表（只和材料有关，不涉及网格）
-│   ├── weights.py         逐格反解几何权重（只和几何有关，不涉及极点）
+│   ├── weights.py         每格里各种材料的几何权重：自己平均时直接用体积分数，否则从 ε 的取值反解（不涉及极点）
 │   ├── dispersion.py      极点表 + 几何权重 → 求解器要的 CSR 表
 │   ├── boundaries.py      边界类型、CPML 系数、Absorber 电导率、边界拓扑的 fail closed
 │   ├── sources.py         平面波单向注入、点偶极子、对称面的镜像源
 │   ├── modes.py           模式源与 ModeMonitor：把平面上的场投影到导波模式
+│   ├── mode_ahead.py      显卡计算的同时另开几个进程，先把 ModeMonitor 要用的导波模式解出来
 │   ├── monitors.py        通量 / 频域场 / 时域场三类监视器
 │   ├── projection.py      远场投影监视器拆成六个面的近场监视器，变换本身交给客户端
 │   ├── modulation.py      时变介质（modulation_spec）的提取与 fail closed
@@ -52,7 +53,7 @@ openem/
 │
 ├── nb/                    notebook 接入层。允许 import tidy3d 的另一处
 │   ├── backend.py         web.run 的平替：建场景 → 求解 → 归一化 → 组装 td.SimulationData
-│   ├── solve_worker.py    解一个已序列化的场景（scene.npz → ours.npz），也可当子进程用
+│   ├── solve_worker.py    解一个场景（内存里的，或者 scene.npz），结果存成 ours.npz，也可当子进程用
 │   ├── autograd_hook.py   钩子本体：接管 tidy3d 的正向 / 伴随入口，以及 Job / Batch 壳
 │   └── shapegrad.py       几何参数的伴随梯度，改走 ε 图扰动的离散链式法则
 │
@@ -74,7 +75,8 @@ openem/
 ├── readout.py             监视器的步内采样、批清算与读出
 ├── flux.py                相量 → 坡印廷矢量 → 平面通量
 ├── colocate.py            Yee 原位 → 监视器坐标的共位
-├── fold.py                对称性折叠：按 symmetry 折成半域 / 四分之一域 / 八分之一域
+├── fold.py                对称性折叠：按 symmetry 折成半域 / 四分之一域 / 八分之一域（目前只用于测速，
+│                          openem.run 推进整个区域）
 ├── normalize.py           换算到 Tidy3D 的归一化口径，零拟合
 ├── td_readout.py          场相量转成 Tidy3D 的输出口径（不 import tidy3d，也不 import cupy）
 ├── shutoff.py             早停判据，三个量任一达标即停
@@ -170,9 +172,12 @@ openem/
   调 `solver.run`、把结果组装成 `td.SimulationData`，**不落中间文件、不复用上次结果**。
   `web.Job` / `web.Batch` 的 `run` / `load` / `start` / `monitor` 同样换成本地替身，
   `estimate_cost` / `real_cost` 返回占位值——本地跑没有云端账单。
-- **`openem.run(sim)`** → `nb/backend.py`。它把场景存成 `scene.npz`、交给 `solve_worker` 解出
-  `ours.npz`，再归一化并组装。工作目录默认是当前目录下的 `openem_runs/`（`OPENEM_WORK_DIR` 可改），
-  `ours.npz` 比 `scene.npz` 新就直接复用不重算，`OPENEM_SUBPROCESS=1` 时每次求解起一个子进程。
+- **`openem.run(sim)`** → `nb/backend.py`。它把建好的场景交给 `solve_worker` 解出 `ours.npz`，再归一化
+  并组装。工作目录默认是当前目录下的 `openem_runs/`（`OPENEM_WORK_DIR` 可改）。`OPENEM_SUBPROCESS=1` 时
+  每次求解起一个子进程，场景先存成 `scene.npz` 给它读。
+
+两条路都一样：显卡在算场的时候，`scene/mode_ahead.py` 另开几个进程解模式监视器要用的导波模式，
+结果通过模式缓存交回来。处理器核数减 2 就是最多开几个（最多 8 个），`OPENEM_MODE_PROCS` 可改，0 是不开。
 
 两条路出来的都是真正的 `td.SimulationData`，`sim_data.plot_field`、`sim_data["mon"].Ex`
 这些下游 API 原样可用。

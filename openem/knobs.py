@@ -113,7 +113,8 @@ KNOBS: dict[str, tuple[str | None, str, str]] = {
     "DISP_STAIRCASE": ("0", "policy", ("weights of cells on a slanted dispersive interface are "
                                        "overridden with staircasing (scene/dispersion; first rung of "
                                        "the divergence fallback ladder, set and cleared by nb.backend)")),
-    "EPS_CACHE": (None, "perf", ("disk cache directory for the subpixel ε (scene/media); unset = "
+    "EPS_CACHE": (None, "perf", ("disk cache directory for the ε that tidy3d or tidy3d-extras works out "
+                                 "(scene/media; OpenEM's own averaging needs none); unset = "
                                  "cache/epsilon next to the repository, empty string turns it off")),
     "EPS_MEM_GB": ("48", "perf", ("memory budget of the per-frequency ε sampling thread pool (GB): one "
                                   "complex128 full-grid array per worker plus as much again in "
@@ -136,6 +137,9 @@ KNOBS: dict[str, tuple[str | None, str, str]] = {
     "MODE_CACHE_DIR": (None, "perf", ("cache directory for the mode basis; unset = the default "
                                       "directory the caller gives, failing that cache/modes next to "
                                       "the repository")),
+    "MODE_PROCS": ("", "perf", ("how many processes solve the modes of the mode monitors during a GPU "
+                                "run (scene/mode_ahead); empty = two fewer than the cores but at "
+                                "most eight, 0 = none")),
     "HALF_CELL_SIGN": (None, "policy", ("measurement back door: override the sign of the mode source "
                                         "half-cell phase (modes.HALF_CELL_SIGN = -1); if set it prints "
                                         "a warning, the physics is not trustworthy")),

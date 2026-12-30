@@ -23,6 +23,8 @@ area of ``shape x slice`` over ``s``.
   rectangle has a closed form).
 - A half space with an arbitrary normal is exact as well (four tetrahedra cut by a plane); it
   also serves the volumes that a single straight edge of a polygon crosses.
+- An extruded polygon with slanted walls (:class:`Walls`) is treated in the same way: its walls
+  are planes, and the area of a slice through it has a closed form too.
 - Any other shape is sampled through its ``inside`` function.
 
 Pure numpy; lengths are in whatever unit the caller uses, consistently.
@@ -34,10 +36,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
-__all__ = ["Volumes", "box_fraction", "cylinder_fraction", "disc_rect_area", "halfspace_fraction",
-           "polygon_chord", "polygon_contains", "polygon_crossings", "polygon_edge_normal",
-           "polygon_edges_through", "polygon_rect_area", "polyslab_fraction", "sampled_fraction",
-           "sample_points", "sphere_fraction", "transverse"]
+__all__ = ["Volumes", "Walls", "box_fraction", "cylinder_fraction", "disc_rect_area",
+           "halfspace_fraction", "polygon_chord", "polygon_contains", "polygon_crossings",
+           "polygon_edge_normal", "polygon_edges_through", "polygon_rect_area",
+           "polyslab_fraction", "sampled_fraction", "sample_points", "slanted_fraction",
+           "sphere_fraction", "transverse"]
 
 
 def transverse(axis: int) -> tuple[int, int]:
@@ -694,3 +697,262 @@ def polygon_edge_normal(vertices, p, q, reach=None, chunk_elems: int = 1_000_000
     if rest.size:
         nearest[rest] = _nearest_edge(pa, qa, dp, dq, length2, p[rest], q[rest], chunk_elems)
     return normals[nearest]
+
+
+# ---------------------------------------------------------------------------------------------
+# Polygons extruded with slanted walls
+# ---------------------------------------------------------------------------------------------
+
+def _positive_run(a, b):
+    """The part ``(t0, t1)`` of ``[0, 1]`` on which a number that runs evenly from ``a`` to ``b``
+    is positive; ``t0 >= t1`` where it never is."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        root = a / (a - b)
+    return (np.where(a > 0, 0.0, np.where(b > 0, root, 1.0)),
+            np.where(b > 0, 1.0, np.where(a > 0, root, 0.0)))
+
+
+class Walls:
+    """The side walls of a polygon that is extruded with slanted walls.
+
+    The cross-section is the polygon ``low`` at the height ``w0`` along the extrusion axis and
+    ``high`` at ``w1``. Its vertices run straight from the one to the other, and every edge stays
+    parallel to itself, so that every wall is a plane. Outside ``w0 .. w1`` the planes go on.
+
+    The coordinates of the polygon are called ``(p, q)`` here, the height ``w``.
+
+    Args:
+        low, high: ``(nv, 2)`` vertices in the same order, in either orientation. An edge may
+            shrink to a point at one of the two ends.
+    """
+
+    def __init__(self, low, high, w0: float, w1: float):
+        self.low = np.asarray(low, dtype=np.float64)
+        self.high = np.asarray(high, dtype=np.float64)
+        self.w0, self.w1 = float(w0), float(w1)
+        self.rate = (self.high - self.low) / (self.w1 - self.w0)       # of the vertices, per height
+        # edge i runs from vertex i to the next one; the two ends together give its direction
+        run = (np.roll(self.low, -1, axis=0) - self.low) + (np.roll(self.high, -1, axis=0)
+                                                            - self.high)
+        self.start = np.flatnonzero(np.any(run != 0, axis=1))
+        self.end = (self.start + 1) % len(self.low)
+        run = run[self.start]
+        size = np.hypot(run[:, 0], run[:, 1])[:, None]
+        self.along = run / size
+        orient = max((_polygon_area(v) for v in (self.low, self.high)), key=abs)
+        orient = 1.0 if orient > 0 else -1.0
+        self.out = orient * np.stack([self.along[:, 1], -self.along[:, 0]], axis=1)
+        # the planes: normal . (p, q, w) <= level on the side of the shape
+        lean = np.sum(self.out * self.rate[self.start], axis=1)
+        size = np.sqrt(1.0 + lean * lean)
+        self.normal = np.stack([self.out[:, 0], self.out[:, 1], -lean], axis=1) / size[:, None]
+        self.level = (np.sum(self.out * self.low[self.start], axis=1) - lean * self.w0) / size
+        # the walls as boundaries q(p) above or below the shape, for the areas of slices
+        keep = np.flatnonzero(run[:, 0] != 0)
+        forward = run[keep, 0] > 0
+        self._left = np.where(forward, self.start[keep], self.end[keep])
+        self._right = np.where(forward, self.end[keep], self.start[keep])
+        self._slope = run[keep, 1] / run[keep, 0]
+        self._sign = np.where(forward, -orient, orient)
+
+    def turned(self) -> "Walls":
+        """The same walls with the two coordinates of the polygon exchanged."""
+        return Walls(self.low[:, ::-1], self.high[:, ::-1], self.w0, self.w1)
+
+    def outline(self, w: float) -> np.ndarray:
+        """The vertices at the height ``w``."""
+        return self.low + self.rate * (w - self.w0)
+
+    def crossings(self, col: int, value: float, w1: float, w2: float):
+        """Where the plane ``coordinate col = value`` cuts the walls between two heights that no
+        vertex passes it at: the other coordinate at ``w1`` and at ``w2``, two arrays. The shape
+        lies between the first and the second entry, between the third and the fourth, and so on
+        (see :func:`polygon_crossings`)."""
+        middle = 0.5 * (w1 + w2)
+        hit = np.flatnonzero((self._at(self.start, col, middle) <= value)
+                             != (self._at(self.end, col, middle) <= value))
+        slope = self.along[hit, 1 - col] / self.along[hit, col]
+        low, order, high = (self._at(self.start[hit], 1 - col, w)
+                            + slope * (value - self._at(self.start[hit], col, w))
+                            for w in (w1, middle, w2))
+        order = np.argsort(order)
+        return low[order], high[order]
+
+    def _at(self, vertex, col: int, w) -> np.ndarray:
+        """Coordinate ``col`` of the vertices ``vertex`` at the heights ``w``."""
+        return self.low[vertex, col] + self.rate[vertex, col] * (w - self.w0)
+
+    def _extent(self, first, second, col: int, w1: float, w2: float):
+        """Smallest and largest coordinate ``col`` of the edges between the vertices ``first`` and
+        ``second`` at the heights from ``w1`` to ``w2``."""
+        ends = [self._at(vertex, col, w) for vertex in (first, second) for w in (w1, w2)]
+        return np.minimum.reduce(ends), np.maximum.reduce(ends)
+
+    def rect_area(self, w, p1, p2, q1, q2, chunk_elems: int = 1_000_000) -> np.ndarray:
+        """Area of the cross-section at the height ``w`` inside each rectangle
+        ``[p1, p2] x [q1, q2]``. Exact; see :func:`polygon_rect_area`. Arrays ``(n, m)``, the
+        ``m`` rectangles of a row lying close together."""
+        out = np.zeros(p1.shape)
+        if self._left.size == 0 or p1.size == 0:
+            return out
+        lo_r, hi_r = p1.min(axis=1), p2.max(axis=1)
+        lo_e, hi_e = self._extent(self._left, self._right, 0, w.min(), w.max())
+        index = _Buckets(lo_e, hi_e, float(np.mean(hi_r - lo_r)))
+        step = index.rows(p1.shape[1], chunk_elems)
+        for i0 in range(0, p1.shape[0], step):
+            sl = slice(i0, i0 + step)
+            r, e = index.pairs(lo_r[sl], hi_r[sl])
+            h, left, slope = w[sl][r], self._left[e, None], self._slope[e, None]
+            p_left, q_left = self._at(left, 0, h), self._at(left, 1, h)
+            lo = np.maximum(p_left, p1[sl][r])
+            hi = np.minimum(self._at(self._right[e, None], 0, h), p2[sl][r])
+            _sum_rows(out[sl], r, self._sign[e, None] * np.maximum(hi - lo, 0.0)
+                      * _mean_above(q_left + slope * (lo - p_left), q_left + slope * (hi - p_left),
+                                    q1[sl][r], q2[sl][r]))
+        return np.maximum(out, 0.0)
+
+    def section_area(self, p, q1, q2, w1, w2, chunk_elems: int = 1_000_000) -> np.ndarray:
+        """Area of the cut through the shape at the coordinate ``p`` inside each rectangle
+        ``[q1, q2] x [w1, w2]``. Exact. Arrays ``(n, m)`` as in :meth:`rect_area`.
+
+        A wall meets the plane of the cut in a line; it counts at the heights at which the edge
+        reaches across ``p``.
+        """
+        out = np.zeros(p.shape)
+        if self._left.size == 0 or p.size == 0:
+            return out
+        lo_r, hi_r = p.min(axis=1), p.max(axis=1)
+        lo_e, hi_e = self._extent(self._left, self._right, 0, w1.min(), w2.max())
+        index = _Buckets(lo_e, hi_e, float(np.mean(hi_r - lo_r)))
+        step = index.rows(p.shape[1], chunk_elems)
+        for i0 in range(0, p.shape[0], step):
+            sl = slice(i0, i0 + step)
+            r, e = index.pairs(lo_r[sl], hi_r[sl])
+            x, lo, hi = p[sl][r], w1[sl][r], w2[sl][r]
+            left, right, slope = self._left[e, None], self._right[e, None], self._slope[e, None]
+            # half open, as in polygon_chord: a vertex that stays at x counts once
+            a, b = x - self._at(left, 0, lo), x - self._at(left, 0, hi)
+            t0, t1 = _positive_run(np.where((a == 0) & (b == 0), 1.0, a), b)
+            u0, u1 = _positive_run(self._at(right, 0, lo) - x, self._at(right, 0, hi) - x)
+            t0, t1 = np.maximum(t0, u0), np.minimum(t1, u1)
+            q_at = [self._at(left, 1, h) + slope * (x - self._at(left, 0, h))
+                    for h in (lo + t0 * (hi - lo), lo + t1 * (hi - lo))]
+            _sum_rows(out[sl], r, self._sign[e, None] * np.maximum(t1 - t0, 0.0)
+                      * np.maximum(hi - lo, 0.0) * _mean_above(*q_at, q1[sl][r], q2[sl][r]))
+        return np.maximum(out, 0.0)
+
+    def contains(self, p, q, w, chunk_elems: int = 1_000_000) -> np.ndarray:
+        """Whether the points ``(p, q)`` lie inside the cross-section at the heights ``w``
+        (even-odd rule). Arrays of equal shape."""
+        p, q, w = (np.asarray(x, dtype=np.float64) for x in (p, q, w))
+        shape = p.shape
+        p, q, w = p.ravel(), q.ravel(), w.ravel()
+        out = np.zeros(p.size, dtype=bool)
+        if self.start.size == 0 or p.size == 0:
+            return out.reshape(shape)
+        index = _Buckets(*self._extent(self.start, self.end, 1, w.min(), w.max()), 0.0)
+        step = index.rows(1, chunk_elems)
+        for i0 in range(0, p.size, step):
+            sl = slice(i0, i0 + step)
+            r, e = index.pairs(q[sl], q[sl])
+            x, y, h = p[sl][r], q[sl][r], w[sl][r]
+            qa, qb = self._at(self.start[e], 1, h), self._at(self.end[e], 1, h)
+            pa, pb = self._at(self.start[e], 0, h), self._at(self.end[e], 0, h)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                cross = ((qa > y) != (qb > y)) & (x < pa + (y - qa) / (qb - qa) * (pb - pa))
+            out[sl] = np.bincount(r[cross], minlength=out[sl].size) % 2 == 1
+        return out.reshape(shape)
+
+    def through(self, p1, p2, q1, q2, w1, w2, chunk_elems: int = 1_000_000):
+        """The walls that pass through the inside of each box ``[p1, p2] x [q1, q2] x [w1, w2]``.
+
+        A box that a single wall passes through holds a half space of the shape; see
+        :func:`polygon_edges_through`.
+
+        Returns:
+            ``(row, normal, level)``, one entry per box and wall, in the order of the boxes: the
+            index of the box, the unit normal ``(m, 3)`` of the wall in ``(p, q, w)`` pointing out
+            of the shape, and the level of the wall along it.
+        """
+        p1, p2, q1, q2, w1, w2 = (np.asarray(x, dtype=np.float64).ravel()
+                                  for x in np.broadcast_arrays(p1, p2, q1, q2, w1, w2))
+        rows, walls = [np.zeros(0, dtype=np.int64)], [np.zeros(0, dtype=np.int64)]
+        if p1.size and self.start.size:
+            span = w1.min(), w2.max()
+            lo_q, hi_q = self._extent(self.start, self.end, 1, *span)
+            index = _Buckets(*self._extent(self.start, self.end, 0, *span), float(np.mean(p2 - p1)))
+            step = index.rows(1, chunk_elems)
+            for i0 in range(0, p1.size, step):
+                sl = slice(i0, i0 + step)
+                r, e = index.pairs(p1[sl], p2[sl])
+                near = (lo_q[e] <= q2[sl][r]) & (hi_q[e] >= q1[sl][r])
+                r, e = r[near] + i0, e[near]
+                ok = self._passes(e, (p1[r], q1[r]), (p2[r], q2[r]), np.stack([w1[r], w2[r]]))
+                rows.append(r[ok])
+                walls.append(e[ok])
+        wall = np.concatenate(walls)
+        return np.concatenate(rows), self.normal[wall], self.level[wall]
+
+    def _passes(self, e, lo, hi, w) -> np.ndarray:
+        """Whether wall ``e`` passes through the box ``lo .. hi`` in ``(p, q)`` between the two
+        heights ``w``, ``(2, m)``.
+
+        At one height the wall is a piece of a line. The ends of the piece, and the points at
+        which the line meets the sides of the box, are positions along the line that change evenly
+        with the height; the wall passes through the box at the heights at which every upper bound
+        is above every lower one.
+        """
+        a, b = self.start[e], self.end[e]
+        line = sum(self.out[e, c] * self._at(a, c, w) for c in (0, 1))
+        lower = [sum(self.along[e, c] * self._at(a, c, w) for c in (0, 1))]
+        upper = [sum(self.along[e, c] * self._at(b, c, w) for c in (0, 1))]
+        positive = []
+        for c in (0, 1):
+            at, step = self.out[e, c] * line, self.along[e, c]      # coordinate c along the line
+            level_run = step == 0
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t1, t2 = (lo[c] - at) / step, (hi[c] - at) / step
+            lower.append(np.where(level_run, -np.inf, np.minimum(t1, t2)))
+            upper.append(np.where(level_run, np.inf, np.maximum(t1, t2)))
+            positive += [np.where(level_run, at - lo[c], 1.0), np.where(level_run, hi[c] - at, 1.0)]
+        positive += [t2 - t1 for t1 in lower for t2 in upper]
+        first, last = np.zeros(e.size), np.ones(e.size)
+        for g in positive:
+            t0, t1 = _positive_run(g[0], g[1])
+            first, last = np.maximum(first, t0), np.minimum(last, t1)
+        return last > first
+
+
+def _polygon_area(vertices) -> float:
+    """Signed area of a polygon, positive when it runs counter-clockwise."""
+    pa, qa = np.asarray(vertices, dtype=np.float64).T
+    return 0.5 * float(np.sum(pa * np.roll(qa, -1) - np.roll(pa, -1) * qa))
+
+
+def slanted_fraction(vol: Volumes, walls: Walls, axis: int, lo_w: float,
+                     hi_w: float) -> np.ndarray:
+    """Fraction of each averaging volume between slanted ``walls`` along the coordinate axis
+    ``axis``, from ``lo_w`` to ``hi_w``: :func:`polyslab_fraction` for a polygon that changes with
+    the height."""
+    a = vol.axis
+    u, v = transverse(a)
+    total = np.zeros(vol.n)
+    if axis != a:
+        # the polygon's coordinate along the edge first
+        walls = walls if transverse(axis)[0] == a else walls.turned()
+        lo_b, hi_b = vol.bounds()
+        p_lo, p_hi = walls._extent(walls.start, walls.end, 0, max(lo_w, lo_b[:, axis].min()),
+                                   min(hi_w, hi_b[:, axis].max()))
+        p_lo, p_hi = p_lo.min(), p_hi.max()
+    for side in (-1.0, 1.0):
+        if axis == a:
+            s1, s2 = _axial_window(vol, side, lo_w, hi_w)
+            _, w, xa, u1, u2, v1, v2 = _slices(vol, side, s1, s2)
+            area = walls.rect_area(xa, u1, u2, v1, v2)
+        else:
+            s1, s2 = _axial_window(vol, side, p_lo, p_hi)
+            _, w, xa, u1, u2, v1, v2 = _slices(vol, side, s1, s2)
+            (w1, w2), (t1, t2) = ((u1, u2), (v1, v2)) if axis == u else ((v1, v2), (u1, u2))
+            area = walls.section_area(xa, t1, t2, np.maximum(w1, lo_w), np.minimum(w2, hi_w))
+        total += np.sum(w * area, axis=1)
+    return _normalize(total, vol)

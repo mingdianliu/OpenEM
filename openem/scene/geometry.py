@@ -15,10 +15,10 @@ layer, so that the medium does not change along its normal.
 
 What is averaged:
 
-- boxes, spheres, cylinders and polygon slabs along a coordinate axis with vertical side walls:
-  exact volume fractions;
-- every other geometry (triangle meshes, slanted side walls, transformed or clipped shapes):
-  sampled through its ``inside`` function;
+- boxes, spheres, cylinders along a coordinate axis, and polygon slabs with vertical or slanted
+  side walls: exact volume fractions;
+- every other geometry (triangle meshes, cones, transformed or clipped shapes): sampled through
+  its ``inside`` function;
 - a medium whose permittivity has a real part below 1 is a metal and is staircased, as the
   reference solver does by default; so is a perfect conductor. A cell that holds a metal next to
   anything else takes the medium at the position of the field component. The medium is judged at
@@ -47,8 +47,8 @@ from tidy3d.components.medium import AnisotropicMediumFromMedium2D
 from openem import mixing
 from openem.scene.poles import is_pec_like
 
-#: Bump when the averaging changes, so that cached permittivities are not reused.
-VERSION = "native-5"
+#: Bump when the averaging changes, so that mode profiles kept on disk are not reused.
+VERSION = "native-6"
 
 _LOCK = threading.Lock()
 _MEDIA: OrderedDict = OrderedDict()          # key -> (media, medium index of every structure)
@@ -70,12 +70,48 @@ def shapes_of(geometry) -> list:
         c, half = geometry.center[geometry.axis], 0.5 * geometry.length
         return [mixing.Cylinder(geometry.center, geometry.radius, geometry.axis, c - half,
                                 c + half)]
-    if kind is td.PolySlab and geometry.sidewall_angle == 0:
-        lo_w, hi_w = geometry.slab_bounds
-        # base_polygon: the vertices after the slab's own dilation
-        return [mixing.Prism(np.asarray(geometry.base_polygon), geometry.axis, lo_w, hi_w)]
+    if kind is td.PolySlab:
+        return [_prism(geometry)]
     lo, hi = geometry.bounds
-    return [mixing.Sampled(geometry.inside, lo, hi)]
+    return [mixing.Sampled(_inside(geometry), lo, hi)]
+
+
+def _prism(slab) -> mixing.Prism | mixing.SlantedPrism:
+    """The shape of a ``td.PolySlab``. Its polygons are taken after the slab's own dilation."""
+    lo_w, hi_w = slab.slab_bounds
+    if slab.sidewall_angle == 0 or lo_w == hi_w:
+        # the outline with its arcs, if it has any, drawn as short edges
+        return mixing.Prism(np.asarray(slab._discretized_reference_polygon), slab.axis, lo_w, hi_w)
+    return mixing.SlantedPrism(np.asarray(slab.base_polygon), np.asarray(slab.top_polygon),
+                               slab.axis, lo_w, hi_w)
+
+
+def _inside(geometry):
+    """``inside(x, y, z)`` of a geometry, for points in any arrangement.
+
+    Tidy3D's own function takes them for every geometry but a polygon slab with slanted walls,
+    which it handles for a mesh of points only. A geometry made of others is therefore taken
+    apart here, so that such a slab in it is looked at by :class:`openem.mixing.SlantedPrism`.
+    """
+    kind = type(geometry)
+    if kind is td.PolySlab and geometry.sidewall_angle != 0:
+        return _prism(geometry).inside
+    if kind is td.ClipOperation:
+        first, second = _inside(geometry.geometry_a), _inside(geometry.geometry_b)
+        return lambda x, y, z: geometry._bit_operation(first(x, y, z), second(x, y, z))
+    if kind is td.Transformed:
+        base, back = _inside(geometry.geometry), np.asarray(geometry.inverse)
+
+        def moved(x, y, z):
+            pts = back @ np.stack([np.ravel(x), np.ravel(y), np.ravel(z), np.ones(np.size(x))])
+            return base(*pts[:3]).reshape(np.shape(x))
+        return moved
+    if kind is td.GeometryArray:
+        return _inside(geometry._geometry_group)
+    if kind is td.GeometryGroup:
+        parts = [_inside(g) for g in geometry.geometries]
+        return lambda x, y, z: np.any([part(x, y, z) for part in parts], axis=0)
+    return geometry.inside
 
 
 def _staircase_all(sim: td.Simulation) -> bool:
@@ -187,16 +223,15 @@ def _kept(store: OrderedDict, slot, make):
     return store[slot]
 
 
-def epsilon(sim: td.Simulation, coord_key: str, freq: float | None, key: str) -> np.ndarray:
-    """Complex permittivity at the positions of one field component, ``(nx, ny, nz)``.
+def mix_of(sim: td.Simulation, coord_key: str, freq: float | None, key: str) -> tuple:
+    """``(Mix, media)`` of one field component: which part of the volume of every cell each medium
+    fills, and the media that its indices stand for.
 
     Args:
         coord_key: ``"Ex"``, ``"Ey"`` or ``"Ez"``.
-        freq: the frequency of the permittivity, which is also the frequency at which a medium is
-            judged to be a metal; None is infinite frequency.
-        key: identifies the geometry, the grid and the media (not the frequency); the fractions
-            are kept in memory under it, so that another frequency costs one evaluation only,
-            as long as the same media are metals at it.
+        freq: the frequency at which a medium is judged to be a metal; None is infinite frequency.
+        key: identifies the geometry, the grid and the media (not the frequency); the mix is kept
+            in memory under it, and serves every frequency at which the same media are metals.
     """
     axis = "xyz".index(coord_key[1])
     stair_all = _staircase_all(sim)
@@ -211,6 +246,13 @@ def epsilon(sim: td.Simulation, coord_key: str, freq: float | None, key: str) ->
     with _LOCK:
         media, index = _kept(_MEDIA, key, lambda: _media(sim))
         stair = tuple(stair_all or _is_metal(med, axis, freq) or _is_sheet(med) for med in media)
-        result = _kept(_MIXES, (key, axis, stair), build)
-    values = np.array([complex(med.eps_comp(axis, axis, freq)) for med in media])
-    return result.epsilon(values)
+        return _kept(_MIXES, (key, axis, stair), build), media
+
+
+def epsilon(sim: td.Simulation, coord_key: str, freq: float | None, key: str) -> np.ndarray:
+    """Complex permittivity at the positions of one field component, ``(nx, ny, nz)``. The
+    arguments are those of :func:`mix_of`; ``freq`` is also the frequency of the permittivity, and
+    another one costs one evaluation only."""
+    axis = "xyz".index(coord_key[1])
+    mix, media = mix_of(sim, coord_key, freq, key)
+    return mix.epsilon([complex(med.eps_comp(axis, axis, freq)) for med in media])

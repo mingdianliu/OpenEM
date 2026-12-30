@@ -115,7 +115,7 @@
  "res.col.figs": "Figures",
  "res.col.pix": "Largest pixel difference",
  "res.verdict.cap": "<b>agree</b>: every comparable number and headline quantity within 5 %, no real difference in any figure. <b>close</b>: 5 % to 20 %, or the difference sits in near-zero quantities. <b>trajectory</b>: the forward result and the first gradient match, but a non-convex optimizer then walks to a different design — the reference rerun on the cloud does that too.",
- "res.speed.cap": "Each dot is one simulation. Horizontal: amount of work (cells times time steps). Vertical: OpenEM stepping time divided by the reference's stepping time, so below 1 means OpenEM is faster. OpenEM ran on one NVIDIA H800; the reference service chooses its own hardware and runs large jobs on several devices.",
+ "res.speed.cap": "Each dot is one simulation. Horizontal: amount of work (cells times time steps). Vertical: OpenEM stepping time divided by the reference's stepping time, so below 1 means OpenEM is faster. OpenEM ran on one NVIDIA H800; the reference service chooses its own hardware and runs large jobs on several devices. For simulations with planes of symmetry, most of these times are for the reduced domain; <code>openem.run</code> does not reduce the domain yet and takes longer on them.",
  "res.table.note": "Click a row for every paired number. The notebooks themselves belong to Flexcompute and are not redistributed; each name links to the original page.",
  "res.search": "Search a notebook",
  "sc.h1": "Scaling and convergence",

@@ -16,8 +16,9 @@ of a simulation that comes without a grid, which is the route of :mod:`openem.sp
 Split by physics, with each piece responsible for failing closed on its own:
 
 - :mod:`~openem.scene.media`        eps and conductivity, material types, PEC, tensors
-- :mod:`~openem.scene.weights`      per-cell geometric weights, solved back out (arithmetic,
-                                    harmonic and mixed models)
+- :mod:`~openem.scene.weights`      per-cell geometric weights of the media: the fractions of our
+                                    own averaging, or solved back out of the client's eps
+                                    (arithmetic, harmonic and mixed models)
 - :mod:`~openem.scene.poles`        extracting, splitting and artificially damping dispersion poles
 - :mod:`~openem.scene.dispersion`   poles -> ADE entry tables, including the mix entries on a
                                     slanted interface
@@ -26,6 +27,8 @@ Split by physics, with each piece responsible for failing closed on its own:
 - :mod:`~openem.scene.sources`      one-way plane wave injection, TFSF boxes, point dipoles,
                                     mirroring across a symmetry plane
 - :mod:`~openem.scene.modes`        mode sources and mode monitors, the ModeSolver route
+- :mod:`~openem.scene.mode_ahead`   the modes of the monitors, solved by processes of their own
+                                    during the run
 - :mod:`~openem.scene.monitors`     flux, frequency-domain field, time-domain field and
                                     projection monitors
 - :mod:`~openem.scene.projection`   far-field projection: splitting the near-field surfaces and

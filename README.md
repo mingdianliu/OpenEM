@@ -151,7 +151,7 @@ The pieces behind the page also work on their own from Python:
 
 | | |
 |---|---|
-| **Media** | `Medium` (with `conductivity`), anything that reduces to `PoleResidue` (`Lorentz`, `Drude`, `Sellmeier`, `Debye`, and their `Custom*` spatially varying forms), `CustomMedium`, `AnisotropicMedium` (diagonal), `FullyAnisotropicMedium` (full tensor, staircased), `PECMedium` on structures, `LossyMetalMedium` (a perfect conductor whose surfaces lose power with the surface resistance of the middle of its band), `Medium2D` through the client's volumetric equivalent, and time-modulated media (`modulation_spec`) |
+| **Media** | `Medium` (with `conductivity`), anything that reduces to `PoleResidue` (`Lorentz`, `Drude`, `Sellmeier`, `Debye`, and the spatially varying `CustomPoleResidue`, `CustomLorentz`, `CustomDrude`, `CustomSellmeier`), `CustomMedium`, `AnisotropicMedium` (diagonal), `FullyAnisotropicMedium` (full tensor, staircased), `PECMedium` on structures, `LossyMetalMedium` (a perfect conductor whose surfaces lose power with the surface resistance of the middle of its band), `Medium2D` through the client's volumetric equivalent, and time-modulated media (`modulation_spec`) |
 | **Boundaries** | `PML` / `StablePML` (CPML), `Absorber`, `Periodic`, `BlochBoundary`, `PECBoundary`, `PMCBoundary`, and mirror `symmetry` planes |
 | **Sources** | `PlaneWave` (normal and oblique), `ModeSource`, `PointDipole`, `UniformCurrentSource`, `GaussianBeam`, `TFSF`, `CustomFieldSource`, `CustomCurrentSource` |
 | **Ports** | lumped ports (`openem.rf.LumpedPort`): S-parameters, input impedance, Touchstone export |
@@ -175,8 +175,10 @@ quietly substituting something else.
   flux-objective gradient carries a tolerance, for the reason under Limitations.
 - The test suite covers the solver piece by piece (`pytest tests`); the CUDA tests skip on a machine
   without a GPU.
-- Timing against the reference implementation, 118 simulations, split into preparation / stepping /
-  readout: [`docs/performance.md`](docs/performance.md).
+- Timing against the reference implementation, 118 simulations: [`docs/performance.md`](docs/performance.md).
+  Its times start when the finished scene is handed to the solver. Turning a simulation into material
+  arrays and solving its waveguide modes, which the processor does, come on top; the page also gives
+  the time of complete runs, from the call to the data.
 - What "agree" means, and the band behind each verdict: the table at the top of
   [`docs/validation.md`](docs/validation.md).
 
@@ -336,8 +338,12 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   the materials when `tidy3d-extras` is installed and licensed. Without it OpenEM averages the
   permittivity itself (`OPENEM_SUBPIXEL=extras` or `native` forces either one). The two agree closely
   but not bit for bit: on the waveguide of the tutorial the effective index is 2.3900 with the add-on
-  and 2.3884 with OpenEM's averaging, against 2.5775 staircased. OpenEM's averaging does not handle
-  media that vary in space; there the scene builder falls back to staircasing and prints that it did.
+  and 2.3884 with OpenEM's averaging, against 2.5775 staircased. Between two waveguides only two to
+  four cells apart the grid itself is too coarse: in two couplers of the example library the strength
+  of the coupling is off by 2 % to 11 % with either averaging, and not by the same amount (table in
+  [`docs/chat.md`](docs/chat.md)), so refine the gap before using such a number. OpenEM's averaging
+  does not handle media that vary in space; there the scene builder falls back to staircasing and
+  prints that it did.
 - **With subpixel averaging off, a field sample lying exactly on an interface is assigned differently
   from the cloud.** OpenEM rasterizes such simulations with tidy3d's point sampling (it pins the client's
   local-subpixel switch off, so the result does not depend on whether `tidy3d-extras` is installed); the
@@ -412,8 +418,8 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   two walls across it, where the wall holds the field; the builder warns. A plane that is to lose
   power lies on the lower wall, or a cell or more inside the domain.
 - **Setting up a large grid takes long.** Turning the Tidy3D objects of a simulation into material
-  arrays is done on the processor, once for a simulation: about a minute for 216 million cells of
-  non-dispersive media and several minutes with a dispersive medium (`benchmarks/README.md`).
+  arrays is done on the processor, once for a simulation: about a minute for 216 million cells
+  (`benchmarks/README.md`), and longer than that where very many round shapes have to be averaged.
 - **A run of millions of time steps can grow slowly in the absorbing layers.** In a domain with
   absorbing layers on all six sides and no conductivity in it, what is left of the field after
   the pulse stops falling after 0.3 to 0.6 million time steps and then grows, its energy by 2.5
@@ -439,7 +445,7 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 | [`docs/architecture.md`](docs/architecture.md) | directory tree, one line per module, and the import boundaries the tests lock down |
 | [`docs/validation.md`](docs/validation.md) | the 128-notebook comparison, one row per notebook |
 | [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 6,003 paired numbers and 1,125 figures, one page and one JSON file per notebook |
-| [`docs/performance.md`](docs/performance.md) | per-example timing against the reference implementation |
+| [`docs/performance.md`](docs/performance.md) | per-example timing against the reference implementation, and the time of complete runs |
 | [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 42 runs of periodic cells (plane waves at an angle, phased-array cells, diffraction orders) against formulas, a row of cells and openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D |
 | [`evaluation/README.md`](evaluation/README.md) | the assistant of the chat interface measured on 30 tasks with two language models |
 | [`benchmarks/README.md`](benchmarks/README.md) | throughput against FDTDX, gprMax, openEMS and Meep, and against the memory bandwidth of the card |

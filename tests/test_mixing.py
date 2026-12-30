@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 
 from openem import mixing, raster
-from openem.mixing import Box, Cylinder, Lattice, Layer, Prism, Sampled, Sphere, mix
+from openem.mixing import (Box, Cylinder, Lattice, Layer, Prism, Sampled, SlantedPrism, Sphere,
+                           mix)
 
 EDGES = [np.linspace(-0.8, 0.8, 17)] * 3                     # 16 cells of 0.1 per axis
 LO, HI = np.array([-0.33, -0.27, -0.41]), np.array([0.38, 0.22, 0.36])
@@ -514,3 +515,128 @@ def test_an_extruded_shape_is_looked_up_once_per_column():
     xx, yy, zz = np.meshgrid(x, x, x, indexing="ij")
     np.testing.assert_array_equal(grid, prism.inside(xx.ravel(), yy.ravel(), zz.ravel()).reshape(9, 9, 9))
     assert grid.any() and not grid.all()
+
+
+def _slanted(axis, lo_w=-0.33, hi_w=0.41, shift=0.11):
+    """An L with a slanted edge whose walls lean by ``shift`` over the height."""
+    low = np.array([[-0.6, -0.5], [0.5, -0.4], [0.55, 0.1], [0.1, 0.1], [0.1, 0.55], [-0.6, 0.55]])
+    before, after = low - np.roll(low, 1, axis=0), np.roll(low, -1, axis=0) - low
+    n1, n2 = (np.stack([d[:, 1], -d[:, 0]], axis=1) / np.hypot(d[:, 0], d[:, 1])[:, None]
+              for d in (before, after))
+    miter = n1 + n2
+    high = low - 2.0 * shift * miter / np.sum(miter * miter, axis=1)[:, None]
+    return SlantedPrism(low, high, axis, lo_w, hi_w)
+
+
+@pytest.mark.parametrize("w", [0, 1, 2])
+@pytest.mark.parametrize("shift", [0.11, -0.07])
+def test_a_polygon_with_slanted_walls(w, shift):
+    """Fractions and directions of every cell, against sampling; the volume of the three
+    components together, against the closed form."""
+    shape = _slanted(w, shift=shift)
+    p, q = mixing.transverse(w)
+    layers = [Layer(shape, 1)]
+    volume = 0.0
+    for axis in range(3):
+        lat = Lattice(EDGES, axis)
+        m = mix(lat, layers)
+        assert m.sampled == 0
+        filled = np.zeros(lat.size)
+        filled[m.cells] = m.frac[:, 1]
+        filled[m.top.ravel() == 1] = 1.0
+        filled = filled.reshape(lat.shape)
+        volume += filled.sum() * 0.1 ** 3 / 3
+        rng = np.random.default_rng(axis)
+        for row in rng.choice(m.cells.size, 40, replace=False):
+            ref = _brute(lat, m.cells[row], layers, np.ones(2), k=60000, seed=int(row))
+            assert abs(m.frac[row, 1] - ref[1]) < 1.2e-2
+        # the pure cells are what they seem
+        x, y, z = np.meshgrid(*lat.coord, indexing="ij")
+        pure = np.ones(lat.size, dtype=bool)
+        pure[m.cells] = False
+        np.testing.assert_array_equal(m.top.ravel()[pure], shape.inside(x, y, z).ravel()[pure])
+        # half way up, on the wall at the low end of p: its normal leans by the slant
+        at = [0, 0, 0]
+        at[p], at[q], at[w] = -0.6 + 0.5 * shift, 0.0, 0.04
+        idx = tuple(int(np.argmin(np.abs(lat.coord[d] - at[d]))) for d in range(3))
+        row = np.flatnonzero(m.cells == np.ravel_multi_index(idx, lat.shape))
+        lean = np.array([0.74, 0.0, shift]) / np.hypot(0.74, shift)
+        want = dict(zip((p, q, w), lean ** 2))[axis]
+        assert row.size == 1 and m.beta[row[0]] == pytest.approx(want, abs=1e-12)
+    areas = [raster.polygon_rect_area(shape.walls.outline(h), -9, 9, -9, 9)
+             for h in (-0.33, 0.04, 0.41)]
+    assert volume == pytest.approx((areas[0] + 4 * areas[1] + areas[2]) / 6 * 0.74, rel=2e-4)
+
+
+def test_a_slant_that_hardly_leans_is_a_straight_wall():
+    for w in range(3):
+        slanted = _slanted(w, shift=1e-9)
+        straight = Prism(slanted.walls.low, w, -0.33, 0.41)
+        for axis in range(3):
+            lat = Lattice(EDGES, axis)
+            eps = [np.real(mix(lat, [Layer(shape, 1)]).epsilon([1.0, 12.0]))
+                   for shape in (slanted, straight)]
+            assert np.abs(eps[0] - eps[1]).max() < 2e-2
+
+
+def test_points_inside_a_slanted_polygon():
+    shape = _slanted(1)
+    x = np.linspace(-0.7, 0.7, 29)
+    grid = shape.inside(x[:, None, None], x[None, :, None], x[None, None, :])
+    assert grid.shape == (29, 29, 29)
+    xx, yy, zz = np.meshgrid(x, x, x, indexing="ij")
+    np.testing.assert_array_equal(grid, shape.inside(xx.ravel(), yy.ravel(), zz.ravel())
+                                  .reshape(grid.shape))
+    for k, h in enumerate(x):
+        want = np.zeros((29, 29), dtype=bool)
+        if -0.33 <= h <= 0.41:
+            want = raster.polygon_contains(shape.walls.outline(h), xx[:, 0, :], zz[:, 0, :])
+        np.testing.assert_array_equal(grid[:, k, :], want)
+
+
+def test_slices_of_a_slanted_polygon():
+    """Every cross-section is a set of straight prisms that hold the same points."""
+    rng = np.random.default_rng(3)
+    for w in range(3):
+        shape = _slanted(w)
+        for d in range(3):
+            for value in (-0.51, 0.02, 0.07, 0.3, 0.52):
+                pieces = shape.sliced(d, value)
+                pts = rng.uniform(-0.7, 0.7, (3, 4000))
+                held = np.zeros(4000, dtype=int)
+                for piece in pieces:
+                    assert type(piece) is Prism and piece.axis == d
+                    held += piece.inside(*pts)
+                assert held.max(initial=0) <= 1
+                pts[d] = value
+                np.testing.assert_array_equal(held > 0, shape.inside(*pts))
+    assert _slanted(2).sliced(2, 0.5) == []
+
+
+def test_a_slanted_shape_that_runs_through_an_absorbing_layer():
+    """A waveguide with leaning walls along x: frozen towards the layer it is the same."""
+    low = np.array([[-9, -0.31], [9, -0.31], [9, 0.29], [-9, 0.29]])
+    high = np.array([[-9, -0.21], [9, -0.21], [9, 0.19], [-9, 0.19]])
+    layers = [Layer(Box((-9, -9, -9), (9, 9, -0.213)), 1),
+              Layer(SlantedPrism(low, high, 2, -0.213, 0.107), 2)]
+    values = [1.0, 2.1, 12.0]
+    for axis in range(3):
+        plain = mix(Lattice(EDGES, axis), layers)
+        held = mix(Lattice(EDGES, axis, clip=((4, 12), (None, None), (None, None))), layers)
+        np.testing.assert_allclose(held.epsilon(values), plain.epsilon(values), atol=5e-2)
+        assert held.cells.size == plain.cells.size
+        # and the polygon frozen along its own axis stands straight above the frozen line
+        top = mix(Lattice(EDGES, axis, clip=((None, None), (None, None), (None, 9))),
+                  [Layer(SlantedPrism(low, high, 2, -0.213, 9.0), 1)]).epsilon([1.0, 4.0]).real
+        above = top[:, :, 11:]
+        np.testing.assert_allclose(above, np.broadcast_to(above[:, :, :1], above.shape), rtol=1e-12)
+
+
+def test_a_slanted_metal_takes_the_cells_whose_component_it_holds():
+    shape = _slanted(2)
+    for axis in range(3):
+        lat = Lattice(EDGES, axis)
+        m = mix(lat, [Layer(shape, 1)], staircased=[1])
+        assert m.cells.size == 0
+        x, y, z = np.meshgrid(*lat.coord, indexing="ij")
+        np.testing.assert_array_equal(m.top == 1, shape.inside(x, y, z))

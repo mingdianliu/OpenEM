@@ -134,7 +134,7 @@ chat-completions 接口：
 
 | | |
 |---|---|
-| **介质** | `Medium`（可带 `conductivity`）、所有能归约成 `PoleResidue` 的色散介质（`Lorentz`、`Drude`、`Sellmeier`、`Debye`，以及它们逐格变化的 `Custom*` 形式）、`CustomMedium`、`AnisotropicMedium`（对角）、`FullyAnisotropicMedium`（全张量，阶梯化）、结构上的 `PECMedium`、`LossyMetalMedium`（按理想导体放进网格，表面按频段中点的表面电阻损耗功率）、经客户端折算成等效体的 `Medium2D`、时变介质（`modulation_spec`） |
+| **介质** | `Medium`（可带 `conductivity`）、所有能归约成 `PoleResidue` 的色散介质（`Lorentz`、`Drude`、`Sellmeier`、`Debye`，以及逐格变化的 `CustomPoleResidue`、`CustomLorentz`、`CustomDrude`、`CustomSellmeier`）、`CustomMedium`、`AnisotropicMedium`（对角）、`FullyAnisotropicMedium`（全张量，阶梯化）、结构上的 `PECMedium`、`LossyMetalMedium`（按理想导体放进网格，表面按频段中点的表面电阻损耗功率）、经客户端折算成等效体的 `Medium2D`、时变介质（`modulation_spec`） |
 | **边界** | `PML` / `StablePML`（CPML）、`Absorber`、`Periodic`、`BlochBoundary`、`PECBoundary`、`PMCBoundary`，以及镜像对称面（`symmetry`） |
 | **源** | `PlaneWave`（正入射与斜入射）、`ModeSource`、`PointDipole`、`UniformCurrentSource`、`GaussianBeam`、`TFSF`、`CustomFieldSource`、`CustomCurrentSource` |
 | **端口** | 集总端口（`openem.rf.LumpedPort`）：S 参数、输入阻抗、Touchstone 导出 |
@@ -153,7 +153,9 @@ chat-completions 接口：
   原因也在那页。
 - **22 个金标准仿真**（`tools/golden.py`）与基线**按位比对**。只有通量目标的梯度带容差，理由见下面的限制。
 - 测试套件逐块覆盖求解器（`pytest tests`）；没有 GPU 的机器上 CUDA 相关的用例自动跳过。
-- 与参考实现的耗时对照（118 个仿真，按准备 / 步进 / 读出三段拆）：[`docs/performance.md`](docs/performance.md)。
+- 与参考实现的耗时对照（118 个仿真）：[`docs/performance.md`](docs/performance.md)。表里的时间从场景建好、
+  交给求解器时算起；把仿真变成材料数组、解波导模式这两步在处理器上做，不在里面。同一页也给出了完整运行
+  （从调用到拿到结果）的时间。
 - 「一致」是怎么判的，以及每类判定对应多大的偏差：见 [`docs/validation.md`](docs/validation.md)
   开头的判定口径表。
 
@@ -266,8 +268,10 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
 - **输入是 `td.Simulation` 时，网格来自 Tidy3D 客户端**，见开头那段；装了 `tidy3d-extras` 并且有许可时，
   材料也来自它。没有的话，介电常数由 OpenEM 自己平均（`OPENEM_SUBPIXEL=extras` 或 `native` 可以强制用其中
   一种）。两种算法的结果很接近，但不是逐位相同：教程里的波导，用附加包得到的有效折射率是 2.3900，用 OpenEM
-  自己的平均是 2.3884，阶梯化则是 2.5775。OpenEM 自己的平均处理不了随位置变化的介质，遇到时场景构建器退回
-  阶梯化，并且会把这件事打印出来。
+  自己的平均是 2.3884，阶梯化则是 2.5775。两条波导只隔两到四格时，网格本身就太粗：例子库里的两个耦合器，
+  耦合强度用哪种平均都差 2% 到 11%，差的还不一样多（表在 [`docs/chat.md`](docs/chat.md)）；要用这样的数，
+  先把间隙里的网格加密。OpenEM 自己的平均处理不了随位置变化的介质，遇到时场景构建器退回阶梯化，并且会把
+  这件事打印出来。
 - **关闭 subpixel 平均时，正好落在界面上的场采样点归哪一边，和云端不一样。** OpenEM 对这类仿真用
   tidy3d 的逐点采样离散材料（它会把客户端的 local subpixel 开关显式关掉，这样结果不取决于有没有装
   `tidy3d-extras`）；云端求解器则把这个点算进结构。一个 0.3 µm 的平板，表面正好落在 25 nm 网格的网格线上时，
@@ -317,7 +321,7 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
   边界里写成 `pec` 的壁面没有损耗；正好画在坐标较大一侧那面壁上的金属片也没有损耗（那里的场由壁面
   定住了，搭建时会给出警告）：要算损耗的地板，画在坐标较小一侧的壁面上，或者离壁面至少一格。
 - **大网格的准备时间长。** 把仿真里的 Tidy3D 对象变成材料数组这一步在处理器上做，每个仿真做一次：2.16 亿格
-  的非色散介质大约一分钟，有色散介质时要几分钟（见 `benchmarks/README.md`）。
+  大约一分钟（见 `benchmarks/README.md`）；要平均的圆形物体特别多时会更久。
 - **跑到几百万个时间步，场会在吸收层里慢慢变大。** 六个面都是吸收层、里面又没有任何电导率的区域里，脉冲过后
   剩下的那点场在 30 万到 60 万步之后不再衰减，转而缓慢增长：三组试验（空气、介电常数 4.4 的板材、同一种板材
   用宽带损耗）里能量每步涨 2.5×10⁻⁶ 到 4.8×10⁻⁶，板材里 400 万步涨了六个数量级以上。封闭的金属盒不会涨，板材的
@@ -337,7 +341,7 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
 | [`docs/architecture.md`](docs/architecture.md) | 目录树、每个模块一行职责，以及测试锁住的两条 import 边界 |
 | [`docs/validation.md`](docs/validation.md) | 128 本 notebook 的逐本对照 |
 | [`docs/comparisons/`](docs/comparisons/) | 同一批对照的完整数据：6,003 个配对数字、1,125 张图，一本一页外加一份 JSON |
-| [`docs/performance.md`](docs/performance.md) | 与参考实现的逐例耗时对照 |
+| [`docs/performance.md`](docs/performance.md) | 与参考实现的逐例耗时对照，以及完整运行的时间 |
 | [`validation/README.md`](validation/README.md) | 179 个传输线、电路、过孔、天线、金属壁面和整个频段上的损耗的算例对照解析公式、实测和功率守恒，其中 33 个还对照了 openEMS；42 次周期单元的运行（斜入射的平面波、相控阵单元、衍射级次）对照解析公式、一排单元和 openEMS；另有 64 次运行取自 openEMS 教程和 Tidy3D 例子网页上的结构 |
 | [`evaluation/README.md`](evaluation/README.md) | 对话界面里的助手在 30 个任务上、用两个语言模型做的评测 |
 | [`benchmarks/README.md`](benchmarks/README.md) | 和 FDTDX、gprMax、openEMS、Meep 比每秒更新的格数，以及和显卡内存带宽的上限比 |

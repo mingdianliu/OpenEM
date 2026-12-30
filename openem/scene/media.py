@@ -32,8 +32,9 @@ from openem.scene.subpixel import (  # noqa: F401
     require_local_subpixel, set_local_subpixel,
 )
 
-#: On-disk cache directory for ε. Override it with ``OPENEM_EPS_CACHE``; set it to an empty string
-#: to turn the cache off (``None``).
+#: On-disk cache directory for the ε that Tidy3D or its add-on returns (OpenEM's own averaging
+#: needs none). Override it with ``OPENEM_EPS_CACHE``; set it to an empty string to turn the cache
+#: off (``None``).
 #: (``pathlib.Path("")`` used to be ``PosixPath('.')``, so an empty string actually wrote the cache
 #: into the current directory.)
 #:
@@ -80,16 +81,18 @@ def _eps_cache_key(sim: td.Simulation, coord_key: str, freq: float | None) -> st
     for ax in "xyz":
         h.update(np.ascontiguousarray(
             np.asarray(getattr(sim.grid.boundaries, ax), dtype=np.float64)).tobytes())
-    if _native_averaging(sim, coord_key):
-        # OpenEM's own averaging: a different convention from the add-on's, and a periodic axis
-        # changes the volume on its first grid line
-        from openem.scene import geometry as _geometry
-        h.update(_geometry.VERSION.encode())
-        h.update(sim.boundary_spec.json().encode())
     return h.hexdigest()[:32]
 
 
-def _native_averaging(sim: td.Simulation, coord_key: str) -> bool:
+def mix_key(sim: td.Simulation) -> str:
+    """Identifies what the fractions of OpenEM's own averaging depend on
+    (:func:`openem.scene.geometry.mix_of`): structures, media and grid, and the boundaries, because
+    a periodic axis changes the volume on its first grid line and an absorbing layer may extrude
+    the structures."""
+    return _eps_cache_key(sim, "", None) + sim.boundary_spec.json()
+
+
+def own_averaging(sim: td.Simulation, coord_key: str) -> bool:
     """Whether this query is answered by OpenEM's own subpixel averaging."""
     return (bool(sim.subpixel) and coord_key in COORD_KEYS
             and config.simulation.use_local_subpixel is False and averaging() == "native")
@@ -590,13 +593,13 @@ def epsilon_in_box(sim: td.Simulation, box, coord_key: str, freq: float | None =
     Nothing is written to the disk cache: this serves simulations that are looked at once, such
     as the perturbed copies of a shape gradient.
     """
-    if _native_averaging(sim, coord_key):
+    if own_averaging(sim, coord_key):
         from openem.scene import geometry as _geometry
         sub = sim.discretize(box)
         index = grid_indices(sim, sub, coord_key)
         try:
             full = None if index is None else _geometry.epsilon(
-                sim, coord_key, freq, _eps_cache_key(sim, coord_key, None))
+                sim, coord_key, freq, mix_key(sim))
         except NotImplementedError:
             full = None       # a medium the averaging refuses: point sampling, as the run itself
         if full is not None:
@@ -620,26 +623,27 @@ def epsilon_complex(
     (:func:`openem.scene.subpixel.averaging`). The off-diagonal elements are identically 0 for
     axis-aligned geometry, so only the diagonal is taken.
 
-    The result is hashed over "the inputs that affect ε" and cached in :data:`EPS_CACHE_DIR` (see
-    the note there).
+    What Tidy3D or the add-on returns is hashed over "the inputs that affect ε" and cached in
+    :data:`EPS_CACHE_DIR` (see the note there). OpenEM's own averaging keeps its fractions in
+    memory instead, from which the permittivity at any frequency follows sooner than a file is
+    read.
 
     Args:
         freq: required for lossy or dispersive materials. Passing None means infinite frequency,
             where σ contributes 0 (``Im ε = σ/(ω ε₀) → 0``), which loses the loss entirely.
     """
+    if own_averaging(sim, coord_key):
+        from openem.scene import geometry as _geometry
+        return _geometry.epsilon(sim, coord_key, freq, mix_key(sim))
     key = _eps_cache_key(sim, coord_key, freq)
     path = EPS_CACHE_DIR / f"{key}.npz" if EPS_CACHE_DIR is not None else None
     if path is not None and path.exists():
         with np.load(path) as z:
             return z["eps"]
 
-    if _native_averaging(sim, coord_key):
-        from openem.scene import geometry as _geometry
-        out = _geometry.epsilon(sim, coord_key, freq, _eps_cache_key(sim, coord_key, None))
-    else:
-        box = td.Box(center=(0, 0, 0), size=(td.inf, td.inf, td.inf))
-        arr = sim.epsilon(box, coord_key=coord_key, freq=freq)
-        out = np.asarray(arr.values, dtype=np.complex128)
+    box = td.Box(center=(0, 0, 0), size=(td.inf, td.inf, td.inf))
+    arr = sim.epsilon(box, coord_key=coord_key, freq=freq)
+    out = np.asarray(arr.values, dtype=np.complex128)
 
     if EPS_CACHE_DIR is not None:
         # Store compressed: ε has large runs of the same value, measured at about 1/40 the size.

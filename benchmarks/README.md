@@ -497,9 +497,11 @@ The seconds before the first time step, which the throughput does not count:
 | `monitors` | 600 | 58 | 10.8 | 1.3 | 47 | |
 
 Building the scene is where OpenEM turns the Tidy3D objects into material arrays, on the
-processor. It is done once for a simulation, at the larger sizes it is longer than the setup
-of the other solvers, and for a dispersive medium it takes minutes at these sizes. A short run on a large
-grid is dominated by it.
+processor. It is done once for a simulation, and at the larger sizes it is longer than the setup
+of the other solvers. A short run on a large grid is dominated by it.
+
+The rows of `dispersive` are of the scene builder these benchmarks ran with. The present one
+takes 3, 20 and 60 s for its three sizes, on a node where the earlier one took 12, 90 and 320 s.
 
 ## How to read these numbers
 

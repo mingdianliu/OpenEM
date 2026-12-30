@@ -77,8 +77,11 @@ def test_shapes_of():
     tri = [(0, 0), (1, 0), (0, 1)]
     s = geometry.shapes_of(td.PolySlab(vertices=tri, axis=0, slab_bounds=(-0.2, 0.3)))
     assert type(s[0]) is mixing.Prism and s[0].axis == 0
-    # a slanted wall has no dedicated routine: sampled through the geometry's own inside()
     s = geometry.shapes_of(td.PolySlab(vertices=tri, axis=2, slab_bounds=(-0.2, 0.3),
+                                       sidewall_angle=0.2))
+    assert type(s[0]) is mixing.SlantedPrism and (s[0].lo_w, s[0].hi_w) == (-0.2, 0.3)
+    # a cone has no dedicated routine: sampled through the geometry's own inside()
+    s = geometry.shapes_of(td.Cylinder(center=(0, 0, 0), radius=0.4, length=0.6, axis=2,
                                        sidewall_angle=0.2))
     assert type(s[0]) is mixing.Sampled
     group = td.GeometryGroup(geometries=[td.Box.from_bounds(LO, HI),
@@ -87,6 +90,90 @@ def test_shapes_of():
     # an infinite box keeps its infinite bounds
     s = geometry.shapes_of(td.Box(center=(0, 0, -1), size=(td.inf, td.inf, 2)))
     assert np.isinf(s[0].lo[0]) and s[0].hi[2] == 0.0
+
+
+OUTLINE = [(-0.6, -0.5), (0.5, -0.4), (0.55, 0.1), (0.1, 0.1), (0.1, 0.55), (-0.6, 0.55)]
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+@pytest.mark.parametrize("plane", ["bottom", "middle", "top"])
+def test_slanted_side_walls_are_those_of_tidy3d(axis, plane):
+    """A polygon slab with slanted walls holds the points Tidy3D says it does, by itself and as
+    part of another geometry."""
+    slab = td.PolySlab(vertices=OUTLINE, axis=axis, slab_bounds=(-0.37, 0.41), dilation=0.03,
+                       sidewall_angle=0.21 if plane != "middle" else -0.17, reference_plane=plane)
+    hole = td.Cylinder(center=(-0.2, -0.2, -0.2), radius=0.2, length=5, axis=axis)
+    grid = [np.linspace(-0.71, 0.73, 25), np.linspace(-0.74, 0.7, 24), np.linspace(-0.72, 0.69, 23)]
+    mesh = np.meshgrid(*grid, indexing="ij")
+    want = np.asarray(slab.inside(*mesh), dtype=bool)
+    (shape,) = geometry.shapes_of(slab)
+    np.testing.assert_array_equal(shape.inside(*mesh), want)
+    flat = [m.ravel() for m in mesh]                   # what Tidy3D's own function refuses
+    np.testing.assert_array_equal(shape.inside(*flat), want.ravel())
+    (shape,) = geometry.shapes_of(slab - hole)
+    assert type(shape) is mixing.Sampled
+    np.testing.assert_array_equal(shape.inside(*flat), (want & ~hole.inside(*mesh)).ravel())
+    (shape,) = geometry.shapes_of(td.GeometryGroup(geometries=[slab, hole]) * hole)
+    np.testing.assert_array_equal(shape.inside(*flat), hole.inside(*flat))
+    # moved by a matrix: the same points, moved along
+    (shape,) = geometry.shapes_of(td.Transformed(geometry=slab, transform=td.Transformed.rotation(
+        0.4, (axis + 1) % 3)))
+    turn = np.asarray(td.Transformed.rotation(0.4, (axis + 1) % 3))[:3, :3]
+    np.testing.assert_array_equal(shape.inside(*(turn @ np.stack(flat))), want.ravel())
+    array = td.GeometryArray(geometry=slab, offsets=[(0, 0, 0), (0.0, 2.0, 0.0)])
+    (shape,) = geometry.shapes_of(array)
+    np.testing.assert_array_equal(shape.inside(flat[0], flat[1] + 2.0, flat[2]), want.ravel())
+
+
+def test_a_slab_whose_edges_vanish_on_the_way_up():
+    """Tidy3D splits such a slab into several, one on top of the other; an edge of a part can be
+    a point at its end."""
+    from tidy3d.plugins.polyslab import ComplexPolySlab
+    whole = ComplexPolySlab(vertices=[(0, 0), (1, 0), (1, 1), (0, 1), (0, 0.9), (0, 0.11)], axis=2,
+                            slab_bounds=(0, 0.45), sidewall_angle=0.785, reference_plane="bottom")
+    shapes = geometry.shapes_of(whole.to_structure(td.Medium(permittivity=4.0)).geometry)
+    assert len(shapes) > 1 and all(type(s) is mixing.SlantedPrism for s in shapes)
+    edges = [np.linspace(-0.2, 1.2, 29), np.linspace(-0.2, 1.2, 29), np.linspace(-0.2, 0.7, 19)]
+    total = 0.0
+    for axis in range(3):
+        lat = mixing.Lattice(edges, axis)
+        m = mixing.mix(lat, [mixing.Layer(s, 1) for s in shapes])
+        vol = lat.volumes(*(i.ravel() for i in np.indices(lat.shape))).volume
+        part = np.where(m.top.ravel() == 1, 1.0, 0.0)
+        part[m.cells] = m.frac[:, 1]
+        total += float(np.sum(vol * part))
+    t = 0.45 * np.tan(0.785)
+    assert total == pytest.approx(0.45 * (1 + (1 - 2 * t) ** 2 + 4 * (1 - t) ** 2) / 6, rel=2e-3)
+
+
+def test_arcs_of_a_polygon_are_kept():
+    """A square with two half circles in place of two sides: a stadium."""
+    slab = td.PolySlab(vertices=[(-0.3, -0.2), (0.3, -0.2), (0.3, 0.2), (-0.3, 0.2)], axis=2,
+                       slab_bounds=(-0.3, 0.3), bulges=[0, 1, 0, 1])
+    (shape,) = geometry.shapes_of(slab)
+    area = 0.6 * 0.4 + np.pi * 0.2 ** 2
+    from openem import raster
+    assert raster.polygon_rect_area(shape.vertices, -9, 9, -9, 9) == pytest.approx(area, rel=1e-4)
+    assert bool(shape.inside(np.array([0.45]), np.array([0.0]), np.array([0.0]))[0])
+
+
+def test_slanted_side_walls_next_to_other_shapes():
+    """A ridge with slanted walls on a slab, under a cladding: the permittivity of every cell
+    lies between those of its media, and the scene is built with averaging."""
+    ridge = td.PolySlab(vertices=[(-5, -0.25), (5, -0.25), (5, 0.25), (-5, 0.25)], axis=2,
+                        slab_bounds=(-0.13, 0.21), sidewall_angle=0.17, reference_plane="bottom")
+    core, box = td.Medium(permittivity=12.0), td.Medium(permittivity=2.1)
+    sim = _sim([td.Structure(geometry=td.Box.from_bounds((-9, -9, -9), (9, 9, -0.13)), medium=box),
+                td.Structure(geometry=ridge, medium=core)], periodic=False)
+    for key in ("Ex", "Ey", "Ez"):
+        eps = np.real(media.epsilon_complex(sim, key, F0))
+        assert eps.min() >= 1.0 and eps.max() <= 12.0 + 1e-12
+        assert np.count_nonzero((eps > 2.2) & (eps < 11.9)) > 50
+        # the ridge runs through the absorbing layers along x
+        np.testing.assert_allclose(eps, np.broadcast_to(eps[8:9], eps.shape), rtol=2e-2)
+    from openem.scene import from_simulation
+    scene = from_simulation(sim)
+    np.testing.assert_array_equal(scene.eps_ey, np.real(media.epsilon_complex(sim, "Ey", F0)))
 
 
 def test_box_values_match_the_reference_solver():
@@ -324,13 +411,117 @@ def test_a_2d_material_is_given_to_the_field_components_on_its_sheet(monkeypatch
     assert sorted(set(np.unique(sc.dispersion.comp).tolist())) == [0, 2]
 
 
-def test_cache_key_tells_the_two_conventions_apart(monkeypatch):
+def _from_tables(sc, comp, freq):
+    """ε of one component at every cell, from what the time stepping works with: ε_∞, σ and the
+    poles, and in a mixed cell both of its branches. The recursion of a pole is the trapezoidal
+    rule, which gives at ``freq`` the value of the model at ``tan(π·freq·Δt)/(πΔt)``: returns
+    ``(ε, that frequency)``."""
+    from openem import cpml
+
+    z = np.exp(-2j * np.pi * freq * sc.dt)
+    at = np.tan(np.pi * freq * sc.dt) / (np.pi * sc.dt)
+    eps = np.array(getattr(sc, f"eps_e{'xyz'[comp]}"), dtype=np.complex128).ravel()
+    sigma = getattr(sc, f"sigma_e{'xyz'[comp]}")
+    if sigma is not None:
+        eps += 1j * np.ravel(sigma) / (2 * np.pi * at * cpml.EPSILON_0)
+
+    def total(am1, b, ofs, pair):
+        a = am1 + 1.0
+        part = b * (1 + z) / (z - a)
+        if pair:
+            part = part + np.conj(b) * (1 + z) / (z - np.conj(a))
+        return np.array([part[lo:hi].sum() for lo, hi in zip(ofs[:-1], ofs[1:])])
+
+    d, m = sc.dispersion, sc.dispersion_mix
+    here = d.comp == comp
+    eps[d.cell[here]] += total(d.am1, d.b, d.pole_ofs, True)[here]
+    if m is not None:
+        here = m.comp == comp
+        arith = m.eps_inf + total(m.pa, m.pb, m.p_ofs, True)
+        harm = 1.0 / (m.zeta_inf + total(m.qa, m.qb, m.q_ofs, False))
+        eps[m.cell[here]] = ((1 - m.beta) * arith + m.beta * harm)[here]
+    return eps, at
+
+
+def test_dispersive_media_get_the_averaged_permittivity():
+    """The tables of a scene with a dispersive ball, a lossy box that cuts into it and glass give
+    the averaged permittivity over the band: exactly where a cell holds one medium, where its
+    permittivity is the arithmetic mean and where it is a mixed cell, and within the tolerance of
+    the fit elsewhere. Some of the mixed cells hold three media."""
+    from openem import scene as scene_mod
+    from openem.scene import weights
+
+    ball = td.Lorentz(eps_inf=2.0, coeffs=[(3.0, 1.7 * F0, 0.15 * F0)])
+    sim = _sim([
+        td.Structure(geometry=td.Box.from_bounds((-2, -2, -2), (2, 2, -0.12)),
+                     medium=td.Medium(permittivity=2.1)),
+        td.Structure(geometry=td.Sphere(center=(0.03, -0.02, 0.05), radius=0.47), medium=ball),
+        td.Structure(geometry=td.Box.from_bounds((0.11, -0.3, -0.31), (0.7, 0.24, 0.33)),
+                     medium=td.Medium(permittivity=6.0, conductivity=0.02))],
+        monitors=[td.FieldMonitor(size=(0, 0, 0), freqs=[0.7 * F0, F0, 1.4 * F0], name="f")])
+    sc = scene_mod.from_simulation(sim)
+    mixed, fitted, three = 0, 0, 0
+    for comp, key in enumerate(("Ex", "Ey", "Ez")):
+        mediums = weights.media_columns(sim, comp)
+        freqs = weights.fit_frequencies(sim, len(mediums))
+        mix, _ = geometry.mix_of(sim, key, F0, media.mix_key(sim))
+        w, cells, mask, _ = weights.decompose_full(sim, key, freqs, mediums)
+        three += int(((cells["frac"] > 0).sum(axis=1) > 2).sum())
+        exact = np.ones(mask.size, dtype=bool)
+        exact[mix.cells[mix.beta > 0]] = False
+        exact |= mask.ravel()
+        mixed, fitted = mixed + int(mask.sum()), fitted + int((~exact).sum())
+        for freq in (0.7 * F0, F0, 1.4 * F0):
+            got, at = _from_tables(sc, comp, freq)
+            want = media.epsilon_complex(sim, key, at).ravel()
+            off = np.abs(got - want) / np.abs(want).max()
+            assert off[exact].max() < 1e-9
+            assert off.max() < 2 * weights.FIT_RTOL
+    assert mixed > 100 and fitted > 10 and three > 10, (mixed, fitted, three)
+
+
+def test_a_narrow_band_needs_no_mixed_cells():
+    """Over a narrow band far from the resonance every cell can be written with weights of the
+    arithmetic mean, and is, because an ordinary cell takes less work in every step."""
+    from openem import scene as scene_mod
+
+    slow = td.Sellmeier(coeffs=[(1.1, 0.006), (0.4, 0.02)])
+    sim = _sim([td.Structure(geometry=td.Sphere(center=(0, 0, 0), radius=0.47), medium=slow)],
+               monitors=[td.FieldMonitor(size=(0, 0, 0), freqs=[F0], name="f")])
+    sc = scene_mod.from_simulation(sim)
+    assert sc.dispersion_mix is None
+    for comp, key in enumerate(("Ex", "Ey", "Ez")):
+        got, at = _from_tables(sc, comp, F0)
+        want = media.epsilon_complex(sim, key, at).ravel()
+        assert (np.abs(got - want) / np.abs(want)).max() < 2e-4
+
+
+def test_only_the_values_of_tidy3d_are_kept_on_disk(monkeypatch, tmp_path):
+    """OpenEM's own averaging answers from the fractions in memory: a file of the same name must
+    neither be written nor be read, because it would hold the values of another averaging."""
+    monkeypatch.setattr(media, "EPS_CACHE_DIR", tmp_path)
     sim = _sim([_box()])
-    native = media._eps_cache_key(sim, "Ex", F0)
-    assert native == media._eps_cache_key(sim, "Ex", F0)
-    assert native != media._eps_cache_key(sim, "Ey", F0)
-    monkeypatch.setenv("OPENEM_SUBPIXEL", "extras")
-    assert native != media._eps_cache_key(sim, "Ex", F0)
+    own = media.epsilon_complex(sim, "Ex", F0)
+    assert not list(tmp_path.iterdir())
+    np.savez_compressed(tmp_path / f"{media._eps_cache_key(sim, 'Ex', F0)}.npz", eps=np.zeros(1))
+    assert np.array_equal(media.epsilon_complex(sim, "Ex", F0), own)
+
+    stair = sim.updated_copy(subpixel=False)
+    with media.local_subpixel(False):
+        want = media.epsilon_complex(stair, "Ex", F0)
+        (tmp_path / f"{media._eps_cache_key(stair, 'Ex', F0)}.npz").stat()
+        assert np.array_equal(media.epsilon_complex(stair, "Ex", F0), want)
+
+
+def test_the_fractions_belong_to_one_grid_and_one_set_of_boundaries():
+    """What identifies the fractions in memory: the frequency does not matter, the boundaries do,
+    because a periodic axis changes the volume on its first grid line."""
+    sim = _sim([_box()])
+    key = media.mix_key(sim)
+    assert key == media.mix_key(sim.updated_copy(monitors=[]))
+    walls = sim.updated_copy(boundary_spec=td.BoundarySpec.all_sides(td.PECBoundary()))
+    assert walls.grid == sim.grid and key != media.mix_key(walls)
+    assert key != media.mix_key(_sim([_box()], grid=td.GridSpec.uniform(dl=0.08)))
 
 
 def test_the_mode_solver_sees_the_same_permittivity(monkeypatch, tmp_path):
@@ -377,6 +568,33 @@ def test_the_mode_solver_sees_the_same_permittivity(monkeypatch, tmp_path):
     own = modes.mode_cache_key(solver)
     monkeypatch.setenv("OPENEM_SUBPIXEL", "extras")
     assert modes.averaging_tag(averaged) == "" and modes.mode_cache_key(solver) != own
+
+
+@pytest.mark.parametrize("medium", [
+    td.Medium(permittivity=4.0),
+    td.Medium(permittivity=4.0, conductivity=0.3),
+    td.AnisotropicMedium(xx=td.Medium(permittivity=4.0), yy=td.Medium(permittivity=5.0),
+                         zz=td.Medium(permittivity=6.0)),
+    td.Lorentz(eps_inf=2.0, coeffs=[(1.5, 4e14, 1e13)]),
+], ids=["plain", "lossy", "anisotropic", "dispersive"])
+def test_what_the_mode_solver_is_given(monkeypatch, medium):
+    """The mode solver works with nine components of the permittivity. The six off the diagonal are
+    zero unless a medium is a full tensor, and only then is tidy3d asked for them."""
+    from openem.scene import modes
+    from tidy3d.plugins.mode import ModeSolver
+
+    sim = _sim([_box(medium)])
+    solver = ModeSolver(simulation=sim, plane=td.Box(center=(0.04, 0, 0), size=(0, 1.2, 1.2)),
+                        mode_spec=td.ModeSpec(num_modes=1), freqs=[F0])
+    with modes.own_eps():
+        given = solver._get_epsilon(F0)
+        monkeypatch.setattr(modes, "_tensorial", lambda sim: True)
+        asked = solver._get_epsilon(F0)
+    assert given.shape == asked.shape and np.array_equal(given, asked)
+    assert np.abs(given[[1, 2, 3, 5, 6, 7]]).max() == 0 < np.abs(given[[0, 4, 8]]).min()
+    monkeypatch.undo()
+    tensor = td.FullyAnisotropicMedium(permittivity=[[4, 0.2, 0], [0.2, 4, 0], [0, 0, 4]])
+    assert modes._tensorial(_sim([_box(tensor)])) and not modes._tensorial(sim)
 
 
 def test_permittivity_inside_a_box_and_its_slope():

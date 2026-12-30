@@ -199,14 +199,15 @@ def cut_numbers(angle, u, power: float) -> dict:
 
 def _run_meta(work: pathlib.Path) -> dict:
     """What the solver noted about the latest run under ``work``: steps, seconds in the time
-    loop, why it stopped; and, from the times of the files the run wrote, the seconds it took to
-    put the grid and the materials together (``scene``) and to solve and store (``solve``)."""
+    loop, why it stopped; and, from the times of the files the run wrote and of its beginning, the
+    seconds it took to put the grid and the materials together (``scene``) and to solve and store
+    (``solve``)."""
     files = sorted(work.glob("*/ours.npz"), key=lambda f: f.stat().st_mtime)
     with np.load(files[-1]) as z:
         meta = json.loads(z["__meta"].item())
-    start, scene, end = (files[-1].with_name(name).stat().st_mtime
-                         for name in ("simulation.hdf5", "scene.npz", "ours.npz"))
-    return {**meta, "scene": scene - start, "solve": end - scene}
+    start, end = (files[-1].with_name(name).stat().st_mtime
+                  for name in ("simulation.hdf5", "ours.npz"))
+    return {**meta, "scene": meta["began"] - start, "solve": end - meta["began"]}
 
 
 def measure(out, nx: int = 4, ny: int | None = None, scan_theta: float = 0.0,

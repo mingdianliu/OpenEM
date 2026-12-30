@@ -15,7 +15,7 @@ Usage, from the repository root, on a machine with a GPU::
 How it runs: each case is a small ``td.Simulation`` taken all the way through
 ``openem.nb.backend.run``, i.e. build the scene, solve on the local GPU, assemble a
 td.SimulationData. The script points ``openem.nb.backend.WORK_DIR`` at ``<output dir>/<tag>/work``
-for the intermediate files (scene.npz, ours.npz). The output directory defaults to ``golden/``
+for the intermediate files (ours.npz). The output directory defaults to ``golden/``
 under the current directory and can be moved with ``OPENEM_GOLDEN_DIR``. It also ``setdefault``s
 ``OPENEM_MODE_CACHE=0`` (recompute the mode basis every time, since the cache is itself something
 to verify), ``OPENEM_NB_NOCACHE=1`` and ``OPENEM_DEBUG_LOG``.
@@ -759,7 +759,6 @@ def run(tag: str, only: list[str] | None) -> int:
     os.environ.setdefault("OPENEM_DEBUG_LOG", str(outdir / "openem_debug.log"))
     sys.path.insert(0, str(ROOT))
     from openem.nb import backend as nb
-    from openem import serialize
     nb.WORK_DIR = workdir                       # put the work directory on local disk (see module docstring)
 
     sel = [c for c in CASES if not only or c[0] in only]
@@ -783,11 +782,10 @@ def run(tag: str, only: list[str] | None) -> int:
                 arrays = _collect_arrays(sd, sim)
                 work = workdir / "" / _label(name)
                 meta = json.loads(np.load(work / "ours.npz")["__meta"].item())
-                sc = serialize.load(work / "scene.npz")
                 m = dict(case=name, steps_run=int(meta["steps_run"]), triggered=bool(meta["triggered"]),
                          stop=str(meta.get("stop") or ""), source_end=int(meta.get("source_end", -1)),
-                         shape=[int(x) for x in sc.shape], cells=int(np.prod(sc.shape)),
-                         num_time_steps=int(sc.num_time_steps), wall=float(meta.get("wall", 0.0)))
+                         shape=meta["shape"], cells=int(np.prod(meta["shape"])),
+                         num_time_steps=meta["num_time_steps"], wall=float(meta.get("wall", 0.0)))
             m.update(n_arrays=len(arrays), total_s=time.time() - t0)
             np.savez(outdir / f"{name}.npz", __meta=json.dumps(m), **arrays)
             summary.append(m)

@@ -164,10 +164,6 @@ def _materials(sim: td.Simulation, grid) -> Materials:
                 "PEC together with a dispersive medium is not supported yet: the dispersion "
                 "extraction path has no PEC mask")
         eps, sigma, disp, disp_mix = dispersion.build(sim, grid)
-        # Inject depth-graded damping into the poles inside the ψ-PML band (a second margin on top
-        # of the CFS α, boundaries.PML_POLE_DAMP; outside the band, and at γ=0, bitwise unchanged)
-        disp, disp_mix = boundaries.damp_pml_poles(
-            sim, grid, disp, disp_mix, float(sim.dt))
         if is_mod:
             # Dispersive + time-varying: the modulation rides on ε_∞. What dispersion.build
             # returns is exactly ε_∞ at the three Yee component positions, and ca/cb are
@@ -188,27 +184,25 @@ def _materials(sim: td.Simulation, grid) -> Materials:
     return Materials(eps, sigma, pec, disp, disp_mix, mod, tensor)
 
 
-def _dispersive_cell_sets(disp, disp_mix):
-    """The sets of dispersive cells: ``(disp_cells, disp_any, disp_cell_arr)``.
+def _poled_cells(disp, disp_mix, shape) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """Which cells carry poles, by flat cell index: per component, ``(3, ncell)``, and on any
+    component, ``(ncell,)``; both None when no cell does.
 
-    - ``disp_cells``: flat cell sets per component, ``{comp: set}``. The σ at the source plane
-      decides whether the incident-wave impedance is complex, and a plane wave looks it up on its
-      own polarization component (an anisotropic medium differs component by component);
-    - ``disp_any``: the flat cell set where any component carries a pole (used by the TFSF box
-      shell check);
-    - ``disp_cell_arr``: the cell index array of Dispersion ∪ DispersionMix (faces with poled cells
-      inside the PML band need a CFS α injected, boundaries.PML_DISP_ALPHA).
+    - per component, without the mixed cells: the σ at the source plane decides whether the
+      incident-wave impedance is complex, and a plane wave looks it up on its own polarization
+      component (an anisotropic medium differs component by component);
+    - on any component, mixed cells included: used by the TFSF box shell check, and by the PML
+      faces, which need a CFS α injected when there are poles in their band
+      (boundaries.PML_DISP_ALPHA).
     """
-    disp_cell_arr = None
-    if disp is not None:
-        disp_cell_arr = (disp.cell if disp_mix is None
-                         else np.concatenate([disp.cell, disp_mix.cell]))
-    disp_cells = ({c: set(np.unique(disp.cell[disp.comp == c]).tolist()) for c in range(3)}
-                  if disp is not None else None)
-    disp_any = set(np.unique(disp.cell).tolist()) if disp is not None else set()
+    if disp is None:
+        return None, None
+    per_comp = np.zeros((3, int(np.prod(shape))), dtype=bool)
+    per_comp[disp.comp, disp.cell] = True
+    on_any = per_comp.any(axis=0)
     if disp_mix is not None:
-        disp_any |= set(np.unique(disp_mix.cell).tolist())
-    return disp_cells, disp_any, disp_cell_arr
+        on_any[disp_mix.cell] = True
+    return per_comp, on_any
 
 
 def _check_placements(sim, grid, mats: Materials, srcs) -> None:
@@ -268,14 +262,13 @@ def _build(sim: td.Simulation) -> Scene:
     port_plan = ports.plan(sim)
     mats = _loss_over_the_band(sim, grid, plain, port_plan)
     eps, sigma = mats.eps, mats.sigma
-    disp_cells, disp_any, disp_cell_arr = _dispersive_cell_sets(mats.disp,
-                                                                mats.disp_mix)
+    disp_cells, disp_any = _poled_cells(mats.disp, mats.disp_mix, grid.shape)
     # The absorbing layers are told about the poles of dispersive media, which need a remedy
     # there (boundaries.PML_DISP_ALPHA), but not about the relaxation terms of a loss tangent:
     # those are passive and overdamped, and the remedy would cost the absorption at the low
     # frequencies of a structure that is small against the wavelength.
     pml = boundaries.build_pml(sim, grid, eps["ez"],
-                               disp_cell_arr if mats.disp is plain.disp else None)
+                               disp_any if mats.disp is plain.disp else None)
     srcs = sources.build(sim, grid,
                          sources.MediaTables(eps, sigma, disp_cells, disp_any),
                          skip=port_plan.skip_sources if port_plan is not None else frozenset(),

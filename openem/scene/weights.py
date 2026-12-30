@@ -10,9 +10,13 @@ Subpixel averaging mixes two materials into one cell and we need the mixing weig
 β=0 is a parallel interface (pure arithmetic mean, linear in ε), β=1 is a perpendicular interface
 (pure harmonic mean, linear in 1/ε).
 
-How: sample ``sim.epsilon`` at nfreq frequencies and solve a least-squares problem per cell. The
-design matrix is **the same for every cell**, so one pseudo-inverse plus one matrix multiply solves
-the entire field, and the residual doubles as the verdict.
+Where the averaged permittivity comes from ``tidy3d-extras`` or from Tidy3D's point sampling, only
+its values are known. How: sample ``sim.epsilon`` at nfreq frequencies and solve a least-squares
+problem per cell. The design matrix is **the same for every cell**, so one pseudo-inverse plus one
+matrix multiply solves the entire field, and the residual doubles as the verdict.
+
+OpenEM's own averaging knows fᵢ and β of every cell, so there nothing is sampled
+(:func:`_from_fractions`).
 """
 
 from __future__ import annotations
@@ -23,7 +27,9 @@ import numpy as np
 import tidy3d as td
 
 from openem import knobs
-from openem.scene.media import epsilon_complex, media_structures, monitor_freqs
+from openem.scene import geometry
+from openem.scene.media import (
+    epsilon_complex, media_structures, mix_key, monitor_freqs, own_averaging)
 from openem.scene.poles import ANISOTROPIC
 
 
@@ -147,24 +153,32 @@ def media_columns(sim: td.Simulation, axis: int) -> list:
     simply "three ordinary media, one per component". That is also why the pole table is organized
     by (medium, axis).
 
-    De-duplication goes by serialized content, not by object identity: when one material appears on
-    several structures it has to collapse into a single column, otherwise the design matrix ends up
-    with two identical columns and the pseudo-inverse degenerates.
+    De-duplication goes by serialized content without the name, not by object identity: when one
+    material appears on several structures it has to collapse into a single column, otherwise the
+    design matrix ends up with two identical columns and the pseudo-inverse degenerates.
 
     A ``Medium2D`` enters the columns only after
     :func:`openem.scene.media.media_structures` has replaced it with its equivalent volume, which
     is the same conversion ``sim.epsilon`` does internally; that is what lets the weights fit.
     """
     out, seen = [], set()
-    for med in [sim.medium] + [s.medium for s in media_structures(sim)]:
-        if type(med) in ANISOTROPIC:
-            med = (med.xx, med.yy, med.zz)[axis]
-        key = med.json() if hasattr(med, "json") else repr(med)
+    distinct = {id(m): m for m in [sim.medium] + [s.medium for s in media_structures(sim)]}
+    for med in distinct.values():
+        med, key = _along(med, axis)
         if key in seen:
             continue
         seen.add(key)
         out.append(med)
     return out
+
+
+def _along(med, axis: int) -> tuple:
+    """The scalar medium that the field component along ``axis`` sees in ``med``, and a key made
+    of its content without the name."""
+    if type(med) in ANISOTROPIC:
+        med = (med.xx, med.yy, med.zz)[axis]
+    bare = med if med.name is None else med.updated_copy(name=None)
+    return med, bare.json()
 
 #: Ceiling on the relative drift of the per-cell residue strength s_c with frequency. By definition
 #: s_c does not depend on frequency (ε is affine in the residues); more drift than this means **the
@@ -371,7 +385,7 @@ def widen_if_ill_conditioned(freqs: np.ndarray, rep_meds: list, coord_key: str =
     enough bandwidth is returned unchanged, so existing cases keep the same numbers. The static
     rank deficiency :func:`_static_null_vector` lets through (constant columns that are multiples
     of each other, where widening the window would not help anyway) is also returned unchanged and
-    left to :func:`decompose` to handle as before.
+    left to :func:`decompose_full` to handle as before.
     """
     if len(freqs) < 2:
         return freqs
@@ -589,17 +603,6 @@ def _project_nonneg_along(w: np.ndarray, v: np.ndarray) -> np.ndarray:
     return w + t[None, :] * v[:, None]
 
 
-def decompose(
-    sim: td.Simulation, coord_key: str, freqs: np.ndarray, mediums: list,
-    groups: list | None = None,
-) -> tuple:
-    """Solve the geometric weight of every medium per cell, ``(nmat, nx, ny, nz)``: the three-tuple
-    version of :func:`decompose_full` without its fourth item ``pole_scale`` (older callers and
-    tests use this form)."""
-    w, mix, harm, _ = decompose_full(sim, coord_key, freqs, mediums, groups)
-    return w, mix, harm
-
-
 class _ArithFit(NamedTuple):
     """Result of the per-cell least squares for the arithmetic mean.
 
@@ -676,6 +679,17 @@ def _sample_rhs(sim: td.Simulation, coord_key: str, freqs: np.ndarray,
     return rhs, shape, ncell
 
 
+def _solve_weights(mat: np.ndarray, null: np.ndarray | None, rhs: np.ndarray) -> tuple:
+    """Least squares for every column of ``rhs``: the weights ``(nrep, ncell)``, and which cells
+    keep a residual over :data:`FIT_RTOL`. ``mat`` and ``null`` are those of
+    :func:`_design_or_null`."""
+    wr = np.linalg.pinv(mat, rcond=1.0 / COND_MAX) @ rhs     # min-norm if rank deficient
+    if null is not None:
+        wr = _project_nonneg_along(wr, null)
+    resid = np.abs(mat @ wr - rhs).max(axis=0)
+    return wr, resid > FIT_RTOL * np.maximum(np.abs(rhs).max(axis=0), 1.0)
+
+
 def _arithmetic_fit(sim: td.Simulation, coord_key: str, freqs: np.ndarray,
                     mediums: list, groups: list) -> _ArithFit:
     """Per-cell least squares for the arithmetic mean (linear in ε); see :class:`_ArithFit`."""
@@ -683,13 +697,7 @@ def _arithmetic_fit(sim: td.Simulation, coord_key: str, freqs: np.ndarray,
     rep_meds = [mediums[i] for i in reps]
     mat, null = _design_or_null(coord_key, mediums, rep_meds, freqs)
     rhs, shape, ncell = _sample_rhs(sim, coord_key, freqs, rep_meds)
-
-    wr = np.linalg.pinv(mat, rcond=1.0 / COND_MAX) @ rhs  # (nrep, ncell); min-norm if rank defic
-    if null is not None:
-        wr = _project_nonneg_along(wr, null)
-    resid = np.abs(mat @ wr - rhs).max(axis=0)
-    scale = np.maximum(np.abs(rhs).max(axis=0), 1.0)
-    bad = resid > FIT_RTOL * scale
+    wr, bad = _solve_weights(mat, null, rhs)
     w = np.zeros((len(mediums), ncell), dtype=np.float64)
     w[reps] = wr
 
@@ -745,7 +753,7 @@ def _mix_fit(sim: td.Simulation, coord_key: str, freqs: np.ndarray, mediums: lis
     so (f, β) is inverted per cell. The material pair is the two largest weights from the
     arithmetic fit: an interface cell only involves two materials to begin with, and although the
     arithmetic fit has a large residual it still tells the major material from the minor one.
-    Returns ``{"cells", "mi", "mj", "f", "beta", "resid"}``; the residual check is left to
+    Returns ``{"cells", "frac", "beta", "resid"}``; the residual check is left to
     :func:`_report_mix_residual`.
     """
     cols = np.flatnonzero(bad)
@@ -780,8 +788,11 @@ def _mix_fit(sim: td.Simulation, coord_key: str, freqs: np.ndarray, mediums: lis
             for j in range(i + 1, len(mediums)):    # (j,i) differs from (i,j) by f↔1−f
                 best.take_better(retry, _fit_mix(obs_c[:, retry], eps_cols[i],
                                                  eps_cols[j]), i, j)
-    return {"cells": cols, "mi": best.mi, "mj": best.mj, "f": best.f,
-            "beta": best.beta, "resid": best.resid}
+    frac = np.zeros((cols.size, len(mediums)))
+    rows = np.arange(cols.size)
+    frac[rows, best.mi] = best.f
+    frac[rows, best.mj] = 1.0 - best.f
+    return {"cells": cols, "frac": frac, "beta": best.beta, "resid": best.resid}
 
 
 def _report_mix_residual(coord_key: str, r_out: np.ndarray, ncell: int,
@@ -817,16 +828,13 @@ def decompose_full(
     sim: td.Simulation, coord_key: str, freqs: np.ndarray, mediums: list,
     groups: list | None = None,
 ) -> tuple:
-    """Solve the geometric weight of every medium per cell, ``(nmat, nx, ny, nz)``.
-
-    Collinear ε(f) columns are first merged into representative columns by :func:`column_groups`
-    and only then fitted; the whole group's weight is recorded on the representative column, so the
-    reconstructed ε is unchanged and non-representative columns always carry weight 0.
+    """The geometric weight of every medium per cell, ``(nmat, nx, ny, nz)``.
 
     Returns:
-        ``(arithmetic weights, harmonic weights or None, harmonic-cell mask, pole_scale)``. The
-        first three are ``(nmat, nx, ny, nz)`` or ``(nx, ny, nz)``; the harmonic weights only mean
-        anything on the cells where the mask is true. ``pole_scale`` is non-None only on the
+        ``(weights, mix, mask, pole_scale)``. ``weights`` are those of the arithmetic mean.
+        ``mix`` holds the cells that need the harmonic mean as well, None when there are none:
+        ``{"cells": flat indices, "frac": (cells, nmat) fill fractions, "beta": (cells,)}``;
+        ``mask`` ``(nx, ny, nz)`` marks the same cells. ``pole_scale`` is non-None only on the
         per-cell path (:func:`_decompose_percell`).
 
     Raises:
@@ -841,6 +849,67 @@ def decompose_full(
         return _decompose_percell(sim, coord_key, freqs, mediums, pc)
     if groups is None:
         groups = column_groups(mediums, freqs)
+    how = _from_fractions if own_averaging(sim, coord_key) else _from_samples
+    return how(sim, coord_key, freqs, mediums, groups)
+
+
+def _from_fractions(sim: td.Simulation, coord_key: str, freqs: np.ndarray, mediums: list,
+                    groups: list) -> tuple:
+    """:func:`decompose_full` with OpenEM's own averaging, which knows the fill fraction of every
+    medium in every cell and β.
+
+    The fractions are the weights where the permittivity is the arithmetic mean. In a cell where
+    the harmonic mean has a part, weights that give the same permittivity over the band are looked
+    for first, with the fit and the tolerance of :func:`_from_samples`: an ordinary cell takes less
+    work in every time step than a mixed one. A cell without such weights is a mixed one, with its
+    own fractions and β.
+    """
+    axis = "xyz".index(coord_key[1])
+    mix, media = geometry.mix_of(sim, coord_key, float(freqs[len(freqs) // 2]),
+                                 mix_key(sim))
+    place = {_along(m, axis)[1]: i for i, m in enumerate(mediums)}
+    column = np.array([place[_along(m, axis)[1]] for m in media], dtype=mix.top.dtype)
+    top = column[mix.top]
+    w = np.array([top == i for i in range(len(mediums))], dtype=np.float64)
+    mask = np.zeros(top.shape, dtype=bool)
+    if not mix.cells.size:
+        return w, None, mask, None
+    flat = w.reshape(len(mediums), -1)
+    frac = mix.frac @ np.eye(len(mediums))[column]
+    flat[:, mix.cells] = frac.T
+
+    part = np.flatnonzero(mix.beta > 0.0)            # the cells with a harmonic part
+    eps = np.stack([_eps_col(m, freqs) for m in mediums])                    # (nmat, nf)
+    beta = mix.beta[part, None]
+    want = (1.0 - beta) * (frac[part] @ eps) + beta / (frac[part] @ (1.0 / eps))
+    reps = [g[0] for g in groups]
+    rep_meds = [mediums[i] for i in reps]
+    try:
+        mat, null = _design_or_null(coord_key, mediums, rep_meds, freqs)
+    except ValueError:                               # nearly the same media: no fit to be trusted
+        fits = np.zeros(part.size, dtype=bool)
+    else:
+        rhs = np.concatenate([want.real, want.imag], axis=1).T
+        wr, bad = _solve_weights(mat, null, rhs * row_scale(rep_meds, freqs)[:, None])
+        fits = ~bad & (wr.min(axis=0) >= -NEG_TOL)
+        found = np.zeros((len(mediums), int(fits.sum())))
+        found[reps] = np.clip(wr[:, fits], 0.0, None)
+        flat[:, mix.cells[part[fits]]] = found
+    mixed = part[~fits]
+    if not mixed.size:
+        return w, None, mask, None
+    mask.reshape(-1)[mix.cells[mixed]] = True
+    return w, {"cells": mix.cells[mixed], "frac": frac[mixed], "beta": mix.beta[mixed]}, mask, None
+
+
+def _from_samples(sim: td.Simulation, coord_key: str, freqs: np.ndarray, mediums: list,
+                  groups: list) -> tuple:
+    """:func:`decompose_full` from the values of ``sim.epsilon`` at the sample frequencies.
+
+    Collinear ε(f) columns are first merged into representative columns by :func:`column_groups`
+    and only then fitted; the whole group's weight is recorded on the representative column, so the
+    reconstructed ε is unchanged and non-representative columns always carry weight 0.
+    """
     fit = _arithmetic_fit(sim, coord_key, freqs, mediums, groups)
     # np.clip already ran at the end of _arithmetic_fit (after the neg_cell check, before mix);
     # that order must not be changed
@@ -853,10 +922,11 @@ def decompose_full(
                 "mixing model needs.")
         mix = _mix_fit(sim, coord_key, freqs, mediums, groups, fit.wr, fit.bad,
                        len(freqs))
-        _report_mix_residual(coord_key, mix["resid"], fit.ncell, fit.neg_cell,
+        _report_mix_residual(coord_key, mix.pop("resid"), fit.ncell, fit.neg_cell,
                              fit.wmin, mediums)
     return (fit.w.reshape((len(mediums),) + fit.shape), mix,
             fit.bad.reshape(fit.shape), None)
+
 
 class _MixBest(NamedTuple):
     """The per-cell "best so far" mixing-model solution: fill fraction ``f``, mixing coefficient

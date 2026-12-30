@@ -36,8 +36,7 @@ import numpy as np
 import tidy3d as td
 
 #: Root of the per-solve working directory, by default openem_runs/ under the current directory.
-#: scene.npz and ours.npz land here, and an ours.npz newer than its scene.npz is reused without
-#: recomputing.
+#: The simulation (simulation.hdf5) and what the solver recorded (ours.npz) land here.
 WORK_DIR = pathlib.Path(os.environ.get("OPENEM_WORK_DIR", "openem_runs"))
 #: Optional directory of reusable results: for a regression comparison, look up an
 #: already-computed simdata.hdf5 by content hash. Unset means no lookup.
@@ -53,6 +52,7 @@ from openem import grid as grid_mod
 from openem.grid import YEE_ON_EDGE
 from openem.model import COMPONENTS
 from openem import scene as scene_mod
+from openem.scene import mode_ahead
 
 _LAST_QUEUE: dict = {}
 
@@ -435,9 +435,15 @@ def _openem_run_inner(sim: "td.Simulation" = None, task_name: str = "openem",
     work.mkdir(parents=True, exist_ok=True)
     # Build the tables from the in-memory sim rather than round-tripping through a file: tidy3d's
     # JSON serialization silently drops the spatial data of CustomMedium and TriangleMesh. The hdf5
-    # written to disk is only a record; downstream reads scene.npz.
-    simf = work / "simulation.hdf5"
-    sim.to_file(str(simf))
+    # written to disk is only a record.
+    sim.to_file(str(work / "simulation.hdf5"))
+    # Other processes solve the modes of the mode monitors in the meantime
+    with mode_ahead.solving(sim):
+        return _run_fdtd(sim, work, verbose)
+
+
+def _run_fdtd(sim: "td.Simulation", work: pathlib.Path, verbose: bool):
+    """One simulation in its working directory: build the scene, solve, assemble the data."""
     try:
         sc = scene_mod.from_simulation(sim)
     except NotImplementedError as exc:
@@ -448,22 +454,22 @@ def _openem_run_inner(sim: "td.Simulation" = None, task_name: str = "openem",
                   f"({str(exc)[:40]}...); rebuilding with subpixel=False, which is physically "
                   f"equivalent against a uniform background")
         sim = sim.updated_copy(subpixel=False)
-        sim.to_file(str(simf))
+        sim.to_file(str(work / "simulation.hdf5"))
         sc = scene_mod.from_simulation(sim)
-    serialize.save(sc, work / "scene.npz")
-    oursf = work / "ours.npz"
-    # Cache: an ours.npz newer than its scene.npz is reused directly
-    if oursf.exists() and oursf.stat().st_mtime >= (work / "scene.npz").stat().st_mtime:
-        if verbose:
-            print(f"[openem] cache hit on {oursf.name}, skipping the solve")
-    else:
-        if verbose:
-            print(f"[openem] scene {sc.shape} = {sc.grid.num_cells:,} cells, nominal steps "
-                  f"{sc.num_time_steps:,}; solving...")
-        from openem.nb import solve_worker
-        solve_worker.solve_dir(work, work, subprocess_=os.environ.get("OPENEM_SUBPROCESS") == "1")
-        if not oursf.exists():
-            raise RuntimeError(f"the solve produced no {oursf}")
+    if verbose:
+        print(f"[openem] scene {sc.shape} = {sc.grid.num_cells:,} cells, nominal steps "
+              f"{sc.num_time_steps:,}; solving...")
+    # The solver takes the scene from memory. Only a process of its own reads it from a file: that
+    # takes several GB and many seconds for a scene of ten million cells.
+    separate = os.environ.get("OPENEM_SUBPROCESS") == "1"
+    for name in ("scene.npz", "ours.npz"):                 # those of an earlier run in this folder
+        (work / name).unlink(missing_ok=True)
+    if separate:
+        serialize.save(sc, work / "scene.npz")
+    from openem.nb import solve_worker
+    oursf = solve_worker.solve_dir(work, work, subprocess_=separate, scene=sc)
+    if not oursf.exists():                                 # more than OPENEM_OUT_MAX_GB
+        raise RuntimeError(f"the solve produced no {oursf}")
     ours = np.load(oursf)
     if verbose:
         import json as _json
@@ -528,7 +534,7 @@ def _mode_simulation_data(msim, verbose):
     key = "msim-" + _hl.sha1((_sim_cache_key(msim) + tag).encode()).hexdigest()[:20]
 
     def _solve():
-        with scene_mod.modes.own_eps():
+        with scene_mod.modes.own_eps(), scene_mod.modes.one_blas_thread():
             return msim.run_local()
 
     return scene_mod.modes.disk_cached(key, _solve, ModeSimulationData.from_file,
@@ -557,7 +563,7 @@ def _mode_solver_data(sim, verbose):
         key = _hl.sha1((_sim_cache_key(sim) + tag).encode()).hexdigest()[:20]
 
         def _solve():
-            with scene_mod.modes.own_eps():
+            with scene_mod.modes.own_eps(), scene_mod.modes.one_blas_thread():
                 return sim.data
 
         return scene_mod.modes.disk_cached(key, _solve, ModeSolverData.from_file,
@@ -565,7 +571,7 @@ def _mode_solver_data(sim, verbose):
     except Exception as exc:
         print(f"[openem] the mode cache is unavailable ({type(exc).__name__}: "
               f"{str(exc)[:80]}); solving directly")
-    with scene_mod.modes.own_eps():
+    with scene_mod.modes.own_eps(), scene_mod.modes.one_blas_thread():
         return sim.data
 
 
@@ -1488,7 +1494,8 @@ def _mode_data(sim, sc, mon, ours):
     # 1.0119/1.0041/1.0016/1.0017/1.0003 to 0.9996 through 0.9998 across the board.
     fd = _field_data(sim, sc, modes.plane_monitor(mon),
                      ours[f"fld:{mspec.plane_name}"], fs, _n)
-    amp = modes.amplitudes(sim, mon, fd)   # a dict of '+'/'-', each (nmode, nf)
+    md = modes.mode_solver_data(sim, mon)
+    amp = modes.amplitudes(md, fd)         # a dict of '+'/'-', each (nmode, nf)
     # ``amp['+']`` is (nmode, nf). coords are given as (direction, mode_index, f), and
     # ``ModeAmpsDataArray`` converts them into its own canonical order (direction, f, mode_index).
     # Remember that when reading its values: slicing directly by (mode, f) slices the frequency axis.
@@ -1501,9 +1508,7 @@ def _mode_data(sim, sc, mon, ours):
     # validation set never exposed because the scoring only looked at amps, but tidy3d's autograd
     # uses n_complex to build the **mode adjoint source**, and a hardcoded value makes the
     # inverse-design gradient wrong. The true value is right there in the mode solve result.
-    md_full = modes.mode_solver_data(sim, mon)
-    n_cx = np.asarray(md_full.n_complex.transpose("mode_index", "f").data,
-                      dtype=np.complex128)
+    n_cx = np.asarray(md.n_complex.transpose("mode_index", "f").data, dtype=np.complex128)
     if n_cx.shape != (nmode, len(fs)):
         # **Do not use np.resize**: it tiles the data into the new shape and silently scrambles it,
         # which is how modes 1 and 2 used to receive wrong values. A shape mismatch means the
@@ -1538,10 +1543,8 @@ def _mode_solver_monitor_data(sim, mon):
         ms = ModeSolver(simulation=sim, plane=td.Box(center=mon.center, size=mon.size), mode_spec=mon.mode_spec,
                         freqs=list(np.atleast_1d(np.asarray(mon.freqs, dtype=float))), direction=mon.direction,
                         colocate=bool(getattr(mon, "colocate", True)))
-        from openem.scene.modes import _memo_eps as _me
-        from openem.scene.modes import own_eps as _own
-        with _me(ms.simulation), _own():
-            msd = ms.solve()
+        from openem.scene.modes import solved
+        msd = solved(ms)
         try:
             return msd.updated_copy(monitor=mon)
         except Exception:

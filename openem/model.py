@@ -584,11 +584,10 @@ class DispersionMix:
         ``G_P = Σ2Re(B_P)`` and ``G_Q = ΣRe(B_Q)`` are the implicit coupling of the two pole
         sets to time n+1.
         """
-        gp = (np.add.reduceat(2.0 * self.pb.real, self.p_ofs[:-1])
-              if self.pb.size else np.zeros(self.n_entry))
-        gq = (np.add.reduceat(self.qb.real, self.q_ofs[:-1])
-              if self.qb.size else np.zeros(self.n_entry))
-        # For entries with no poles reduceat spills into the next segment; zero them explicitly
+        gp = np.add.reduceat(np.append(2.0 * self.pb.real, 0.0), self.p_ofs[:-1])
+        gq = np.add.reduceat(np.append(self.qb.real, 0.0), self.q_ofs[:-1])
+        # For entries with no poles reduceat takes one value of the next segment (the appended
+        # zero when there is none); zero them explicitly
         gp = np.where(np.diff(self.p_ofs) > 0, gp, 0.0)
         gq = np.where(np.diff(self.q_ofs) > 0, gq, 0.0)
         one_mb = 1.0 - self.beta

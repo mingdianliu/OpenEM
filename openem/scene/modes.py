@@ -67,26 +67,32 @@ def plane_monitor(mon) -> td.FieldMonitor:
         name=mon.name + PLANE_SUFFIX, colocate=True)
 
 
-def mode_solver_data(sim: td.Simulation, mon):
-    """Solve for the modes on the monitor plane.
+def mode_solver(sim: td.Simulation, mon):
+    """Tidy3D's ``ModeSolver`` for the plane of a mode monitor.
 
-    ``ModeSolver`` solves on **this sim**, so the medium, the grid and the frequencies all match
-    the main simulation; that is the precondition for the local solver agreeing with Tidy3D's.
+    It solves on **this sim**, so the medium, the grid and the frequencies all match the main
+    simulation; that is the precondition for the local solver agreeing with Tidy3D's.
     """
     from tidy3d.plugins.mode import ModeSolver
 
-    solver = ModeSolver(
+    return ModeSolver(
         simulation=sim,
         plane=td.Box(center=mon.center, size=mon.size),
         mode_spec=mon.mode_spec,
         freqs=tuple(float(f) for f in np.atleast_1d(mon.freqs)),
         colocate=True,
     )
-    # The mode basis depends only on (grid + medium + mode spec + frequency) and not on the
-    # solution, yet it used to be re-solved on every injection (51 s for a single GroupDelay
-    # monitor). It is cached to disk under a hash of the solver; OPENEM_MODE_CACHE=0 turns the
-    # cache off.
-    return _cached_solve(solver)
+
+
+def mode_solver_data(sim: td.Simulation, mon):
+    """Solve for the modes on the monitor plane.
+
+    The mode basis depends only on (grid + medium + mode spec + frequency) and not on the
+    solution, yet it used to be re-solved on every injection (51 s for a single GroupDelay
+    monitor). It is cached to disk under a hash of the solver; OPENEM_MODE_CACHE=0 turns the
+    cache off.
+    """
+    return _cached_solve(mode_solver(sim, mon))
 
 
 @_ctx.contextmanager
@@ -152,22 +158,31 @@ def averaging_tag(sim) -> str:
     return "|" + _geometry.VERSION
 
 
-def _averaged_on(sim: td.Simulation, grid, key: str, freq, memo: dict):
+def _averaged_on(sim: td.Simulation, grid, key: str, freq, places: dict):
     """OpenEM's averaged permittivity of one field component at the Yee positions of ``grid``, a
-    part of the simulation grid. None when a position of it is not one of the simulation grid."""
+    part of the simulation grid. None when a position of it is not one of the simulation grid.
+
+    ``places`` keeps where the positions are, which is the same at every frequency."""
     from openem.scene import media as _media
 
-    index = _media.grid_indices(sim, grid, key)
+    slot = (id(sim), id(grid), key)
+    if slot not in places:
+        whole = sim.grid[key]
+        shape = tuple(np.atleast_1d(getattr(whole, a)).size for a in "xyz")
+        # the two objects are kept as well, so that no other one can take over their id
+        places[slot] = (_media.grid_indices(sim, grid, key), shape, sim, grid)
+    index, shape = places[slot][:2]
     if index is None:
         return None
-    slot = (id(sim), key, float(freq), *(i.tobytes() for i in index))
-    if slot not in memo:
-        full = _media.epsilon_complex(sim, key, freq)
-        whole = sim.grid[key]
-        if full.shape != tuple(np.atleast_1d(getattr(whole, a)).size for a in "xyz"):
-            return None
-        memo[slot] = full[np.ix_(*index)]
-    return memo[slot]
+    full = _media.epsilon_complex(sim, key, freq)
+    return full[np.ix_(*index)] if full.shape == shape else None
+
+
+def _tensorial(sim) -> bool:
+    """Whether a medium of the simulation has permittivity components off the diagonal."""
+    optical = (medium.optical if isinstance(medium, td.MultiPhysicsMedium) else medium
+               for medium in sim.scene.mediums)
+    return any(isinstance(medium, td.FullyAnisotropicMedium) for medium in optical)
 
 
 @_ctx.contextmanager
@@ -181,8 +196,9 @@ def own_eps():
     the monitor basis and the effective index would belong to a slightly different waveguide.
     Within the scope the three diagonal components are read out of the same arrays the time
     stepping uses (:func:`openem.scene.media.epsilon_complex`). The off-diagonal components stay
-    as tidy3d gives them. If a queried position is not a position of the simulation grid, or the
-    averaging refuses a medium, the point-sampled values are kept and a line says so.
+    as tidy3d gives them; it is asked for them only where a medium has any. If a queried position
+    is not a position of the simulation grid, or the averaging refuses a medium, the
+    point-sampled values are kept and a line says so.
     """
     from openem.scene import subpixel as _subpixel
 
@@ -192,25 +208,26 @@ def own_eps():
     from tidy3d.components.mode.mode_solver import ModeSolver as _Solver
 
     orig = _Solver._get_epsilon
-    memo: dict = {}
+    places: dict = {}
     told: set = set()
 
     def get_epsilon(solver, freq):
-        out = np.array(orig(solver, freq))
         sim = solver.simulation
         if not bool(getattr(sim, "subpixel", False)):
-            return out
+            return orig(solver, freq)
         try:
-            parts = [_averaged_on(sim, solver._solver_grid, key, freq, memo)
+            parts = [_averaged_on(sim, solver._solver_grid, key, freq, places)
                      for key in ("Ex", "Ey", "Ez")]
             why = "its plane is not on the simulation grid"
         except NotImplementedError as exc:
             parts, why = [None], str(exc)[:120]
-        if any(part is None or part.shape != out[0].shape for part in parts):
+        if any(part is None or part.shape != parts[0].shape for part in parts):
             if why not in told:
                 told.add(why)
                 print(f"[openem] mode solve: point-sampled permittivity kept ({why})")
-            return out
+            return orig(solver, freq)
+        out = (np.array(orig(solver, freq)) if _tensorial(sim)
+               else np.zeros((9, *parts[0].shape), dtype=np.complex128))
         for index, part in zip((0, 4, 8), parts):
             out[index] = part
         return out
@@ -223,31 +240,60 @@ def own_eps():
         _Solver._get_epsilon = orig
 
 
+@_ctx.contextmanager
+def one_blas_thread():
+    """Within the scope, BLAS works with one thread. The dense matrices of a mode solve are tiny,
+    and a BLAS that starts one thread per core spends its time on waking them: with 32 threads a
+    solve took 21 times the processor time of one thread, and in a container that shows more cores
+    than it may use everything else waits as well."""
+    try:
+        from threadpoolctl import threadpool_limits
+    except ImportError:
+        yield
+        return
+    with threadpool_limits(1, user_api="blas"):
+        yield
+
+
+def solved(solver):
+    """``solver.solve()`` on the permittivity that the time stepping uses."""
+    with _memo_eps(solver.simulation), own_eps(), one_blas_thread():
+        return solver.solve()
+
+
+def cache_file(key: str, default_dir=None):
+    """Where the mode cache keeps ``key``: ``{key}.hdf5`` under ``OPENEM_MODE_CACHE_DIR`` (falling
+    back to ``default_dir``, then to ``cache_root/modes``), a folder that is made if need be."""
+    import pathlib
+    cdir = knobs.env("MODE_CACHE_DIR")
+    if cdir is None:                 # unset: caller's default, else cache/modes (None in KNOBS)
+        cdir = str(default_dir if default_dir is not None else cache_root() / "modes")
+    cdir = pathlib.Path(cdir)
+    cdir.mkdir(parents=True, exist_ok=True)
+    return cdir / f"{key}.hdf5"
+
+
 def disk_cached(key: str, solve, load, default_dir=None, miss_note: str = "solve and write out"):
     """The skeleton of the mode cache (shared by :func:`_cached_solve` here and by
     ``_mode_solver_data`` / ``_mode_simulation_data`` in nb.backend; all three used to carry
     their own copy).
 
-    ``OPENEM_MODE_CACHE=0`` calls ``solve`` directly; otherwise it looks for ``{key}.hdf5``
-    under ``OPENEM_MODE_CACHE_DIR`` (falling back to ``default_dir``, then to
-    ``cache_root/modes``): on a hit it calls ``load(path)``, on a miss it calls ``solve`` and
-    writes the result out atomically (``cache.atomic_write``, ``{key}.<pid>.part.hdf5`` then
-    renamed). **The key is computed by the caller**: :func:`mode_cache_key` on the scene side,
+    ``OPENEM_MODE_CACHE=0`` calls ``solve`` directly; otherwise it looks for
+    :func:`cache_file` (and waits for it if :mod:`openem.scene.mode_ahead` is solving it): on a
+    hit it calls ``load(path)``, on a miss it calls ``solve`` and writes the result out atomically
+    (``cache.atomic_write``, ``{key}.<pid>.part.hdf5`` then renamed). **The key is computed by the
+    caller**: :func:`mode_cache_key` on the scene side,
     ``sha1(_sim_cache_key(...))[:20]`` on the nb side. Both algorithms stay as they are, so
     existing mode caches still hit.
 
     The mode basis cache is on by default. It grows fast: on 2026-09-06 it piled up to 120 GB in
     a single day and filled the workspace quota, so clear cache/modes first when disk is tight.
     """
-    import pathlib
+    from openem.scene import mode_ahead
     if knobs.env("MODE_CACHE") == "0":
         return solve()
-    cdir = knobs.env("MODE_CACHE_DIR")
-    if cdir is None:                 # unset: caller's default, else cache/modes (None in KNOBS)
-        cdir = str(default_dir if default_dir is not None else cache_root() / "modes")
-    cdir = pathlib.Path(cdir)
-    cdir.mkdir(parents=True, exist_ok=True)
-    fp = cdir / f"{key}.hdf5"
+    fp = cache_file(key, default_dir)
+    mode_ahead.wait(fp)
     if fp.exists():
         print(f"[openem] mode cache hit {key}")
         return load(str(fp))
@@ -286,21 +332,18 @@ def _cached_solve(solver):
     monitor path used to be cached, so every repeat run re-solved the source's modes from
     scratch (of order 30 minutes on a 1.17e8-cell sim).
     """
-    def _solve():
-        with _memo_eps(solver.simulation), own_eps():
-            return solver.solve()
-
     # The mode basis cache is on by default (OPENEM_MODE_CACHE=0 turns it off).
     if knobs.env("MODE_CACHE") != "0":
         try:
-            return disk_cached(mode_cache_key(solver), _solve, _load_mode_solver_data)
+            return disk_cached(mode_cache_key(solver), lambda: solved(solver), _load_mode_solver_data)
         except Exception as e:
             print(f"[openem] mode cache unavailable ({type(e).__name__}), solving directly")
-    return _solve()
+    return solved(solver)
 
 
-def amplitudes(sim: td.Simulation, mon, data: td.FieldData) -> dict:
-    """Fields on a plane -> mode amplitudes in both directions.
+def amplitudes(md, data: td.FieldData) -> dict:
+    """Fields on a plane -> amplitudes in both directions of the modes ``md``
+    (:func:`mode_solver_data`).
 
     Returns:
         ``{"+": (num_modes, nf), "-": (num_modes, nf)}``, complex.
@@ -321,7 +364,6 @@ def amplitudes(sim: td.Simulation, mon, data: td.FieldData) -> dict:
     modes are normalized to unit power (``ModeSolverData.flux == 1``) and the fields by
     :func:`projection.normalization`.
     """
-    md = mode_solver_data(sim, mon)
     fwd = md.outer_dot(data, bidirectional=True)
     diff = md.outer_dot(data, bidirectional=False)
     dim = "mode_index_0" if "mode_index_0" in fwd.dims else "mode_index"
@@ -1048,6 +1090,8 @@ def _bb_amps(source_time, nodes, num_steps: int, dt: float):
 #: K extra mode solves); below it, single-profile injection is kept, bitwise identical to what
 #: it was before the change.
 BB_BUILD_MIN = 1e-3
+#: The check looks at no more frequencies than this, spread evenly over those that are read out.
+BB_CHECK_MOST = 9
 
 
 def _check_broadband(sim: td.Simulation, src, plane: td.Box) -> float:
@@ -1076,7 +1120,8 @@ def _check_broadband(sim: td.Simulation, src, plane: td.Box) -> float:
     here for the record.
 
     Returns:
-        The largest mismatch over the evaluation frequencies.
+        The largest mismatch over the frequencies looked at (both ends of the band and up to
+        :data:`BB_CHECK_MOST` in all), or the first one found above :data:`BB_BUILD_MIN`.
     """
     from tidy3d.plugins.mode import ModeSolver
 
@@ -1088,6 +1133,10 @@ def _check_broadband(sim: td.Simulation, src, plane: td.Box) -> float:
     fmons = monitor_freqs(sim)
     eval_freqs = (np.unique(np.concatenate(fmons)) if fmons
                   else np.array([fg.min(), fg.max()]))
+    # The profile changes smoothly with the frequency, so the mismatch is largest at an end of the
+    # band; one solve for every frequency of a monitor (101 of them, 17 s) only repeats that.
+    if eval_freqs.size > BB_CHECK_MOST:
+        eval_freqs = eval_freqs[np.linspace(0, eval_freqs.size - 1, BB_CHECK_MOST).round().astype(int)]
 
     def prof(fr: float) -> np.ndarray:
         # the same plane as mode_source (including the OPENEM_MODESRC_PAD growth); with pad=0
@@ -1099,9 +1148,13 @@ def _check_broadband(sim: td.Simulation, src, plane: td.Box) -> float:
                             for n in ("Ey", "Ez")])
         return v / np.linalg.norm(v)
 
-    p0 = prof(f0)
-    worst = max(1.0 - abs(np.vdot(prof(float(fr)), p0)) if fr != f0 else 0.0
-                for fr in eval_freqs)
+    # From the far ends of the band inwards, and no further than it takes to know: the mismatch
+    # grows with the distance from f0, so the first solve often settles it.
+    p0, worst = prof(f0), 0.0
+    for fr in sorted((float(fr) for fr in eval_freqs if fr != f0), key=lambda fr: -abs(fr - f0)):
+        worst = max(worst, 1.0 - abs(np.vdot(prof(fr), p0)))
+        if worst > BB_BUILD_MIN:
+            break
     if worst > BB_BUILD_MIN and not len(np.atleast_1d(src.frequency_grid)) > 1:
         # The expansion is genuinely needed but there are no nodes: without a frequency_grid
         # there is no interpolation basis, so it is better to stop here than to fall back to the

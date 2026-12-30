@@ -39,6 +39,7 @@ import numpy as np
 from openem import scene as scene_mod
 from openem import solver
 from openem.device import Kernels
+from openem.scene import mode_ahead
 
 #: One record per solve, ``(label, cells, steps, seconds)``, for diagnostics.
 CALLS: list[tuple] = []
@@ -141,11 +142,16 @@ def _ladder_log(tag, last, suffix, stair):
 
 @scene_mod.media.cloud_emulation()
 def _solve(simulation, tag, steps=None):
-    from openem.nb import backend as nb
-
     other = _dispatch_non_fdtd(simulation, tag)
     if other is not None:
         return other
+    # Other processes solve the modes of the mode monitors in the meantime
+    with mode_ahead.solving(simulation):
+        return _solve_fdtd(simulation, tag, steps)
+
+
+def _solve_fdtd(simulation, tag, steps):
+    from openem.nb import backend as nb
 
     t0 = time.time()
     simulation, sc = _build_scene_with_subpixel_fallback(simulation)

@@ -4,9 +4,8 @@
 
 Two criteria:
 
-1. **Parameter-free**: define the same material twice under different names (``media_columns``
-   deduplicates by JSON content, so it will not merge them) and the resulting Scene must be
-   **bitwise identical** to a scene where they were merged into one material by hand.
+1. **Parameter-free**: define the same material twice under different names and the resulting
+   Scene must be **bitwise identical** to a scene where they were merged into one material by hand.
 2. **The real cause**: the columns of two non-dispersive materials are real multiples of each other
    (the rank deficiency of PlasmonicNanorodArray); after merging, the scene must build, and for a
    slanted interface the material pair must be recovered candidate by candidate from the merged
@@ -22,8 +21,8 @@ td = pytest.importorskip("tidy3d")
 
 from openem import scene as scene_mod
 from openem.scene import media
-from openem.scene.weights import (
-    FIT_RTOL, column_groups, decompose, fit_frequencies, media_columns)
+from openem.scene import weights
+from openem.scene.weights import FIT_RTOL, column_groups, fit_frequencies, media_columns
 
 #: The monitor band has to be **wide**: 500-1000 nm, over which cSi's ε moves from ~13 to ~18. In a
 #: narrow band the harmonic mean is nearly affine in ε(f), least squares fits it anyway, and the
@@ -117,9 +116,11 @@ def test_duplicate_medium_bitwise():
             f"{k} is not bitwise identical"
 
 
-def test_proportional_constant_columns():
+@pytest.mark.parametrize("how", ["_from_samples", "_from_fractions"])
+def test_proportional_constant_columns(how):
     """The vacuum and glass constant columns are collinear: after merging the scene builds, and the
-    material pair is recovered as glass candidate by candidate."""
+    material pair is recovered as glass candidate by candidate. OpenEM's own averaging knows the
+    pair and the fractions, and both ways have to come to the same permittivity."""
     glass = td.Medium(permittivity=2.5921)
     sim = _sim(_structures(glass, glass))
     media.set_local_subpixel(bool(sim.subpixel))
@@ -131,18 +132,21 @@ def test_proportional_constant_columns():
     freqs = fit_frequencies(sim, len(groups))
 
     # Ez: both flat faces of the cSi slab carry the normal component, so mixed cells must appear
-    w, mix, harm = decompose(sim, "Ez", freqs, mediums, groups)
+    w, mix, harm, _ = getattr(weights, how)(sim, "Ez", freqs, mediums, groups)
 
-    # The glass column is not the representative, so its weight is identically 0 and the ε of a
-    # pure glass cell is recorded on the vacuum representative column
-    assert np.all(w[1] == 0.0)
     ix, iy, iz = w.shape[1] // 2, w.shape[2] // 2, int(0.2 * w.shape[3])
     pure_glass = w[:, ix, iy, iz]                 # deep in the glass half space, far from any face
-    assert abs(pure_glass[0] - 2.5921) < 1e-3 and abs(pure_glass[2]) < 1e-3
+    if how == "_from_samples":
+        # The glass column is not the representative, so its weight is identically 0 and the ε of a
+        # pure glass cell is recorded on the vacuum representative column
+        assert np.all(w[1] == 0.0)
+        assert abs(pure_glass[0] - 2.5921) < 1e-3 and abs(pure_glass[2]) < 1e-3
+    else:
+        assert pure_glass.tolist() == [0.0, 1.0, 0.0]
 
     # For non-mixed cells the reconstructed ε passes the residual criterion (a physical criterion;
     # it does not matter that the weights are not unique).
-    # Tolerance 2xFIT_RTOL: decompose's criterion is row-weighted (1/max|ε|), while this is the bare
+    # Tolerance 2xFIT_RTOL: the criterion of the fit is row-weighted (1/max|ε|), this is the bare
     # per-frequency relative difference. The metrics differ, so a boundary cell can be off by less
     # than a factor of two.
     eps_cols = np.stack([np.asarray(m.eps_model(freqs), dtype=np.complex128).ravel()
@@ -159,8 +163,13 @@ def test_proportional_constant_columns():
     # candidate by candidate these cells would be assigned to the vacuum-cSi pair and the residual
     # would blow up.
     assert mix is not None
-    partners = set(int(v) for v in mix["mi"]) | set(int(v) for v in mix["mj"])
-    assert partners == {1, 2}                     # glass + cSi, not the representative vacuum
+    np.testing.assert_allclose(mix["frac"].sum(axis=1), 1.0, rtol=0, atol=1e-12)
+    partners = np.flatnonzero((mix["frac"] > 1e-9).any(axis=0)).tolist()
+    assert partners == [1, 2]                     # glass + cSi, not the representative vacuum
+    # The volume of Ez is a double pyramid from one grid line to the next, widest half way. The
+    # face lies 0.3 of a cell above the lower line, so 0.6³/2 of the volume is glass.
+    np.testing.assert_allclose(mix["frac"][:, 2], 1 - 0.6**3 / 2, rtol=0, atol=1e-3)
+    np.testing.assert_allclose(mix["beta"], 1.0, rtol=0, atol=2e-3)
 
     # End to end: the whole from_simulation is no longer stopped by the condition-number guard
     scene_mod.from_simulation(sim)
