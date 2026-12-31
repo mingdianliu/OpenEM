@@ -15,10 +15,11 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from openem import knobs
-from openem.scene import poles as _poles
+from openem import knobs, waveform
+from openem.scene import balls, mirror, poles as _poles
 from openem.scene._util import COORD_KEYS, E_KEYS, yee_coords
 from openem.scene.kinds import is_a, is_own, library, name_of
+from openem.scene.unread import note
 from openem.scene.cache import atomic_write, cache_root, hash_data_arrays
 # ANISOTROPIC / PEC_LIKE / is_pec_like / medium_parts are definitions that depend only on the
 # material; they are implemented in poles.py and re-exported here under their old names.
@@ -81,6 +82,12 @@ def _eps_cache_key(sim: td.Simulation, coord_key: str, freq: float | None) -> st
     for s in sim.structures:
         h.update(s.json().encode())
         hash_data_arrays(s, h)          # json drops the data, so feed the arrays separately
+    # What else decides the volumetric structures; hashed only when set, so that the keys of
+    # simulations without it stay as they were.
+    for element in getattr(sim, "lumped_elements", ()):
+        h.update(element.json().encode())
+    if getattr(sim, "structure_priority_mode", "equal") != "equal":
+        h.update(sim.structure_priority_mode.encode())
     for ax in "xyz":
         h.update(np.ascontiguousarray(
             np.asarray(getattr(sim.grid.boundaries, ax), dtype=np.float64)).tobytes())
@@ -239,9 +246,25 @@ def _halo_entries(c: int, gov: np.ndarray, dilated: np.ndarray,
     return np.full(nh, c, dtype=np.int32), halo.astype(np.int64), eh, sh
 
 
+def _note_growth(tensor_media: list) -> None:
+    """Say it where a medium has both an off-diagonal permittivity and a gyrotropic conductivity on
+    the same two axes. Off the diagonal the fields are averaged over four neighbours, so the two do
+    not cancel exactly in the energy balance, and in long runs the fields can grow slowly; with
+    either of the two alone they do not."""
+    for med in tensor_media:
+        eps, sigma = (np.asarray(getattr(med, name), dtype=np.float64)
+                      for name in ("permittivity", "conductivity"))
+        if np.any((eps - np.diag(np.diag(eps)) != 0) & (sigma != sigma.T)):
+            note("a FullyAnisotropicMedium has a permittivity off the diagonal and an antisymmetric "
+                 "conductivity on the same two axes: in long runs its fields can grow slowly, so "
+                 "watch that they die away (field_decay in the log)")
+
+
 def tensor_entries(sim: td.Simulation, grid, eps: dict[str, np.ndarray],
-                   sigma: dict[str, np.ndarray | None]):
-    """Entry table for ``FullyAnisotropicMedium`` (:class:`model.TensorEps`).
+                   sigma: dict[str, np.ndarray | None], pec: dict | None = None, disp=None,
+                   disp_mix=None) -> tuple:
+    """Entry table for ``FullyAnisotropicMedium`` (:class:`model.TensorEps`), with the tables of
+    the dispersive cells as they are beside it: ``(tensor, disp, disp_mix)``.
 
     **Staircasing**: if the Yee sample point of component ``c`` falls inside a tensor medium, that
     (comp, cell) gets one true tensor entry. This follows the same convention as the reference
@@ -255,15 +278,16 @@ def tensor_entries(sim: td.Simulation, grid, eps: dict[str, np.ndarray],
     entries are 1, which makes the update equation of these entries degenerate verbatim into the
     scalar path (top of ``kernels/tensor.cu``).
 
-    Returns:
-        ``TensorEps``, or None when the scene has no tensor medium.
+    Conducting cells (``pec``) get no entry: their E is zero, and that is what the average of a
+    neighbor reads there. A dispersive cell in the ring keeps its poles, and its entry their
+    implicit coupling; a cell on a slanted dispersive interface passes its curl through already.
+    Dispersive cells that a tensor medium covers lose their poles.
     """
     from openem.model import TensorEps
+    from openem.scene.dispersion import without
 
     structs = media_structures(sim)
     tensor_media, bg, struct_idx = _tensor_media_index(sim, structs)
-    if not tensor_media:
-        return None
 
     shape = grid.shape
     masks = _governing_masks(sim, structs, struct_idx, bg, shape)
@@ -272,23 +296,39 @@ def tensor_entries(sim: td.Simulation, grid, eps: dict[str, np.ndarray],
     union = (masks[0] >= 0) | (masks[1] >= 0) | (masks[2] >= 0)
     dilated = _dilate3(union, periodic)
 
+    if pec is not None:
+        for gov, key in zip(masks, E_KEYS):
+            gov.ravel()[pec[key]] = -2
+    if disp is not None:
+        disp, disp_mix = without(disp, disp_mix, [np.flatnonzero(gov >= 0) for gov in masks], shape)
+
     comp_l, cell_l, eps_l, sig_l = [], [], [], []
     for c in range(3):
         key = E_KEYS[c]
         gov = masks[c]
+        ring = dilated
+        if pec is not None or disp_mix is not None:
+            ring = dilated.copy()
+            if pec is not None:
+                ring.ravel()[pec[key]] = False
+            if disp_mix is not None:
+                ring.ravel()[disp_mix.cell[disp_mix.comp == c]] = False
         for entry in (_true_entries(c, gov, tensor_media),
-                      _halo_entries(c, gov, dilated, eps[key], sigma[key])):
+                      _halo_entries(c, gov, ring, eps[key], sigma[key])):
             comp_l.append(entry[0])
             cell_l.append(entry[1])
             eps_l.append(entry[2])
             sig_l.append(entry[3])
 
-    return TensorEps(
-        comp=np.concatenate(comp_l),
-        cell=np.concatenate(cell_l),
-        eps=np.concatenate(eps_l),
-        sigma=np.concatenate(sig_l),
-    )
+    _note_growth(tensor_media)
+    comp, cell = np.concatenate(comp_l), np.concatenate(cell_l)
+    held = None
+    if disp is not None and disp.n_entry:
+        held = np.empty(comp.size)
+        for c, dense in enumerate(disp.g_dense(shape)):
+            held[comp == c] = dense.ravel()[cell[comp == c]]
+    return TensorEps(comp=comp, cell=cell, eps=np.concatenate(eps_l), sigma=np.concatenate(sig_l),
+                     g=held), disp, disp_mix
 
 
 #: Tolerance for deciding "pure conductivity". The σ of a pure conductor is **strictly**
@@ -393,6 +433,54 @@ def with_round_surface_out(geometry, margins):
     return geometry
 
 
+def moved(geometry, axis: int, position: float):
+    """A flat box, cylinder or polygon slab, or a group of them, in the plane at ``position`` along
+    ``axis``; None for any other shape."""
+    kind = name_of(geometry)
+    if kind in ("Box", "Cylinder"):
+        center = list(geometry.center)
+        center[axis] = position
+        return geometry.updated_copy(center=tuple(center))
+    if kind == "PolySlab":
+        return geometry.updated_copy(slab_bounds=(position, position))
+    if kind == "GeometryGroup":
+        parts = tuple(moved(g, axis, position) for g in geometry.geometries)
+        return None if None in parts else geometry.updated_copy(geometries=parts)
+    return None
+
+
+def conducting_sheets(sim: td.Simulation) -> td.Simulation:
+    """``sim`` with every sheet of the medium ``PEC2D`` as a sheet of a ``PECMedium``, on the grid
+    line nearest to it, which is where both libraries put a two-dimensional medium. The grid
+    stays. A lumped element that is connected through such sheets becomes structures as well. A
+    simulation without such a sheet is returned as it is."""
+    def perfect(medium) -> bool:
+        return name_of(medium) == "Medium2D" and name_of(medium.ss) == "PECMedium"
+
+    wired = [e for e in sim.lumped_elements if getattr(e, "dist_type", "on") != "on"]
+    structures = [*sim.structures, *(st for e in wired for st in e.to_structures(sim.grid))]
+    if not any(perfect(st.medium) for st in structures):
+        return sim
+    lib, sts = library(sim), []
+    for st in structures:
+        if perfect(st.medium):
+            low, high = st.geometry.bounds
+            axis = int(np.argmin(np.subtract(high, low)))
+            lines = np.asarray(getattr(sim.grid.boundaries, "xyz"[axis]), dtype=np.float64)
+            line = float(lines[np.argmin(np.abs(lines - low[axis]))])
+            shape = moved(st.geometry, axis, line)
+            if shape is None:
+                raise NotImplementedError(
+                    f"a perfectly conducting sheet (PEC2D) of the shape {name_of(st.geometry)} is "
+                    "not supported: use Box, Cylinder, PolySlab or a GeometryGroup of them")
+            st = st.updated_copy(geometry=shape, medium=lib.PECMedium())
+        sts.append(st)
+    out = sim.updated_copy(structures=sts, grid_spec=lib.GridSpec.from_grid(sim.grid),
+                           lumped_elements=[e for e in sim.lumped_elements if e not in wired])
+    _assert_same_grid(sim, out, "PEC2D to PECMedium + from_grid")
+    return out
+
+
 def pec_point_sample_sim(sim: td.Simulation, marked: bool = False) -> td.Simulation:
     """The copy used for PEC mask queries: ``subpixel=False``, plain Yee point sampling.
 
@@ -463,6 +551,30 @@ def _conductor_cells(sim: td.Simulation) -> list | None:
     return list(zip(lo, hi))
 
 
+def _without_crowds(copy: td.Simulation) -> tuple:
+    """A sampling copy without its conductors that are groups of very many spheres
+    (:mod:`openem.scene.balls`), and for each of those the test of a point, the permittivity it
+    has in the copy, and the tests of the structures that win over it."""
+    order = list(copy.scene.sorted_structures)
+    values = {}
+    for i, st in enumerate(order):
+        if is_a(st.medium, "Medium2D"):         # tidy3d gives these their thickness as it goes
+            return copy, []
+        if not balls.many(st.geometry):
+            continue
+        if is_pec_like(st.medium):
+            values[i] = 2 * PEC_EPS_THRESHOLD
+        elif getattr(st.medium, "permittivity", 0) >= CONDUCTOR_MARK:       # a marked conductor
+            values[i] = st.medium.permittivity
+    if not values:
+        return copy, []
+    crowds = [(balls.inside(order[i].geometry), value,
+               [balls.inside(st.geometry) if balls.many(st.geometry) else st.geometry.inside
+                for st in order[i + 1:]]) for i, value in values.items()]
+    rest = [st for i, st in enumerate(order) if i not in values]
+    return copy.updated_copy(structures=rest), crowds
+
+
 def _beside(copy: td.Simulation, coord_key: str, freq: float | None, cells: list):
     """The real part of the permittivity of a sampling copy at the eight points that lie
     :data:`SURFACE_MARGIN` of the smallest cell to either side of every field component of
@@ -472,18 +584,33 @@ def _beside(copy: td.Simulation, coord_key: str, freq: float | None, cells: list
     The query must **turn off** the extras global knob: with it on, even a sim with
     subpixel=False goes through the C++ engine and what gets marked is not the point-sampling
     convention (432 vs 368, see :func:`pec_point_sample_sim`).
+
+    Conductors that are groups of very many spheres (:mod:`openem.scene.balls`) are asked here
+    and laid over the answer for the rest, where no later structure holds the point.
     """
     lines = [np.asarray(getattr(copy.grid.boundaries, a), dtype=float) for a in "xyz"]
     margins = surface_margins(copy)
     part = [v[lo:hi + 1] for v, (lo, hi) in zip(lines, cells)]
     shape = tuple(hi - lo for lo, hi in cells)
     lib = library(copy)
+    copy, crowds = _without_crowds(copy)
     for signs in itertools.product((-1.0, 1.0), repeat=3):
         moved = lib.Grid(boundaries=lib.Coords(
             **{a: v + sign * m for a, v, sign, m in zip("xyz", part, signs, margins)}))
         with local_subpixel(False):
             eps = copy.epsilon_on_grid(grid=moved, coord_key=coord_key, freq=freq)
-        yield np.real(np.asarray(eps)).reshape(shape)
+        eps = np.real(np.asarray(eps)).reshape(shape)
+        if crowds:
+            at = moved[coord_key]
+            points = np.meshgrid(*(np.asarray(getattr(at, a), dtype=float) for a in "xyz"),
+                                 indexing="ij")
+            eps = eps.copy()
+            for holds, value, later in crowds:
+                here = holds(*points)
+                for shape_later in later:
+                    here &= ~np.asarray(shape_later(*points), dtype=bool)
+                eps[here] = value
+        yield eps
 
 
 def conducting(sim_mask: td.Simulation, coord_key: str, freq: float | None = None) -> np.ndarray:
@@ -600,6 +727,7 @@ def epsilon_in_box(sim: td.Simulation, box, coord_key: str, freq: float | None =
     Nothing is written to the disk cache: this serves simulations that are looked at once, such
     as the perturbed copies of a shape gradient.
     """
+    sim = mirror.complete(sim)
     if own_averaging(sim, coord_key):
         from openem.scene import geometry as _geometry
         sub = sim.discretize(box)
@@ -643,6 +771,7 @@ def epsilon_complex(
         freq: required for lossy or dispersive materials. Passing None means infinite frequency,
             where σ contributes 0 (``Im ε = σ/(ω ε₀) → 0``), which loses the loss entirely.
     """
+    sim = mirror.complete(sim)
     if own_averaging(sim, coord_key):
         from openem.scene import geometry as _geometry
         return _geometry.epsilon(sim, coord_key, freq, mix_key(sim))
@@ -810,17 +939,7 @@ def reference_freq(sim: td.Simulation) -> float | None:
     for f in monitor_freqs(sim):
         return float(f[len(f) // 2])
     if sim.sources:
-        f0 = getattr(sim.sources[0].source_time, "freq0", None)
-        if f0:
-            return float(f0)
-        # For a source without freq0 (CustomSourceTime and the like): the center of its spectrum
-        st = sim.sources[0].source_time
-        try:
-            fr = st.frequency_range(num_fwidth=4.0) if hasattr(st, "frequency_range") else None
-            if fr and all(np.isfinite(fr)) and fr[1] > 0:
-                return 0.5 * float(fr[0] + fr[1])
-        except (AttributeError, TypeError, ValueError):
-            pass
+        return waveform.central_frequency(sim.sources[0].source_time)
     # Last resort: midpoint of the Simulation's own frequency range (tidy3d derives that range from
     # the sources and the monitors)
     try:
@@ -857,9 +976,8 @@ def refuse_unsupported(sim: td.Simulation) -> None:
     1. **Time-varying / nonlinear**: ``modulation_spec`` and ``nonlinear_spec`` are separate fields
        on ``Medium`` and **do not show up in the values ``sim.epsilon`` returns** (which only give
        one instant at one linearization point), so looking at ε cannot find them and the fields
-       have to be inspected explicitly. ``modulation_spec`` has a supported subset (scalar CW
-       modulation of ε, see scene/modulation.py); anything outside that subset still raises
-       loudly, and ``nonlinear_spec`` is always refused.
+       have to be inspected explicitly. What scene/modulation.py and scene/nonlinear.py can read
+       is let through; anything else raises loudly.
     2. **Anything that is not a plain ``Medium``**: decided by **exact type**, not ``isinstance``.
        ``LossyMetalMedium`` inherits from ``Medium`` and carries its own ``.conductivity``, so duck
        typing would let it through, while Tidy3D treats it with a surface impedance boundary
@@ -890,25 +1008,22 @@ def _labels(sim: td.Simulation) -> list[tuple[str, object]]:
 
 
 def _refuse_nonlinear_and_modulation(labels: list) -> None:
-    """Time-varying: the supported subset is let through, everything else raises loudly in
-    scene/modulation.py; nonlinear is always refused."""
-    from openem.scene import modulation as _modulation
+    """Time-varying and nonlinear media: what scene/modulation.py and scene/nonlinear.py can read
+    is let through, everything else raises there."""
+    from openem.scene import modulation as _modulation, nonlinear as _nonlinear
 
     for name, m in labels:
         _modulation.refuse_unsupported_spec(name, m)
-    bad = [f"{name} {type(m).__name__} carries a nonlinear_spec"
-           for name, m in labels for p in medium_parts(m)
-           if getattr(p, "nonlinear_spec", None) is not None]
-    if bad:
-        raise NotImplementedError("nonlinear materials are not supported: " + "; ".join(bad[:3]))
+        _nonlinear.refuse_unsupported_spec(name, m)
 
 
 #: The exact scalar medium types that are allowed: the non-dispersive Medium, plus the few that
 #: reduce to PoleResidue (including spatial Custom dispersion) and CustomMedium. Still decided by
 #: **exact type**, not isinstance: ``LossyMetalMedium`` inherits from ``Medium`` and carries its
 #: own ``.conductivity``, so duck typing would let it through, while it stands for a surface
-#: impedance boundary (Leontovich) rather than a volumetric σ. It never gets here:
-#: :func:`media_structures` leaves it out, and it is handled with the perfect conductors.
+#: impedance boundary (Leontovich) rather than a volumetric σ. That kind never gets here:
+#: :func:`media_structures` leaves it out, and it is handled with the perfect conductors. One that
+#: is ``penetrable`` does, and is the conductive medium it inherits from.
 ALLOWED_SCALAR = ("Medium", *_poles.DISPERSIVE, *_poles.CUSTOM_DISPERSIVE, "CustomMedium")
 
 
@@ -928,7 +1043,7 @@ def _refuse_exotic_types(labels: list) -> None:
             continue  # full tensor: staircased entries (tensor_entries), structure or background
         elif is_pec_like(m) and name != "background medium":
             continue  # PEC on a structure: staircased mask
-        elif name_of(m) not in ALLOWED_SCALAR:
+        elif is_pec_like(m) or name_of(m) not in (*ALLOWED_SCALAR, "LossyMetalMedium"):
             exotic.append(f"{name} is a {type(m).__name__}")
     if exotic:
         raise NotImplementedError(
@@ -991,24 +1106,31 @@ def epsilon_and_sigma(
     """
     freq, freq2 = reference_freq_pair(sim)
     pec_here = has_pec(sim)
-    sim_mask = pec_point_sample_sim(sim) if pec_here else None
     sim_eps = pec_free_sim(sim) if pec_here else sim
     eps: dict[str, np.ndarray] = {}
     sigma: dict[str, np.ndarray | None] = {}
-    pec: dict[str, np.ndarray] = {}
     for i, key in enumerate(E_KEYS):
         eps[key], sigma[key] = eps_and_sigma(sim_eps, COORD_KEYS[i], freq, freq2)
         if np.any(eps[key] <= PEC_EPS_THRESHOLD):
             raise AssertionError(
                 f"eps_{key} still contains pec_val cells; the query convention of the PEC-free "
                 "copy is wrong")
-        if sim_mask is None:
-            continue
-        mask = conducting(sim_mask, COORD_KEYS[i], freq)
+    return eps, sigma, (take_conductors(sim, eps, sigma, freq, cut) if pec_here else None)
+
+
+def take_conductors(sim: td.Simulation, eps: dict, sigma: dict, freq: float | None = None,
+                    cut=None) -> dict[str, np.ndarray]:
+    """The conducting cells per component as flat indices, by :func:`conducting` on the complete
+    simulation; ``eps`` and ``sigma`` get 1 and 0 there (see :func:`epsilon_and_sigma`, also for
+    ``cut``)."""
+    copy = pec_point_sample_sim(sim)
+    pec = {}
+    for i, key in enumerate(E_KEYS):
+        mask = conducting(copy, COORD_KEYS[i], freq)
         if cut is not None:
             mask = cut.take(i, mask)
         eps[key] = np.where(mask, 1.0, eps[key])
         if sigma[key] is not None:
             sigma[key] = np.where(mask, 0.0, sigma[key])
         pec[key] = np.flatnonzero(mask.ravel()).astype(np.int64)
-    return eps, sigma, (pec if pec_here else None)
+    return pec

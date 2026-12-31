@@ -12,65 +12,19 @@ from typing import NamedTuple
 import cupy as cp
 import numpy as np
 
-from openem import flux as flux_mod
+from openem import plane_time
 from openem.model import COMPONENTS
 from openem.results import Phasors
 
 
-def _sample_flux_time(m_step: int, ftmons, e_arr, h_arr, nz) -> None:
-    """Time-domain flux sampling; the two-shot structure matches :func:`_sample_time`.
+class ComplexField:
+    """One component of a complex field kept as two arrays: what is cut out of it is complex."""
 
-    Instantaneous flux is linear in H, so the time average splits into two terms::
+    def __init__(self, re, im):
+        self.re, self.im = re, im
 
-        s(m) = E^m x H_bar^m = 0.5*E^m x H^{m-1/2} + 0.5*E^m x H^{m+1/2}
-
-    The first shot, at step m where E^m and H^{m-1/2} are in hand, computes the first term and
-    stores the colocated E planes into e1/e2 while it is there. The second shot, at step m+1 where
-    H^{m+1/2} is in hand, uses those stored E planes for the second term. Both shots fire under
-    exactly the same sampling condition, so e1/e2 can never be read stale. But the **second shot
-    has to go first**, because it reads the E planes stored on the previous step: with interval=1
-    both shots happen in the same call, and the other order would have the first shot overwrite
-    e1/e2 before the second could read them.
-
-    ``filled`` only advances on the second shot, so if early termination lands between the two, the
-    last slot is dropped rather than kept half-formed.
-
-    The spatial convention -- colocated integration over each primal plane, flux composed linearly
-    by frac plus trapezoidal area elements -- lives entirely in ``flux.colocated_component`` and
-    ``flux_time_geometry``, the same implementation the tests use as their host reference
-    (``flux.flux_time_sample``). Composition, colocation and time averaging are all linear, so
-    their order can be exchanged.
-    """
-    for fm in ftmons:
-        g = fm["geom"]
-        t1, t2 = g["tax"]
-        for phase, m_ref in ((1, m_step - 1), (0, m_step)):
-            off = m_ref - fm["beg"]
-            if off < 0 or m_ref >= fm["end"] or off % fm["iv"]:
-                continue
-            slot = off // fm["iv"]
-            if slot >= fm["slots"]:
-                continue
-            if phase == 0:
-                fm["e1"] = [flux_mod.colocated_component(
-                                e_arr[t1][..., :nz], g, "Eu", p)
-                            for p in range(len(g["planes"]))]
-                fm["e2"] = [flux_mod.colocated_component(
-                                e_arr[t2][..., :nz], g, "Ev", p)
-                            for p in range(len(g["planes"]))]
-            s = 0.0
-            for p, pe in enumerate(g["planes"]):
-                hu = flux_mod.colocated_component(h_arr[t1][..., :nz], g, "Hu", p)
-                hv = flux_mod.colocated_component(h_arr[t2][..., :nz], g, "Hv", p)
-                # The 0.5 is H's half share of the time average; dS already carries normal_dir
-                # and the flux sign convention
-                s = s + pe["w"] * 0.5 * cp.sum(
-                    (fm["e1"][p] * hv - fm["e2"][p] * hu) * g["dS"])
-            if phase == 0:
-                fm["buf"][slot] = s
-            else:
-                fm["buf"][slot] += s
-                fm["filled"] = slot + 1
+    def __getitem__(self, at):
+        return self.re[at] + 1j * self.im[at]
 
 
 def _flush_args(m, dftab, stepdev, rem, tail):
@@ -207,8 +161,7 @@ def _readout(mons, fmons, tmons, ftmons, steps_run, e, h, nz,
     tsamp = {tm["name"]: cp.asnumpy(tm["buf"][:, : tm["filled"]])
              for tm in tmons}
     tfill = {tm["name"]: tm["filled"] for tm in tmons}
-    ftime = {fm["name"]: cp.asnumpy(fm["buf"][: fm["filled"]])
-             for fm in ftmons}
+    ftime = plane_time.readout(ftmons)
     fields = {}
     if return_fields:
         for name, arr in zip(COMPONENTS, (*e, *h)):

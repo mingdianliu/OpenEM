@@ -25,9 +25,9 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
-from openem import knobs
+from openem import knobs, waveform
 from openem.cpml import C_0
-from openem.grid import cyclic_axes, normal_axis
+from openem.grid import cyclic_axes, normal_axis, transverse_axes
 from openem.model import MODE_PLANE_SUFFIX
 from openem.scene._util import plane_index, sign_of, upstream_h_index
 from openem.scene.cache import atomic_write, cache_root, hash_data_arrays
@@ -38,7 +38,7 @@ from openem.units import UM
 if TYPE_CHECKING:
     import tidy3d as td
 
-    from openem.model import ModeSource
+    from openem.model import ModeSource, Tilt
 
 #: Name suffix of the expanded FieldMonitor (the value lives in model.MODE_PLANE_SUFFIX, which
 #: td_readout refers to as well).
@@ -46,13 +46,27 @@ PLANE_SUFFIX = MODE_PLANE_SUFFIX
 
 
 def is_mode_monitor(mon) -> bool:
-    """Whether this is a ``td.ModeMonitor``.
+    """Whether this is a ``td.ModeMonitor``, or one that gives the impedances of its modes too.
 
     Tested by class name rather than with ``isinstance``: ``ModeSolverMonitor`` belongs to the
     same family but means something different (it stores the mode profiles themselves, not the
     decomposed amplitudes) and will have to be handled separately later.
     """
-    return type(mon).__name__ == "ModeMonitor"
+    return type(mon).__name__ in ("ModeMonitor", "MicrowaveModeMonitor")
+
+
+def check_impedance_paths(mon) -> None:
+    """The mode solver of Tidy3D works out the impedances of modes from the paths of a
+    ``CustomImpedanceSpec``; it leaves the search for the paths, and the terminals of a line, to
+    its service."""
+    specs = getattr(mon.mode_spec, "impedance_specs", None)
+    specs = specs if isinstance(specs, (tuple, list)) else [specs]
+    if type(mon.mode_spec).__name__ != "MicrowaveModeSpec" or any(
+            s is not None and type(s).__name__ != "CustomImpedanceSpec" for s in specs):
+        raise NotImplementedError(
+            f"{type(mon).__name__} {mon.name}: its MicrowaveModeSpec needs impedance_specs that are "
+            "None or a CustomImpedanceSpec, with the paths of the voltage and the current; "
+            "automatic paths and terminal modes are not supported yet")
 
 
 def plane_monitor(mon) -> td.FieldMonitor:
@@ -67,10 +81,10 @@ def plane_monitor(mon) -> td.FieldMonitor:
     """
     return library(mon).FieldMonitor(
         center=mon.center, size=mon.size, freqs=mon.freqs,
-        name=mon.name + PLANE_SUFFIX, colocate=True)
+        name=mon.name + PLANE_SUFFIX, colocate=True, apodization=mon.apodization)
 
 
-def mode_solver(sim: td.Simulation, mon):
+def mode_solver(sim: td.Simulation, mon, direction: str = "+", colocate: bool = True):
     """Tidy3D's ``ModeSolver`` for the plane of a mode monitor.
 
     It solves on **this sim**, so the medium, the grid and the frequencies all match the main
@@ -83,7 +97,8 @@ def mode_solver(sim: td.Simulation, mon):
         plane=library(mon).Box(center=mon.center, size=mon.size),
         mode_spec=mon.mode_spec,
         freqs=tuple(float(f) for f in np.atleast_1d(mon.freqs)),
-        colocate=True,
+        direction=direction,
+        colocate=colocate,
     )
 
 
@@ -94,8 +109,41 @@ def mode_solver_data(sim: td.Simulation, mon):
     solution, yet it used to be re-solved on every injection (51 s for a single GroupDelay
     monitor). It is cached to disk under a hash of the solver; OPENEM_MODE_CACHE=0 turns the
     cache off.
+
+    Where the mode specification solves at fewer frequencies than the monitor has
+    (``interp_spec``), the modes come back at those of the monitor, interpolated.
     """
-    return _cached_solve(mode_solver(sim, mon))
+    return _at_all_freqs(cached_solve(mode_solver(sim, mon)), mon)
+
+
+def backward_modes(sim, mon):
+    """The backward modes on the plane of a mode monitor for :func:`amplitudes`, or None where they
+    follow from the forward ones."""
+    if not mon.mode_spec.angle_theta:
+        return None
+    if not getattr(mon, "conjugated_dot_product", True):
+        raise NotImplementedError(
+            f"{mon.name}: conjugated_dot_product=False needs a waveguide normal to the plane "
+            "(mode_spec.angle_theta=0)")
+    return _at_all_freqs(cached_solve(mode_solver(sim, mon, "-")), mon)
+
+
+def _at_all_freqs(md, mon):
+    n = np.atleast_1d(np.asarray(mon.freqs)).size
+    return md if md.n_complex.sizes["f"] == n else md.interpolated_copy
+
+
+def stored_profiles(sim: td.Simulation, mon, md) -> dict:
+    """The mode profiles that a mode monitor is asked to keep (``store_fields_direction``), as
+    the fields of its data; nothing when it is not. ``md`` are the modes of
+    :func:`mode_solver_data`."""
+    direction = getattr(mon, "store_fields_direction", None)
+    if direction is None:
+        return {}
+    if direction != "+" or not mon.colocate:
+        md = _at_all_freqs(cached_solve(mode_solver(sim, mon, direction, mon.colocate)), mon)
+    return {name: getattr(md, name) for name in (
+        "Ex", "Ey", "Ez", "Hx", "Hy", "Hz", "symmetry", "symmetry_center", "grid_expanded")}
 
 
 @_ctx.contextmanager
@@ -277,7 +325,7 @@ def cache_file(key: str, default_dir=None):
 
 
 def disk_cached(key: str, solve, load, default_dir=None, miss_note: str = "solve and write out"):
-    """The skeleton of the mode cache (shared by :func:`_cached_solve` here and by
+    """The skeleton of the mode cache (shared by :func:`cached_solve` here and by
     ``_mode_solver_data`` / ``_mode_simulation_data`` in nb.backend; all three used to carry
     their own copy).
 
@@ -322,12 +370,12 @@ def mode_cache_key(solver) -> str:
     return _h.hexdigest()[:20]
 
 
-def _load_mode_solver_data(path: str):
-    from tidy3d.plugins.mode.mode_solver import ModeSolverData
-    return ModeSolverData.from_file(path)
+def _load_mode_solver_data(path: str, impedances: bool):
+    import tidy3d as td
+    return (td.MicrowaveModeSolverData if impedances else td.ModeSolverData).from_file(path)
 
 
-def _cached_solve(solver):
+def cached_solve(solver):
     """``ModeSolver.solve`` with a disk cache, written out under :func:`mode_cache_key`.
 
     The mode basis depends only on (grid + medium + mode spec + frequency). Three places share
@@ -335,16 +383,28 @@ def _cached_solve(solver):
     monitor path used to be cached, so every repeat run re-solved the source's modes from
     scratch (of order 30 minutes on a 1.17e8-cell sim).
     """
+    from openem.scene import media, subpixel
+    if media.has_tensor(solver.simulation) and subpixel._extras_features() is not None:
+        # the client solves modes of such media with the add-on only, and only while it is
+        # switched on; the averaging it brings along leaves these media alone
+        with subpixel.local_subpixel(True):
+            return _cached_solve(solver)
+    return _cached_solve(solver)
+
+
+def _cached_solve(solver):
     # The mode basis cache is on by default (OPENEM_MODE_CACHE=0 turns it off).
     if knobs.env("MODE_CACHE") != "0":
         try:
-            return disk_cached(mode_cache_key(solver), lambda: solved(solver), _load_mode_solver_data)
+            return disk_cached(
+                mode_cache_key(solver), lambda: solved(solver), lambda path: _load_mode_solver_data(
+                    path, hasattr(solver.mode_spec, "impedance_specs")))
         except Exception as e:
             print(f"[openem] mode cache unavailable ({type(e).__name__}), solving directly")
     return solved(solver)
 
 
-def amplitudes(md, data: td.FieldData) -> dict:
+def amplitudes(md, data: td.FieldData, conjugate: bool = True, back=None) -> dict:
     """Fields on a plane -> amplitudes in both directions of the modes ``md``
     (:func:`mode_solver_data`).
 
@@ -366,15 +426,30 @@ def amplitudes(md, data: td.FieldData) -> dict:
     so ``a₋`` follows from the difference of the two. **There is no adjustable factor**: the
     modes are normalized to unit power (``ModeSolverData.flux == 1``) and the fields by
     :func:`projection.normalization`.
+
+    With ``conjugate=False`` the first factor of the integrals is ``E₀`` instead of ``E₀*``, the
+    product in which the modes of a lossy guide are orthogonal. A mode of unit power is not of
+    unit length in it, so the amplitudes are divided by its product with itself.
+
+    ``back`` holds the backward modes where they are not the others with H turned round: in a
+    guide that leaves the plane at an angle (:func:`backward_modes`).
     """
-    fwd = md.outer_dot(data, bidirectional=True)
-    diff = md.outer_dot(data, bidirectional=False)
+    fwd = md.outer_dot(data, conjugate=conjugate, bidirectional=True)
+    diff = md.outer_dot(data, conjugate=conjugate, bidirectional=False)
+    if not conjugate:
+        length = md.dot(md, conjugate=False).transpose("f", "mode_index").data
+        dims = [d for d in fwd.dims if d.startswith("mode_index")]
+        fwd = fwd.transpose("f", *dims) / length
+        diff = diff.transpose("f", *dims) / length
     dim = "mode_index_0" if "mode_index_0" in fwd.dims else "mode_index"
 
     def _np(a):
         return np.asarray(a.transpose(dim, "f").data, dtype=np.complex128)
 
     a_fwd = _np(fwd)
+    if back is not None:
+        # a backward mode carries -1 W through the plane
+        return {"+": a_fwd, "-": -_np(back.outer_dot(data, conjugate=conjugate, bidirectional=True))}
     return {"+": a_fwd, "-": a_fwd - _np(diff)}
 
 #: Sign of the half-cell phase. The incident plane of H sits half a cell **upstream** of the
@@ -562,7 +637,7 @@ def _eps_at(sim: td.Simulation, point: tuple, freq0: float) -> complex:
     from sim.medium then makes every oblique-incidence reflection wrong, measured at R 0.43
     against the analytic 0.60 for s polarization at θ=15°.)"""
     x, y, z = (np.array([point[0]]), np.array([point[1]]), np.array([point[2]]))
-    for st in reversed(list(sim.structures)):
+    for st in reversed(list(sim.scene.sorted_structures)):
         try:
             if bool(np.asarray(st.geometry.inside(x, y, z)).ravel()[0]):
                 return _eps_of(st.medium, freq0)
@@ -630,6 +705,28 @@ class _SolveCtx(NamedTuple):
     dl_h: float
     half_sign: float
     cut: object = None          # the cross-section for OpenEM's own mode solver, for our own objects
+    slow: dict = {}             # by which each component moves on less in a bend (_along_a_bend)
+
+
+def _along_a_bend(grid, src, ax: int, comps) -> dict:
+    """For each component, how far a mode moves on along the guide per length along the normal of its
+    plane: 1 in a straight guide, and ``1 / (1 + (x - x0) / R)`` in a bend, whose phase fronts turn
+    about its centre. ``x0`` is the middle of the plane, where the radius is ``bend_radius``. The wave
+    of a guide at an angle advances by the cosine of it."""
+    radius = src.mode_spec.bend_radius
+    if radius is None:
+        return {name: np.cos(float(src.mode_spec.angle_theta)) for name, _, _ in comps}
+    trans = transverse_axes(ax)
+    radial = trans[1 - int(src.mode_spec.bend_axis)]
+    p = cyclic_axes(ax).index(radial)
+    axis = grid.axes[radial]
+    out = {}
+    for name, _, kinds in comps:
+        x = axis.centers if kinds[p] == "center" else axis.edges[:-1]
+        # outside the plane of the source, where nothing is injected, the factor just stays finite
+        part = np.maximum(1.0 + (np.asarray(x) / UM - float(src.center[radial])) / float(radius), 0.05)
+        out[name] = (1.0 / part).reshape((-1, 1) if p == 0 else (1, -1))
+    return out
 
 
 def _tangential_comps(t1: int, t2: int) -> tuple:
@@ -888,67 +985,100 @@ def _beam_carrier(sim, src, grid, beam: _Beam, pl: _Plane) -> ModeSource:
                n_eff=complex(beam.n_bg))
 
 
-def _beam_source(sim: td.Simulation, src, grid, profile: str, pol_angle=None,
-                 **extra) -> ModeSource:
-    """The part shared by all beam-like sources (GaussianBeam / PlaneWave) on the way to a
-    ModeSource carrier: the normal, the direction, the plane index, the background refractive
-    index at the source center, and then building the analytic profile ``profile``, the name of
-    the profile class (``extra`` holds the fields specific to that profile class, such as the waist).
-    ``pol_angle`` stands in for the polarization angle of the source when given."""
+def beam_source(sim: td.Simulation, src, grid, pol_angle=None) -> ModeSource:
+    """``GaussianBeam``, ``AstigmaticGaussianBeam``, ``ThinLensBeam`` or an oblique ``PlaneWave`` ->
+    a :class:`openem.model.ModeSource` with the profile of :mod:`openem.scene.beams`.
+
+    Normal incidence uses the real solver; oblique incidence (angle_theta>0) triggers the
+    complex path through the scene's Bloch boundaries (:func:`_beam_carrier`). ``pol_angle`` stands
+    in for the polarization angle of the source when given."""
     ax = normal_axis(src.size)
     direction = sign_of(src.direction)
     ks = plane_index(grid, ax, src.center[ax])
-    f0 = float(src.source_time.freq0)
+    f0 = waveform.central_frequency(src.source_time)
     n_bg = _bg_index(sim, f0, src.center)
-    if is_own(src):
-        field = (waves.plane_wave_field if profile == "PlaneWaveBeamProfile"
-                 else beams.gaussian_beam_field)
-
-        def fields(x, y, z):
-            return field(src, n_bg, f0, x, y, z, pol_angle)
-    else:
-        prof_src = getattr(library(src), profile)(
-            center=src.center, size=src.size, resolution=10.0, **extra,
-            freqs=[f0], direction=str(src.direction),
-            pol_angle=float(src.pol_angle if pol_angle is None else pol_angle),
-            angle_theta=float(src.angle_theta),
-            angle_phi=float(getattr(src, "angle_phi", 0.0)))
-
-        def fields(x, y, z):
-            # the coordinates are cast to complex128 to dodge a dtype bug on real ones
-            return prof_src._beam_fields_on_component_grid(
-                **{a: np.asarray(v, dtype=np.complex128) for a, v in zip("xyz", (x, y, z))},
-                background_n=np.array([n_bg]))
-    return _beam_carrier(sim, src, grid, _Beam(fields, n_bg),
+    return _beam_carrier(sim, src, grid, _Beam(beams.on_points(src, n_bg, f0, pol_angle), n_bg),
                          _Plane.of(ax, ks, direction))
 
 
-def gaussian_beam(sim: td.Simulation, src, grid) -> ModeSource:
-    """``GaussianBeam`` or ``AstigmaticGaussianBeam`` -> :class:`openem.model.ModeSource` (normal or
-    oblique incidence).
-
-    Normal incidence uses the real solver; oblique incidence (angle_theta>0) triggers the
-    complex path through the scene's Bloch boundaries. For the profile and the carrier, see
-    :func:`_beam_carrier`.
-    """
-    if is_a(src, "AstigmaticGaussianBeam"):
-        return _beam_source(sim, src, grid, "AstigmaticGaussianBeamProfile",
-                            waist_sizes=src.waist_sizes, waist_distances=src.waist_distances)
-    return _beam_source(sim, src, grid, "GaussianBeamProfile",
-                        waist_radius=float(src.waist_radius),
-                        waist_distance=float(getattr(src, "waist_distance", 0.0)))
-
-
 def plane_wave_beam(sim: td.Simulation, src, grid) -> ModeSource:
-    """An oblique-incidence ``td.PlaneWave`` -> a ModeSource carrier (via PlaneWaveBeamProfile).
+    """An oblique-incidence ``td.PlaneWave`` -> a ModeSource carrier.
 
     A normal-incidence plane wave goes through :func:`scene.sources.plane_wave` (the 1D
     auxiliary grid, which is cheaper); this only takes oblique incidence (angle_theta>0), whose
     profile carries a transverse phase and therefore has to take the complex Bloch path.
     """
-    base = _beam_source(sim, src, grid, "PlaneWaveBeamProfile")
+    from openem.scene import boundaries as _bnd
+
+    base = beam_source(sim, src, grid)
     band = _plane_wave_band(sim)
-    return base if band is None else _over_band(sim, src, grid, base, band)
+    if band is None and not (int(src.num_freqs or 1) > 1 and abs(np.sin(float(src.angle_theta))) > 1e-12
+                             and any(k != 0.0 for k in _bnd.bloch_vector(sim))):
+        return base
+    return _over_band(sim, src, grid, base, band)
+
+
+def delay(sim: td.Simulation, src) -> tuple[float, float, float]:
+    """``n sin(theta)`` times the direction of a plane wave along its source plane, per axis: how
+    much later it arrives further along the surface, times ``c``."""
+    ax = normal_axis(src.size)
+    index = _bg_index(sim, float(src.source_time.freq0), src.center)
+    return tuple(0.0 if a == ax else float(index * v) for a, v in enumerate(waves.travel(src)))
+
+
+def fixed_angle_wave(sim: td.Simulation, src, grid) -> tuple[ModeSource, Tilt]:
+    """A plane wave whose angle is the same at every frequency (``FixedAngleSpec``), and the time
+    in which it enters straight (:mod:`openem.tilted`).
+
+    In that time the wave is uniform over its plane, so the profiles are constants: the wave
+    of unit power through the plane, as for every profile. What changes from the plane of E to the
+    plane of H beside it is only the delay ``n cos(theta) / c`` times their distance, which the two
+    tables of samples hold, counted from the centre of the source.
+    """
+    from openem import flux as _flux
+    from openem.cpml import ETA_0
+    from openem.model import ModeSource, Tilt
+    ax, direction = normal_axis(src.size), sign_of(src.direction)
+    ks = plane_index(grid, ax, src.center[ax])
+    centre = tuple(float(c) for c in src.center)
+    f0 = float(src.source_time.freq0)
+    band = [f0, *(float(f) for f in src.source_time.frequency_range())]
+    eps = [complex(_eps_at(sim, centre, f)) for f in band]
+    if any(abs(e - eps[0]) > 1e-9 * abs(eps[0]) or abs(e.imag) > 1e-9 * abs(e) for e in eps):
+        raise NotImplementedError(
+            "a plane wave with a fixed angle: the medium at the source has to be lossless and the "
+            f"same at all frequencies, but its permittivity is {eps[0]:.6g} at the centre and "
+            f"{eps[1]:.6g}, {eps[2]:.6g} at the ends of the band")
+    index = float(np.sqrt(eps[0].real))
+    way, along = waves.travel(src), delay(sim, src)
+    e = waves.polarization(src)
+    h = np.cross(way, e) * index / ETA_0
+    t1, t2 = cyclic_axes(ax)
+    n1, n2 = grid.axes[t1].n, grid.axes[t2].n
+    area = float(np.prod([np.sum(_flux.axis_dl(grid.axes[t])[0]) for t in (t1, t2)])) / UM ** 2
+    size = 1.0 / np.sqrt(0.5 * abs(e[t1] * h[t2] - e[t2] * h[t1]) * area)
+    # the injection takes the H of the wave towards the positive side, as in _beam_carrier
+    e1, e2, h1, h2 = (np.full((n1, n2), size * v, dtype=np.complex128) for v in
+                      (e[t1], e[t2], direction * h[t1], direction * h[t2]))
+
+    dt = float(sim.dt)
+    times = 0.5 * dt * np.arange(2 * sim.num_time_steps + 1, dtype=np.float64)
+
+    def samples(at: float) -> np.ndarray:
+        """Twice the pulse, which is what a real field takes of it, on the plane at ``at`` (m)."""
+        late = index * way[ax] * (at - centre[ax] * UM) / C_0
+        return 2.0 * np.asarray(src.source_time.amp_time(times - late), dtype=np.complex128)
+
+    axis = grid.axes[ax]
+    amp_e = samples(float(axis.edges[ks]))
+    amp_h = samples(float(axis.centers[upstream_h_index(ks, direction)]))
+    whole = 2.0 * np.asarray(src.source_time.amp_time(times[::2]), dtype=np.complex128)
+    source = ModeSource(plane_index=ks, direction=direction, axis=ax, ey_inc=e1, ez_inc=e2,
+                        hy_inc=h1, hz_inc=h2, amp_e=whole, amp_h=amp_h[1::2],
+                        n_eff=complex(index))
+    tilt = Tilt(axis=ax, shift=along,
+                origin=tuple(c * UM for c in centre), amp_e=amp_e.real, amp_h=amp_h.real)
+    return source, tilt
 
 
 def _plane_wave_band(sim: td.Simulation):
@@ -970,7 +1100,9 @@ def _plane_wave_band(sim: td.Simulation):
 
 def _over_band(sim: td.Simulation, src, grid, base: ModeSource, band) -> ModeSource:
     """``base``, the carrier of a plane wave at an angle with the profile of ``freq0``, made
-    the plane wave of every frequency of ``band`` (:mod:`openem.oblique`).
+    the plane wave of every frequency of ``band`` (:mod:`openem.oblique`). Without a band, the wave
+    that Tidy3D's ``num_freqs`` asks for: right at every frequency at which the monitors read, by the
+    formulas of the continuum, and at ``freq0`` as it was.
 
     The wave is split into its s and its p part, whose impedances change differently with
     frequency. Each part is the profile of that polarization, injected once more with the
@@ -979,12 +1111,9 @@ def _over_band(sim: td.Simulation, src, grid, base: ModeSource, band) -> ModeSou
     its pulse stay as they are, and so does everything that reads them (normalize.py).
 
     The filtered pulses also turn the wave of the formulas into the wave of the grid, at
-    ``freq0`` too. That is exact for s and p in a grid that is uniform along the boundaries; a
-    wave whose plane of incidence lies across both of them keeps the directions of s and p of
-    the continuum, a difference of the order of the grid dispersion.
-
-    Left alone unless the simulation asks: an existing simulation with an angled plane wave
-    keeps the single profile and its results bit for bit.
+    ``freq0`` too (with a band). That is exact for s and p in a grid that is uniform along the
+    boundaries; a wave whose plane of incidence lies across both of them keeps the directions of s
+    and p of the continuum, a difference of the order of the grid dispersion.
     """
     import dataclasses
 
@@ -998,10 +1127,15 @@ def _over_band(sim: td.Simulation, src, grid, base: ModeSource, band) -> ModeSou
     ax = normal_axis(src.size)
     direction = sign_of(src.direction)
     ks = plane_index(grid, ax, src.center[ax])
-    f0 = float(src.source_time.freq0)
+    f0 = waveform.central_frequency(src.source_time)
     centre = tuple(float(c) for c in src.center)
-    eps = [complex(_eps_at(sim, centre, f)) for f in (f0, band[0], band[1])]
+    ends = band or src.source_time.frequency_range(num_fwidth=1.5)
+    eps = [complex(_eps_at(sim, centre, float(f))) for f in (f0, *ends)]
     if any(abs(e - eps[0]) > 1e-9 * abs(eps[0]) or abs(e.imag) > 1e-9 * abs(e) for e in eps):
+        if band is None:
+            print("[openem] the medium at the source of a plane wave at an angle absorbs or changes with "
+                  "the frequency: the profile of freq0 is used for its whole band")
+            return base
         raise NotImplementedError(
             "a plane wave at an angle over a band: the material at the source plane has to be "
             f"lossless and the same at all frequencies, but its permittivity is {eps[0]:.6g} at "
@@ -1029,9 +1163,9 @@ def _over_band(sim: td.Simulation, src, grid, base: ModeSource, band) -> ModeSou
     for name, weight, at in (("p", np.cos(pol), 0.0), ("s", np.sin(pol), 0.5 * np.pi)):
         if abs(weight) < 1e-9:
             continue
-        part = _beam_source(sim, src, grid, "PlaneWaveBeamProfile", pol_angle=at)
-        a_e, a_h = oblique.corrections(whole, half, dt, band, f0, sines, index, name, dz_h,
-                                       dz_e, cells)
+        part = beam_source(sim, src, grid, pol_angle=at)
+        a_e, a_h = (oblique.corrections(whole, half, dt, band, f0, sines, index, name, dz_h, dz_e, cells)
+                    if band else oblique.of_all(whole, half, dt, f0, sines, index, name, dz_h, dz_e))
         terms.append((weight, part, a_e, a_h))
 
     def stack(pick):
@@ -1140,7 +1274,7 @@ def _check_broadband(sim: td.Simulation, src, plane: td.Box, cut=None) -> float:
         :data:`BB_CHECK_MOST` in all), or the first one found above :data:`BB_BUILD_MIN`.
     """
     fg = np.asarray(src.frequency_grid, dtype=np.float64)
-    f0 = float(src.source_time.freq0)
+    f0 = waveform.central_frequency(src.source_time)
     mi = int(src.mode_index)
 
     from openem.scene.media import monitor_freqs
@@ -1159,7 +1293,7 @@ def _check_broadband(sim: td.Simulation, src, plane: td.Box, cut=None) -> float:
             v = guided.solve(cut, src.mode_spec, fr).E[:2, ..., mi].ravel()
             return v / np.linalg.norm(v)
         from tidy3d.plugins.mode import ModeSolver
-        d = _cached_solve(ModeSolver(
+        d = cached_solve(ModeSolver(
             simulation=sim, plane=plane,
             mode_spec=src.mode_spec, freqs=[float(fr)], colocate=True))
         v = np.concatenate([np.asarray(getattr(d, n).isel(f=0, mode_index=mi)).ravel()
@@ -1185,13 +1319,13 @@ def _check_broadband(sim: td.Simulation, src, plane: td.Box, cut=None) -> float:
 
 
 def _mode_profile_at(ctx: _SolveCtx, pl: _Plane,
-                     f_inj: float) -> tuple[dict, complex, float, complex]:
+                     f_inj: float) -> tuple[dict, complex, float, dict]:
     """Solve the mode on ``plane`` at ``f_inj`` and place it into the whole transverse plane:
     ``(prof, n_eff, k_prop, ph)``.
 
     ``prof`` holds the four tangential components (with neither the snap phase nor the half-cell
     phase applied); ``k_prop`` is the wavenumber that actually advances on the grid; ``ph`` is
-    the half-cell phase factor of the H plane. Shared by the main path and the broadband
+    the half-cell phase factor of the H plane, for ``Hy`` and ``Hz``. Shared by the main path and the broadband
     correction loop.
 
     The incident plane of H sits half a cell **upstream in the propagation direction**: ks-½
@@ -1203,13 +1337,15 @@ def _mode_profile_at(ctx: _SolveCtx, pl: _Plane,
     """
     src = ctx.src
     if ctx.cut is not None:
-        prof, n_eff = guided.source_profile(ctx.cut, src.mode_spec, int(src.mode_index), f_inj)
+        prof, n_eff = guided.source_profile(ctx.cut, src.mode_spec, int(src.mode_index), f_inj,
+                                            src.direction)
     else:
         prof, n_eff = _tidy3d_profile(ctx, pl, f_inj)
     beta = 2 * np.pi * f_inj / C_0 * n_eff.real         # 1/m (the β the transverse operator sees)
     dl_h = ctx.dl_h
     k_prop = _k_num(beta, dl_h) if _disc_on() else beta   # wavenumber advancing on the grid
-    ph = np.exp(ctx.half_sign * 1j * k_prop * dl_h / 2.0)
+    ph = {name: np.exp(ctx.half_sign * 1j * k_prop * dl_h / 2.0 * ctx.slow[name])
+          for name in ("Hy", "Hz")}
     return prof, n_eff, k_prop, ph
 
 
@@ -1219,9 +1355,12 @@ def _tidy3d_profile(ctx: _SolveCtx, pl: _Plane, f_inj: float) -> tuple[dict, com
 
     src, grid = ctx.src, ctx.grid
     t1, t2, ax = pl.t1, pl.t2, pl.ax
-    md = _cached_solve(ModeSolver(
-        simulation=ctx.sim, plane=ctx.plane,
-        mode_spec=src.mode_spec, freqs=[f_inj], colocate=False))
+    # The backward mode is the forward one with H turned round, which the update does, except in a
+    # guide that leaves the plane at an angle: that one is solved for, and its H turned here.
+    leans = bool(src.mode_spec.angle_theta) and src.direction == "-"
+    md = cached_solve(ModeSolver(
+        simulation=ctx.sim, plane=ctx.plane, mode_spec=src.mode_spec, freqs=[f_inj], colocate=False,
+        **({"direction": "-"} if leans else {})))
     sel = {"f": 0, "mode_index": int(src.mode_index)}
     n_eff = complex(np.asarray(md.n_eff.isel(**sel)))
     prof = {}
@@ -1236,12 +1375,14 @@ def _tidy3d_profile(ctx: _SolveCtx, pl: _Plane, f_inj: float) -> tuple[dict, com
         a3 = np.asarray(a.data, dtype=np.complex128).reshape(
             co[0].size, co[1].size, co[2].size)
         arr = np.transpose(a3, (t1, t2, ax))[:, :, 0]
+        if leans and nm[0] == "H":
+            arr = -arr
         prof[nm] = _place(arr, [co[0], co[1], co[2]], grid, kind, tangs=(t1, t2))
     return prof, n_eff
 
 
 def _broadband_terms(ctx: _SolveCtx, pl: _Plane, dx: float,
-                     prof: dict, ph: complex) -> dict:
+                     prof: dict, ph: dict) -> dict:
     """Broadband correction terms. The expansion (an identity, since Σₖ Lₖ ≡ 1):
         P(f) ≈ P₀ + Σₖ Lₖ(f)·(Pₖ - P₀)
     It is written as a base term plus corrections rather than as Σₖ LₖPₖ so that the base term
@@ -1257,11 +1398,12 @@ def _broadband_terms(ctx: _SolveCtx, pl: _Plane, dx: float,
         fk_inj = _freq_eff(float(fk), dt) if _disc_on() else float(fk)
         pk_all, _n_eff_k, k_prop_k, ph_k = _mode_profile_at(ctx, pl, fk_inj)
         for nm, _td_nm, _kind in comps:
-            pk = pk_all[nm] * np.exp(1j * pl.direction * k_prop_k * dx)  # snap phase, node k_prop
-            stacks[nm].append(pk * (ph_k if nm[0] == "H" else 1.0))
+            # snap phase, node k_prop
+            pk = pk_all[nm] * np.exp(1j * pl.direction * k_prop_k * dx * ctx.slow[nm])
+            stacks[nm].append(pk * ph_k.get(nm, 1.0))
     ae_k, ah_k = _bb_amps(src.source_time, nodes, sim.num_time_steps, dt)
     base = {"Ey": prof["Ey"], "Ez": prof["Ez"],
-            "Hy": prof["Hy"] * ph, "Hz": prof["Hz"] * ph}
+            "Hy": prof["Hy"] * ph["Hy"], "Hz": prof["Hz"] * ph["Hz"]}
     return {
         "bb_ey": np.ascontiguousarray(np.stack(stacks["Ey"]) - base["Ey"]),
         "bb_ez": np.ascontiguousarray(np.stack(stacks["Ez"]) - base["Ez"]),
@@ -1270,6 +1412,14 @@ def _broadband_terms(ctx: _SolveCtx, pl: _Plane, dx: float,
         "bb_amp_e": np.ascontiguousarray(ae_k),
         "bb_amp_h": np.ascontiguousarray(ah_k),
     }
+
+
+def by_our_solver(sim, spec) -> bool:
+    """Whether OpenEM's own mode solver (:mod:`openem.scene.guided`) works out the modes: for
+    simulations of OpenEM's own objects, and where the waveguide leaves the plane at an angle and
+    the add-on package of Tidy3D, whose mode solver that takes, is not in use."""
+    from openem.scene import subpixel
+    return is_own(sim) or (bool(spec.angle_theta) and subpixel.averaging() == "native")
 
 
 def mode_source(sim: td.Simulation, src, grid) -> ModeSource:
@@ -1285,28 +1435,14 @@ def mode_source(sim: td.Simulation, src, grid) -> ModeSource:
 
     ax = normal_axis(src.size)
     t1, t2 = cyclic_axes(ax)
-    if src.mode_spec.bend_radius is not None:
-        raise NotImplementedError(
-            f"the mode_spec of ModeSource carries bend_radius={src.mode_spec.bend_radius}: "
-            "the phase front of a bent mode is not a plane in Cartesian coordinates, so a "
-            "TF/SF injection on a plane with a single β gives an incident field that does not "
-            "satisfy the source-free Maxwell equations in that region, and the TF/SF becomes a "
-            "positive feedback loop. ModesBentAngled was measured to diverge exponentially "
-            "between steps 8,000 and 12,000 (the 4,800-step early termination happened to hide "
-            "it)."
-        )
     plane = _solve_plane(sim, src, ax)
-    cut = guided.cut(sim, grid, plane) if is_own(sim) else None
-    if cut is not None and src.mode_spec.angle_theta:
-        raise NotImplementedError(
-            f"a mode source whose waveguide leaves its plane at an angle (angle_theta="
-            f"{src.mode_spec.angle_theta}) is not offered; put the plane across the waveguide")
+    cut = guided.cut(sim, grid, plane) if by_our_solver(sim, src.mode_spec) else None
     bb_mismatch = 0.0
     if int(src.num_freqs) != 1:
         bb_mismatch = _check_broadband(sim, src, plane, cut)
     direction = sign_of(src.direction)
     ks = plane_index(grid, ax, src.center[ax])
-    f0 = float(src.source_time.freq0)
+    f0 = waveform.central_frequency(src.source_time)
 
     # **Fully discrete, consistent injection**: the mode of continuous Maxwell is not an
     # eigenmode of Yee + leapfrog, so using it as the TF/SF incident field leaves a backward
@@ -1318,8 +1454,10 @@ def mode_source(sim: td.Simulation, src, grid) -> ModeSource:
     pl = _Plane.of(ax, ks, direction)
     ctx = _SolveCtx(sim, plane, src, grid, comps,
                     dl_h=float(grid.axes[ax].dl[upstream_h_index(ks, direction)]),
-                    half_sign=_half_cell_sign(), cut=cut)
+                    half_sign=_half_cell_sign(), cut=cut,
+                    slow=_along_a_bend(grid, src, ax, comps))
     prof, n_eff, k_prop, ph = _mode_profile_at(ctx, pl, f_inj)
+    slow = ctx.slow
     # Snap-phase compensation on the source plane (2026-09-05): Tidy3D references the mode phase
     # to **the source center the user gave**, x_c, and propagates it to the snapped grid line
     # x_e as e^{iβ·dir·(x_e-x_c)}. We used to reference x_e instead, which gave every downstream
@@ -1331,8 +1469,7 @@ def mode_source(sim: td.Simulation, src, grid) -> ModeSource:
     # 1.61×). Each node of the broadband correction applies this with its own β_k.
     x_e = float(grid.axes[ax].edges[ks])
     x_c = float(src.center[ax]) * UM
-    snap_phase = np.exp(1j * direction * k_prop * (x_e - x_c))
-    prof = {k: v * snap_phase for k, v in prof.items()}
+    prof = {k: v * np.exp(1j * direction * k_prop * (x_e - x_c) * slow[k]) for k, v in prof.items()}
 
     n = np.arange(sim.num_time_steps + 1, dtype=np.float64)
     dt = float(sim.dt)
@@ -1351,7 +1488,7 @@ def mode_source(sim: td.Simulation, src, grid) -> ModeSource:
         plane_index=ks, direction=direction, axis=ax,
         ey_inc=np.ascontiguousarray(prof["Ey"]),
         ez_inc=np.ascontiguousarray(prof["Ez"]),
-        hy_inc=np.ascontiguousarray(prof["Hy"] * ph),
-        hz_inc=np.ascontiguousarray(prof["Hz"] * ph),
+        hy_inc=np.ascontiguousarray(prof["Hy"] * ph["Hy"]),
+        hz_inc=np.ascontiguousarray(prof["Hz"] * ph["Hz"]),
         amp_e=np.ascontiguousarray(amp_e), amp_h=np.ascontiguousarray(amp_h),
         n_eff=n_eff, **bb)

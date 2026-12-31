@@ -123,16 +123,6 @@ def test_spatial_data_array_phase_varies_per_cell():
         "it has probably been filled with a constant again")
 
 
-def test_refuse_conductivity_modulation():
-    stm = td.SpaceTimeModulation(
-        time_modulation=td.ContinuousWaveTimeModulation(freq0=FM, amplitude=0.5),
-        space_modulation=td.SpaceModulation(amplitude=1.0))
-    med = td.Medium(permittivity=2.0, conductivity=100.0, allow_gain=True,
-                    modulation_spec=td.ModulationSpec(conductivity=stm))
-    with pytest.raises(NotImplementedError):
-        scene_mod.from_simulation(_slab_sim(med))
-
-
 def test_dispersive_modulated_scene_builds():
     """Dispersion plus time modulation: this works at the Scene level (2026-08-30).
 
@@ -207,15 +197,14 @@ def test_dispersive_modulated_tables_carry_s_and_g():
     assert np.abs(gg).max() > 0.0, "G is all zeros in a dispersive scene; it was not read from g_dense"
 
 
-def test_refuse_lossy_scene_with_modulation():
+def test_a_lossy_structure_beside_a_modulated_one():
     sim = _slab_sim(_modulated())
     lossy = td.Structure(
         geometry=td.Box(center=(0, 0, 1.0), size=(td.inf, td.inf, 0.2)),
         medium=td.Medium(permittivity=2.0, conductivity=50.0))
-    sim = sim.updated_copy(structures=list(sim.structures) + [lossy],
-                           subpixel=False)
-    with pytest.raises(NotImplementedError, match="lossy"):
-        scene_mod.from_simulation(sim)
+    sc = scene_mod.from_simulation(sim.updated_copy(
+        structures=list(sim.structures) + [lossy], subpixel=False))
+    assert sc.any_modulation and sc.any_loss
 
 
 # ------------------------------------------------------------ degeneracy at zero amplitude

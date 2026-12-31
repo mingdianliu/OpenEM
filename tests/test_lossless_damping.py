@@ -123,7 +123,7 @@ def test_material_tables_zeta_strictly_left_half_plane():
             source_time=td.GaussianPulse(freq0=2e14, fwidth=2e13))])
     mediums = [sim.medium, td.material_library["cSi"]["Palik_Lossless"]]
     freqs = np.linspace(1.8e14, 2.1e14, 4)
-    t = disp_mod._material_tables(sim, mediums, freqs)
+    t = disp_mod._material_tables(float(sim.dt), mediums, freqs)
     for zinf, p, r in t["zeta_of"]:
         if p.size:
             assert float(np.max(p.real)) < 0.0, "ζ poles must lie strictly in the left half plane"

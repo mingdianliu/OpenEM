@@ -49,14 +49,17 @@ RESULTS_DIR = pathlib.Path(_r) if _r else None
 #: directory.
 CACHE_DIR = pathlib.Path(os.environ.get("OPENEM_CACHE_DIR", ".openem_cache"))
 
+from openem import colocate as colocate_mod
 from openem import knobs, normalize, serialize
 from openem import flux as flux_mod
 from openem import grid as grid_mod
 from openem.grid import YEE_ON_EDGE
 from openem.model import COMPONENTS
 from openem import scene as scene_mod
-from openem.scene import mode_ahead
-from openem.scene.kinds import is_a, is_own, library
+from openem.scene import derived, mode_ahead, poles as _poles
+from openem.scene.kinds import is_a, is_own, library, name_of
+from openem.scene.sources import norm_source_time
+from openem.scene.unread import note
 from openem.units import C_UM
 
 _LAST_QUEUE: dict = {}
@@ -228,6 +231,25 @@ def _shim_web_batch() -> None:
     _w.Batch = _LocalBatch
 
 
+
+
+def _shim_mode_web() -> None:
+    """Replace the ``run`` and ``run_batch`` of tidy3d.plugins.mode.web, by which a notebook sends a
+    ``ModeSolver`` to the server without going through ``web.run``, with the local solve.
+    """
+    try:
+        import tidy3d.plugins.mode.web as _mw
+    except Exception:
+        return
+
+    def _run(mode_solver, *_a, verbose=True, **_k):
+        return openem_run(mode_solver, verbose=verbose)
+
+    def _run_batch(mode_solvers, *_a, verbose=True, **_k):
+        return [openem_run(ms, verbose=verbose) for ms in mode_solvers]
+
+    _mw.run = _run
+    _mw.run_batch = _run_batch
 
 
 def _with_courant(sim, c: float):
@@ -549,6 +571,7 @@ def shim_notebooks() -> None:
     _shim_web_billing()
     _shim_design_batch()
     _shim_web_batch()
+    _shim_mode_web()
 
 
 shim_notebooks()
@@ -782,7 +805,7 @@ def _comp_coords(grid, comp, colocate=False):
     return out
 
 
-def _field_data_td(sim, mon, ours, nm, freqs):
+def _field_data_td(sim, sc, mon, ours, nm, freqs):
     """Direct copy into FieldData: ``tdf:<name>|<component>`` is already in Tidy3D's convention,
     (x, y, z, f).
 
@@ -791,7 +814,7 @@ def _field_data_td(sim, mon, ours, nm, freqs):
     """
     lib = library(sim)
     grid = sim.discretize_monitor(mon)
-    s = _denorm_spectrum(sim, freqs)
+    s = _denorm_spectrum(sim, sc, freqs)
     comps = {}
     for comp in COMPONENTS:
         k = f"tdf:{nm}|{comp}"
@@ -830,6 +853,15 @@ def _snap_thin_axis_target(t_m, srcax, edges_m):
     return np.array([min(max(snapped, lo), hi)])
 
 
+def _by_way_of(sim, sc, mon):
+    """The edges of the grid when the colocated fields of ``mon`` are to follow those of Tidy3D
+    (:func:`openem.colocate.interp_to`); an object of OpenEM has the value nearest to the truth,
+    straight from where the component is known."""
+    if is_own(sim) or not getattr(mon, "colocate", False):
+        return None
+    return [a.edges for a in sc.grid.axes]
+
+
 def _field_data(sim, sc, mon, raw, freqs, norm):
     """FieldData: raw (6, nf, ni, nj, nk) turned into six ScalarFieldDataArray."""
     lib = library(sim)
@@ -842,8 +874,9 @@ def _field_data(sim, sc, mon, raw, freqs, norm):
             mon, *_comp_coords(grid, comp, colocate=_colo))
         # OpenEM stores its own native Yee positions; interpolate onto this monitor's component
         # coordinates, in metres
-        src = colocate.sample_coords(sc.grid, mon_origin(sc, mon),
-                                     mon_box(sc, mon), comp)
+        values, src = colocate.with_neighbours(
+            sc, raw[ci], colocate.sample_coords(sc.grid, mon_origin(sc, mon), mon_box(sc, mon), comp),
+            mon_origin(sc, mon), [np.asarray(c) * 1e-6 for c in (xc, yc, zc)], freqs)
         # Clip the target coordinates into the sampled range; the monitor grid may extend half a cell
         # beyond our storage box
         tgt = []
@@ -856,7 +889,7 @@ def _field_data(sim, sc, mon, raw, freqs, norm):
             # Snap only when colocate=True: with colocate=False, H sits at cell centers and must not
             # be interpolated onto the E layer.
             tgt.append(_snap_thin_axis_target(t_m, srcax, sc.grid.axes[ai].edges) if _colo else t_m)
-        vals = colocate.interp_to(raw[ci], src, tgt)
+        vals = colocate.interp_to(values, src, tgt, _by_way_of(sim, sc, mon))
         vals = (vals / norm[:, None, None, None]).transpose(1, 2, 3, 0)
         comps[comp] = lib.ScalarFieldDataArray(
             vals, coords=dict(x=xc, y=yc, z=zc, f=freqs))
@@ -909,24 +942,33 @@ def _adjoint_coefficient(sim) -> complex | None:
     return complex(a * np.exp(1j * p))
 
 
-def _denorm_spectrum(sim, freqs):
+def _denorm_spectrum(sim, sc, freqs):
     """The complex factor to multiply back at readout; ``None`` when none is needed.
 
-    Two cases, which can stack:
+    Our divisor holds the full spectrum of the source that the scene is normalized by
+    (:func:`openem.scene.sources.norm_source_time`), coefficient included. What has to come back is
 
-    * the reference solver did no source normalization (``normalize_index is None``): multiply back
-      the source spectrum ``S(f)``; see :func:`openem.normalize.td_source_spectrum` for the rule and
-      its derivation.
-    * **an adjoint simulation**: multiply back the source coefficient; see
-      :func:`_adjoint_coefficient`.
+    * all of it when the reference solver did no source normalization (``normalize_index is None``);
+      see :func:`openem.normalize.td_source_spectrum` for the rule and its derivation;
+    * otherwise the coefficient of the source ``normalize_index`` (see
+      :func:`_adjoint_coefficient`), and, when that is a source with another pulse than ours, the
+      ratio of the two spectra.
     """
-    out = None
-    if getattr(sim, "normalize_index", 0) is None and sim.sources:
-        out = normalize.td_source_spectrum(sim.sources[0].source_time, freqs,
-                                           sim.dt, sim.num_time_steps)
-    c = _adjoint_coefficient(sim)
-    if c is not None:
-        out = c if out is None else out * c
+    if not sim.sources:
+        return None
+    ours = norm_source_time(sim, sc)
+
+    def spectrum(source_time):
+        return normalize.td_source_spectrum(source_time, freqs, sim.dt, sim.num_time_steps)
+
+    index = getattr(sim, "normalize_index", 0)
+    if index is None:
+        return spectrum(ours)
+    out = _adjoint_coefficient(sim)
+    theirs = sim.sources[index if 0 <= index < len(sim.sources) else 0].source_time
+    if theirs is not ours and theirs != ours:
+        ratio = spectrum(ours) / spectrum(theirs)
+        out = ratio if out is None else out * ratio
     return out
 
 
@@ -946,7 +988,7 @@ def _box_flux_data(sim, sc, mon, ours, box, faces):
         vals = vals + flux_mod.monitor_flux(
             ours[f"mon:{fn}"], sc.grid, f) * f.normal_dir
     vals = vals / normalize.flux_norm(sc, fs)
-    s = _denorm_spectrum(sim, fs)
+    s = _denorm_spectrum(sim, sc, fs)
     if s is not None:
         vals = vals * np.abs(s) ** 2
     lib = library(sim)
@@ -991,6 +1033,9 @@ def _rayleigh_check(sim, sc, spec, tol=0.02):
                                                     # decomposition does not hold
             return
         Ls.append(L)
+        if sc.tilt is not None:
+            bvs.append(sc.tilt.shift[t] * L * 1e6 / C_UM)          # per hertz
+            continue
         bv = 0.0
         try:
             b = sim.boundary_spec.to_list[t][0]
@@ -1004,13 +1049,14 @@ def _rayleigh_check(sim, sc, spec, tol=0.02):
         eps = 1.0
     n = float(np.sqrt(max(eps, 1e-12)))
     for f in np.atleast_1d(np.asarray(spec.freqs, float)):
+        turn = bvs if sc.tilt is None else [b * f for b in bvs]
         k0 = 2 * np.pi * n * f / C_UM * 1e6       # 1/m, since grid.edges is in metres
         M = [int(k0 * L / (2 * np.pi)) + 1 for L in Ls]
         worst, wm = None, 1e9
         for m1 in range(-M[0], M[0] + 1):
             for m2 in range(-M[1], M[1] + 1):
-                kt2 = (2 * np.pi * (m1 + bvs[0]) / Ls[0]) ** 2 + \
-                      (2 * np.pi * (m2 + bvs[1]) / Ls[1]) ** 2
+                kt2 = (2 * np.pi * (m1 + turn[0]) / Ls[0]) ** 2 + \
+                      (2 * np.pi * (m2 + turn[1]) / Ls[1]) ** 2
                 r = abs(k0 ** 2 - kt2) / k0 ** 2
                 if r < wm:
                     wm, worst = r, (m1, m2)
@@ -1048,10 +1094,10 @@ def _plane_flux_data(sim, sc, mon, ours, spec):
         pass
     vals = flux_mod.monitor_flux(ours[f"mon:{mon.name}"], sc.grid, spec) * float(spec.normal_dir)
     if getattr(sc, "sources", None):
-        vals = vals / normalize.plane_flux_divisor(sc, spec, fs)
+        vals = vals / normalize.plane_flux_divisor(sc, fs)
     else:
         vals = vals / normalize.flux_norm(sc, fs)
-    s = _denorm_spectrum(sim, fs)
+    s = _denorm_spectrum(sim, sc, fs)
     if s is not None:
         vals = vals * np.abs(s) ** 2
     lib = library(sim)
@@ -1059,33 +1105,29 @@ def _plane_flux_data(sim, sc, mon, ours, spec):
                         flux=lib.FluxDataArray(vals, coords=dict(f=fs)))
 
 
-def _norm_source_time(sim, sc):
-    """Pick the matching Tidy3D source under the same priority as normalize.source_table (TFSF, then
-    plane wave, then mode source or Gaussian beam, then current source) and take its source_time;
-    fall back to the normalize_index source when nothing matches.
-    """
-    order = []
-    if getattr(sc, "tfsf_sources", None):
-        order.append(("TFSF",))
-    if getattr(sc, "sources", None):
-        order.append(("PlaneWave",))
-    if getattr(sc, "mode_sources", None):
-        order.append(("ModeSource", "GaussianBeam", "AstigmaticGaussianBeam", "PlaneWave"))
-    if getattr(sc, "dipoles", None):
-        order.append(("PointDipole", "UniformCurrentSource", "CustomCurrentSource",
-                      "CustomFieldSource"))
-    for names in order:
-        for src in sim.sources:
-            if is_a(src, *names):
-                return src.source_time
-    return sim.sources[sim.normalize_index or 0].source_time
-
-
 def _time_scale(sim, sc) -> float:
     """The time-domain conversion factor lambda, where E_ours(t) = lambda * E_td3d(t); see
     normalize.time_scale.
     """
-    return normalize.time_scale(sc, _norm_source_time(sim, sc), sim.dt, sim.num_time_steps)
+    return normalize.time_scale(sc, norm_source_time(sim, sc), sim.dt, sim.num_time_steps)
+
+
+def _derived_data(sim, sc, mon, ours):
+    """The data of a monitor of :mod:`openem.scene.derived`."""
+    from openem.nb import derived as readout
+    if is_a(mon, "MediumMonitor"):
+        return _perm_data(sim, sc, mon)
+    if is_a(mon, "PointCloudPermittivityMonitor"):
+        return readout.point_cloud_permittivity(sim, sc, mon)
+    denorm = _denorm_spectrum(sim, sc, np.atleast_1d(np.asarray(mon.freqs, float)))
+    if is_a(mon, "DipoleEmissionMonitor"):               # a kind of PointCloudFieldMonitor there
+        return readout.dipole_emission_data(sim, sc, mon, ours, denorm)
+    if is_a(mon, "PointCloudFieldMonitor"):
+        return readout.point_cloud_data(sim, sc, mon, ours, denorm)
+    grid = sim.discretize_monitor(mon)
+    return readout.overlap_data(
+        sim, sc, mon, ours, denorm, None if is_own(sim) else [a.edges for a in sc.grid.axes],
+        lambda name: _comp_coords(grid, name, colocate=bool(mon.colocate)))
 
 
 def _flux_time_data(sim, sc, mon, ours):
@@ -1096,17 +1138,37 @@ def _flux_time_data(sim, sc, mon, ours):
     m^2 while the reference uses um^2. The time axis is the sample step times dt. Returns None when
     the scene has no matching spec.
     """
-    spec = {m.name: m for m in
-            (getattr(sc, "flux_time_monitors", []) or [])}.get(mon.name)
-    if spec is None:
+    specs = {m.name: m for m in sc.flux_time_monitors}
+    # A monitor with a volume was recorded as its faces: what leaves it is the sum of what goes
+    # through each of them outwards, which is the way they count
+    names = next((b.face_names for b in sc.box_flux_monitors if b.name == mon.name), (mon.name,))
+    if any(n not in specs or f"ftm:{n}" not in ours for n in names):
         return None
+    spec = specs[names[0]]
     from openem.units import UM as _UM
     lam = _time_scale(sim, sc)
-    arr = np.asarray(ours[f"ftm:{mon.name}"], float) / (lam * lam * _UM * _UM)
+    arr = sum(np.asarray(ours[f"ftm:{n}"], float) for n in names) / (lam * lam * _UM * _UM)
     ts = (spec.step_begin + np.arange(arr.size) * spec.interval) * sc.dt
     lib = library(sim)
     return lib.FluxTimeData(monitor=mon,
                             flux=lib.FluxTimeDataArray(arr, coords=dict(t=ts)))
+
+
+def _mode_time_data(sim, sc, mon, ours):
+    """The amplitudes of modes over time (:mod:`openem.scene.mode_time`), in the scale of the
+    pulse; None when the scene has no matching spec."""
+    spec = next((m for m in sc.mode_time_monitors if m.name == mon.name), None)
+    if spec is None or f"ftm:{mon.name}" not in ours:
+        return None
+    raw = np.asarray(ours[f"ftm:{mon.name}"]) / _time_scale(sim, sc)
+    count = spec.n_complex.size
+    lib, order = library(sim), np.arange(count)
+    ts = (spec.step_begin + np.arange(len(raw)) * spec.interval) * sc.dt
+    return lib.ModeTimeData(
+        monitor=mon, n_complex=lib.ModeIndexDataArray(
+            spec.n_complex[None], coords=dict(f=[spec.freq], mode_index=order)),
+        amps=lib.ModeAmpsTimeDataArray(np.stack([raw[:, :count], raw[:, count:]]), coords=dict(
+            direction=["+", "-"], t=ts, mode_index=order)))
 
 
 def _refuse_nonfinite_ours(ours) -> None:
@@ -1165,6 +1227,7 @@ def build(sim, sc, ours, provenance=None):
         _refuse_nonfinite_ours(ours)
         _refuse_energy_growth(ours)
     except DivergenceError as _e:
+        _advise_on_layers(sim)
         raise _e.attach(sim, sc, ours)
     fmon = {m.name: m for m in sc.field_monitors}
     xmon = {m.name: m for m in sc.flux_monitors}
@@ -1207,7 +1270,7 @@ def build(sim, sc, ours, provenance=None):
             if getattr(sc, "sources", None) and _spec is not None:
                 _fs = np.asarray(_spec.freqs, float)
                 _diff_pinc[_nm] = np.asarray(
-                    normalize.plane_flux_divisor(sc, _spec, _fs), float)
+                    normalize.plane_flux_divisor(sc, _fs), float)
             else:
                 # With no plane wave source (a point dipole, a mode source and so on), tidy3d's amps
                 # are absolute quantities and "the sum of the flux over the orders" must not be the
@@ -1247,34 +1310,40 @@ def build(sim, sc, ours, provenance=None):
             # Already in Tidy3D convention, so copy directly; the coordinates come from tdc: and
             # match the reference point for point
             fs = np.asarray(fmon[nm].freqs, float)
-            data.append(_field_data_td(sim, mon, ours, nm, fs))
+            data.append(_field_data_td(sim, sc, mon, ours, nm, fs))
         elif f"fld:{nm}" in ours and nm in fmon:
             m = fmon[nm]
             fs = np.asarray(m.freqs, float)
             _n = normalize.field_norm(sc, fs)
-            _s = _denorm_spectrum(sim, fs)
+            _s = _denorm_spectrum(sim, sc, fs)
             if _s is not None:
                 _n = _n / _s          # dividing it out of the divisor multiplies it into the data
             data.append(_field_data(sim, sc, mon, ours[f"fld:{nm}"], fs, _n))
-        elif tname == "ModeMonitor":
+        elif tname in ("ModeMonitor", "MicrowaveModeMonitor"):
             md = _mode_data(sim, sc, mon, ours)
             if md is not None:
                 data.append(md)
+        elif derived.is_derived(mon):
+            data.append(_derived_data(sim, sc, mon, ours))
         elif tname == "PermittivityMonitor":
             data.append(_perm_data(sim, sc, mon))
-        elif tname == "ModeSolverMonitor":
+        elif tname in ("ModeSolverMonitor", "MicrowaveModeSolverMonitor"):
             msd = _mode_solver_monitor_data(sim, mon)
             if msd is not None:
                 data.append(msd)
         elif tname == "FieldTimeMonitor" and f"tim:{nm}" in ours:
             data.append(_fieldtime_data(sim, sc, mon, ours))
         elif tname in ("FieldProjectionKSpaceMonitor", "FieldProjectionAngleMonitor",
-                       "FieldProjectionCartesianMonitor"):
+                       "FieldProjectionCartesianMonitor", "DirectivityMonitor"):
             kd = _kspace_data(sim, sc, mon, ours)
             if kd is not None:
                 data.append(kd)
-        elif tname == "FluxTimeMonitor" and f"ftm:{nm}" in ours:
-            ftd = _flux_time_data(sim, sc, mon, ours)
+            else:
+                print(f"[openem] monitor {nm}: the projection could not be worked out, so the "
+                      "results have no data for it", flush=True)
+        elif tname in ("FluxTimeMonitor", "ModeTimeMonitor", "AuxFieldTimeMonitor"):
+            ftd = {"FluxTimeMonitor": _flux_time_data, "ModeTimeMonitor": _mode_time_data,
+                   "AuxFieldTimeMonitor": _carrier_data}[tname](sim, sc, mon, ours)
             if ftd is not None:
                 data.append(ftd)
     # A minimal log: some notebooks parse sim_data.log (one reads "Field projection time (s):").
@@ -1286,6 +1355,7 @@ def build(sim, sc, ours, provenance=None):
     try:
         _check_divergence(sd)
     except DivergenceError as _e:
+        _advise_on_layers(sim)
         raise _e.attach(sim, sc, ours)
     return sd
 
@@ -1327,6 +1397,24 @@ GROWTH_REBOUND = 1e3
 #: in a passive structure no mode can have |amp|^2 above 1. A factor of 10 margin is allowed, and N
 #: coherently superposed mode sources relax it by N^2. One diverging member measured |amp|^2 = 1.5e7.
 MODE_AMP2_MAX = 10.0
+
+
+def _advise_on_layers(sim) -> None:
+    """Name the remedy for a run that grew although nothing in it is wrong: some of the waves along
+    a thin metal film run backwards, and a PML makes a backward wave grow. In a scene with a film of
+    50 nm neither a thicker PML nor a frequency shift in it stopped the growth; the other two kinds
+    of layers did, and so did a film that ends before them."""
+    sides = [getattr(getattr(sim.boundary_spec, axis), side) for axis in "xyz"
+             for side in ("minus", "plus")]
+    if not sim.sources or not any(name_of(side) == "PML" for side in sides):
+        return
+    middle = float(np.mean(sim.sources[0].source_time.frequency_range()))
+    parts = [part for st in sim.structures for part in _poles.medium_parts(st.medium)
+             if hasattr(part, "pole_residue")]
+    if any(np.any(np.real(part.eps_model(middle)) < 0) for part in parts):
+        note("the fields grew in a simulation with a metal and a PML. A thin metal film that runs "
+             "into a PML can make them grow: use StablePML or Absorber there, or end the film "
+             "before the layers")
 
 
 def _refuse_energy_growth(ours) -> None:
@@ -1516,16 +1604,16 @@ def _mode_data(sim, sc, mon, ours):
     # flux; one coupling efficiency then came out as 1.4e11 against a reference value of 0.97.
     # The k-space projection path (_kspace_data) has passed norm this way for some time.
     _n = np.asarray(normalize.field_norm(sc, fs), dtype=np.complex128)
-    _s = _denorm_spectrum(sim, fs)
+    _s = _denorm_spectrum(sim, sc, fs)
     if _s is not None:
         _n = _n / _s
-    if is_own(sim):
+    if modes.by_our_solver(sim, mon.mode_spec):
         from openem import colocate
         from openem.scene import guided
         plane, raw = modes.plane_monitor(mon), ours[f"fld:{mspec.plane_name}"]
-        return guided.monitor_data(
+        return _as_library(sim, guided.monitor_data(
             sim, sc.grid, mon, raw / _n[None, :, None, None, None],
-            lambda name: colocate.sample_coords(sc.grid, mon_origin(sc, plane), mon_box(sc, plane), name))
+            lambda name: colocate.sample_coords(sc.grid, mon_origin(sc, plane), mon_box(sc, plane), name)))
     # A mode plane builds its FieldData through **the same** path as an ordinary FieldMonitor.
     # It used to go through projection.field_data, whose colocation points are "primal boundaries
     # within the monitor bounds, inset by COORD_ATOL at each end, with the normal snapped to the
@@ -1546,7 +1634,9 @@ def _mode_data(sim, sc, mon, ours):
     fd = _field_data(sim, sc, modes.plane_monitor(mon),
                      ours[f"fld:{mspec.plane_name}"], fs, _n)
     md = modes.mode_solver_data(sim, mon)
-    amp = modes.amplitudes(md, fd)         # a dict of '+'/'-', each (nmode, nf)
+    amp = modes.amplitudes(md, fd,         # a dict of '+'/'-', each (nmode, nf)
+                           conjugate=getattr(mon, "conjugated_dot_product", True),
+                           back=modes.backward_modes(sim, mon))
     # ``amp['+']`` is (nmode, nf). coords are given as (direction, mode_index, f), and
     # ``ModeAmpsDataArray`` converts them into its own canonical order (direction, f, mode_index).
     # Remember that when reading its values: slicing directly by (mode, f) slices the frequency axis.
@@ -1570,7 +1660,12 @@ def _mode_data(sim, sc, mon, ours):
             f"({nmode} modes, {len(fs)} frequency points)")
     n_complex = lib.ModeIndexDataArray(
         n_cx, coords=dict(mode_index=np.arange(nmode), f=fs))
-    return lib.ModeData(monitor=mon, amps=amps, n_complex=n_complex)
+    if type(mon).__name__ == "MicrowaveModeMonitor":
+        return lib.MicrowaveModeData(
+            monitor=mon, amps=amps, n_complex=n_complex, **modes.stored_profiles(sim, mon, md),
+            transmission_line_data=md.transmission_line_data)
+    return lib.ModeData(monitor=mon, amps=amps, n_complex=n_complex,
+                        **modes.stored_profiles(sim, mon, md))
 
 
 def _eps_is_freq_independent(sim) -> bool:
@@ -1581,6 +1676,20 @@ def _eps_is_freq_independent(sim) -> bool:
     """
     from openem.scene import media as _media
     return _media.is_freq_independent(sim)
+
+
+def _as_library(sim, data):
+    """The :class:`openem.em.data.ModeData` ``data`` in the class of the library ``sim`` is made
+    with."""
+    if is_own(sim):
+        return data
+    import tidy3d as td
+
+    def array(kind, values):
+        return kind(values.values, coords={d: values[d].values for d in values.dims})
+
+    return td.ModeData(monitor=data.monitor, amps=array(td.ModeAmpsDataArray, data.amps),
+                       n_complex=array(td.ModeIndexDataArray, data.n_complex))
 
 
 def _mode_solver_monitor_data(sim, mon):
@@ -1636,7 +1745,7 @@ def _perm_data(sim, sc, mon):
     _flat_eps = _eps_is_freq_independent(sim)
     out = {}
     for key, (comp, epsarr, pecarr) in comp_of.items():
-        xc, yc, zc = _comp_coords(grid, comp)          # µm
+        xc, yc, zc = _apply_interval_space(mon, *_comp_coords(grid, comp))          # µm
         # The scene's Yee coordinates on each axis, in metres
         sax = []
         for ax in range(3):
@@ -1681,6 +1790,22 @@ def _perm_data(sim, sc, mon):
                            -1.0e8, sub)
         out[key] = lib.ScalarFieldDataArray(
             sub.astype(complex), coords=dict(x=xc, y=yc, z=zc, f=fs))
+    if is_a(mon, "MediumMonitor"):
+        # No medium here is magnetic but a perfect magnetic conductor, which is marked as the
+        # perfect electric one is
+        for a, comp in enumerate(("Hx", "Hy", "Hz")):
+            at = _apply_interval_space(mon, *_comp_coords(grid, comp))
+            held = np.zeros(sc.grid.shape, bool)
+            if sc.conformal is not None:
+                inside = (sc.conformal.face_comp == a) & np.isinf(sc.conformal.face_part)
+                held.ravel()[sc.conformal.face_cell[inside]] = True
+            places = colocate_mod.sample_coords(sc.grid, (0, 0, 0), sc.grid.shape, comp)
+            cells = [np.argmin(np.abs(x[None, :] - np.atleast_1d(c)[:, None] * 1e-6), axis=1)
+                     for x, c in zip(places, at)]
+            values = np.where(held[np.ix_(*cells)], -1.0e8, 1.0)[..., None] * np.ones(len(fs))
+            out[f"mu_{comp[1]}{comp[1]}"] = lib.ScalarFieldDataArray(
+                values.astype(complex), coords=dict(zip("xyzf", (*at, fs))))
+        return lib.MediumData(monitor=mon, grid_expanded=grid, **out)
     return lib.PermittivityData(monitor=mon, grid_expanded=grid, **out)
 
 
@@ -1717,8 +1842,13 @@ def _diffraction_data(sim, sc, mon, ours, pinc):
         # gradient into Re[i*Z] = -Im Z instead of Re Z.
         # Only the phase is divided out, whose modulus is 1: Szm has the form E * conj(H), so a
         # common unit phase cancels exactly and power, efficiency, T and R do not change by a bit.
-        _fnorm = np.asarray(normalize.field_norm(
-            sc, np.atleast_1d(np.asarray(mon.freqs, float))))
+        _fd = np.atleast_1d(np.asarray(mon.freqs, float))
+        _fnorm = np.asarray(normalize.field_norm(sc, _fd))
+        # The coefficient of the source, or its spectrum, comes back here as in every other monitor
+        _sd = _denorm_spectrum(sim, sc, _fd)
+        if _sd is not None:
+            _fnorm = _fnorm / _sd
+            pinc = pinc / np.abs(_sd) ** 2
         _uph = _fnorm / np.abs(_fnorm)                  # (nf,)
         ph = ph / _uph[None, :, None, None]
         ax = int(np.argmin([abs(s) for s in mon.size])) # the normal axis, where size=0
@@ -1761,17 +1891,25 @@ def _diffraction_data(sim, sc, mon, ours, pinc):
             Lt1 = float(_e1[-1] - _e1[0]); Lt2 = float(_e2[-1] - _e2[0])
         bl = sim.boundary_spec
         def _bv(a):
+            """Periods of phase from one cell to the next; one per frequency where they differ."""
+            if sc.tilt is not None:
+                size = float(sc.grid.axes[a].edges[-1] - sc.grid.axes[a].edges[0])
+                return _fd * sc.tilt.shift[a] * size / 2.99792458e8
             b = getattr(bl, "xyz"[a]).minus
             return float(getattr(b, "bloch_vec", 0.0)) if type(b).__name__ == "BlochBoundary" else 0.0
         # A zero-size transverse dimension (a genuinely 2D sim) counts as a single order: dk=0 and
         # that axis has only order 0
         dk1 = 2*np.pi/Lt1 if Lt1 > 0 else 0.0
         dk2 = 2*np.pi/Lt2 if Lt2 > 0 else 0.0
-        k1_0 = _bv(t1)*dk1; k2_0 = _bv(t2)*dk2
         fs = np.atleast_1d(np.asarray(mon.freqs, float))
         C0 = 2.99792458e8
-        # Collect the allowed orders across frequencies, with the first frequency fixing the set;
-        # every diffraction example in the validation set is single-frequency or shares one set
+        k1_0, k2_0 = (np.broadcast_to(_bv(a) * dk, fs.shape) for a, dk in ((t1, dk1), (t2, dk2)))
+        if sc.tilt is not None:
+            # what the time of the run hides: the phase along the surface (openem/tilted.py). It is
+            # taken out again below with the K of the orders; what stays is that of the reference
+            start = sum(sc.tilt.shift[a] * (float(mon.center[a]) * UM_ - sc.tilt.origin[a])
+                        for a in (t1, t2))
+            ph = ph * np.exp(2j * np.pi * fs * start / C0)[None, :, None, None]
         Et1, Et2, Ht1, Ht2 = (ph[i] for i in range(4))   # (nf,n1,n2)
         n1, n2 = ph.shape[2], ph.shape[3]
         # The transverse grid may be **non-uniform**, since an auto grid refines inside a structure
@@ -1783,14 +1921,21 @@ def _diffraction_data(sim, sc, mon, ours, pinc):
         # uniform grid the expression below is bitwise identical to the old FFT.
         # The area elements follow the same rule as flux.area_weights: the E_t1 and H_t2 terms use
         # dl1 * dl2_dual, the E_t2 and H_t1 terms dl1_dual * dl2.
-        def _pos_dl(axis_obj, n):
+        #
+        # The positions count from the center of the monitor, which Tidy3D's amplitudes refer to
+        # along the plane as they do along the normal (below): counted from the edge of the cell,
+        # every odd order has the wrong sign. The E_t1 and H_t2 terms are sampled at the cell
+        # centers along t1 and on the cell edges along t2, the E_t2 and H_t1 terms the other way
+        # round.
+        def _pos_dl(a, n):
+            axis_obj = sc.grid.axes[a]
             dl, dld = _flux_mod2.axis_dl(axis_obj)
             if axis_obj.is_flat:
-                return np.zeros(1), dl, dld
-            e = np.asarray(axis_obj.edges, dtype=np.float64)
-            return (e[:-1] - e[0])[:n], dl[:n], dld[:n]
-        p1, dl1, dld1 = _pos_dl(sc.grid.axes[t1], n1)
-        p2, dl2, dld2 = _pos_dl(sc.grid.axes[t2], n2)
+                return (np.zeros(1), np.zeros(1)), dl, dld
+            e = np.asarray(axis_obj.edges, dtype=np.float64) - float(mon.center[a]) * UM_
+            return (e[:-1][:n], (0.5 * (e[1:] + e[:-1]))[:n]), dl[:n], dld[:n]
+        p1, dl1, dld1 = _pos_dl(t1, n1)
+        p2, dl2, dld2 = _pos_dl(t2, n2)
         wA = np.outer(dl1, dld2) / (Lt1*Lt2)      # area weights for the E_t1 and H_t2 terms
         wB = np.outer(dld1, dl2) / (Lt1*Lt2)      # area weights for the E_t2 and H_t1 terms
         # The orders must be exact integers: for odd n, fftfreq(n)*n gives 0.99999..., which a later
@@ -1798,22 +1943,23 @@ def _diffraction_data(sim, sc, mon, ours, pinc):
         # return a (3, nf) array and the notebook indexed out of range. rint first, then cast.
         m1 = np.rint(np.fft.fftshift(np.fft.fftfreq(n1, d=1.0))*n1).astype(int)
         m2 = np.rint(np.fft.fftshift(np.fft.fftfreq(n2, d=1.0))*n2).astype(int)
-        k1 = k1_0 + m1*dk1; k2 = k2_0 + m2*dk2
         ndir = 1.0 if str(mon.normal_dir) == "+" else -1.0
         # Assemble frequency by frequency
         nf = len(fs)
-        # The center frequency fixes the allowed orders first
-        allowed_x = None
+        # The orders that travel at any of the frequencies
+        travels = np.zeros(n1, dtype=bool)
         acc = {}
         for fi, f0 in enumerate(fs):
             k0 = n_mon * 2*np.pi*f0/C0          # wavenumber in the medium
             # The order sequence matches the previous fftshift(fft2): order m corresponds to
             # k1[m] = k1_0 + m1[m] * dk1
-            K1e = np.exp(-1j*np.outer(k1, p1))     # (n1, n1)
-            K2e = np.exp(-1j*np.outer(k2, p2))     # (n2, n2)
-            def fo(a, w):
-                return K1e @ (a[fi]*w) @ K2e.T
-            E1m, E2m, H1m, H2m = fo(Et1, wA), fo(Et2, wB), fo(Ht1, wB), fo(Ht2, wA)
+            k1 = k1_0[fi] + m1*dk1; k2 = k2_0[fi] + m2*dk2
+            q1, q2 = (m1*dk1, m2*dk2) if sc.tilt is not None else (k1, k2)
+            # (orders, positions), for the samples on the edges and for those at the centers
+            K1e, K1c = (np.exp(-1j*np.outer(q1, p)) for p in p1)
+            K2e, K2c = (np.exp(-1j*np.outer(q2, p)) for p in p2)
+            E1m, H2m = (K1c @ (a[fi]*wA) @ K2e.T for a in (Et1, Ht2))
+            E2m, H1m = (K1e @ (a[fi]*wB) @ K2c.T for a in (Et2, Ht1))
             K1, K2 = np.meshgrid(k1, k2, indexing="ij")
             kz2 = k0**2 - K1**2 - K2**2
             prop = kz2 > 0
@@ -1842,9 +1988,9 @@ def _diffraction_data(sim, sc, mon, ours, pinc):
                 Hzm = -(K1*H1m + K2*H2m)/kz
             # Power of each order along the normal (the normal Poynting component), times the whole face
             Szm = 0.5*np.real(E1m*np.conj(H2m) - E2m*np.conj(H1m)) * (Lt1*Lt2)
-            if allowed_x is None:
-                xm = prop.any(1); allowed_x = np.where(xm)[0]
+            travels |= prop.any(1)
             acc[fi] = (E1m, E2m, Ezm, H1m, H2m, Hzm, Szm, prop, K1, K2, k0)
+        allowed_x = np.where(travels)[0]
         ox = m1[allowed_x].astype(int); oy = m2.astype(int)
         nox, noy = len(ox), len(oy)
         Et = np.zeros((nox, noy, nf), complex); Ep = np.zeros_like(Et)
@@ -1870,8 +2016,12 @@ def _diffraction_data(sim, sc, mon, ours, pinc):
                     # corresponding to Ey and Ez, a y normal to Ex and Ez, and a z normal to Ex and
                     # Ey, i.e. P to E_t1 and S to E_t2. In the local frame at theta=0, Etheta = f_x =
                     # E_t1 and Ephi = f_y = E_t2, exactly as required.
-                    _, et, ep = mon.car_2_sph_field(E1m[ix,jj], E2m[ix,jj], Ezm[ix,jj], th, phi)
-                    _, ht, hp = mon.car_2_sph_field(H1m[ix,jj], H2m[ix,jj], Hzm[ix,jj], th, phi)
+                    # theta counts from the direction the light leaves in, so the normal component
+                    # is the one along normal_dir. With the component along the +axis instead, P
+                    # of a reflected order came out as cos(2 theta) of its size: the total power
+                    # was kept by the rescaling below, the shares of S and P were not.
+                    _, et, ep = mon.car_2_sph_field(E1m[ix,jj], E2m[ix,jj], ndir*Ezm[ix,jj], th, phi)
+                    _, ht, hp = mon.car_2_sph_field(H1m[ix,jj], H2m[ix,jj], ndir*Hzm[ix,jj], th, phi)
                     # tidy3d's DiffractionData.amps uses the wave impedance of the medium at the
                     # monitor, eta = eta0/n (monitor_data.py: eta = ETA_0/sqrt(eps)), with
                     # power = |amps|^2. This used to hardcode vacuum eta0, so in a medium the power
@@ -1882,8 +2032,10 @@ def _diffraction_data(sim, sc, mon, ours, pinc):
                     mag2 = abs(et)**2 + abs(ep)**2
                     _pi = float(pinc[fi] if pinc.size > 1 else pinc[0])
                     eff = abs(Szm[ix,jj])/_pi
-                    # scale makes |amps|^2 equal eff, preserving the s and p shares and the phase
-                    s = np.sqrt(eff/(mag2*norm**2)) if mag2 > 0 else 0.0
+                    # scale makes |amps|^2 equal eff, preserving the s and p shares and the
+                    # phase; a monitor that looks along the negative normal counts its amplitudes
+                    # with the other sign (the archived runs of Tidy3D with such a monitor)
+                    s = ndir*np.sqrt(eff/(mag2*norm**2)) if mag2 > 0 else 0.0
                     Et[ii,jj,fi] = et*s; Ep[ii,jj,fi] = ep*s
                     Ht[ii,jj,fi] = ht*s; Hp[ii,jj,fi] = hp*s
         coords = dict(orders_x=ox, orders_y=oy, f=fs)
@@ -1990,6 +2142,9 @@ def _kspace_data(sim, sc, mon, ours):
             # near field was right all along.
             _fs = np.atleast_1d(np.asarray(mon.freqs, float))
             _inv = 1.0 / np.asarray(normalize.field_norm(sc, _fs), dtype=np.complex128)
+            _s = _denorm_spectrum(sim, sc, _fs)
+            if _s is not None:
+                _inv = _inv * _s
             datas.append(projection.field_data(
                 sim, fm, specs[fm.name], _read_face_with_retry(ours, key, mon.name, fm.name), norm=_inv))
         except Exception as e:
@@ -2061,9 +2216,53 @@ def _fieldtime_data(sim, sc, mon, ours):
     spec = {m.name: m for m in sc.field_time_monitors}.get(mon.name)
     if spec is None:
         return None
-    arr = ours[f"tim:{mon.name}"]              # (nc, nslots, ni, nj, nk)
+    comps = _in_time(sim, sc, mon, spec, ours[f"tim:{mon.name}"], _time_scale(sim, sc))
+    if not comps:
+        return None
+    return lib.FieldTimeData(monitor=mon, grid_expanded=sim.discretize_monitor(mon),
+                             **_first_part(sim, mon, comps))
+
+
+def _first_part(sim, mon, comps: dict) -> dict:
+    """``comps`` with the points beyond the symmetry planes only, and the fields by which Tidy3D's data
+    object mirrors them: ``sim_data.monitor_data`` holds that part of a monitor, and ``sim_data[...]`` all
+    of it. A monitor that reaches further to the lower side of a plane is left whole."""
+    symmetry = tuple(int(v) for v in sim.symmetry)
+    if is_own(sim) or not any(symmetry) or not comps:
+        return comps
+    if any(s and float(c) < float(m) for s, c, m in zip(symmetry, mon.center, sim.center)):
+        return comps
+    out = {}
+    for comp, values in comps.items():
+        for axis, name in enumerate("xyz"):
+            if symmetry[axis] and float(mon.size[axis]) > 0.0:
+                at = np.asarray(values[name])
+                values = values.isel({name: at >= float(sim.center[axis]) - 1e-9})
+        out[comp] = values
+    return dict(out, symmetry=symmetry, symmetry_center=tuple(float(c) for c in sim.center))
+
+
+def _carrier_data(sim, sc, mon, ours):
+    """What an AuxFieldTimeMonitor returns: the density of the free carriers, where the solver has
+    the electric field on which they act, 0 outside the media that have them."""
+    from openem import plane_time
+    spec = next((m for m in sc.carrier_time_monitors if m.name == mon.name), None)
+    if spec is None or f"ftm:{mon.name}" not in ours:
+        return None
+    raw = np.asarray(ours[f"ftm:{mon.name}"])
+    arr = np.zeros((len(spec.comps), len(raw), *spec.box))
+    row, i, j, k = plane_time.entries(sc, spec)[1]
+    arr[row, :, i, j, k] = raw.T
+    return library(sim).AuxFieldTimeData(
+        monitor=mon, grid_expanded=sim.discretize_monitor(mon),
+        **{f"Nf{name[1]}": v for name, v in _in_time(sim, sc, mon, spec, arr, 1.0).items()})
+
+
+def _in_time(sim, sc, mon, spec, arr, lam) -> dict:
+    """``{component: samples over (x, y, z, t)}`` at the points of a monitor, from the samples
+    ``arr`` ``(component, slot, i, j, k)`` of the solver, which are ``lam`` times as large."""
+    lib = library(sim)
     nslots = arr.shape[1]
-    lam = _time_scale(sim, sc)
     ts = (spec.step_begin + np.arange(nslots) * spec.interval) * sc.dt
     grid = sim.discretize_monitor(mon)
     from openem import colocate
@@ -2084,21 +2283,20 @@ def _fieldtime_data(sim, sc, mon, ours):
         # one grid; with False the targets are a subset of the sources, where linear interpolation is
         # bitwise the same as taking the original value. The targets are clipped into the source
         # range, taking the nearest value outside the boundary.
-        src = colocate.sample_coords(sc.grid, spec.origin, spec.box, comp)
+        v, src = colocate.with_neighbours(
+            sc, v, colocate.sample_coords(sc.grid, spec.origin, spec.box, comp), spec.origin,
+            [np.asarray(c, float) * 1e-6 for c in (xc, yc, zc)])
         tgt = []
         for s_um, sa in zip((xc, yc, zc), src):
             s_m = np.asarray(s_um, float) * 1e-6
             tgt.append(np.clip(s_m, float(sa.min()), float(sa.max())))
-        v = colocate.interp_to(v, src, tgt)               # (nslots, x, y, z)
+        v = colocate.interp_to(v, src, tgt, _by_way_of(sim, sc, mon))   # (nslots, x, y, z)
         v = np.moveaxis(v, 0, -1)                          # (x, y, z, t)
         # a run with a phase shift between the cells of a periodic axis records complex fields
         comps[comp] = lib.ScalarFieldTimeDataArray(
             v.astype(complex) if np.iscomplexobj(v) else v.astype(float),
             coords=dict(x=xc, y=yc, z=zc, t=ts))
-    if not comps:
-        return None
-    return lib.FieldTimeData(monitor=mon, grid_expanded=grid, **comps)
-
+    return comps
 
 
 # Helper: take a monitor's origin and box from sc (the field names may differ after folding)

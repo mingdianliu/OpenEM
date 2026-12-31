@@ -15,10 +15,13 @@ from functools import cached_property
 import numpy as np
 
 from openem.em.base import (Component, array, component, entry, extent, finite, instance,
-                            not_negative, number, one_of, point, several)
+                            not_negative, number, one_of, optional, point, several)
+from openem.em.rotation import RotationAroundAxis
 
 #: A point this close to the edge of a polygon, relative to the numbers involved, lies on it
 ROUNDING = 1e-14
+#: Largest angle that one edge of an arc spans: the edges stay within 4e-5 radii of the circle
+ARC_STEP = math.pi / 180
 
 
 def across(axis: int) -> tuple[int, int]:
@@ -43,6 +46,27 @@ class Geometry(Component):
         x, y, z = (np.asarray(v, dtype=np.float64).ravel() for v in (x, y, z))
         return np.broadcast_to(self.inside(x[:, None, None], y[None, :, None], z[None, None, :]),
                                (x.size, y.size, z.size))
+
+    def translated(self, x: float, y: float, z: float) -> "Transformed":
+        """The shape after a shift."""
+        return Transformed(geometry=self, transform=Transformed.translation(x, y, z))
+
+    def scaled(self, x: float = 1.0, y: float = 1.0, z: float = 1.0) -> "Transformed":
+        """The shape after a stretch along the axes about the origin."""
+        return Transformed(geometry=self, transform=Transformed.scaling(x, y, z))
+
+    def rotated(self, angle: float, axis) -> "Transformed":
+        """The shape after a turn about a coordinate axis (0, 1, 2) or a vector through the
+        origin."""
+        return Transformed(geometry=self, transform=Transformed.rotation(angle, axis))
+
+    def reflected(self, normal) -> "Transformed":
+        """The mirror image of the shape in the plane through the origin across ``normal``."""
+        return Transformed(geometry=self, transform=Transformed.reflection(normal))
+
+    def array(self, offsets=None, transforms=None) -> "GeometryArray":
+        """Copies of the shape, see :class:`GeometryArray`."""
+        return GeometryArray(geometry=self, offsets=offsets, transforms=transforms)
 
 
 @component
@@ -211,6 +235,12 @@ class PolySlab(Geometry):
     distance. With a positive ``sidewall_angle`` the cross-section shrinks towards the upper end:
     an edge moves inwards by the tangent of the angle per unit of height, and the polygon given is
     the one at ``reference_plane``.
+
+    ``bulges`` bends edges into arcs of circles, one number per vertex for the edge that starts
+    there: the tangent of a quarter of the angle of the arc, 0 for a straight edge and 1 for half a
+    circle. It is positive when the arc lies to the right of the way from the vertex to the next
+    one, which is outside a polygon whose vertices run counterclockwise. The arcs are drawn as
+    edges of at most :data:`ARC_STEP` each.
     """
 
     vertices: np.ndarray = entry(array(2))
@@ -219,10 +249,17 @@ class PolySlab(Geometry):
     sidewall_angle: float = entry(finite, 0.0)
     reference_plane: str = entry(one_of(*REFERENCE_PLANES), "middle")
     dilation: float = entry(finite, 0.0)
+    bulges: tuple | None = entry(optional(several(finite)), None)
 
     def _check(self) -> None:
         if self.vertices.shape[1] != 2 or len(self.vertices) < 3:
             raise ValueError("PolySlab.vertices must be at least three points of two coordinates")
+        if self.bulges is not None and len(self.bulges) != len(self.vertices):
+            raise ValueError(f"PolySlab.bulges must have one entry for each of the "
+                             f"{len(self.vertices)} vertices, not {len(self.bulges)}")
+        if self.bulges is not None and any(self.bulges) and (self.dilation or self.sidewall_angle):
+            raise NotImplementedError("PolySlab.bulges cannot be combined with a dilation or a "
+                                      "sidewall_angle: draw the arcs as short edges")
         low, high = self.slab_bounds
         if not low <= high:
             raise ValueError(f"PolySlab.slab_bounds must go from the lower to the upper end, not "
@@ -252,8 +289,12 @@ class PolySlab(Geometry):
 
     @cached_property
     def _outline(self) -> np.ndarray:
-        """The vertices counterclockwise, without points that repeat the one before."""
+        """The vertices counterclockwise, with the arcs drawn as short edges and without points
+        that repeat the one before."""
         v = self.vertices
+        if self.bulges is not None and any(self.bulges):
+            v = np.concatenate([_arc(a, b, bulge) for a, b, bulge
+                                in zip(v, np.roll(v, -1, axis=0), self.bulges)])
         v = v[np.any(v != np.roll(v, 1, axis=0), axis=1)]
         return v if len(v) < 3 or _area(v) >= 0 else v[::-1]
 
@@ -310,6 +351,22 @@ class PolySlab(Geometry):
         corners = [[v0 + growth * v1 for v0, v1 in zip(self._outline[:, d],
                                                        self._corner_shift[:, d])] for d in (0, 1)]
         return within & _in_polygon(r[p], r[q], *corners)
+
+
+def _arc(start: np.ndarray, end: np.ndarray, bulge: float) -> np.ndarray:
+    """Points of an arc from ``start`` to ``end``, without its end: the corners of edges that each
+    span the same angle, a little below :data:`ARC_STEP`."""
+    if not bulge or np.array_equal(start, end):
+        return start[None]
+    half = 2 * math.atan(bulge)                      # half of the angle of the arc
+    count = math.ceil(2 * abs(half) / ARC_STEP - 1e-9) + 1
+    chord = end - start
+    # the centre lies to the left of the chord by cot(half) times half of its length
+    center = (start + end) / 2 + np.array([-chord[1], chord[0]]) / (2 * math.tan(half))
+    turn = 2 * half * np.arange(count) / count
+    r = start - center
+    return center + np.stack([np.cos(turn) * r[0] - np.sin(turn) * r[1],
+                              np.sin(turn) * r[0] + np.cos(turn) * r[1]], axis=1)
 
 
 def _area(v: np.ndarray) -> float:
@@ -441,12 +498,30 @@ class Transformed(Geometry):
     def rotation(angle: float, axis) -> np.ndarray:
         """The matrix of a turn about a coordinate axis (0, 1, 2) or a vector through the origin,
         by Rodrigues' formula; counterclockwise when seen against the axis."""
-        n = np.eye(3)[axis] if np.ndim(axis) == 0 else np.asarray(axis, dtype=np.float64)
-        n = n / np.linalg.norm(n)
-        cross = np.array([[0, -n[2], n[1]], [n[2], 0, -n[0]], [-n[1], n[0], 0]])
         out = np.eye(4)
-        out[:3, :3] += math.sin(angle) * cross + (1 - math.cos(angle)) * cross @ cross
+        out[:3, :3] = RotationAroundAxis(axis=axis, angle=angle).matrix
         return out
+
+    @staticmethod
+    def identity() -> np.ndarray:
+        """The matrix that changes nothing."""
+        return np.eye(4)
+
+    @staticmethod
+    def reflection(normal) -> np.ndarray:
+        """The matrix of a mirror in the plane through the origin across the vector ``normal``."""
+        n = np.array(point(normal))
+        if not n.any():
+            raise ValueError("the normal of a mirror must not be a vector without a length")
+        out = np.eye(4)
+        out[:3, :3] -= 2 * np.outer(n, n) / (n @ n)
+        return out
+
+    @staticmethod
+    def preserves_axis(transform, axis: int) -> bool:
+        """Whether a matrix leaves the direction of a coordinate axis as it is, up to its sign."""
+        moved = np.asarray(transform)[:3, axis]
+        return bool(np.all(np.abs(np.delete(moved, axis)) <= 1e-12 * abs(moved[axis])))
 
     @cached_property
     def inverse(self) -> np.ndarray:
@@ -469,3 +544,41 @@ class Transformed(Geometry):
         back = self.inverse
         return self.geometry.inside(*(back[i, 0] * r[0] + back[i, 1] * r[1] + back[i, 2] * r[2]
                                       + back[i, 3] for i in range(3)))
+
+
+@component
+class GeometryArray(Geometry):
+    """Copies of one shape: each is ``geometry`` after one of the ``transforms`` (4 x 4 matrices
+    without a shift) and then moved by one of the ``offsets`` (um). Either list may be left out."""
+
+    geometry: Geometry = entry(instance("Geometry"))
+    offsets: tuple | None = entry(optional(several(point, least=1)), None)
+    transforms: tuple | None = entry(optional(several(array(2), least=1)), None)
+
+    def _check(self) -> None:
+        if self.transforms is not None:
+            if any(t.shape != (4, 4) or np.any(t[:3, 3]) for t in self.transforms):
+                raise ValueError("GeometryArray.transforms must be 4 x 4 matrices without a shift: "
+                                 "give it as offsets")
+            if self.offsets is not None and len(self.offsets) != len(self.transforms):
+                raise ValueError(f"GeometryArray has {len(self.offsets)} offsets for "
+                                 f"{len(self.transforms)} transforms")
+
+    @property
+    def num_geometries(self) -> int:
+        return len(self.offsets or self.transforms or (None,))
+
+    @cached_property
+    def _geometry_group(self) -> GeometryGroup:
+        """The copies one by one."""
+        return GeometryGroup(geometries=[
+            Transformed(geometry=self.geometry, transform=Transformed.translation(*shift) @ turn)
+            for shift, turn in zip(self.offsets or ((0.0,) * 3,) * self.num_geometries,
+                                   self.transforms or (np.eye(4),) * self.num_geometries)])
+
+    @property
+    def bounds(self) -> tuple:
+        return self._geometry_group.bounds
+
+    def inside(self, x, y, z) -> np.ndarray:
+        return self._geometry_group.inside(x, y, z)

@@ -24,10 +24,10 @@ import numpy as np
 from openem import cpml, waveform
 from openem.grid import Axis, Grid
 from openem.model import (
-    AbsorberSlab, BoxFluxMonitor, Conformal, Dispersion, DispersionMix, FieldMonitor,
-    FieldTimeMonitor, FluxMonitor, FluxTimeMonitor, ModeMonitorSpec, ModeSource,
-    PermittivityMonitor, PlaneWaveSource, PointDipole, ProjectionMonitor, Scene,
-    SurfaceLoss, TensorEps, TFSFSource, TimeModulation)
+    AbsorberSlab, BoxFluxMonitor, ColumnWave, Conformal, Dispersion, DispersionMix, FieldMonitor,
+    FieldTimeMonitor, FluxMonitor, FluxTimeMonitor, ModeMonitorSpec, ModeSource, ModeTimeMonitor,
+    Nonlinearity, OneWay, PermittivityMonitor, PlaneWaveSource, PointDipole, ProjectionMonitor, Scene,
+    SurfaceLoss, TensorEps, TFSFSource, Tilt, TimeModulation)
 
 #: From 2 on, conductivity; from 3 on, the dispersion CSR, absorber slabs and mode sources;
 #: from 4 on, TFSF sources, the transverse range of a FluxMonitor, and FieldMonitor /
@@ -41,11 +41,14 @@ from openem.model import (
 #: geometry of TFSF (k̂/ê/dl₁/proj0/number of table columns, not written at normal incidence);
 #: from 11 on, the loss on the faces of conductors with a finite conductivity (SurfaceLoss);
 #: from 12 on, the relaxation terms that take that loss over a band; from 13 on, the perfect
-#: conductors whose surfaces do not follow the grid (Conformal).
-#: Reading accepts 1..13, writing is always the newest version. The bloch_k of an old npz
+#: conductors whose surfaces do not follow the grid (Conformal); from 14 on, the modulation of the
+#: conductivity and several frequencies of it, the poles beside a full tensor medium, and
+#: nonlinear media (Nonlinearity), the time of a plane wave with a fixed angle (Tilt) and the
+#: incident wave of a TFSF box as a column of cells (ColumnWave).
+#: Reading accepts 1..14, writing is always the newest version. The bloch_k of an old npz
 #: reads as all zeros: those could only ever be k=0 scenes (k≠0 already failed closed on the
 #: extraction side in v8 and earlier).
-FORMAT_VERSION = 13
+FORMAT_VERSION = 14
 
 _PML_FIELDS = ("a_E", "b_E", "inv_kappa_E", "a_H", "b_H", "inv_kappa_H")
 _DMIX_FIELDS = ("comp", "cell", "p_ofs", "pa", "pb", "q_ofs", "qa", "qb",
@@ -99,7 +102,8 @@ def _tfsf_obl(z, i: int) -> dict:
     entry, and an empty dict is returned."""
     key = f"tfsf{i}_obl"
     if key not in z:
-        return {}
+        scale = f"tfsf{i}_amp_scale"
+        return {"amp_scale": float(z[scale])} if scale in z else {}
     o = np.asarray(z[key], dtype=np.float64)
     return {"k_hat": tuple(float(x) for x in o[0:3]),
             "e_hat": tuple(float(x) for x in o[3:6]),
@@ -297,6 +301,25 @@ def _load_mode_sources(z) -> list:
     return mode_sources
 
 
+#: The fields of a ColumnWave apart from its poles.
+_COLUMN_FIELDS = ("k_t", "kappa", "origin", "dl", "eps", "sigma", "first", "sheet", "drive")
+
+
+def _load_column(z, key: str) -> ColumnWave | None:
+    if f"{key}dl" not in z:
+        return None
+    got = {f: z[key + f] for f in _COLUMN_FIELDS if key + f in z}
+    for f in ("k_t", "kappa", "origin"):
+        got[f] = tuple(float(v) for v in got[f])
+    for f in ("first", "sheet"):
+        got[f] = int(got[f])
+    poles = (tuple(z[f"{key}pole_{f}"] for f in ("owner", "am1", "b"))
+             if f"{key}pole_b" in z else None)
+    mix = (DispersionMix(**{f: z[f"{key}mix_{f}"] for f in _DMIX_FIELDS})
+           if f"{key}mix_comp" in z else None)
+    return ColumnWave(**{"sigma": None, **got}, poles=poles, mix=mix)
+
+
 def _save_tfsf(d: dict, sc: Scene) -> None:
     d["n_tfsf"] = np.array(len(sc.tfsf_sources))
     for i, t in enumerate(sc.tfsf_sources):
@@ -313,6 +336,20 @@ def _save_tfsf(d: dict, sc: Scene) -> None:
                 [*t.k_hat, *t.e_hat, t.dl1_step, t.proj0, t.n_col_e,
                  t.amp_scale],
                 dtype=np.float64)
+        elif t.amp_scale != 1.0:
+            d[f"tfsf{i}_amp_scale"] = np.array(t.amp_scale)
+        if t.delay is not None:
+            d[f"tfsf{i}_delay"] = np.array(t.delay)
+        if t.column is not None:
+            w = t.column
+            for f in _COLUMN_FIELDS:
+                if getattr(w, f) is not None:
+                    d[f"tfsf{i}_column_{f}"] = np.asarray(getattr(w, f))
+            for f, table in zip(("owner", "am1", "b"), w.poles or ()):
+                d[f"tfsf{i}_column_pole_{f}"] = table
+            if w.mix is not None:
+                for f in _DMIX_FIELDS:
+                    d[f"tfsf{i}_column_mix_{f}"] = getattr(w.mix, f)
         d[f"tfsf{i}_amp_int"] = t.waveform.amp_int
         d[f"tfsf{i}_amp_half"] = t.waveform.amp_half
 
@@ -332,6 +369,8 @@ def _load_tfsf(z, dt: float) -> list:
             ex_inc=z[f"tfsf{i}_ex_inc"], hy_inc=z[f"tfsf{i}_hy_inc"],
             waveform=_load_waveform(z, f"tfsf{i}", dt),
             sigma1=(z[f"tfsf{i}_sigma1"] if f"tfsf{i}_sigma1" in z else None),
+            column=_load_column(z, f"tfsf{i}_column_"),
+            delay=float(z[f"tfsf{i}_delay"]) if f"tfsf{i}_delay" in z else None,
             **_tfsf_obl(z, i)))
     return tfsf_sources
 
@@ -402,14 +441,37 @@ def _save_media(d: dict, sc: Scene) -> None:
         d["mod_cell"] = mo.cell
         d["mod_amp"] = mo.amp
         d["mod_phase"] = mo.phase
+        _put_optional(d, "mod", mo, _MOD_OPTIONAL)
 
     if sc.tensor is not None and sc.tensor.n_entry > 0:
         for f in ("comp", "cell", "eps", "sigma"):
             d[f"tensor_{f}"] = getattr(sc.tensor, f)
+        _put_optional(d, "tensor", sc.tensor, ("g",))
+
+    if sc.any_nonlinear:
+        for f in _NONLINEAR_FIELDS:
+            d[f"nonlinear_{f}"] = np.asarray(getattr(sc.nonlinear, f))
+
+
+#: Columns of a TimeModulation that may be absent
+_MOD_OPTIONAL = ("which", "sigma_amp", "sigma_phase", "sigma_which")
+_NONLINEAR_FIELDS = ("comp", "cell", "which", "table", "scale")
+_TILT_FIELDS = ("axis", "shift", "origin", "amp_e", "amp_h")
+
+
+def _put_optional(d: dict, name: str, table, fields) -> None:
+    for f in fields:
+        if getattr(table, f) is not None:
+            d[f"{name}_{f}"] = getattr(table, f)
+
+
+def _get_optional(z, name: str, fields) -> dict:
+    return {f: z[f"{name}_{f}"] for f in fields if f"{name}_{f}" in z}
 
 
 def _load_media(z) -> dict:
-    """Return the ``dispersion / dispersion_mix / modulation / tensor`` keywords of ``Scene``."""
+    """Return the ``dispersion / dispersion_mix / modulation / tensor / nonlinear`` keywords of
+    ``Scene``."""
     dispersion = None
     if "disp_comp" in z:
         dispersion = Dispersion(
@@ -418,20 +480,26 @@ def _load_media(z) -> dict:
 
     modulation = None
     if "mod_comp" in z:
+        freq = np.asarray(z["mod_freq"])
         modulation = TimeModulation(
-            freq=float(z["mod_freq"]), comp=z["mod_comp"], cell=z["mod_cell"],
-            amp=z["mod_amp"], phase=z["mod_phase"])
+            freq=freq if freq.ndim else float(freq), comp=z["mod_comp"], cell=z["mod_cell"],
+            amp=z["mod_amp"], phase=z["mod_phase"], **_get_optional(z, "mod", _MOD_OPTIONAL))
 
     tensor = None
     if "tensor_comp" in z:
         tensor = TensorEps(comp=z["tensor_comp"], cell=z["tensor_cell"],
-                           eps=z["tensor_eps"], sigma=z["tensor_sigma"])
+                           eps=z["tensor_eps"], sigma=z["tensor_sigma"],
+                           **_get_optional(z, "tensor", ("g",)))
 
     dispersion_mix = None
     if "dmix_comp" in z:
         dispersion_mix = DispersionMix(**{f: z[f"dmix_{f}"] for f in _DMIX_FIELDS})
+    nonlinear = None
+    if "nonlinear_comp" in z:
+        nonlinear = Nonlinearity(**{f: z[f"nonlinear_{f}"] for f in _NONLINEAR_FIELDS[:-1]},
+                                 scale=float(z["nonlinear_scale"]))
     return {"dispersion": dispersion, "dispersion_mix": dispersion_mix,
-            "modulation": modulation, "tensor": tensor}
+            "modulation": modulation, "tensor": tensor, "nonlinear": nonlinear}
 
 
 def _save_absorbers(d: dict, sc: Scene) -> None:
@@ -440,6 +508,7 @@ def _save_absorbers(d: dict, sc: Scene) -> None:
         d[f"abs{i}_meta"] = np.array([sl.axis, sl.g0])
         d[f"abs{i}_decay_int"] = sl.decay_int
         d[f"abs{i}_decay_half"] = sl.decay_half
+        d[f"abs{i}_magnetic"] = np.array(sl.magnetic)
 
 
 def _load_absorbers(z) -> list:
@@ -448,7 +517,8 @@ def _load_absorbers(z) -> list:
         ax_, g0_ = (int(v) for v in z[f"abs{i}_meta"])
         absorbers.append(AbsorberSlab(
             axis=ax_, g0=g0_,
-            decay_int=z[f"abs{i}_decay_int"], decay_half=z[f"abs{i}_decay_half"]))
+            decay_int=z[f"abs{i}_decay_int"], decay_half=z[f"abs{i}_decay_half"],
+            magnetic=bool(z[f"abs{i}_magnetic"]) if f"abs{i}_magnetic" in z else False))
     return absorbers
 
 
@@ -498,13 +568,9 @@ def _save_monitors(d: dict, sc: Scene) -> None:
     for i, m in enumerate(sc.box_flux_monitors):
         d[f"bfmon{i}_faces"] = np.array(m.face_names)
 
-    d["tmon_names"] = np.array([m.name for m in sc.field_time_monitors])
-    for i, m in enumerate(sc.field_time_monitors):
-        d[f"tmon{i}_meta"] = np.array([m.step_begin, m.step_end, m.interval,
-                                       m.num_slots])
-        d[f"tmon{i}_comps"] = np.array(m.comps)
-        d[f"tmon{i}_origin"] = np.array(m.origin)
-        d[f"tmon{i}_box"] = np.array(m.box)
+    _save_time_mons(d, "tmon", sc.field_time_monitors)
+    if sc.carrier_time_monitors:
+        _save_time_mons(d, "ctmon", sc.carrier_time_monitors)
 
     d["ftmon_names"] = np.array([m.name for m in sc.flux_time_monitors])
     for i, m in enumerate(sc.flux_time_monitors):
@@ -513,6 +579,22 @@ def _save_monitors(d: dict, sc: Scene) -> None:
                                         m.num_slots])
         d[f"ftmon{i}_frac"] = np.array(m.frac)
         d[f"ftmon{i}_tbounds"] = np.array(m.t_bounds, dtype=np.float64)
+
+    if sc.one_way:
+        d["oneway"] = np.array([[p.axis, p.node, p.way, *p.comps, *np.ravel(p.ranges)] for p in sc.one_way])
+    for i, p in enumerate(sc.one_way):
+        d[f"oneway{i}_pole"] = np.array(p.pole or (), dtype=np.float64)
+        for k in (0, 1):
+            d[f"oneway{i}_a{k}"], d[f"oneway{i}_b{k}"] = p.a[k], p.b[k]
+
+    if sc.mode_time_monitors:
+        d["mtmon_names"] = np.array([m.name for m in sc.mode_time_monitors])
+    for i, m in enumerate(sc.mode_time_monitors):
+        d[f"mtmon{i}_meta"] = np.array([m.step_begin, m.step_end, m.interval, m.num_slots])
+        d[f"mtmon{i}_freq"], d[f"mtmon{i}_n"] = np.array(m.freq), m.n_complex
+        d[f"mtmon{i}_comps"], d[f"mtmon{i}_origins"] = np.array(m.comps), np.array(m.origins)
+        for k, w in enumerate(m.weights):
+            d[f"mtmon{i}_weights{k}"] = w
 
 
 def _load_flux_mons(z) -> list:
@@ -540,17 +622,26 @@ def _load_flux_mons(z) -> list:
     return mons
 
 
-def _load_time_mons(z) -> list:
+def _save_time_mons(d: dict, key: str, monitors: list) -> None:
+    d[f"{key}_names"] = np.array([m.name for m in monitors])
+    for i, m in enumerate(monitors):
+        d[f"{key}{i}_meta"] = np.array([m.step_begin, m.step_end, m.interval, m.num_slots])
+        d[f"{key}{i}_comps"] = np.array(m.comps)
+        d[f"{key}{i}_origin"] = np.array(m.origin)
+        d[f"{key}{i}_box"] = np.array(m.box)
+
+
+def _load_time_mons(z, key: str) -> list:
     """List of FieldTimeMonitors."""
     tmons = []
-    for i, name in enumerate(_names(z, "tmon_names")):
-        beg, end, iv, slots = (int(v) for v in z[f"tmon{i}_meta"])
+    for i, name in enumerate(_names(z, f"{key}_names")):
+        beg, end, iv, slots = (int(v) for v in z[f"{key}{i}_meta"])
         tmons.append(
             FieldTimeMonitor(
                 name=str(name),
-                comps=tuple(int(v) for v in z[f"tmon{i}_comps"]),
-                origin=tuple(int(v) for v in z[f"tmon{i}_origin"]),
-                box=tuple(int(v) for v in z[f"tmon{i}_box"]),
+                comps=tuple(int(v) for v in z[f"{key}{i}_comps"]),
+                origin=tuple(int(v) for v in z[f"{key}{i}_origin"]),
+                box=tuple(int(v) for v in z[f"{key}{i}_box"]),
                 step_begin=beg,
                 step_end=end,
                 interval=iv,
@@ -559,6 +650,32 @@ def _load_time_mons(z) -> list:
         )
 
     return tmons
+
+
+def _load_one_way(z) -> list:
+    """List of OneWay planes."""
+    out = []
+    for i, row in enumerate(z["oneway"].tolist() if "oneway" in z else ()):
+        axis, node, way, *comps = row[:5]
+        cells = [tuple(row[k:k + 2]) for k in range(5, 13, 2)]
+        out.append(OneWay(
+            axis, node, way, tuple(comps), (tuple(cells[:2]), tuple(cells[2:])),
+            *(tuple(z[f"oneway{i}_{x}{k}"] for k in (0, 1)) for x in "ab"),
+            pole=tuple(z[f"oneway{i}_pole"].tolist()) or None))
+    return out
+
+
+def _load_mode_time_mons(z) -> list:
+    """List of ModeTimeMonitors."""
+    out = []
+    for i, name in enumerate(z["mtmon_names"] if "mtmon_names" in z else ()):
+        comps = tuple(int(c) for c in z[f"mtmon{i}_comps"])
+        out.append(ModeTimeMonitor(
+            str(name), *(int(v) for v in z[f"mtmon{i}_meta"]), freq=float(z[f"mtmon{i}_freq"]),
+            n_complex=z[f"mtmon{i}_n"], comps=comps,
+            origins=tuple(tuple(int(v) for v in at) for at in z[f"mtmon{i}_origins"]),
+            weights=tuple(z[f"mtmon{i}_weights{k}"] for k in range(len(comps)))))
+    return out
 
 
 def _load_flux_time_mons(z) -> list:
@@ -650,8 +767,11 @@ def _load_monitors(z) -> dict:
         "flux_monitors": _load_flux_mons(z),
         "field_monitors": _load_field_mons(z),
         "mode_monitors": _load_mode_mons(z),
-        "field_time_monitors": _load_time_mons(z),
+        "field_time_monitors": _load_time_mons(z, "tmon"),
+        "carrier_time_monitors": _load_time_mons(z, "ctmon"),
         "flux_time_monitors": _load_flux_time_mons(z),
+        "mode_time_monitors": _load_mode_time_mons(z),
+        "one_way": _load_one_way(z),
         "permittivity_monitors": _load_perm_mons(z),
         "projection_monitors": _load_proj_mons(z),
         "box_flux_monitors": _load_box_flux_mons(z),
@@ -671,6 +791,8 @@ def save(sc: Scene, path: str | pathlib.Path) -> pathlib.Path:
         "shutoff": np.array(sc.shutoff),
         "symmetry": np.array(sc.symmetry),
         "bloch_k": np.array(sc.bloch_k, dtype=np.float64),
+        **({} if sc.tilt is None else {f"tilt_{f}": np.asarray(getattr(sc.tilt, f))
+                                       for f in _TILT_FIELDS}),
     }
     _save_arrays(d, sc)
     _save_grid(d, sc)
@@ -718,6 +840,9 @@ def load(path: str | pathlib.Path) -> Scene:
         symmetry=tuple(int(v) for v in z["symmetry"]) if "symmetry" in z else (0, 0, 0),
         bloch_k=(tuple(float(v) for v in z["bloch_k"])
                  if "bloch_k" in z else (0.0, 0.0, 0.0)),
+        tilt=(Tilt(axis=int(z["tilt_axis"]), amp_e=z["tilt_amp_e"], amp_h=z["tilt_amp_h"],
+                   **{f: tuple(float(v) for v in z[f"tilt_{f}"]) for f in ("shift", "origin")})
+              if "tilt_axis" in z else None),
         **_load_arrays(z),
         pml=_load_pml(z),
         sources=_load_sources(z, dt),

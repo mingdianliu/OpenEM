@@ -11,21 +11,16 @@ The mathematical convention is **taken from the tidy3d client**,
     ⇒ δε = A_t·A_r · cos(2πf·t − φ_t − φ_r)
 
 Which cells count as modulated: **those whose Yee sample point is inside the geometry**, i.e. a
-point-sampling convention. The basis is a note in the reference notebook: when subpixel averaging
-is on it is applied to the passive part of the medium but not to the active modulation part. So
-the static eps goes through subpixel averaging as usual while the modulated part does not, and the
-mask is decided with ``geometry.inside`` at the Yee points.
+point-sampling convention, the structure listed last winning. The basis is a note in the reference
+notebook: when subpixel averaging is on it is applied to the passive part of the medium but not to
+the active modulation part. So the static eps goes through subpixel averaging as usual while the
+modulated part does not, and the mask is decided with ``geometry.inside`` at the Yee points.
 
-The supported subset (the validation set contains exactly one such example; everything else fails
-closed):
-
-- the structure's medium is **exactly** ``td.Medium`` with ``conductivity == 0``;
-- only ``permittivity`` is modulated (modulating ``conductivity`` is not supported);
-- the time part is ``ContinuousWaveTimeModulation``;
-- the space part is a scalar ``SpaceModulation`` (``SpatialDataArray`` is not supported);
-- exactly one modulated structure, not covered by a later structure;
-- no coexistence with background modulation, dispersion, PEC, loss, TFSF or mode sources, or
-  dipoles overlapping it.
+What is supported: ``Medium`` (with or without conductivity) and the dispersive media that reduce
+to poles, on any number of structures and as the background, alone or as a component of an
+``AnisotropicMedium``; the permittivity and the conductivity modulated, each with its frequency;
+scalar amplitudes and phases or ones that vary in space. The modulation of a dispersive medium is
+one of its high-frequency permittivity.
 """
 
 from __future__ import annotations
@@ -34,7 +29,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from openem.grid import Grid, ravel_cells, unravel_cells
+from openem.grid import Grid, unravel_cells
 from openem.model import TimeModulation
 from openem.scene import media, poles as _poles
 from openem.scene._util import yee_coords
@@ -66,66 +61,56 @@ def any_modulated(sim: td.Simulation) -> bool:
 
 
 def refuse_unsupported_spec(name: str, medium) -> None:
-    """Whether a medium's modulation_spec falls inside the supported subset; raise loudly if not.
+    """Whether a medium's modulation_spec is one that :func:`build` can read; raise loudly if not.
 
     Called from :func:`media.refuse_unsupported`; returns immediately when there is no
     modulation_spec.
     """
-    if name_of(medium) in _poles.ANISOTROPIC:
-        for ax, p in zip(("xx", "yy", "zz"), _poles.medium_parts(medium)):
-            if _spec(p) is not None:
-                raise NotImplementedError(
-                    f"{name} is an AnisotropicMedium whose {ax} component carries a "
-                    "modulation_spec; anisotropy combined with time modulation is not supported yet")
-        return
-    ms = _spec(medium)
-    if ms is None:
-        return
-    if name == "background medium":
-        raise NotImplementedError(
-            "a modulation_spec on the background medium is not supported yet; the validation set "
-            "only modulates structures")
-    if name_of(medium) != "Medium" and name_of(medium) not in _poles.DISPERSIVE:
-        raise NotImplementedError(
-            f"{name} is a {type(medium).__name__} carrying a modulation_spec; time modulation "
-            "supports non-dispersive td.Medium plus dispersive media that reduce to PoleResidue "
-            f"({', '.join(_poles.DISPERSIVE)})")
-    # Dispersive media (Sellmeier, Lorentz and so on) have no .conductivity field; their loss lives
-    # in the poles and does not go through this sigma path
-    if float(getattr(medium, "conductivity", 0.0)) != 0.0:
-        raise NotImplementedError(
-            f"{name} carries a modulation_spec and conductivity={medium.conductivity}; time "
-            "modulation combined with conductivity is not supported yet")
-    if ms.conductivity is not None:
-        raise NotImplementedError(
-            f"{name} modulates conductivity; only modulating permittivity is supported")
-    stm = ms.permittivity
+    for part in _poles.medium_parts(medium):
+        ms = _spec(part)
+        if ms is None:
+            continue
+        if name_of(part) != "Medium" and name_of(part) not in _poles.DISPERSIVE:
+            raise NotImplementedError(
+                f"{name} is a {type(part).__name__} carrying a modulation_spec; time modulation "
+                "supports Medium plus dispersive media that reduce to PoleResidue "
+                f"({', '.join(_poles.DISPERSIVE)})")
+        for what in ("permittivity", "conductivity"):
+            stm = getattr(ms, what)
+            if stm is not None:
+                _refuse_unsupported_wave(f"the {what} modulation of {name}", stm)
+
+
+def _refuse_unsupported_wave(name: str, stm) -> None:
+    """Whether one ``SpaceTimeModulation`` is a continuous wave with amplitudes and phases that
+    :func:`_sample_space` can read."""
     if name_of(stm.time_modulation) != "ContinuousWaveTimeModulation":
         raise NotImplementedError(
-            f"the time modulation of {name} is {type(stm.time_modulation).__name__}; only "
+            f"{name} has the time dependence {type(stm.time_modulation).__name__}; only "
             "ContinuousWaveTimeModulation is supported")
     sm = stm.space_modulation
     if name_of(sm) != "SpaceModulation":
         raise NotImplementedError(
-            f"the space modulation of {name} is {type(sm).__name__}; only SpaceModulation is supported")
+            f"{name} has the space dependence {type(sm).__name__}; only SpaceModulation is supported")
     for f in ("amplitude", "phase"):
         v = getattr(sm, f)
-        # Both a scalar and a SpatialDataArray are supported; the latter is linearly interpolated in
+        # Both a scalar and a SpatialDataArray are supported; the latter is read in
         # build at each entry's Yee coordinates. A travelling-wave modulation, for instance, has
         # its phase varying cell by cell along y.
         if not isinstance(v, (int, float)) and not hasattr(v, "interp"):
             raise NotImplementedError(
-                f"{name} has space modulation {f} of type {type(v).__name__}; only a scalar or "
+                f"{name} has a space {f} of type {type(v).__name__}; only a scalar or "
                 "a SpatialDataArray is supported")
 
 
-def _sample_space(v, base: float, X, Y, Z, flat):
+def _sample_space(v, base: float, X, Y, Z, flat, method: str):
     """Value of a space-modulated quantity at the selected entries: ``base + v(r)``.
 
-    A scalar ``v`` broadcasts; a ``SpatialDataArray`` is linearly interpolated at each entry's Yee
-    coordinates. The coordinates are first clamped into the data range: a Yee point in the
-    modulated region can sit half a cell beyond the data coordinates, where extrapolation would
-    produce NaN, and clamping at the boundary is physically just "keep using the nearest value".
+    A scalar ``v`` broadcasts; a ``SpatialDataArray`` is read at each entry's Yee coordinates by
+    ``method`` (nearest or linear), as its ``SpaceModulation.interp_method`` says. The coordinates
+    are first clamped into the data range: a Yee point in the modulated region can sit half a cell
+    beyond the data coordinates, where extrapolation would produce NaN, and clamping at the
+    boundary is physically just "keep using the nearest value".
     """
     if isinstance(v, (int, float)):
         return np.full(flat.size, base + float(v), dtype=np.float64)
@@ -135,95 +120,108 @@ def _sample_space(v, base: float, X, Y, Z, flat):
         c = np.asarray(v.coords[key], dtype=np.float64)
         pts[key] = xr.DataArray(
             np.clip(arr.ravel()[flat], c.min(), c.max()), dims="u")
-    out = np.asarray(v.interp(**pts, method="linear"), dtype=np.float64).ravel()
+    out = np.asarray(v.interp(**pts, method=method), dtype=np.float64).ravel()
     if not np.all(np.isfinite(out)):
         raise ValueError("interpolating the space modulation produced a non-finite value; the "
                          "coordinates or the data range are wrong")
     return base + out
 
 
-def build(sim: td.Simulation, grid: Grid,
-          eps: dict[str, np.ndarray],
-          sigma: dict[str, np.ndarray | None]) -> TimeModulation | None:
+def governed(sim: td.Simulation, structures: list, c: int, shape, pick) -> list[tuple]:
+    """The Yee points of E component ``c`` that belong to a medium with a certain property: one
+    ``(flat indices, X, Y, Z, property)`` per such medium, the structure listed last having the
+    point. ``pick`` gives the property of a scalar medium, or None."""
+    xs = tuple(yee_coords(sim, "xyz"[c], meters=False))
+    if tuple(v.size for v in xs) != shape:
+        raise AssertionError(
+            f"the Yee coordinates of E{'xyz'[c]}, {tuple(v.size for v in xs)}, do not match the grid {shape}")
+
+    def found_in(medium):
+        parts = _poles.medium_parts(medium)
+        return pick(parts[c] if len(parts) == 3 else parts[0])
+
+    here = [found_in(st.medium) for st in structures]
+    behind = found_in(sim.medium)
+    X, Y, Z = np.meshgrid(*xs, indexing="ij")
+    free = np.ones(shape, dtype=bool)             # not yet taken by a structure listed later
+    first = 0 if behind is not None else next(
+        (i for i, what in enumerate(here) if what is not None), len(here))
+    found = []
+    for st, what in zip(reversed(structures[first:]), reversed(here[first:])):
+        inside = free & np.asarray(st.geometry.inside(X, Y, Z), dtype=bool)
+        free &= ~inside
+        if what is not None and inside.any():
+            found.append((np.flatnonzero(inside.ravel()), X, Y, Z, what))
+    if behind is not None and free.any():
+        found.append((np.flatnonzero(free.ravel()), X, Y, Z, behind))
+    return found[::-1]
+
+
+def _wave(stm, X, Y, Z, flat) -> tuple[float, np.ndarray, np.ndarray]:
+    """``(frequency, amplitude, phase)`` of one ``SpaceTimeModulation`` at the cells ``flat``. The
+    time part is a scalar; the space part multiplies its amplitude and adds to its phase."""
+    tm, sm = stm.time_modulation, stm.space_modulation
+    return (float(tm.freq0),
+            float(tm.amplitude) * _sample_space(sm.amplitude, 0.0, X, Y, Z, flat, sm.interp_method),
+            _sample_space(sm.phase, float(tm.phase), X, Y, Z, flat, sm.interp_method))
+
+
+def build(sim: td.Simulation, grid: Grid, eps: dict[str, np.ndarray],
+          sigma: dict[str, np.ndarray | None], pec: dict | None = None) -> TimeModulation | None:
     """Extract a :class:`TimeModulation` from sim; return None when there is no modulation.
 
-    Precondition: :func:`media.refuse_unsupported` has already rejected the unsupported
-    combinations, so any modulation_spec reaching here is inside the supported subset.
+    Precondition: :func:`media.refuse_unsupported` has already rejected what cannot be read.
 
     Args:
-        eps / sigma: the result of :func:`media.epsilon_and_sigma`. The positivity check on eps(t)
-            needs the static eps, and sigma is used to reject a lossy modulated cell.
+        eps / sigma: the static tables of the scene, for the check that eps(t) stays positive and
+            that the conductivity does not turn into a gain.
+        pec: the conducting cells per component; they are not modulated.
     """
     structures = media.media_structures(sim)
-    modulated = [(i, st) for i, st in enumerate(structures)
-                 if _spec(st.medium) is not None]
-    if not modulated:
+    if not any_modulated(sim):
         return None
-    if len(modulated) != 1:
-        raise NotImplementedError(
-            f"there are {len(modulated)} modulated structures; only exactly one is supported "
-            "(more would first need a convention for overlapping cells and multiple frequencies)")
-    idx, st = modulated[0]
-    if any(v is not None for v in sigma.values()):
-        # The ca = eps^n/eps^{n+1} the solver uses on a modulated cell carries no sigma term, and
-        # the convention for loss in the same scene has never been verified. Keep the same line as
-        # the guard in solver.run and fail closed.
-        raise NotImplementedError("a time-modulated medium in the same scene as a lossy one is not "
-                                  "supported yet")
-
-    stm = st.medium.modulation_spec.permittivity
-    tm, sm = stm.time_modulation, stm.space_modulation
-    freq = float(tm.freq0)
-    # amp and phase are computed per entry, since the space modulation may be a SpatialDataArray.
-    # The time part is a scalar; the space part multiplies the amplitude and adds to the phase.
-    amp_l, phase_l = [], []
-
-    # The Yee sample coordinates must be on the same grid as the eps arrays: sim.grid's Yee points, in um
     shape = grid.shape
-    nx, ny, nz = shape
-    comp_l, cell_l = [], []
-    for c, key in enumerate(("ex", "ey", "ez")):
-        xs = tuple(yee_coords(sim, "xyz"[c], meters=False))
-        if tuple(v.size for v in xs) != shape:
-            raise AssertionError(
-                f"the Yee coordinates of E{'xyz'[c]}, {tuple(v.size for v in xs)}, do not match the grid {shape}")
-        X, Y, Z = np.meshgrid(*xs, indexing="ij")
-        mask = np.asarray(st.geometry.inside(X, Y, Z), dtype=bool)
-        # A point covered by a later structure does not belong to this medium (tidy3d gives the
-        # later one priority). Such a point means the convention for "what is modulated" would be
-        # wrong, so fail closed.
-        for j in range(idx + 1, len(structures)):
-            over = mask & np.asarray(structures[j].geometry.inside(X, Y, Z), dtype=bool)
-            if over.any():
-                raise NotImplementedError(
-                    f"the modulated structure is covered by structures[{j}] at {int(over.sum())} "
-                    f"E{'xyz'[c]} Yee points; the convention for modulation under coverage is undecided")
-        flat = np.flatnonzero(mask.ravel())
-        amp_c = float(tm.amplitude) * _sample_space(sm.amplitude, 0.0,
-                                                    X, Y, Z, flat)
-        phase_c = _sample_space(sm.phase, float(tm.phase), X, Y, Z, flat)
-        # eps(t) = eps_s + delta must stay positive; the reference notebook notes that eps_inf must
-        # be positive
-        es = eps[key].ravel()[flat]
-        if flat.size and float(np.min(es - np.abs(amp_c))) <= 0.0:
-            raise ValueError(
-                f"a modulated E{'xyz'[c]} cell has eps_s - |amp| = "
-                f"{float(np.min(es - np.abs(amp_c))):.4f} <= 0, so eps(t) would become non-positive "
-                "and the scheme unstable")
-        comp_l.append(np.full(flat.size, c, dtype=np.int32))
-        cell_l.append(flat.astype(np.int32))
-        amp_l.append(amp_c)
-        phase_l.append(phase_c)
+    rows, freqs = [], []
 
-    comp = np.concatenate(comp_l)
-    cell = np.concatenate(cell_l)
-    if comp.size == 0:
+    def index_of(freq):
+        if freq not in freqs:
+            freqs.append(freq)
+        return freqs.index(freq)
+
+    for c, key in enumerate(("ex", "ey", "ez")):
+        for flat, X, Y, Z, ms in governed(sim, structures, c, shape, _spec):
+            if pec is not None:
+                flat = flat[~np.isin(flat, pec[key])]
+            amp = phase = amp_s = phase_s = np.zeros(flat.size)
+            which = which_s = 0
+            if ms.permittivity is not None:
+                freq, amp, phase = _wave(ms.permittivity, X, Y, Z, flat)
+                which = index_of(freq)
+                # the reference notebook notes that eps_inf must be positive
+                low = eps[key].ravel()[flat] - np.abs(amp)
+                if flat.size and float(np.min(low)) <= 0.0:
+                    raise ValueError(
+                        f"a modulated E{'xyz'[c]} cell has eps_s - |amp| = {float(np.min(low)):.4f} "
+                        "<= 0, so eps(t) would become non-positive and the scheme unstable")
+            if ms.conductivity is not None:
+                freq, amp_s, phase_s = _wave(ms.conductivity, X, Y, Z, flat)
+                which_s = index_of(freq)
+                amp_s = amp_s * media.SIGMA_T3D_TO_SI
+                have = 0.0 if sigma[key] is None else sigma[key].ravel()[flat]
+                if flat.size and float(np.min(have - np.abs(amp_s))) < -1e-9 * np.max(np.abs(amp_s)):
+                    print("[openem] the modulated conductivity is negative during a part of the "
+                          "period: the medium gives the wave energy then")
+            rows.append((np.full(flat.size, c, np.int32), flat.astype(np.int32), amp, phase,
+                         np.full(flat.size, which, np.int32), amp_s, phase_s,
+                         np.full(flat.size, which_s, np.int32)))
+    if not rows or sum(r[0].size for r in rows) == 0:
         raise ValueError("a modulation_spec is in effect but the geometry covers no Yee point at "
                          "all; the mask convention may be wrong, so stop rather than continue")
-    mod = TimeModulation(
-        freq=freq, comp=comp, cell=cell,
-        amp=np.concatenate(amp_l),
-        phase=np.concatenate(phase_l))
+    comp, cell, amp, phase, which, amp_s, phase_s, which_s = (
+        np.concatenate(column) for column in zip(*rows))
+    mod = TimeModulation(freq=freqs[0] if len(freqs) == 1 else np.array(freqs), comp=comp,
+                         cell=cell, amp=amp, phase=phase, which=which, sigma_amp=amp_s,
+                         sigma_phase=phase_s, sigma_which=which_s)
     mod.validate(shape)
     return mod
 
@@ -236,26 +234,24 @@ def check_placement(mod: TimeModulation, shape: tuple[int, int, int], srcs) -> N
 
     - **A plane wave injection plane crossing a modulated cell**: the incident table is fixed from
       the static eps, so the injection would silently have the wrong amplitude.
-    - **TFSF or mode sources**: the 1D background table and the mode profile are both computed from
-      the static medium, and the convention is undecided.
-    - **A dipole stencil landing on a modulated cell**: the cb that multiplies the injection
-      changes every step, and that behaviour has never been verified.
+    - **TFSF**: the incident wave of the box is that of the static medium, so the modulated cells
+      have to be inside the box, clear of its faces.
+
+    A dipole on a modulated cell is a current: it enters the equation of D like the curl of H, and
+    the injection reads the ``cb`` of the step (kernels/modulation.cu). So does a mode source
+    whose plane crosses modulated cells; its profile is the one of the static medium, as in
+    Tidy3D.
     """
-    if srcs.tfsf_srcs:
-        raise NotImplementedError("a time-modulated medium with a TFSF source is not supported yet")
-    if srcs.mode_srcs:
-        raise NotImplementedError("a time-modulated medium with a mode source is not supported yet")
-    _, _, kk = unravel_cells(mod.cell, shape)
-    for src in srcs.planes:
-        if np.any(kk == src.plane_index):
+    ii, jj, kk = unravel_cells(mod.cell, shape)
+    for t in srcs.tfsf_srcs:
+        (ilo, jlo, klo), (ihi, jhi, khi) = t.box_lo, t.box_hi
+        if not np.all((ii >= ilo + 2) & (ii <= ihi - 3) & (jj >= jlo + 2) & (jj <= jhi - 3)
+                      & (kk >= klo + 2) & (kk <= khi - 3)):
             raise NotImplementedError(
-                f"the plane wave injection plane k={src.plane_index} crosses a modulated cell; the "
-                "convention is undecided")
-    if srcs.dipoles:
-        cells = {int(v) for v in mod.cell}
-        for d in srcs.dipoles:
-            for (i, j, k) in d.indices:
-                if ravel_cells(int(i), int(j), int(k), shape) in cells:
-                    raise NotImplementedError(
-                        "a dipole stencil lands on a modulated cell; the injection coefficient "
-                        "changes every step and the convention is undecided")
+                "modulated cells outside the TFSF box or within two cells of its faces are not "
+                "supported: the incident wave of the box is that of the static medium")
+    for src in srcs.planes:
+        if np.any((ii, jj, kk)[src.axis] == src.plane_index):
+            raise NotImplementedError(
+                f"the plane wave injection plane {'xyz'[src.axis]}={src.plane_index} crosses a "
+                "modulated cell; put the source outside the modulated medium")

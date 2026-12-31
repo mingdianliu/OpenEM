@@ -326,10 +326,36 @@ def test_subpixel_spec_variants():
     assert _at(sim, ex, "Ex", (-0.35, 0, 0)) == pytest.approx(1.088139, abs=2e-6)
     sim = _sim([_box()], subpixel_spec=td.SubpixelSpec(dielectric=td.Staircasing()))
     assert set(np.unique(np.real(media.epsilon_complex(sim, "Ex", F0)))) == {1.0, 4.0}
-    for spec in (td.SubpixelSpec(dielectric=td.ContourPathAveraging()),
-                 td.SubpixelSpec(metal=td.VolumetricAveraging())):
-        with pytest.raises(NotImplementedError, match="subpixel"):
-            media.epsilon_complex(_sim([_box()], subpixel_spec=spec), "Ex", F0)
+    sim = _sim([_box()], subpixel_spec=td.SubpixelSpec(dielectric=td.ContourPathAveraging()))
+    np.testing.assert_array_equal(np.real(media.epsilon_complex(sim, "Ex", F0)), ex)
+
+
+def test_the_mean_over_the_volume_for_metals():
+    """Of a metal film between z = -0.23 and 0.32 (cells of 0.1): the components along its surfaces take
+    the mean over their volume, those across it the medium at their position; without
+    ``staircase_normal_component`` the mean as well. On a ball the first are those at least 60 degrees
+    from the normal."""
+    metal = td.Drude(eps_inf=1.0, coeffs=[(8e14, 1e13)])
+    film = td.Structure(geometry=td.Box.from_bounds((-9, -9, -0.23), (9, 9, 0.32)), medium=metal)
+    inside = complex(metal.eps_model(F0))
+
+    def eps(spec, key, structure=film):
+        return media.epsilon_complex(_sim([structure], subpixel_spec=spec), key, F0)
+
+    steps, along, all_of_it = (td.SubpixelSpec(metal=m) for m in (
+        td.Staircasing(), td.VolumetricAveraging(), td.VolumetricAveraging(staircase_normal_component=False)))
+    assert set(np.unique(eps(steps, "Ex"))) == {1.0, inside}
+    ex = eps(along, "Ex")[8, 8]
+    share = np.real((ex - 1) / (inside - 1))
+    assert np.sum(share) * 0.1 == pytest.approx(0.55, abs=0.02) and np.sum((share > 0) & (share < 1)) == 2
+    np.testing.assert_array_equal(eps(along, "Ez"), eps(steps, "Ez"))
+    np.testing.assert_array_equal(eps(along, "Ex"), eps(all_of_it, "Ex"))
+    assert np.sum(np.real((eps(all_of_it, "Ez")[8, 8] - 1) / (inside - 1))) * 0.1 == pytest.approx(0.55, abs=0.04)
+    ball = td.Structure(geometry=td.Sphere(center=(0.03, 0.01, 0.02), radius=0.5), medium=metal)
+    one, two, three = (eps(s, "Ez", ball) for s in (steps, along, all_of_it))
+    averaged = np.argwhere(~np.isin(two, [1.0, inside]))
+    assert np.all(two[tuple(averaged.T)] == three[tuple(averaged.T)]) and len(averaged) > 100
+    assert np.count_nonzero(np.isin(two, [1.0, inside]) & (two != three)) > 100 and np.any(one != two)
 
 
 def test_periodic_axis_and_pml_follow_the_reference_solver():
@@ -359,14 +385,77 @@ def test_periodic_axis_and_pml_follow_the_reference_solver():
     assert geometry.clip_lines(sim.updated_copy(boundary_spec=off)) == ((None, None),) * 3
 
 
-def test_a_medium_that_varies_in_space_is_refused():
-    x = np.linspace(-0.3, 0.3, 4)
-    ramp = 2.0 + np.arange(4.0)[:, None, None] + np.zeros((4, 4, 4))
-    data = td.SpatialDataArray(ramp, coords={"x": x, "y": x, "z": x})
-    custom = td.CustomMedium(permittivity=data)
-    sim = _sim([_box(custom)])
-    with pytest.raises(NotImplementedError, match="subpixel"):
-        media.epsilon_complex(sim, "Ex", F0)
+def _ramp(**kw):
+    """A medium whose permittivity is 2 + 5 (x + 0.4) as far as the box of ``_box`` goes."""
+    x = np.array([-0.5, 0.5])
+    values = np.broadcast_to(np.array([1.5, 6.5])[:, None, None], (2, 2, 2))
+    return td.CustomMedium(permittivity=td.SpatialDataArray(values, coords={"x": x, "y": x, "z": x}),
+                           interp_method="linear", **kw)
+
+
+def test_a_medium_that_varies_in_space_is_averaged_with_its_local_value():
+    """With its flag set, the surface cells hold the two means of the value at the position of the
+    component and the medium outside, with the fractions a uniform medium has there."""
+    sim, plain = _sim([_box(_ramp(subpixel=True))]), _sim([_box(td.Medium(permittivity=3.0))])
+    for key in ("Ex", "Ey", "Ez"):
+        eps = np.real(media.epsilon_complex(sim, key, F0))
+        at = sim.grid[key]
+        inside = 2.0 + 5.0 * (np.clip(at.x, LO[0], HI[0]) + 0.4)       # the box ends there
+        mix, _ = geometry.mix_of(plain, key, F0, "plain")
+        frac = np.where(mix.top == 1, 1.0, 0.0)
+        frac.reshape(-1)[mix.cells] = mix.frac[:, 1]
+        beta = np.zeros(eps.shape)
+        beta.reshape(-1)[mix.cells] = mix.beta
+        local = np.broadcast_to(inside[:, None, None], eps.shape)
+        want = ((1 - beta) * (frac * local + 1 - frac)
+                + beta / np.where(frac > 0, frac / np.clip(local, 0.1, None) + 1 - frac, 1.0))
+        np.testing.assert_allclose(eps, want, rtol=1e-12)
+        assert mix.cells.size > 100 and np.ptp(eps[frac == 1]) > 2
+
+
+@pytest.mark.parametrize("averaged", [False, True])
+def test_the_media_of_openem_that_vary_in_space(averaged):
+    """The same block and slab written with openem.em have the same permittivity."""
+    from openem import em
+
+    x = np.array([-0.5, 0.5])
+    values = np.broadcast_to(np.array([1.5, 6.5])[:, None, None], (2, 2, 2))
+
+    def build(lib):
+        data = lib.SpatialDataArray(values, coords={"x": x, "y": x, "z": x})
+        medium = lib.CustomMedium(permittivity=data, interp_method="linear", subpixel=averaged)
+        parts = [(lib.Box.from_bounds((-9, -9, 0.53), (9, 9, 0.67)), lib.Medium(permittivity=4.0)),
+                 (lib.Box.from_bounds(LO, HI), medium)]
+        return lib.Simulation(
+            size=(1.2, 1.2, 1.6), run_time=1e-14, grid_spec=lib.GridSpec.uniform(dl=0.05),
+            structures=[lib.Structure(geometry=g, medium=m) for g, m in parts],
+            boundary_spec=lib.BoundarySpec.all_sides(lib.Periodic()))
+
+    for key in ("Ex", "Ey", "Ez"):
+        a, b = (np.real(media.epsilon_complex(build(lib), key, F0)) for lib in (td, em))
+        np.testing.assert_allclose(b, a, rtol=1e-12)
+        assert np.unique(np.round(a, 6)).size > 12
+
+
+def test_a_medium_that_varies_in_space_leaves_the_other_surfaces_averaged():
+    """Without its flag (Tidy3D's default) such a medium is given to the components that lie in it
+    and to no other; the slab beside it is averaged as if it were alone."""
+    slab = td.Structure(geometry=td.Box.from_bounds((-9, -9, 0.53), (9, 9, 0.67)),
+                        medium=td.Medium(permittivity=4.0))
+    sim = _sim([slab, _box(_ramp())])
+    for key in ("Ex", "Ey", "Ez"):
+        eps = np.real(media.epsilon_complex(sim, key, F0))
+        at = sim.grid[key]
+        x, y, z = np.meshgrid(at.x, at.y, at.z, indexing="ij")
+        inside = np.asarray(_box().geometry.inside(x, y, z))
+        np.testing.assert_allclose(eps[inside], 2.0 + 5.0 * (x[inside] + 0.4), rtol=1e-12)
+        alone = np.real(media.epsilon_complex(_sim([slab]), key, F0))
+        np.testing.assert_array_equal(eps[~inside], alone[~inside])
+        assert ((alone > 1.01) & (alone < 3.99)).any()
+    # as the background it fills whatever no structure covers
+    eps = np.real(media.epsilon_complex(_sim([_box()], medium=_ramp()), "Ey", F0))
+    assert _at(sim, eps, "Ey", (0.45, 0.45, 0.45)) == pytest.approx(2.0 + 5.0 * 0.8)
+    assert _at(sim, eps, "Ey", (0.0, 0.0, 0.0)) == pytest.approx(4.0)
 
 
 def test_a_2d_material_is_given_to_the_field_components_on_its_sheet(monkeypatch):
@@ -480,6 +569,35 @@ def test_dispersive_media_get_the_averaged_permittivity():
     assert mixed > 100 and fitted > 10 and three > 10, (mixed, fitted, three)
 
 
+def test_a_medium_that_varies_in_space_beside_a_dispersive_one():
+    """Its cells get their own permittivity, and the surface of the dispersive ball stays
+    averaged; two such media with the same mean do not get mixed up."""
+    from openem import scene as scene_mod
+
+    ball = td.Lorentz(eps_inf=2.0, coeffs=[(3.0, 1.7 * F0, 0.15 * F0)])
+    x = np.array([-0.5, 0.5])
+    down = np.broadcast_to(np.array([6.5, 1.5])[:, None, None], (2, 2, 2))
+    down = td.CustomMedium(permittivity=td.SpatialDataArray(down, coords={"x": x, "y": x, "z": x}),
+                           interp_method="linear")
+    sim = _sim([
+        td.Structure(geometry=td.Sphere(center=(0.03, -0.02, 0.05), radius=0.47), medium=ball),
+        td.Structure(geometry=td.Box(center=(0, 0, 0.6), size=(0.7, 0.7, 0.2)), medium=_ramp()),
+        td.Structure(geometry=td.Box(center=(0, 0, -0.6), size=(0.7, 0.7, 0.2)), medium=down)],
+        monitors=[td.FieldMonitor(size=(0, 0, 0), freqs=[0.7 * F0, F0, 1.4 * F0], name="f")])
+    sc = scene_mod.from_simulation(sim)
+    assert sc.dispersion_mix is not None
+    for comp, key in enumerate(("Ex", "Ey", "Ez")):
+        for freq in (0.7 * F0, 1.4 * F0):
+            got, at = _from_tables(sc, comp, freq)
+            want = media.epsilon_complex(sim, key, at)
+            assert (np.abs(got - want.ravel()) / np.abs(want).max()).max() < 4e-4
+        assert np.ptp(np.real(want)[4:12, 8, 2]) > 2 and np.ptp(np.real(want)[4:12, 8, 13]) > 2
+    lossy = _ramp(conductivity=_ramp().permittivity.copy(data=np.full((2, 2, 2), 0.01)))
+    both = sim.updated_copy(structures=[sim.structures[0], sim.structures[1].updated_copy(medium=lossy)])
+    with pytest.raises(NotImplementedError, match="subpixel"):
+        scene_mod.from_simulation(both)
+
+
 def test_a_narrow_band_needs_no_mixed_cells():
     """Over a narrow band far from the resonance every cell can be written with weights of the
     arithmetic mean, and is, because an ordinary cell takes less work in every step."""
@@ -522,6 +640,36 @@ def test_the_fractions_belong_to_one_grid_and_one_set_of_boundaries():
     walls = sim.updated_copy(boundary_spec=td.BoundarySpec.all_sides(td.PECBoundary()))
     assert walls.grid == sim.grid and key != media.mix_key(walls)
     assert key != media.mix_key(_sim([_box()], grid=td.GridSpec.uniform(dl=0.08)))
+
+
+def test_the_flag_of_a_varying_medium_counts_when_its_data_are_constant():
+    """The first design of an optimization often has one value everywhere: its surface is treated
+    like that of any other design."""
+    x = np.array([-0.5, 0.5])
+    data = td.SpatialDataArray(np.full((2, 2, 2), 3.0), coords={"x": x, "y": x, "z": x})
+    rough = td.CustomMedium(permittivity=data)
+    assert rough.is_spatially_uniform and not rough.subpixel
+    plain = np.real(media.epsilon_complex(_sim([_box(td.Medium(permittivity=3.0))]), "Ex", F0))
+    for medium, same in ((rough, False), (rough.updated_copy(subpixel=True), True)):
+        eps = np.real(media.epsilon_complex(_sim([_box(medium)]), "Ex", F0))
+        assert set(np.unique(eps)) == {1.0, 3.0} if not same else np.array_equal(eps, plain)
+
+
+def test_the_same_values_at_other_places_are_another_medium():
+    """The positions of the data of a medium that varies in space are part of what identifies it:
+    moved by a tenth of a micrometre, the same values give another permittivity."""
+    def ramp(shift):
+        data = _ramp().permittivity
+        return td.CustomMedium(permittivity=td.SpatialDataArray(data.values, coords={
+            "x": data.x.values + shift, "y": data.y.values, "z": data.z.values}),
+            interp_method="linear")
+
+    here, there = _sim([_box(ramp(0.0))]), _sim([_box(ramp(0.1))])
+    assert media.mix_key(here) != media.mix_key(there)
+    a, b = (np.real(media.epsilon_complex(sim, "Ey", F0)) for sim in (here, there))
+    at = here.grid["Ey"]
+    middle = _box().geometry.inside(*np.meshgrid(at.x, at.y, at.z, indexing="ij"))
+    np.testing.assert_allclose((a - b)[middle], 0.5, rtol=1e-9)
 
 
 def test_the_mode_solver_sees_the_same_permittivity(monkeypatch, tmp_path):
@@ -668,10 +816,7 @@ def test_scene_builds_without_the_add_on():
     assert 2.1 < ex[i, j, k] < 12.0
 
 
-def test_agrees_with_the_add_on_where_one_flat_face_cuts_a_cell(monkeypatch):
-    feats = subpixel._extras_features()
-    if feats is None or "local_subpixel" not in feats:
-        pytest.skip("needs tidy3d-extras with local_subpixel")
+def test_agrees_with_the_add_on_where_one_flat_face_cuts_a_cell(monkeypatch, add_on):
     sim = _sim([_box()])
     own = [np.real(media.epsilon_complex(sim, k, F0)) for k in ("Ex", "Ey", "Ez")]
     monkeypatch.setenv("OPENEM_SUBPIXEL", "extras")

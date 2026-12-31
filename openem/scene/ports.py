@@ -48,7 +48,7 @@ def plan(sim: td.Simulation) -> PortPlan | None:
 
     Raises:
         ValueError: the port entries and the port sources of the simulation do not match.
-        NotImplementedError: ports together with symmetry planes or Bloch boundaries.
+        NotImplementedError: a port beside a symmetry plane.
     """
     ports, drive = ports_core.parse_attrs(getattr(sim, "attrs", None))
     skip = frozenset(i for i, s in enumerate(sim.sources)
@@ -65,11 +65,27 @@ def plan(sim: td.Simulation) -> PortPlan | None:
         raise ValueError(
             f"port sources {sorted(names)} do not match the driven port {drive!r}; build port "
             "simulations with openem.rf.attach")
-    if any(int(v) != 0 for v in sim.symmetry):
-        raise NotImplementedError(
-            "lumped ports together with symmetry planes are not supported yet: the mirror rules "
-            "of a port cut by a symmetry plane have not been settled. Run the full domain")
+    _check_symmetry(sim, ports)
     return PortPlan(ports, drive, skip)
+
+
+def _check_symmetry(sim, ports) -> None:
+    """Every port has to be its own mirror image at every symmetry plane, voltage included: the
+    whole domain is solved, and a port on one side only would break the symmetry."""
+    from openem.scene.sources import reflection_sign
+    for d, sym in enumerate(sim.symmetry):
+        if not int(sym):
+            continue
+        for port in ports:
+            off = abs(float(port.center[d]) - float(sim.center[d]))
+            if off > 1e-6 * max(float(port.size[d]), float(sim.size[d])):
+                raise NotImplementedError(
+                    f"port '{port.name}' lies beside the symmetry plane across {'xyz'[d]}: only "
+                    "ports with their middle on the plane are supported. Run without the symmetry")
+            if reflection_sign(int(port.voltage_axis), d, int(sym)) < 0:
+                raise ValueError(
+                    f"port '{port.name}' has its voltage along {'xyz'[int(port.voltage_axis)]}, which the "
+                    f"symmetry {int(sym)} across {'xyz'[d]} makes zero on its plane")
 
 
 def cells(grid: Grid, the_plan: PortPlan) -> dict[int, np.ndarray]:

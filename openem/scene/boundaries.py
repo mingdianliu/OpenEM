@@ -6,12 +6,14 @@ topology.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
 from openem import cpml, knobs
-from openem.grid import ABSORBING, Axis, Grid
+from openem.grid import ABSORBING, Axis, Grid, unravel_cells
+from openem.model import AbsorberSlab, TensorEps
 from openem.scene._util import E_KEYS
 from openem.units import UM
 
@@ -68,12 +70,9 @@ def _pml_params(sim: td.Simulation, ax: int, side: str) -> cpml.PMLParams | None
     if type(b).__name__ not in ("PML", "StablePML", "Absorber"):
         return None
     p = b.parameters
-    # The `AbsorberParams` an `Absorber` uses has only the three sigma_* fields: it is a simple
-    # absorbing layer made of a pure conductivity gradient, with no coordinate stretching and no
-    # CFS. So kappa identically 1 and alpha identically 0 is its definition, not a guessed default.
-    # The normalization of sigma follows the same formula as the PML's. **An Absorber does not go
-    # through the CPML psi recursion**: its sigma is folded into the E update coefficients as an
-    # ordinary conductivity; see :func:`fold_absorber_sigma`.
+    # The `AbsorberParams` of an `Absorber` have the three sigma_* fields only: it stretches no
+    # coordinate and does not go through the CPML recursion. Its loss is that of
+    # :func:`_absorber_loss`; the kappa and alpha given here are never used.
     if not hasattr(p, "kappa_min"):
         return cpml.PMLParams(
             num_layers=b.num_layers,
@@ -150,7 +149,7 @@ def refuse_unsupported_topology(grid: Grid) -> None:
     # nominal position. The consequence is an O(dl) geometric error: a PEC-plus-PMC cavity is
     # effectively dl/2 short. Fixing it needs one more stored column of tangential E at node n on
     # that axis, or a special case in the kernel.
-    wall_ok = (*ABSORBING, "PECBoundary", "PMCBoundary")
+    wall_ok = (*ABSORBING, "PECBoundary", "PMCBoundary", "ABCBoundary", "ModeABCBoundary")
     bad = []
     for ax, a in zip("xyz", grid.axes):
         ends = (a.boundary_lo, a.boundary_hi)
@@ -161,7 +160,7 @@ def refuse_unsupported_topology(grid: Grid) -> None:
         raise NotImplementedError(
             "unsupported boundary topology: " + "; ".join(bad)
             + f". Each axis must be periodic ({'/'.join(PERIODIC)}), or a combination of "
-            f"absorbing and PEC/PMC walls ({'/'.join(ABSORBING)}/PECBoundary/PMCBoundary)"
+            f"absorbing sides and PEC/PMC walls ({'/'.join(wall_ok)})"
         )
 
 
@@ -221,58 +220,89 @@ def _faces(sim: td.Simulation, grid: Grid, want: str):
             yield ax, side, params, dl
 
 
-def absorber_bands(sim: td.Simulation, grid: Grid) -> list[tuple[int, int, int]]:
-    """``(axis, starting global cell, layer count)`` for each Absorber face."""
-    out = []
-    for ax, side, params, _dl in _faces(sim, grid, "absorber"):
-        nlay = int(params.num_layers)
-        out.append((ax, 0 if side == "lo" else grid.axes[ax].n - nlay, nlay))
-    return out
+def _absorber_loss(sim: td.Simulation, grid: Grid):
+    """The loss per time step in every ``Absorber`` layer, one face at a time:
+    ``(axis, first cell, {"E_along", "E_across", "H_along", "H_across": (num_layers,)})``, for the
+    components along the axis of the face and across it.
 
+    Tidy3D documents its absorber as layers of gradually increasing conductivity in front of a
+    perfect conductor, with ``sigma_max`` in units of ``2 eps0 / dt`` and a profile of the order
+    ``sigma_order``. It does not say how the thickness enters, whether H decays as well, or where
+    in a cell the profile is taken. These three come from the archived reflection of a silicon
+    waveguide, 14 spectra of complex amplitudes with 10 to 100 layers and 10 to 30 cells per
+    wavelength (tests/test_absorber.py): with
 
-def fold_absorber_sigma(sim: td.Simulation, grid: Grid, eps: dict,
-                        sigma: dict) -> dict:
-    """Fold an Absorber's graded conductivity into the sigma arrays of the three E components, in
-    S/m, returning the same dict.
+        loss(s) = 2 sigma_max s^sigma_order / num_layers
 
-    Tidy3D's ``Absorber`` is a graded lossy layer with **conductivity only and no magnetic loss**,
-    described as a multilayer system with gradually increasing conductivity, closed off by PEC.
-    The normalization of sigma uses the same formula as the PML::
-
-        σ(x) = sigma_max · avg_speed / (η₀ · dl) · (x/d)^sigma_order
-
-    ``avg_speed = 1/sqrt(mean eps)`` over the layer band, and ``dl`` is the representative step at
-    that end.
-
-    Evidence: the reference reflectance of an absorbing boundary, as two curves against layer count
-    and against resolution, agrees point by point with a 1D transfer-matrix model that is E-only
-    under this same normalization. The older matched implementation, decaying E and H by the same
-    Gamma, came out about 10 times stronger than the reference.
-
-    Folding it into sigma rather than a separate decay kernel: sigma goes through ``ca/cb``
-    (coeffs._e_coeffs) so each cell uses **its own eps**. A waveguide core at eps=12 and cladding at
-    2.1 differ in decay rate by a factor of 6, and a slab-averaged eps would be wrong. Dispersive
-    cells are handled by the implicit coupling on the same path and are unconditionally stable.
-
-    Staggering: along the absorbing axis the normal component (``comp == axis``) sits at the half
-    cell and samples depth at the H positions, while the tangential ones sit at the whole cell and
-    sample at the E positions, as in ``cpml.steps``.
+    for E and for H, in units of the inverse time step and whatever the medium, the tangential E
+    half a cell deeper than its own position and the tangential H half a cell less deep, 13 of them
+    are met within 2 dB, and no number is adjusted. In vacuum E and H then decay alike, so the
+    layer is matched; in a medium it is not, and the reflection depends on how slowly the loss
+    sets in. The archived spectra are those of the upper end of an axis; the lower end is taken as
+    its mirror image.
     """
-    for ax, side, params, dl in _faces(sim, grid, "absorber"):
-        nlay = int(params.num_layers)
-        g0 = 0 if side == "lo" else grid.axes[ax].n - nlay
-        speed = _avg_speed(eps["ez"], ax, side, nlay)
-        prof = {at: cpml.profile(params, dl, side, at, speed)[0]  # type: ignore[arg-type]
-                for at in ("E", "H")}
+    for ax, side, params, _dl in _faces(sim, grid, "absorber"):
+        if params.sigma_min:
+            raise NotImplementedError(
+                f"an Absorber with sigma_min={params.sigma_min}: only a loss that starts from 0 is "
+                "offered; set sigma_min=0")
+        n = int(params.num_layers)
+        edge = np.arange(n, dtype=np.float64) if side == "hi" else np.arange(n, 0.0, -1.0)
+        centre = edge + (0.5 if side == "hi" else -0.5)
+
+        def loss(depth):
+            return 2.0 * params.sigma_max / n * (depth / n) ** params.sigma_order
+
+        yield ax, 0 if side == "lo" else grid.axes[ax].n - n, {
+            "E_across": loss(edge + 0.5), "E_along": loss(centre),
+            "H_across": loss(centre - 0.5), "H_along": loss(edge)}
+
+
+def fold_absorber_sigma(sim: td.Simulation, grid: Grid, sigma: dict) -> dict:
+    """Add the electric loss of the ``Absorber`` layers (:func:`_absorber_loss`) to the conductivity
+    arrays of the three E components, in S/m, and return the same dict.
+
+    As a conductivity it goes through the update coefficients of every cell with the permittivity
+    of that cell, and through the implicit coupling in cells with poles, so it is stable everywhere.
+    """
+    for ax, g0, loss in _absorber_loss(sim, grid):
+        n = loss["E_along"].size
         shape = [1, 1, 1]
-        shape[ax] = nlay
+        shape[ax] = n
         sl = [slice(None)] * 3
-        sl[ax] = slice(g0, g0 + nlay)
+        sl[ax] = slice(g0, g0 + n)
         for c, key in enumerate(E_KEYS):
             if sigma[key] is None:
                 sigma[key] = np.zeros(grid.shape, dtype=np.float64)
-            sigma[key][tuple(sl)] += prof["H" if c == ax else "E"].reshape(shape)
+            part = loss["E_along" if c == ax else "E_across"]
+            sigma[key][tuple(sl)] += part.reshape(shape) * cpml.EPSILON_0 / float(sim.dt)
     return sigma
+
+
+def fold_absorber_tensor(sim: td.Simulation, grid: Grid, tensor: TensorEps | None) -> TensorEps | None:
+    """The cells of fully anisotropic media with the electric loss of the ``Absorber`` layers they
+    lie in: the same in every direction, so it goes on the diagonal of the conductivity."""
+    if tensor is None or not tensor.n_entry:
+        return tensor
+    at, extra = unravel_cells(tensor.cell, grid.shape), np.zeros(tensor.n_entry)
+    for ax, g0, loss in _absorber_loss(sim, grid):
+        layer = at[ax] - g0
+        inside = (layer >= 0) & (layer < loss["E_along"].size)
+        layer = layer[inside]
+        extra[inside] += np.where(tensor.comp[inside] == ax, loss["E_along"][layer],
+                                  loss["E_across"][layer])
+    if not extra.any():
+        return tensor
+    return replace(tensor, sigma=tensor.sigma + (extra * cpml.EPSILON_0 / float(sim.dt))[:, None, None]
+                   * np.eye(3))
+
+
+def absorber_slabs(sim: td.Simulation, grid: Grid) -> list[AbsorberSlab]:
+    """The magnetic loss of the ``Absorber`` layers (:func:`_absorber_loss`) as the factor that H
+    is multiplied by in every step."""
+    return [AbsorberSlab(axis=ax, g0=g0, decay_int=np.exp(-loss["H_along"]),
+                         decay_half=np.exp(-loss["H_across"]), magnetic=True)
+            for ax, g0, loss in _absorber_loss(sim, grid)]
 
 
 #: The CFS alpha coefficient injected into the psi recursion when the PML band contains cells with

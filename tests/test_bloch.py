@@ -118,7 +118,7 @@ def test_kernel_count_and_complex_variants(kernels):
     names = kernels.names
     # 37 + 4 (update_e_ade_lean / update_e_lut_shell / update_h_lean / update_h_shell:
     # the interior/boundary-shell split, measured)
-    assert len(names) == 65, names  # +4: sample_time_batch(P27), dft_*_sub(P33),
+    assert len(names) == 78, names  # +4: sample_time_batch(P27), dft_*_sub(P33),
                                     #     absorb_batch(P36)
                                     # +2: update_he_fused / update_e_lut_edge
                                     #     (P41 H/E fusion, off by default, measured)
@@ -134,6 +134,11 @@ def test_kernel_count_and_complex_variants(kernels):
                                     #     (the surface impedance of a metal over a band)
                                     # +2: dispersion_pre_part / dispersion_lost_part
                                     #     (dispersive media under complex fields)
+                                    # +2: nonlinear_pre / nonlinear_post
+                                    # +3: oneway_h / oneway_e / oneway_keep
+                                    #     (planes that let waves of one direction out)
+                                    # +1: tensor_dot_c
+                                    #     (the averages of a full tensor, complex fields)
     for _n in ("surface_loss_h", "surface_wide_h", "surface_wide_e"):
         assert _n in names, _n
     assert "absorb_batch" in names
@@ -398,14 +403,42 @@ def test_bloch_refuses_outside_subset(kernels):
         freqs=np.array([2e14]), source_spectrum=np.array([1.0 + 0j]))])
     res = solver.run(ok, kernels=kernels, verbose=False)
     assert "f" in res.phasors and res.phasors["f"].data.shape[0] == 4
-    # FluxTimeMonitor still has no complex variant, so it has to fail closed
-    ftm = replace(sc, flux_time_monitors=[FluxTimeMonitor(
-        name="ft", axis=2, plane_index=5, normal_dir=1, step_begin=0, step_end=10,
-        interval=1, num_slots=10, t_bounds=((0.0, 1e-6), (0.0, 1e-6)), frac=0.0)])
-    with pytest.raises(NotImplementedError, match="FluxTimeMonitor"):
-        solver.run(ftm, kernels=kernels, verbose=False)
     with pytest.raises(NotImplementedError, match="dipole"):
         solver.run(replace(sc, dipoles=[]), kernels=kernels, verbose=False)
+
+
+def test_flux_in_time_over_a_whole_period(kernels):
+    """The flux in time is that of the real parts of the fields, brought to the corners of the
+    cells; there the samples on the first line need the last cell of the period before, whose
+    phase is another one."""
+    from dataclasses import replace
+
+    shift, k = 0.25, 20
+    sc = _scene(bloch_k=(shift, 0.0, 0.0), x_kind="BlochBoundary")
+    nx, ny, _ = sc.grid.shape
+    slots = sc.num_time_steps + 1
+    dl = float(sc.grid.axes[0].edges[1])
+    when = dict(step_begin=0, step_end=slots, interval=1, num_slots=slots)
+    sc = replace(sc, field_time_monitors=[FieldTimeMonitor(
+        name="t", comps=(0, 1, 3, 4), origin=(0, 0, k - 1), box=(nx, ny, 2), **when)],
+        flux_time_monitors=[FluxTimeMonitor(
+            name="f", axis=2, plane_index=k, normal_dir=1, frac=0.0,
+            t_bounds=((0.0, nx * dl), (0.0, ny * dl)), **when)])
+    res = solver.run(sc, kernels=kernels, verbose=False, use_shutoff=False)
+    flux = res.flux_time["f"]
+    ex, ey, hx, hy = res.time_samples["t"].reshape(4, -1, nx, ny, 2)[:, :flux.size]
+
+    def corner(f, ax):
+        before = np.roll(f, 1, ax)
+        if ax == 1:
+            before[:, 0] *= np.exp(-2j * np.pi * shift)
+        return (0.5 * (f + before)).real
+
+    ex, ey = corner(ex[..., 1], 1), corner(ey[..., 1], 2)
+    hx, hy = corner(hx.mean(-1), 2), corner(hy.mean(-1), 1)
+    want = (ex * hy - ey * hx).sum((1, 2)) * dl ** 2
+    assert flux.size > 300 and np.abs(want).max() > 0
+    assert np.abs(flux - want).max() < 1e-5 * np.abs(want).max()
 
 
 def test_old_npz_electric_dipole_refused_in_complex_path(tmp_path, kernels):

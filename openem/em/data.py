@@ -19,11 +19,19 @@ import numpy as np
 import xarray as xr
 
 from openem.cpml import ETA_0
+from openem.em.radiation import (DirectivityData, FieldProjectionAngleData,
+                                 FieldProjectionCartesianData, FieldProjectionKSpaceData)
 from openem.units import C_UM
 
-__all__ = ["DiffractionData", "DiffractionDataArray", "FieldData", "FieldTimeData", "FluxData",
-           "FluxDataArray", "FluxTimeData", "FluxTimeDataArray", "ModeAmpsDataArray", "ModeData",
-           "ModeIndexDataArray", "ModeSolverData", "PermittivityData", "ScalarFieldDataArray",
+__all__ = ["AuxFieldTimeData", "DiffractionData", "DiffractionDataArray", "DipoleEmissionData",
+           "DipoleEmissionDataArray", "DipoleEmissionPositionDataArray", "DirectivityData", "FieldData",
+           "FieldOverlapData", "FieldProjectionAngleData", "FieldProjectionAngleDataArray",
+           "FieldProjectionCartesianData", "FieldProjectionCartesianDataArray",
+           "FieldProjectionKSpaceData", "FieldProjectionKSpaceDataArray", "FieldTimeData",
+           "FluxData", "FluxDataArray", "FluxTimeData", "FluxTimeDataArray", "IndexedFreqDataArray", "MediumData",
+           "ModeAmpsDataArray",
+           "ModeAmpsTimeDataArray", "ModeData", "ModeIndexDataArray", "ModeSolverData", "ModeTimeData", "PermittivityData",
+           "PointCloudFieldData", "PointCloudPermittivityData", "ScalarFieldDataArray",
            "ScalarFieldTimeDataArray", "ScalarModeFieldDataArray", "SimulationData"]
 
 
@@ -36,10 +44,17 @@ def _named(*dims):
 
 ScalarFieldDataArray = _named("x", "y", "z", "f")
 ScalarFieldTimeDataArray = _named("x", "y", "z", "t")
+FieldProjectionAngleDataArray = _named("r", "theta", "phi", "f")
+FieldProjectionCartesianDataArray = _named("x", "y", "z", "f")
+FieldProjectionKSpaceDataArray = _named("ux", "uy", "r", "f")
+DipoleEmissionDataArray = _named("dipole_axis", "f")
+DipoleEmissionPositionDataArray = _named("index", "dipole_axis", "f")
+IndexedFreqDataArray = _named("index", "f")
 FluxDataArray = _named("f")
 FluxTimeDataArray = _named("t")
 DiffractionDataArray = _named("orders_x", "orders_y", "f")
 ModeAmpsDataArray = _named("direction", "f", "mode_index")
+ModeAmpsTimeDataArray = _named("direction", "t", "mode_index")
 ModeIndexDataArray = _named("f", "mode_index")
 ScalarModeFieldDataArray = _named("x", "y", "z", "f", "mode_index")
 
@@ -80,6 +95,18 @@ class FieldTimeData(FieldData):
 
 
 @dataclass(frozen=True, eq=False)
+class AuxFieldTimeData:
+    """The density of free carriers (1/um^3) over ``(x, y, z, t)``; None for the components that
+    the monitor does not record."""
+
+    monitor: object
+    grid_expanded: object = None
+    Nfx: xr.DataArray | None = None
+    Nfy: xr.DataArray | None = None
+    Nfz: xr.DataArray | None = None
+
+
+@dataclass(frozen=True, eq=False)
 class PermittivityData:
     """The relative permittivity at the positions of Ex, Ey and Ez, over ``(x, y, z, f)``."""
 
@@ -91,18 +118,82 @@ class PermittivityData:
 
 
 @dataclass(frozen=True, eq=False)
+class MediumData(PermittivityData):
+    """The same with the relative permeability at the positions of Hx, Hy and Hz."""
+
+    mu_xx: xr.DataArray | None = None
+    mu_yy: xr.DataArray | None = None
+    mu_zz: xr.DataArray | None = None
+
+
+@dataclass(frozen=True, eq=False)
+class FieldOverlapData(FieldData):
+    """``amps`` over ``(direction, f, mode_index)``: the part of the field that travels as the beam of
+    the monitor; the absolute square is its power. The fields are those of the beam at unit power, where
+    the monitor keeps them."""
+
+    amps: xr.DataArray | None = None
+
+
+@dataclass(frozen=True, eq=False)
+class PointCloudFieldData:
+    """The fields at the ``points`` of a monitor over ``(index, f)``; None for the others."""
+
+    monitor: object
+    points: np.ndarray
+    Ex: xr.DataArray | None = None
+    Ey: xr.DataArray | None = None
+    Ez: xr.DataArray | None = None
+    Hx: xr.DataArray | None = None
+    Hy: xr.DataArray | None = None
+    Hz: xr.DataArray | None = None
+    Dx: xr.DataArray | None = None
+    Dy: xr.DataArray | None = None
+    Dz: xr.DataArray | None = None
+
+
+@dataclass(frozen=True, eq=False)
+class PointCloudPermittivityData:
+    """The relative permittivity at the ``points`` of a monitor over ``(index, f)``."""
+
+    monitor: object
+    points: np.ndarray
+    eps_xx: xr.DataArray
+    eps_yy: xr.DataArray
+    eps_zz: xr.DataArray
+
+
+@dataclass(frozen=True, eq=False)
+class DipoleEmissionData:
+    """``radiation_intensity`` over ``(dipole_axis, f)``: the power per solid angle of dipoles along x, y
+    and z over the square of their moment, W / sr / (C um)^2, summed over the points with their weights.
+    ``radiation_intensity_at_positions`` over ``(index, dipole_axis, f)`` is that of single points."""
+
+    monitor: object
+    radiation_intensity: xr.DataArray
+    radiation_intensity_at_positions: xr.DataArray | None = None
+
+
+@dataclass(frozen=True, eq=False)
 class ModeData:
     """The modes of a waveguide in the fields on a monitor.
 
     ``amps`` over ``(direction, f, mode_index)``: ``"+"`` for travelling along the normal axis and
     ``"-"`` against it; the absolute square is the power. ``n_complex`` and ``n_group`` (where the
-    mode specification asks for it) over ``(f, mode_index)``.
+    mode specification asks for it) over ``(f, mode_index)``. The fields of the modes themselves,
+    as in :class:`ModeSolverData`, where the monitor has a ``store_fields_direction``.
     """
 
     monitor: object
     amps: xr.DataArray
     n_complex: xr.DataArray
     n_group: xr.DataArray | None = None
+    Ex: xr.DataArray | None = None
+    Ey: xr.DataArray | None = None
+    Ez: xr.DataArray | None = None
+    Hx: xr.DataArray | None = None
+    Hy: xr.DataArray | None = None
+    Hz: xr.DataArray | None = None
 
     @property
     def n_eff(self) -> xr.DataArray:
@@ -113,6 +204,17 @@ class ModeData:
     def k_eff(self) -> xr.DataArray:
         """Imaginary part of ``n_complex``, positive for a mode that decays."""
         return self.n_complex.imag
+
+
+@dataclass(frozen=True, eq=False)
+class ModeTimeData:
+    """The modes of a waveguide in the fields on a monitor at each recorded time: ``amps`` over
+    ``(direction, t, mode_index)``, whose Fourier transform is that of :class:`ModeData`, and
+    ``n_complex`` at the frequency of the modes."""
+
+    monitor: object
+    amps: xr.DataArray
+    n_complex: xr.DataArray
 
 
 @dataclass(frozen=True, eq=False)

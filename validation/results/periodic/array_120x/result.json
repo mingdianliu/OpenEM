@@ -5,7 +5,7 @@
  },
  "cells": 6510,
  "time_steps": 11319,
- "seconds": 1.52,
+ "seconds": 1.48,
  "engine": "gpu",
  "truncation": {
   "feed": 0.01118791775835231
@@ -24,7 +24,7 @@
   0.27584826963863296,
   0.7039377161905135
  ],
- "balance_off": 0.004597283809486541,
+ "balance_off": 0.0044032838094865134,
  "orders_travel_alike": true,
  "order_angle_off_deg": 4.948972147644781e-07,
  "angle_deg": {

@@ -36,7 +36,7 @@ in the returned ``SimulationData`` keep Tidy3D's ``exp(-i w t)``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -46,7 +46,7 @@ from openem.scene.kinds import library, name_of
 from openem.units import UM
 
 __all__ = ["ActiveData", "LumpedPort", "PortData", "attach", "collect", "collect_together",
-           "default_source_time", "resonances", "solve", "solve_together"]
+           "default_source_time", "resonances", "solve", "solve_together", "with_voltages"]
 
 
 def default_source_time(freqs, lib=None):
@@ -674,6 +674,24 @@ def collect(ports, freqs, sim_data: dict) -> PortData:
         out.decayed[name] = bool(t.size < _nominal_samples(sim, name))
         out.sim_data[name] = data
     return out
+
+
+def with_voltages(result, v):
+    """A :class:`PortData` or an :class:`ActiveData` with other port voltages ``v``, in the form of
+    its own ``v``, and everything that follows from them: S-parameters or active reflection, and
+    currents."""
+    r = result.impedances
+    if isinstance(result, ActiveData):
+        cur, reflection = (result.source - v) / r[:, None], result.reflection.copy()
+        for k in (result.index(name) for name in result.driven):
+            reflection[k] = _core.s_column(v[k:k + 1], result.source[k], r[k:k + 1], 0)[0]
+        return replace(result, v=v, i=cur, reflection=reflection)
+    s, cur = result.s.copy(), {}
+    for name, one in v.items():
+        j = result.index(name)
+        s[:, :, j] = _core.s_column(one, np.ones(result.freqs.size), r, j).T
+        cur[name] = ((np.arange(r.size) == j)[:, None] - one) / r[:, None]
+    return replace(result, s=s, v=dict(v), i=cur)
 
 
 def solve(sim, ports, freqs, drive=None, source_time=None, task_name: str = "ports",

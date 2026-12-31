@@ -24,6 +24,8 @@ from __future__ import annotations
 import numpy as np
 
 from openem import flux as _flux
+from openem import waveform as _waveform
+from openem.cpml import EPSILON_0
 from openem.grid import transverse_axes
 
 #: V/m → V/µm
@@ -68,7 +70,18 @@ def _src_half_cell_cos(sc, freqs) -> np.ndarray:
     kh = int(src.plane_index) - 1 if int(src.direction) > 0 else int(src.plane_index)
     dz = float(dl[min(max(kh, 0), dl.size - 1)])
     k = (2.0 * np.pi * np.atleast_1d(np.asarray(freqs, dtype=np.float64)) / C_0
-         * background_index(sc))
+         * background_index(sc, freqs))
+    return np.cos(k * dz / 2.0)
+
+
+def _tilted_half_cell_cos(sc, freqs) -> np.ndarray:
+    """The factor of :func:`_src_half_cell_cos` for a plane wave of a fixed angle: the same, with
+    the part of its wave vector across the source plane."""
+    src = sc.mode_sources[0]
+    kh = int(src.plane_index) - 1 if int(src.direction) > 0 else int(src.plane_index)
+    dz = float(sc.grid.axes[int(src.axis)].dl[kh])
+    n = np.sqrt(complex(src.n_eff).real ** 2 - sum(s ** 2 for s in sc.tilt.shift))
+    k = 2.0 * np.pi * np.atleast_1d(np.asarray(freqs, dtype=np.float64)) / C_0 * n
     return np.cos(k * dz / 2.0)
 
 
@@ -87,8 +100,23 @@ def _src_snap_phase(sc, freqs) -> np.ndarray:
     if not np.isfinite(zc):
         return np.ones(freqs.shape, dtype=np.complex128)
     ze = float(sc.grid.axes[src.axis].edges[src.plane_index])
-    k = 2.0 * np.pi * freqs / C_0 * background_index(sc)
+    k = 2.0 * np.pi * freqs / C_0 * background_index(sc, freqs)
     return np.exp(1j * float(src.direction) * k * (zc - ze))
+
+
+def _by_complex_samples(sc) -> bool:
+    """Whether the data of a run are normalized by a source whose complex samples it injects as
+    they are: a current or a :class:`openem.model.ColumnWave` in a run with complex fields, that is
+    with a phase shift between the cells. Their spectrum is twice that of their real part; measured
+    by the real part, the fields of a dipole came out twice as large as in the same cell without
+    a phase shift. The source of a port has real samples in such a run too."""
+    if not getattr(sc, "any_bloch", False):
+        return False
+    if getattr(sc, "tfsf_sources", None):
+        return sc.tfsf_sources[0].column is not None
+    return bool(getattr(sc, "dipoles", None)
+                and not any(getattr(sc, kind, None) for kind in ("sources", "mode_sources"))
+                and np.any(np.imag(sc.dipoles[0].waveform.amp_int_complex)))
 
 
 def source_table(sc) -> np.ndarray:
@@ -98,7 +126,8 @@ def source_table(sc) -> np.ndarray:
     TFSF takes priority over sources (in a TFSF scene both can be non-empty).
     """
     if getattr(sc, "tfsf_sources", None):
-        return np.asarray(sc.tfsf_sources[0].ex_inc, dtype=np.float64)
+        table = np.asarray(sc.tfsf_sources[0].ex_inc)
+        return table if _by_complex_samples(sc) else np.real(table).astype(np.float64)
     if getattr(sc, "sources", None):
         return np.asarray(sc.sources[0].ex_inc, dtype=np.float64)
     if getattr(sc, "mode_sources", None):
@@ -106,7 +135,10 @@ def source_table(sc) -> np.ndarray:
         # (calibration measured exactly 2.000000)
         return np.asarray(sc.mode_sources[0].amp_e, dtype=np.complex128) / 2.0
     if getattr(sc, "dipoles", None):
-        return np.asarray(sc.dipoles[0].waveform.amp_int, dtype=np.float64)
+        table = sc.dipoles[0].waveform
+        if _by_complex_samples(sc):
+            return np.asarray(table.amp_int_complex, dtype=np.complex128)
+        return np.asarray(table.amp_int, dtype=np.float64)
     raise NotImplementedError("the scene has no usable normalization source")
 
 
@@ -127,12 +159,15 @@ SQRT_2ETA0 = float(np.sqrt(2.0 * 376.730313668))
 def field_norm(sc, freqs) -> np.ndarray:
     """Divisor of the field phasors (the rule per source type is in the module docstring)."""
     D = norm_spectrum(sc, freqs)
+    if getattr(sc, "tfsf_sources", None) and sc.tfsf_sources[0].column is not None:
+        return D                       # the column carries unit power by construction
     if getattr(sc, "tfsf_sources", None):
         # divisor = D·1e6/k, fitted k=27.43e6=1e6·√(2η₀) => divisor = D/√(2η₀)
-        # Phase: the TFSF injection table is shifted by 3.5 steps against the monitor DFT
-        # (diagnosed as δs=-3.497 on Near2Far)
-        ph = np.exp(2j * np.pi * np.atleast_1d(np.asarray(freqs, float))
-                    * 3.5 * sc.dt)
+        # Phase: that of the pulse at the face where the wave enters the box, two cells on from
+        # the plane of injection (δs=-3.497 steps on Near2Far, whose cells are cubes: 2·√3/0.99)
+        delay = sc.tfsf_sources[0].delay
+        delay = 3.5 * sc.dt if delay is None else delay
+        ph = np.exp(2j * np.pi * np.atleast_1d(np.asarray(freqs, float)) * delay)
         return D / SQRT_2ETA0 * ph
     if getattr(sc, "mode_sources", None) and not getattr(sc, "sources", None):
         # Unit-power normalization => no 1e6.
@@ -150,6 +185,8 @@ def field_norm(sc, freqs) -> np.ndarray:
         # ``1j·(k0/4/η₀)·amps``, the phase of amps goes into the adjoint source unchanged, and
         # the gradient rotates by however much the phase is off (compare the diffraction case,
         # which was off by exactly π/2 and flipped the sign of the whole gradient).
+        if getattr(sc, "tilt", None) is not None:
+            return D * np.sqrt(_tilted_half_cell_cos(sc, freqs))
         return D
     if getattr(sc, "sources", None):
         # Plane wave field divisor = D·1e6·√(n_bg·A/(2η₀)).
@@ -169,15 +206,12 @@ def field_norm(sc, freqs) -> np.ndarray:
         # 3. Point-by-point ratio against the reference output of MIM: the median |ratio| is
         #    1.0015 and the **median phase is -0.019 rad**, so amplitude and phase both close
         #    already and no time shift correction like the TFSF one is needed.
-        src = sc.sources[0]
-        t1, t2 = transverse_axes(src.axis)
-        A = (float(np.sum(_flux.axis_dl(sc.grid.axes[t1])[0]))
-             * float(np.sum(_flux.axis_dl(sc.grid.axes[t2])[0])))
+        A = source_area(sc)
         # *√cos: the discrete injected flux convention (_src_half_cell_cos); the field is larger
         # than the analytic value by 1/√cos, as on the reference side
         # *snapping phase: Tidy3D refers the phase to the user's source center, we refer it to
         # the snapped grid line (_src_snap_phase)
-        return (D * UNIT_E * np.sqrt(background_index(sc) * A / (2.0 * ETA0))
+        return (D * UNIT_E * np.sqrt(background_index(sc, freqs) * A / (2.0 * ETA0))
                 * np.sqrt(_src_half_cell_cos(sc, freqs)) * _src_snap_phase(sc, freqs))
     return D * UNIT_E
 
@@ -201,9 +235,12 @@ def time_scale(sc, source_time, dt, num_steps) -> float:
     AnimationTutorial mode source 1e6 times too small), and FluxTime/UM² only for plane wave
     and mode sources (the NanobeamCavity dipole time-domain flux came out 1e12 times too big).
     """
-    f0 = float(source_time.freq0)
+    f0 = _waveform.central_frequency(source_time)
     t = np.arange(int(num_steps), dtype=np.float64) * float(dt)
-    s_real = np.sum(np.real(np.asarray(source_time.amp_time(t))) * np.exp(2j * np.pi * f0 * t))
+    amp = np.asarray(source_time.amp_time(t))
+    if not _by_complex_samples(sc):
+        amp = np.real(amp)
+    s_real = np.sum(amp * np.exp(2j * np.pi * f0 * t))
     if abs(s_real) == 0.0:
         raise ValueError("the real-signal spectrum of the normalization source is zero at f0, "
                          "so the time-domain conversion factor cannot be computed")
@@ -263,41 +300,49 @@ def td_denorm_from_archive(sim_json, dt, freqs):
     return td_source_spectrum(st, freqs, dt, n)
 
 
-def background_index(sc) -> float:
+def background_index(sc, freqs):
     """Background index: the square root of the median eps **on the upstream side of the source
     plane** (3 cells back against the propagation direction), so the sample is taken in the
     medium the source sits in and stays clear of the structure layer (the AllDielectric
-    lesson)."""
+    lesson). In a dispersive medium it is the real part of the index at each of ``freqs``."""
     src = sc.sources[0]
     e = sc.eps_ex
     k = int(src.plane_index) - 3 * int(src.direction)
     k = max(0, min(e.shape[src.axis] - 1, k))
     sl = [slice(None)] * 3
     sl[src.axis] = k
-    return float(np.sqrt(np.median(e[tuple(sl)])))
+    eps = float(np.median(e[tuple(sl)]))
+    if getattr(sc, "dispersion", None) is not None:
+        at = [0, 0, 0]
+        at[src.axis] = k
+        cell = int(np.ravel_multi_index(at, sc.shape))
+        poles = sc.dispersion.response(int(src.pol_axis), cell, freqs, sc.dt)
+        if np.any(poles):
+            sigma = getattr(sc, "sigma_e" + "xyz"[int(src.pol_axis)])
+            loss = 0.0 if sigma is None else float(sigma[tuple(at)])
+            f = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
+            return np.sqrt(eps + poles + 1j * loss / (2 * np.pi * f * EPSILON_0)).real
+    return float(np.sqrt(eps))
 
 
-def monitor_area(sc, m) -> float:
-    """Transverse area of a flux monitor (m², including the transverse crop).
+def source_area(sc) -> float:
+    """Area of the plane of the plane wave (m²): the whole cross-section of the grid, over which the
+    wave carries unit power (see :func:`field_norm`).
 
     The flat axis in 2D follows the **same** rule as :func:`openem.flux.area_weights`
     (``flux.FLAT_AXIS_M``); otherwise the flux would change while the divisor did not, and the
     convention of the ratio would go wrong with it.
     """
-    t1, t2 = transverse_axes(m.axis)
-    d1 = _flux.axis_dl(sc.grid.axes[t1])[0]
-    d2 = _flux.axis_dl(sc.grid.axes[t2])[0]
-    if getattr(m, "transverse", None) is not None:
-        (a1, b1), (a2, b2) = m.transverse
-        d1 = d1[a1:b1]
-        d2 = d2[a2:b2]
-    return float(d1.sum() * d2.sum())
+    t1, t2 = transverse_axes(sc.sources[0].axis)
+    return (float(np.sum(_flux.axis_dl(sc.grid.axes[t1])[0]))
+            * float(np.sum(_flux.axis_dl(sc.grid.axes[t2])[0])))
 
 
-def plane_flux_divisor(sc, m, freqs) -> np.ndarray:
+def plane_flux_divisor(sc, freqs) -> np.ndarray:
     """Flux divisor for plane wave scenes: |D|²·n_bg·A/(2η₀)·cos(k·dz_h/2) (fully analytic, no
-    reference run needed; for cos see _src_half_cell_cos)."""
+    reference run needed; for cos see _src_half_cell_cos). ``A`` belongs to the source, not to the
+    monitor: a monitor that covers a part of the cross-section reads the power through that part."""
     D = norm_spectrum(sc, freqs)
-    return (np.abs(D) ** 2 * background_index(sc)
-            * monitor_area(sc, m) / (2.0 * ETA0)
+    return (np.abs(D) ** 2 * background_index(sc, freqs)
+            * source_area(sc) / (2.0 * ETA0)
             * _src_half_cell_cos(sc, freqs))       # discrete injected flux convention

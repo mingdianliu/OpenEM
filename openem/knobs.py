@@ -162,7 +162,11 @@ KNOBS: dict[str, tuple[str | None, str, str]] = {
                                        "mirrored-side geometry is recorded as 0) / eps (geometry "
                                        "gradients go through an ε-map perturbation instead) / 0 off")),
     "SHAPEGRAD_H": ("", "policy", ("ε-map perturbation step (µm); empty = smallest cell size * "
-                                   "shapegrad.H_FRACTION")),
+                                   "shapegrad.H_FRACTION, or H_FRACTION_OWN with OpenEM's own "
+                                   "averaging")),
+    "FIELD_ADJOINT": ("exact", "policy", ("adjoint sources of field and mode monitors: exact (the "
+                                          "transpose of the read-out) or client (the sources as tidy3d "
+                                          "writes them)")),
     "SHAPEGRAD_DEBUG": ("", "debug", ("set 1 to print the per-component contribution of "
                                       "every shapegrad task")),
 }

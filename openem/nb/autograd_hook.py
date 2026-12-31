@@ -36,9 +36,11 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from openem import knobs
 from openem import scene as scene_mod
 from openem import solver
 from openem.device import Kernels
+from openem.nb import field_adjoint
 from openem.scene import mode_ahead
 
 #: One record per solve, ``(label, cells, steps, seconds)``, for diagnostics.
@@ -48,6 +50,8 @@ _STATE: dict = {"kernels": None, "steps": None, "max_cells": None}
 
 #: Steps each forward solve actually ran, ``{task_name: steps}``; the adjoint copies them
 _FWD_STEPS: dict[str, int] = {}
+#: What the adjoint sources of field and mode monitors need of the forward solves, ``{task_name: record}``
+_FWD_READ: dict = {}
 _ADJ_RE = re.compile(r"^(.*)_adjoint_\d+$")
 
 
@@ -184,13 +188,21 @@ def _solve_fdtd(simulation, tag, steps):
         # marks it failed by zeroing the monitor data, and the optimizer discards that design.
         sd = nb.run_with_divergence_ladder(simulation, _rerun, tag, first_exc=_e, log=_ladder_log)
     CALLS.append((tag, cells, int(res.steps_run), round(time.time() - t0, 2)))
+    _STATE["read"] = field_adjoint.record(simulation, sc)
     return sd
 
 
 def _run_one(simulation, task_name, **kw):
     sd = _solve(simulation, str(task_name))
-    _FWD_STEPS[str(task_name)] = CALLS[-1][2]      # record how many steps the forward solve ran
+    _keep_for_adjoint(task_name)
     return sd, "openem-local"
+
+
+def _keep_for_adjoint(task_name) -> None:
+    """What the adjoint runs need of the forward solve that has just ended: how many steps it ran,
+    and how its monitors were read."""
+    _FWD_STEPS[str(task_name)] = CALLS[-1][2]
+    _FWD_READ[str(task_name)] = _STATE["read"]
 
 
 class _BatchShim(dict):
@@ -222,8 +234,16 @@ def _run_many(simulations, **kw):
     # the result not the gradient of that objective. Measured on one inverse-design case, with the
     # forward at 5600 steps and the adjoint at only 4000, the objective got worse the more it was
     # optimized and the gradient norm collapsed quickly.
-    out = _BatchShim({k: _solve(s, f"batch:{k}", steps=_adjoint_steps(k))
-                      for k, s in simulations.items()})
+    out = _BatchShim()
+    for k, s in simulations.items():
+        forward = _ADJ_RE.match(str(k))
+        read = _FWD_READ.get(forward.group(1)) if forward else None
+        if read is not None and knobs.env("FIELD_ADJOINT") != "client":
+            s = field_adjoint.transposed(s, read)
+        solves = len(CALLS)
+        out[k] = _solve(s, f"batch:{k}", steps=_adjoint_steps(k))
+        if forward is None and len(CALLS) > solves:  # a forward solve of web.run_async
+            _keep_for_adjoint(k)
     return out, dict(out.task_ids)
 
 

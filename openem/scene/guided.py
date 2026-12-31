@@ -28,9 +28,12 @@ import numpy as np
 
 from openem import waveguide
 from openem.cpml import C_0
+from openem.flux import FLAT_AXIS_M
+from openem.em.mode import SORT_KEYS
 from openem.grid import YEE_ON_EDGE, cyclic_axes, normal_axis
 from openem.scene import media
 from openem.scene._util import COORD_KEYS, plane_index
+from openem.scene.kinds import name_of
 from openem.units import UM
 
 #: Relative step in frequency for the derivative of the permittivity (group index).
@@ -111,10 +114,33 @@ class Cut:
                      for a in (*s.axes, s.normal))
 
 
+def _meets_tensor(sim, s: Section, lines, box) -> bool:
+    """Whether a cell of the plane is of a fully anisotropic medium."""
+    at = [None] * 3
+    at[s.normal] = np.array([float(box.center[s.normal])])
+    for a, line in zip(s.axes, lines):
+        at[a] = 0.5 * (line[1:] + line[:-1]) / UM
+    points = [p.ravel() for p in np.meshgrid(*at, indexing="ij")]
+    left = np.ones(points[0].size, dtype=bool)
+    for st in reversed(list(sim.scene.sorted_structures)):
+        inside = left & np.asarray(st.geometry.inside(*points), dtype=bool)
+        if inside.any() and name_of(st.medium) == "FullyAnisotropicMedium":
+            return True
+        left &= ~inside
+    return bool(left.any()) and name_of(sim.medium) == "FullyAnisotropicMedium"
+
+
 def cut(sim, grid, box) -> Cut:
     """The cross-section of ``sim`` on the plane ``box``."""
     s = section(sim, grid, box)
     lines = tuple(np.asarray(grid.axes[a].edges[lo:hi + 1]) for a, (lo, hi) in zip(s.axes, s.cells))
+    # along an axis without a size powers are those per um (openem.flux.FLAT_AXIS_M)
+    lines = tuple(line.mean() + np.array([-0.5, 0.5]) * FLAT_AXIS_M if grid.axes[a].is_flat else line
+                  for a, line in zip(s.axes, lines))
+    if media.has_tensor(sim) and _meets_tensor(sim, s, lines, box):
+        raise NotImplementedError("the plane of a mode crosses a FullyAnisotropicMedium, whose modes "
+                                  "OpenEM's mode solver does not work out: it takes media whose axes "
+                                  "are those of the grid (AnisotropicMedium)")
     pec = None
     if media.has_pec(sim):
         copy = media.pec_point_sample_sim(sim)
@@ -127,14 +153,23 @@ def cut(sim, grid, box) -> Cut:
     return out
 
 
-def source_profile(this: Cut, spec, index: int, freq: float) -> tuple[dict, complex]:
+def source_profile(this: Cut, spec, index: int, freq: float, direction: str = "+"
+                   ) -> tuple[dict, complex]:
     """The mode ``index`` as a mode source needs it, with its effective index: the components
     along u and v at their Yee positions over the whole transverse plane, zero outside the cells
-    of the section. The keys count u as y and v as z, as :class:`openem.model.ModeSource` does."""
-    modes = solve(this, spec, freq)
+    of the section. The keys count u as y and v as z, as :class:`openem.model.ModeSource` does.
+    H is that of a wave along the normal axis for both directions: the source turns its sign."""
+    modes = over_frequencies(this, spec, [freq])
+    turn = 1.0
+    if direction == "-" and spec.angle_theta:
+        modes, turn = backward(this, spec, [freq], modes), -1.0
+    modes = modes[0]
+    if index >= modes.num_modes:
+        raise ValueError(f"mode_index is {index}, but sort_spec.keep_modes leaves {modes.num_modes} "
+                         "modes")
     s = this.section
     out = {}
-    for name, field in (("Ey", modes.E[0]), ("Ez", modes.E[1]), ("Hy", modes.H[0]), ("Hz", modes.H[1])):
+    for name, field in (("Ey", modes.E[0]), ("Ez", modes.E[1]), ("Hy", turn * modes.H[0]), ("Hz", turn * modes.H[1])):
         out[name] = np.zeros(tuple(this.grid.axes[a].n for a in s.axes), dtype=np.complex128)
         out[name][tuple(slice(*c) for c in s.whole)] = field[..., index]
     return out, complex(modes.n_eff[index])
@@ -150,9 +185,13 @@ def _azimuth(phi: float, normal: int) -> float:
     return np.pi / 2 - phi if normal == 1 else phi
 
 
-def solve(this: Cut, spec, freq: float) -> waveguide.Modes:
+def solve(this: Cut, spec, freq: float, direction: str = "+") -> waveguide.Modes:
     """The modes of a cross-section at one frequency (Hz), as ``spec`` (a ``ModeSpec``) orders
-    them: over all its cells, also those behind a mirror plane, and with 1 W in the whole plane."""
+    them: over all its cells, also those behind a mirror plane, and with 1 W in the whole plane.
+    ``direction`` says which way along the waveguide they travel."""
+    if spec.angle_rotation:
+        raise NotImplementedError("ModeSpec.angle_rotation is not available: leave it False, and the "
+                                  "tilted waveguide is solved on the plane as it lies")
     s = this.section
     place = _natural(s.normal)
     pml = tuple(int(spec.num_pml[i]) for i in place)
@@ -164,17 +203,25 @@ def solve(this: Cut, spec, freq: float) -> waveguide.Modes:
         step = DEPS_STEP * freq
         slope = tuple((hi - lo) / (2 * step)
                       for hi, lo in zip(this.eps(freq + step), this.eps(freq - step)))
+    # a guide that leans the other way is one that leans by the same angle at the opposite azimuth
+    theta, phi = float(spec.angle_theta), _azimuth(float(spec.angle_phi), s.normal)
+    if theta < 0:
+        theta, phi = -theta, phi + np.pi
     modes = waveguide.solve(
         *this.lines, eps, freq, num_modes=int(spec.num_modes), target_index=spec.target_neff,
         symmetry=s.mirror, pml=pml, pec=this.pec,
         bend_radius=None if bend is None else float(bend) * UM,
         bend_axis=None if bend is None else place.index(int(spec.bend_axis)),
-        angle_theta=float(spec.angle_theta), angle_phi=_azimuth(float(spec.angle_phi), s.normal),
-        group_index=group, deps_dfreq=slope)
-    modes = _whole(modes, s)
-    # in V/um and A/um, and with the watt that a flux monitor on this plane would read
-    scale = UM / np.sqrt(_flux(modes) * through_plane(this, modes, freq).real)
-    return _sorted(replace(modes, E=modes.E * scale, H=modes.H * scale), spec, s.normal)
+        angle_theta=theta, angle_phi=phi,
+        direction=direction, group_index=group, deps_dfreq=slope)
+    modes = _with_a_watt(this, _whole(modes, s), freq)
+    return _picked(modes, _order(this, modes, spec)[0])
+
+
+def _with_a_watt(this: Cut, modes: waveguide.Modes, freq: float) -> waveguide.Modes:
+    """The modes in V/um and A/um, and with the watt that a flux monitor on their plane reads."""
+    scale = UM / np.sqrt(np.abs(_flux(modes)) * through_plane(this, modes, freq).real)
+    return replace(modes, E=modes.E * scale, H=modes.H * scale)
 
 
 def _whole(modes: waveguide.Modes, s: Section) -> waveguide.Modes:
@@ -209,7 +256,7 @@ def through_plane(this: Cut, modes: waveguide.Modes, freq: float) -> np.ndarray:
     x = this.grid.axes[s.normal]
     if s.at == 0 or x.n == 1:
         return np.ones(modes.num_modes, dtype=np.complex128)
-    k = 2 * np.pi * freq / C_0 * modes.n_eff.real
+    k = 2 * np.pi * freq / C_0 * modes.n_eff.real * np.cos(modes.angle_theta)
     behind, ahead = x.edges[s.at] - x.centers[s.at - 1], x.centers[s.at] - x.edges[s.at]
     return (ahead * np.exp(-1j * k * behind) + behind * np.exp(1j * k * ahead)) / (behind + ahead)
 
@@ -261,14 +308,59 @@ def at_crossings(modes: waveguide.Modes) -> tuple[np.ndarray, np.ndarray]:
     return tuple(out)
 
 
-def _sorted(modes: waveguide.Modes, spec, normal: int) -> waveguide.Modes:
-    """The modes of the polarization that ``spec`` prefers first, each part in the order it had."""
-    if spec.filter_pol is None:
-        return modes
-    te = te_fraction(modes, normal)
-    first = te >= 0.5 if spec.filter_pol == "te" else te <= 0.5
-    order = np.concatenate([np.flatnonzero(first), np.flatnonzero(~first)])
-    return _picked(modes, order)
+def _order(this: Cut, modes: waveguide.Modes, spec) -> tuple[np.ndarray, np.ndarray]:
+    """The numbers of the modes in the order that ``spec`` asks for, and for each number whether it
+    belongs to the part that comes first."""
+    rule = spec.sort_spec
+    first = np.ones(modes.num_modes, dtype=bool)
+    if spec.filter_pol is not None:
+        te = te_fraction(modes, this.section.normal)
+        first = te >= 0.5 if spec.filter_pol == "te" else te <= 0.5
+    elif rule.filter_key is not None:
+        value = measure(this, modes, rule.filter_key, rule.bounding_box)
+        first = (value >= rule.filter_reference if rule.filter_order == "over"
+                 else value <= rule.filter_reference)
+    falling = (rule.sort_reference is None and SORT_KEYS[rule.sort_key] if rule.sort_order is None
+               else rule.sort_order == "descending")
+    order = np.arange(modes.num_modes)                  # the largest effective index first
+    if rule.sort_key != "n_eff" or rule.sort_reference is not None or not falling:
+        value = measure(this, modes, rule.sort_key, rule.bounding_box)
+        if rule.sort_reference is not None:
+            value = np.abs(value - rule.sort_reference)
+        order = np.argsort(-value if falling else value, kind="stable")
+    return np.concatenate([order[first[order]], order[~first[order]]]), first
+
+
+def measure(this: Cut, modes: waveguide.Modes, key: str, box=None) -> np.ndarray:
+    """One number per mode: what :class:`openem.em.ModeSortSpec` calls ``key``."""
+    if key in ("n_eff", "k_eff"):
+        return modes.n_eff.real if key == "n_eff" else modes.n_eff.imag
+    if key in ("TE_fraction", "TM_fraction"):
+        te = te_fraction(modes, this.section.normal)
+        return te if key == "TE_fraction" else 1.0 - te
+    if key == "mode_area":
+        return modes.effective_area() / UM ** 2
+    # integrals of the squared components, each at its own place on the grid
+    lines, middles = zip(*((x, 0.5 * (x[1:] + x[:-1])) for x in (modes.u, modes.v)))
+    field, flip = (modes.H, True) if key == "wg_TM_fraction" else (modes.E, False)
+    whole, part = np.zeros((2, 3, modes.num_modes))
+    for c in range(3):
+        weights = []
+        for d, a in enumerate(this.section.axes):
+            if _E_MIDDLE[c][d] != flip or lines[d].size == 2:
+                ends = lines[d]                                 # the cell around its middle
+            else:                                               # around a line, up to the middles
+                ends = np.concatenate([lines[d][:1], middles[d]])
+            inside = ends
+            if box is not None:
+                low, high = (box.center[a] + side * box.size[a] / 2 for side in (-1, 1))
+                inside = np.clip(ends, low * UM, high * UM)
+            weights.append((np.diff(ends), np.diff(inside)))
+        for total, k in ((whole, 0), (part, 1)):
+            total[c] = np.einsum("i,j,ijm->m", weights[0][k], weights[1][k], np.abs(field[c]) ** 2)
+    if key == "fill_fraction_box":
+        return part.sum(axis=0) / whole.sum(axis=0)
+    return 1.0 - whole[2] / whole.sum(axis=0)
 
 
 def te_fraction(modes: waveguide.Modes, normal: int) -> np.ndarray:
@@ -278,20 +370,88 @@ def te_fraction(modes: waveguide.Modes, normal: int) -> np.ndarray:
     return 1.0 - share if normal == 1 else share
 
 
-def over_frequencies(this: Cut, spec, freqs) -> list:
+def backward(this: Cut, spec, freqs, modes: list) -> list:
+    """The modes that travel against the normal axis, for the ``modes`` that travel along it. In a
+    waveguide at an angle they have profiles of their own."""
+    if spec.angle_theta:
+        return over_frequencies(this, spec, freqs, "-")
+    return [m.reversed() for m in modes]
+
+
+def over_frequencies(this: Cut, spec, freqs, direction: str = "+") -> list:
     """The modes at every frequency, in the order that follows each mode through the band when
-    ``spec.track_freq`` asks for it."""
+    ``spec.sort_spec.track_freq`` asks for it; solved at fewer frequencies and interpolated where
+    ``spec.interp_spec`` does."""
     freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
-    out = [solve(this, spec, float(f)) for f in freqs]
-    start = {"lowest": 0, "central": freqs.size // 2, "highest": freqs.size - 1}.get(spec.track_freq)
-    if start is None or freqs.size == 1 or out[0].num_modes == 1:
-        return out
-    rank = np.argsort(freqs)
-    for path in (range(start + 1, freqs.size), range(start - 1, -1, -1)):
-        before = out[rank[start]]
-        for i in path:
-            out[rank[i]] = before = _aligned(before, out[rank[i]])
-    return out
+    at = solved_at(spec, freqs)
+    out = [solve(this, spec, float(f), direction) for f in at]
+    start = {"lowest": 0, "central": at.size // 2, "highest": at.size - 1}.get(_tracked_from(spec))
+    if start is not None and at.size > 1 and out[0].num_modes > 1:
+        rank = np.argsort(at)
+        for path in (range(start + 1, at.size), range(start - 1, -1, -1)):
+            before = out[rank[start]]
+            for i in path:
+                out[rank[i]] = before = _aligned(before, out[rank[i]])
+    out = _those_kept(this, out, spec)
+    return out if at is freqs else _interpolated(this, out, at, freqs, spec.interp_spec.method)
+
+
+def _tracked_from(spec) -> str | None:
+    """The frequency from which the modes are followed: ``track_freq``, or that of ``sort_spec``."""
+    return spec.track_freq or spec.sort_spec.track_freq
+
+
+def solved_at(spec, freqs: np.ndarray) -> np.ndarray:
+    """The frequencies the modes are solved at: ``freqs`` themselves, or the fewer ones of
+    ``spec.interp_spec``."""
+    interp = spec.interp_spec
+    return freqs if interp is None or interp.num_points >= freqs.size else interp.sampling_points(freqs)
+
+
+def _those_kept(this: Cut, modes: list, spec) -> list:
+    """The modes that ``spec.sort_spec.keep_modes`` leaves, as many at every frequency."""
+    keep = spec.sort_spec.keep_modes
+    if keep == "all":
+        return modes
+    if keep == "filtered":
+        passes = np.stack([_order(this, m, spec)[1] for m in modes])
+        if _tracked_from(spec) is None:                   # each frequency has those that pass first
+            left = np.arange(passes.sum(axis=1).min())
+        else:
+            left = np.flatnonzero(passes.all(axis=0))
+        if not left.size:
+            raise ValueError("no mode passes the filter of ModeSpec.sort_spec: raise num_modes or "
+                             "change filter_reference")
+    else:
+        left = np.arange(min(keep, modes[0].num_modes))
+    return [_picked(m, left) for m in modes]
+
+
+def _interpolated(this: Cut, modes: list, at: np.ndarray, freqs: np.ndarray, method: str) -> list:
+    """The modes at ``freqs`` from those at the frequencies ``at``."""
+    from scipy.interpolate import BarycentricInterpolator, CubicSpline, make_interp_spline
+
+    rank = np.argsort(at)
+    known = [modes[i] for i in rank]
+    for i in range(1, len(known)):                      # the phase of each mode follows on
+        turn = np.array([waveguide.overlap(_picked(known[i - 1], [m]), known[i].E[..., m:m + 1],
+                                           known[i].H[..., m:m + 1])[0, 0]
+                         for m in range(known[i].num_modes)])
+        turn = np.abs(turn) / turn
+        known[i] = replace(known[i], E=known[i].E * turn, H=known[i].H * turn)
+    fit = {"linear": lambda x, y: make_interp_spline(x, y, k=1), "cubic": CubicSpline,
+           "poly": BarycentricInterpolator}[method]
+    middle, span = at.mean(), np.ptp(at)
+
+    def over(name):
+        values = [getattr(m, name) for m in known]
+        return None if values[0] is None else fit(
+            (at[rank] - middle) / span, np.stack(values))((freqs - middle) / span)
+
+    n_eff, group, e, h = (over(name) for name in ("n_eff", "group_index", "E", "H"))
+    return [_with_a_watt(this, replace(
+        known[0], freq=float(f), n_eff=n_eff[i], E=e[i], H=h[i],
+        group_index=None if group is None else group[i]), float(f)) for i, f in enumerate(freqs)]
 
 
 def _picked(modes: waveguide.Modes, order) -> waveguide.Modes:
@@ -346,22 +506,23 @@ def plane_fields(this: Cut, raw, sampled) -> tuple[np.ndarray, np.ndarray]:
     return np.stack(out[:2]), np.stack(out[2:])
 
 
-def amplitudes(this: Cut, modes: list, freqs, e: np.ndarray, h: np.ndarray) -> dict:
+def amplitudes(this: Cut, modes: list, back: list, freqs, e: np.ndarray, h: np.ndarray,
+               conjugate: bool = True) -> dict:
     """The amplitudes of the modes in the fields on their plane: ``{"+": (num_modes, nf),
     "-": ...}`` for travelling along the normal axis and against it. Their squares are powers in
-    W. ``modes`` holds the modes at every frequency, ``e`` and ``h`` come from
-    :func:`plane_fields`."""
+    W. ``modes`` and ``back`` hold the modes of the two directions at every frequency, ``e`` and ``h`` come from
+    :func:`plane_fields`, and ``conjugate`` is that of :func:`openem.waveguide.overlap`."""
     out = {sign: np.zeros((modes[0].num_modes, len(modes)), dtype=np.complex128) for sign in "+-"}
-    for f, (freq, here) in enumerate(zip(freqs, modes)):
+    for f, (freq, here, there) in enumerate(zip(freqs, modes, back)):
         ends = np.zeros_like(e[:1, ..., :1])
         field_e = np.concatenate([e[..., f:f + 1], ends])
         parts = through_plane(this, here, float(freq))
         for m in range(here.num_modes):
-            one = _picked(here, [m])
-            power = waveguide.overlap(one, one.E, one.H)[0, 0]     # not 1: see _flux
-            for sign, mode, part in (("+", one, parts[m]), ("-", one.reversed(), parts[m].conj())):
+            for sign, all_of, part in (("+", here, parts[m]), ("-", there, parts[m].conj())):
+                mode = _picked(all_of, [m])
+                power = waveguide.overlap(mode, mode.E, mode.H, conjugate)[0, 0]    # not 1: see _flux
                 field_h = np.concatenate([h[..., f:f + 1] / part, ends])
-                out[sign][m, f] = waveguide.overlap(mode, field_e, field_h)[0, 0] / power
+                out[sign][m, f] = waveguide.overlap(mode, field_e, field_h, conjugate)[0, 0] / power
     return out
 
 
@@ -387,12 +548,14 @@ def monitor_data(sim, grid, mon, raw, sampled):
     freqs = np.atleast_1d(np.asarray(mon.freqs, dtype=np.float64))
     this = cut(sim, grid, mon)
     modes = over_frequencies(this, mon.mode_spec, freqs)
-    amps = amplitudes(this, modes, freqs, *plane_fields(this, raw, sampled))
+    amps = amplitudes(this, modes, backward(this, mon.mode_spec, freqs, modes), freqs, *plane_fields(this, raw, sampled), mon.conjugated_dot_product)
+    kept = mon.store_fields_direction
     return data.ModeData(
         monitor=mon, n_complex=_over(freqs, modes, "n_eff"), n_group=_over(freqs, modes, "group_index"),
         amps=data.ModeAmpsDataArray(
             np.stack([amps[d].T for d in "+-"]),
-            dict(direction=["+", "-"], f=freqs, mode_index=np.arange(modes[0].num_modes))))
+            dict(direction=["+", "-"], f=freqs, mode_index=np.arange(modes[0].num_modes))),
+        **({} if kept is None else profiles(this, mon.mode_spec, modes, freqs, kept, mon.colocate)))
 
 
 def solver_data(sim, grid, mon):
@@ -401,27 +564,41 @@ def solver_data(sim, grid, mon):
     from openem.em import data
 
     freqs = np.atleast_1d(np.asarray(mon.freqs, dtype=np.float64))
+    if mon.mode_spec.interp_spec is not None and mon.mode_spec.interp_spec.reduce_data:
+        freqs = solved_at(mon.mode_spec, freqs)
     this = cut(sim, grid, mon)
-    s = this.section
     modes = over_frequencies(this, mon.mode_spec, freqs)
-    te = np.stack([te_fraction(m, s.normal) for m in modes])
+    te = np.stack([te_fraction(m, this.section.normal) for m in modes])
     area = np.stack([m.effective_area() for m in modes]) / UM ** 2
-    if mon.direction == "-":
-        modes = [m.reversed() for m in modes]
+    index = dict(f=freqs, mode_index=np.arange(modes[0].num_modes))
+    return data.ModeSolverData(
+        monitor=mon, n_complex=_over(freqs, modes, "n_eff"), n_group=_over(freqs, modes, "group_index"),
+        te_fraction=data.ModeIndexDataArray(te, index), mode_area=data.ModeIndexDataArray(area, index),
+        **profiles(this, mon.mode_spec, modes, freqs, mon.direction, mon.colocate))
+
+
+def profiles(this: Cut, spec, modes: list, freqs, direction: str, colocate: bool) -> dict:
+    """The six components of the modes that travel towards ``direction``, over ``(x, y, z, f,
+    mode_index)``. ``modes`` are those that travel along the normal axis."""
+    from openem.em import data
+
+    s = this.section
+    if direction == "-":
+        modes = backward(this, spec, freqs, modes)
     first = modes[0]
     at = this.grid.axes[s.normal]
     places = {}
     for d, x in enumerate((first.u, first.v)):
         middle = 0.5 * (x[1:] + x[:-1])
-        places[d] = {True: middle, False: middle if x.size == 2 else (x if mon.colocate else x[:-1])}
+        places[d] = {True: middle, False: middle if x.size == 2 else (x if colocate else x[:-1])}
     stack = [np.stack(part, axis=-1) for part in zip(*(
-        at_crossings(m) if mon.colocate else (m.E, m.H) for m in modes))]     # (3, u, v, mode, f)
+        at_crossings(m) if colocate else (m.E, m.H) for m in modes))]         # (3, u, v, mode, f)
     fields = {}
     for letter, field in zip("EH", stack):
         for c, a in enumerate((*s.axes, s.normal)):
-            middle = [not mon.colocate and _E_MIDDLE[c][d] == (letter == "E") for d in (0, 1)]
+            middle = [not colocate and _E_MIDDLE[c][d] == (letter == "E") for d in (0, 1)]
             where = [None] * 3
-            where[s.normal] = np.array([at.edges[s.at] if mon.colocate or YEE_ON_EDGE[
+            where[s.normal] = np.array([at.edges[s.at] if colocate or YEE_ON_EDGE[
                 letter + "xyz"[a]][s.normal] else at.centers[s.at]])
             for d, b in enumerate(s.axes):
                 where[b] = places[d][middle[d]]
@@ -430,8 +607,4 @@ def solver_data(sim, grid, mon):
             fields[letter + "xyz"[a]] = data.ScalarModeFieldDataArray(
                 np.expand_dims(values, s.normal).swapaxes(-1, -2),
                 dict(zip("xyz", (w / UM for w in where)), f=freqs, mode_index=np.arange(first.num_modes)))
-    index = dict(f=freqs, mode_index=np.arange(first.num_modes))
-    return data.ModeSolverData(
-        monitor=mon, n_complex=_over(freqs, modes, "n_eff"), n_group=_over(freqs, modes, "group_index"),
-        te_fraction=data.ModeIndexDataArray(te, index), mode_area=data.ModeIndexDataArray(area, index),
-        **fields)
+    return fields

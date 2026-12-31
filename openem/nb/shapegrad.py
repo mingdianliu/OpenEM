@@ -2,7 +2,8 @@
 # Copyright (C) 2026 Mingdian Liu
 """Adjoint gradients with respect to geometry parameters (center, size, radius, vertices and so on
 of Box, Cylinder, PolySlab and GeometryGroup) computed by perturbing the eps map, rather than by the
-continuous surface integral in the tidy3d client.
+continuous surface integral in the tidy3d client; and with respect to the permittivity and the
+conductivity of a medium by the same map.
 
 ## Why
 
@@ -34,7 +35,13 @@ verified against the reference. d(eps)/dp comes from central-differencing the su
 (``sim.epsilon`` through tidy3d-extras, the same source as the eps fed to the solver) with respect
 to the parameter, so no extra FDTD run is needed. Members of one GeometryGroup whose local boxes do
 not overlap are perturbed together and their eps taken in one query: the 780 parameters of one
-photonic crystal case need only 3 groups x 2 sides x 3 components = 18 eps queries.
+photonic crystal case need only 3 groups x 2 sides x 3 components = 18 eps queries. With OpenEM's own
+averaging a query covers only the cells around what the parameter moves (:func:`_window`); that part
+of the map is bit for bit that of the whole simulation.
+
+A medium is differentiated in the same way: the permittivity or conductivity of a ``Medium`` or a
+``CustomMedium`` counts in every cell with the share that the averaging gives it there. The client
+takes the volume of the body instead, which leaves out what the cells on its surface do.
 
 ## Usage
 
@@ -42,19 +49,21 @@ photonic crystal case need only 3 groups x 2 sides x 3 components = 18 eps queri
 them. The mode comes from ``OPENEM_SHAPEGRAD``:
 
 - ``mirror`` (default): does exactly one thing, namely record a zero gradient for any sub-geometry
-  lying entirely on the mirror side of a symmetry plane. Both the solver (which folds) and
-  ``sim.epsilon`` (through extras) see only the simulated half and mirror the other one, so those
-  parameters never enter the physics at all. The tidy3d client, however, computes mirrored values
+  lying entirely on the mirror side of a symmetry plane. What is run takes the other side alone and
+  its mirror image (:mod:`openem.scene.mirror`), so those parameters never enter the physics at all. The tidy3d client, however, computes mirrored values
   for them from the unfolded field, which made one gradient norm larger than the reference by
   sqrt(2); the reference solver computes those components as zero. Every other geometry gradient
   still takes tidy3d's continuous surface integral.
-- ``eps``: on top of ``mirror``, geometry-parameter gradients switch to the eps-map perturbation in
-  this file, i.e. the discrete chain rule. The cost is a number of extra subpixel eps queries per
-  body: about 18 per step in one case and about 170 in another.
+- ``eps``: on top of ``mirror``, the gradients with respect to geometry parameters and to the
+  permittivity and conductivity of media switch to the eps map, i.e. the discrete chain rule. The
+  cost is a number of extra subpixel eps queries per body: about 18 per step in one case and about
+  170 in another. A body beside a plane of symmetry counts together with its image, since both move:
+  that is the slope of what is returned, and twice what ``mirror`` and the reference give for it
+  (four times with two planes).
 - ``0``: install nothing.
 
-``OPENEM_SHAPEGRAD_H`` overrides the eps perturbation step, in um; the default is a quarter of the
-smallest cell.
+``OPENEM_SHAPEGRAD_H`` overrides the eps perturbation step, in um; the default is a twentieth of the
+smallest cell with OpenEM's own averaging, and a quarter of it with that of tidy3d-extras.
 """
 from __future__ import annotations
 
@@ -73,16 +82,20 @@ COORD_TOL = 1e-9
 _DEBUG = knobs.env("SHAPEGRAD_DEBUG") == "1"
 
 
-#: The perturbation step as a fraction of the smallest cell. The subpixel eps against fill fraction
-#: is a steep S curve with plateaus, so too small a step (1e-3 um) only touches the few nodes that
-#: happen to flip. A quarter of a cell is the same scale as an optimizer step and as the central
-#: differences used elsewhere, 0.004 to 0.006 um.
+#: The perturbation step as a fraction of the smallest cell, when eps comes from tidy3d-extras. Its
+#: subpixel eps against fill fraction is a steep S curve with plateaus, so too small a step (1e-3 um)
+#: only touches the few nodes that happen to flip. A quarter of a cell is the same scale as an
+#: optimizer step and as the central differences used elsewhere, 0.004 to 0.006 um.
 H_FRACTION = 0.25
+#: The same for OpenEM's own averaging, which is a smooth function of the shapes but for the cells
+#: that it samples: below a hundredth of a cell the sampling shows, and at a quarter of one the
+#: derivative with respect to a face that lies on a grid line is off by up to a factor of two.
+H_FRACTION_OWN = 0.05
 
 
-def _h_default(dl_min: float) -> float:
+def _h_default(dl_min: float, own: bool = False) -> float:
     env = knobs.env("SHAPEGRAD_H")
-    return float(env) if env else H_FRACTION * dl_min
+    return float(env) if env else (H_FRACTION_OWN if own else H_FRACTION) * dl_min
 
 
 # ---- Reading and writing geometry parameters, following tidy3d autograd's path convention ----
@@ -140,6 +153,49 @@ def _scalar_tasks(geom, sub, h):
     return tasks
 
 
+def _reach(geom, sub, elem):
+    """The bounds of the part of the (sub-)geometry that the parameter moves: all of it, or for a
+    vertex of a PolySlab the edges up to two vertices away. (The slanted sides of one edge end where
+    they meet those of its neighbours, so a vertex moves the corners next to it as well.)"""
+    body = _sub_geometry(geom, sub)
+    if sub[-1] != "vertices" or elem is None:
+        return body.bounds
+    corners = np.asarray(body.vertices, float)
+    lo, hi = (np.asarray(b, float) for b in body.bounds)
+    plane = [d for d in range(3) if d != body.axis]
+    out = max(np.max(corners.min(axis=0) - lo[plane]), np.max(hi[plane] - corners.max(axis=0)), 0.0)
+    near = corners[np.arange(elem[0] - 2, elem[0] + 3) % len(corners)]
+    lo[plane] = np.maximum(lo[plane], near.min(axis=0) - out)
+    hi[plane] = np.minimum(hi[plane], near.max(axis=0) + out)
+    return lo, hi
+
+
+def _window(sim, lo, hi):
+    """The simulation cut down to the box ``lo`` to ``hi`` with two cells more on every side, on the
+    same grid lines: all that the averaged eps inside the box depends on. Only for OpenEM's own
+    averaging, which makes the map of a whole simulation. ``sim`` has its structures on both sides
+    of its planes of symmetry; the part has none."""
+    import tidy3d as td
+
+    from openem.scene import media as _media
+
+    if not _media.own_averaging(sim, "Ex"):
+        return sim
+    centre, size, lines = list(sim.center), list(sim.size), {}
+    for d, a in enumerate("xyz"):
+        at = np.asarray(getattr(sim.grid.boundaries, a), float)
+        if sim.size[d] > 0 and at.size > 2:
+            i = max(int(np.searchsorted(at, lo[d], side="right")) - 3, 0)
+            j = min(int(np.searchsorted(at, hi[d])) + 3, at.size)
+            at = at[i:j]
+            centre[d], size[d] = 0.5 * (at[0] + at[-1]), at[-1] - at[0]
+        lines[a] = at
+    return sim.updated_copy(
+        center=tuple(centre), size=tuple(size), sources=(), monitors=(), symmetry=(0, 0, 0),
+        boundary_spec=td.BoundarySpec.all_sides(td.Periodic()),
+        grid_spec=td.GridSpec.from_grid(td.Grid(boundaries=td.Coords(**lines))))
+
+
 def _bounds_union(a, b):
     lo = np.minimum(np.asarray(a[0], float), np.asarray(b[0], float))
     hi = np.maximum(np.asarray(a[1], float), np.asarray(b[1], float))
@@ -172,12 +228,13 @@ class _MonCtx(NamedTuple):
     freqs: np.ndarray
     eps_freqs: np.ndarray
     flat: bool
+    planes: list          # the planes at which the structure is reflected, [(axis, position)]
 
 
 class _BoxClamp(NamedTuple):
     """How far the local box is grown and where it is clamped: ``margin`` is the outward growth,
     ``mon_lo``/``mon_hi`` the extent of the monitor box, and ``sym_axes``/``center`` the symmetry
-    planes, since only the simulated half is counted.
+    planes, below which a body counts for nothing.
     """
 
     margin: np.ndarray
@@ -188,6 +245,25 @@ class _BoxClamp(NamedTuple):
 
 
 # ---- Core ----
+def _planes(sim) -> list:
+    """The planes of symmetry of a simulation: ``[(axis, position)]``."""
+    return [(d, float(sim.center[d])) for d in range(3) if int(sim.symmetry[d]) and sim.size[d] > 0]
+
+
+def _as_run(sim, idx: int):
+    """``(simulation, index, planes)``: the simulation with its structures on both sides of its planes
+    of symmetry, where the structure is in it, and no plane, if the structure stays as it is drawn:
+    it is symmetric, or its image is drawn as well. Otherwise the simulation as it is, and the planes
+    at which the structure is reflected (:func:`openem.scene.mirror.complete`)."""
+    from openem.scene import mirror
+
+    whole = mirror.complete(sim)
+    for i, structure in enumerate(whole.structures):
+        if structure is sim.structures[idx]:
+            return whole, i, []
+    return sim, idx, _planes(sim)
+
+
 def _monitor_geometry(info):
     """Coordinates and volume weights of the monitor box:
     ``(coords, weights, mon_lo, mon_hi, dl_min, dl_max)``.
@@ -218,41 +294,45 @@ def _monitor_geometry(info):
 
 def _expand_tasks(geom, info, h, clamp: _BoxClamp):
     """Expand info.paths into scalar perturbation tasks
-    ``[(path, elem, gp, gm, box_lo, box_hi)]`` and compute their local boxes.
+    ``[(path, elem, gp, gm, box_lo, box_hi, count)]`` and compute their local boxes.
 
     A sub-geometry lying entirely on the mirror side becomes no task at all and records a zero
-    gradient (the returned ``zero_out``).
-
-    On symmetry: sim.epsilon through extras, like the solver, computes only the simulated half and
-    mirrors the other. Measured with symmetry=(0,-1,0), perturbing a hole at y<0 changed eps not at
-    all, while perturbing one at y>0 changed both sides. So a sub-geometry entirely on the mirror
-    side has zero gradient, since it never enters the physics, and every other task sums only over
-    nodes on the simulated side. Each body therefore reports a "single hole" value, matching both
-    the tidy3d client, which computes per hole after unfolding the field, and the reference solver.
+    gradient (the returned ``zero_out``): the lower side of a plane of symmetry is the image of the
+    upper one (:mod:`openem.scene.mirror`), and what is drawn there never enters the physics. A body
+    on the upper side moves its image as well, which adds the same again. (The surface integral of
+    the tidy3d client counts such a body once.) A body across the plane counts as it is, on both
+    sides.
     """
     sym_axes, center = clamp.sym_axes, clamp.center
     zero_out: dict = {}
-    tasks = []      # (path, elem, gp, gm, box_lo, box_hi)
+    tasks = []      # (path, elem, gp, gm, box_lo, box_hi, how often it counts)
     for path in info.paths:
         sub = tuple(path[1:])
         for elem, gp, gm in _scalar_tasks(geom, sub, h):
-            sg_p, sg_m = _sub_geometry(gp, sub), _sub_geometry(gm, sub)
-            lo, hi = _bounds_union(sg_p.bounds, sg_m.bounds)
-            if sym_axes and _on_mirror_side(hi, center, sym_axes):
+            lo, hi = _bounds_union(_reach(gp, sub, elem), _reach(gm, sub, elem))
+            # which side of the plane it is on is a matter of the whole body, not of the part that moves
+            top = np.maximum(_sub_geometry(gp, sub).bounds[1], _sub_geometry(gm, sub).bounds[1])
+            if sym_axes and _on_mirror_side(top, center, sym_axes):
                 if elem is None:
                     zero_out[path] = 0.0
                 else:
                     zero_out.setdefault(path, np.zeros(np.asarray(_get(geom, sub), float).shape))
                 continue
+            body = np.minimum(_sub_geometry(gp, sub).bounds[0], _sub_geometry(gm, sub).bounds[0])
+            beside = [d for d in sym_axes if body[d] >= center[d] - h - COORD_TOL]
             lo = np.maximum(lo - clamp.margin, clamp.mon_lo)
             hi = np.minimum(hi + clamp.margin, clamp.mon_hi)
-            for d in sym_axes:
-                lo[d] = max(lo[d], center[d] - COORD_TOL)      # count only the simulated half
-            # (There used to be another clamp before subtracting margin. Clamp, subtract margin,
-            #  clamp is the same as subtract margin, clamp: worked through by hand for both lo<c and
-            #  lo>=c, and max does not round.)
-            tasks.append((path, elem, gp, gm, lo, hi))
+            tasks.append((path, elem, gp, gm, lo, hi, 2 ** len(beside)))
     return tasks, zero_out
+
+
+def _is_cut(task, geom, planes) -> bool:
+    """Whether the body of a task crosses a plane of symmetry and is no box. The run then takes its
+    upper part and the image of that, whose permittivity is sampled, too coarsely for a difference;
+    above the plane the body as it is drawn gives the same."""
+    body = _sub_geometry(geom, tuple(task[0][1:]))
+    return type(body).__name__ != "Box" and any(
+        body.bounds[0][d] < at - COORD_TOL for d, at in planes)
 
 
 def _batch_nonoverlapping(tasks) -> list[list[int]]:
@@ -291,20 +371,18 @@ def _delta_eps(sims, box, comps, eps_freqs, h) -> dict:
     return deps
 
 
-def _task_contribution(task, deps, mon: _MonCtx) -> float:
-    """dJ/dp for one scalar task: sum over nodes of Re[E_fwd . E_adj] * w * d(eps)/dp, restricted to
-    that task's own local box, with the eps nodes matched to the monitor nodes.
-
-    Accumulation order is components outer, frequencies inner.
+def _node_contributions(box, deps, mon: _MonCtx):
+    """What each node inside ``box`` (its two corners) adds to the derivative: per component and
+    frequency ``(component, node coordinates per axis, Re[E_fwd . E_adj * d(eps)/dp] * w)``, with the
+    nodes of the eps map matched to those of the monitor. With ``mon.planes`` a node above a plane
+    stands for its image too.
     """
     coords, weights, E_der = mon.coords, mon.weights, mon.E_der
-    path, elem, _, _, tlo, thi = task
-    val = 0.0
+    tlo, thi = box
     for c in ("Ex", "Ey", "Ez"):
         for fi, f in enumerate(mon.freqs):
             d, dc = deps[(c, float(mon.eps_freqs[0] if mon.flat else f))]
             sel = []
-            ok = True
             for a in range(3):
                 if len(coords[c][a]) == 1 and len(dc[a]) == 1:
                     # A flat 2D axis: the single coordinate the monitor gives and the one
@@ -314,7 +392,6 @@ def _task_contribution(task, deps, mon: _MonCtx) -> float:
                     continue
                 m = (dc[a] >= tlo[a] - COORD_TOL) & (dc[a] <= thi[a] + COORD_TOL)
                 if not np.any(m):
-                    ok = False
                     break
                 j = np.searchsorted(coords[c][a], dc[a][m])
                 j = np.clip(j, 0, len(coords[c][a]) - 1)
@@ -322,20 +399,95 @@ def _task_contribution(task, deps, mon: _MonCtx) -> float:
                 near = np.where(np.abs(coords[c][a][jm] - dc[a][m]) < np.abs(coords[c][a][j] - dc[a][m]), jm, j)
                 good = np.abs(coords[c][a][near] - dc[a][m]) <= 1e-6
                 sel.append((np.flatnonzero(m)[good], near[good]))
-            if not ok:
+            if len(sel) < 3:
                 continue
             dsub = d[np.ix_(sel[0][0], sel[1][0], sel[2][0])]
             esub = np.asarray(E_der[c].values)[np.ix_(sel[0][1], sel[1][1], sel[2][1])][..., fi]
             wsub = weights[c][np.ix_(sel[0][1], sel[1][1], sel[2][1])]
-            contrib = float(np.real(np.sum(dsub * esub * wsub)))
-            if _DEBUG:
-                print(f"[shapegrad] path={path} elem={elem} {c} f={f:.4e} nodes={dsub.shape} "
-                      f"max|dε|={np.abs(dsub).max():.3e} max|E_der|={np.abs(esub).max():.3e} "
-                      f"w[{wsub.min():.2e},{wsub.max():.2e}] contrib={contrib:+.4e}", flush=True)
-            val += contrib
+            at = [dc[a][sel[a][0]] for a in range(3)]
+            for a, middle in mon.planes:
+                counts = 1.0 + np.sign(np.where(np.abs(at[a] - middle) < 1e-6, 0.0, at[a] - middle))
+                wsub = wsub * counts.reshape([-1 if d == a else 1 for d in range(3)])
+            yield c, f, at, np.real(dsub * esub) * wsub
+
+
+def _task_contribution(task, deps, mon: _MonCtx) -> float:
+    """dJ/dp for one scalar task: the sum over the nodes of that task's own local box."""
+    path, elem, _, _, tlo, thi, count = task
+    val = 0.0
+    for c, f, _, part in _node_contributions((tlo, thi), deps, mon):
+        if _DEBUG:
+            print(f"[shapegrad] path={path} elem={elem} {c} f={f:.4e} nodes={part.shape} "
+                  f"contrib={float(part.sum()):+.4e}", flush=True)
+        val += (1 if mon.planes else count) * float(part.sum())
     if _DEBUG:
         print(f"[shapegrad] task path={path} elem={elem} -> {val:+.6e}", flush=True)
     return val
+
+
+#: Media whose permittivity and conductivity are differentiated through the averaged eps map. What
+#: other media depend on (poles, coefficients, tensors) stays with the client's volume integral.
+PLAIN_MEDIA = ("Medium", "CustomMedium")
+
+
+def _is_plain(structure, path) -> bool:
+    return (path[0] == "medium" and len(path) == 2 and path[1] in ("permittivity", "conductivity")
+            and type(structure.medium).__name__ in PLAIN_MEDIA)
+
+
+def _numerical_medium_vjp(structure, info) -> dict:
+    """dJ/dp for the permittivity and the conductivity of a medium: the same sum over the nodes, with
+    the change of the averaged eps when the whole medium changes. That is the client's volume
+    integral except in the cells that the surface of the body cuts, which the client counts by the
+    part of the box they lie in and the solver by its averaging.
+
+    The values of a medium that varies in space share the change of a node as they share its eps, by
+    the interpolation of the medium.
+    """
+    import tidy3d as td
+
+    from openem.gradient import _taking
+    from openem.scene import media as _media
+    from openem.scene import subpixel as _subpixel
+
+    medium = structure.medium
+    sim, idx, planes = _as_run(_STATE["sim"], _STATE["index"])
+    freqs = np.atleast_1d(np.asarray(getattr(info.frequencies, "values", info.frequencies), float))
+    coords, weights, mon_lo, mon_hi, _, dl_max = _monitor_geometry(info)
+    bounds = np.asarray(structure.geometry.bounds, float)
+    lo = np.maximum(bounds[0] - MARGIN_CELLS * dl_max, mon_lo)
+    hi = np.minimum(bounds[1] + MARGIN_CELLS * dl_max, mon_hi)
+    box = td.Box.from_bounds(rmin=tuple(lo), rmax=tuple(hi))
+
+    def changed(name, by):
+        structures = list(sim.structures)
+        structures[idx] = structure.updated_copy(
+            medium=medium.updated_copy(**{name: getattr(medium, name) + by}))
+        return sim.updated_copy(structures=structures, grid_spec=td.GridSpec.from_grid(sim.grid))
+
+    out = {}
+    for path in info.paths:
+        name = path[1]
+        value = getattr(medium, name)
+        least, step = (1.0, 1e-3) if name == "permittivity" else (
+            0.0, 1e-3 * 2.0 * np.pi * float(freqs.max()) * td.EPSILON_0)
+        below = step if float(np.min(np.asarray(value))) - step >= least else 0.0
+        flat = name == "permittivity" and _media.is_freq_independent(sim)
+        mon = _MonCtx(coords, weights, info.E_der_map, freqs, freqs[:1] if flat else freqs, flat,
+                      planes)
+        with _subpixel.local_subpixel(bool(sim.subpixel)):
+            deps = _delta_eps((changed(name, step), changed(name, -below) if below else sim), box,
+                              ("Ex", "Ey", "Ez"), mon.eps_freqs, 0.5 * (step + below))
+        total = np.zeros(np.shape(value))
+        for _, _, at, part in _node_contributions((lo, hi), deps, mon):
+            if total.ndim:
+                takes = [_taking(np.asarray(value.coords[a].values, float), at[d], medium.interp_method)
+                         for d, a in enumerate("xyz")]
+                total += np.einsum("ijk,ia,jb,kc->abc", part, *takes, optimize=True)
+            else:
+                total = total + part.sum()
+        out[path] = total if total.ndim else float(total)
+    return out
 
 
 def _numerical_geometry_vjp(structure, info) -> dict:
@@ -350,7 +502,9 @@ def _numerical_geometry_vjp(structure, info) -> dict:
     E_der = info.E_der_map                       # {Ex,Ey,Ez: (x,y,z,f)}
     freqs = np.atleast_1d(np.asarray(getattr(info.frequencies, "values", info.frequencies), float))
     coords, weights, mon_lo, mon_hi, dl_min, dl_max = _monitor_geometry(info)
-    h = _h_default(dl_min)
+    from openem.scene import media, mirror
+
+    h = _h_default(dl_min, own=media.own_averaging(sim, "Ex"))
     if _DEBUG:
         print(f"[shapegrad] dl_min={dl_min:.4g} h={h:.4g}", flush=True)
     margin = MARGIN_CELLS * dl_max + h
@@ -362,24 +516,28 @@ def _numerical_geometry_vjp(structure, info) -> dict:
     flat = _media.is_freq_independent(sim)
     eps_freqs = freqs[:1] if flat else freqs
 
-    sym = tuple(int(v) for v in getattr(sim, "symmetry", (0, 0, 0)))
     center = np.asarray(sim.center, float)
-    sym_axes = [d for d in range(3) if sym[d] != 0]
+    sym_axes = [d for d, _ in _planes(sim)]
+    sim, idx, planes = _as_run(sim, idx)
 
     # 1) expand into scalar tasks and compute their local boxes (mirror-side ones record 0 directly);
     # 2) batch together the tasks whose local boxes do not overlap
-    mon = _MonCtx(coords, weights, E_der, freqs, eps_freqs, flat)
+    mon = _MonCtx(coords, weights, E_der, freqs, eps_freqs, flat, planes)
     clamp = _BoxClamp(margin, mon_lo, mon_hi, sym_axes, center)
     tasks, out = _expand_tasks(geom, info, h, clamp)
     batches = _batch_nonoverlapping(tasks)
 
-    def _apply_all(sign, members):
+    def _apply_all(sign, members, sim):
         g = geom
         for ti in members:
-            path = tasks[ti][0]
+            path, elem = tasks[ti][:2]
             sub = tuple(path[1:])
-            src = tasks[ti][2] if sign > 0 else tasks[ti][3]
-            g = _with(g, sub, _get(src, sub))
+            value = _get(tasks[ti][2] if sign > 0 else tasks[ti][3], sub)
+            if elem is not None:               # one number of an array: the others of it stay
+                moved = np.array(_get(g, sub), dtype=float)
+                moved[elem] = np.asarray(value, float)[elem]
+                value = moved
+            g = _with(g, sub, value)
         structures = list(sim.structures)
         structures[idx] = structure.updated_copy(geometry=g)
         return sim.updated_copy(structures=structures, grid_spec=td.GridSpec.from_grid(sim.grid))
@@ -407,7 +565,12 @@ def _numerical_geometry_vjp(structure, info) -> dict:
             lo = np.min([tasks[ti][4] for ti in b], axis=0)
             hi = np.max([tasks[ti][5] for ti in b], axis=0)
             box = td.Box.from_bounds(rmin=tuple(lo), rmax=tuple(hi))
-            sim_p, sim_m = _apply_all(+1, b), _apply_all(-1, b)
+            if planes and not any(_is_cut(tasks[ti], geom, planes) for ti in b):
+                sim_p, sim_m = (_window(mirror.complete(_apply_all(sign, b, sim)), lo, hi)
+                                for sign in (+1, -1))
+            else:
+                part = _window(sim, lo, hi)
+                sim_p, sim_m = _apply_all(+1, b, part), _apply_all(-1, b, part)
             if _DEBUG:
                 print(f"[shapegrad] batch of {len(b)} tasks, box {np.round(lo, 4)}..{np.round(hi, 4)}, "
                       f"freqs={eps_freqs.tolist()}", flush=True)
@@ -482,6 +645,10 @@ def apply() -> bool:
         geo = [p for p in derivative_info.paths if p[0] == "geometry" and p not in mirror]
         rest = [p for p in derivative_info.paths if p[0] != "geometry"]
         if mode == "eps":
+            plain = [p for p in rest if _is_plain(self, p)]
+            rest = [p for p in rest if p not in plain]
+            if plain:
+                out.update(_numerical_medium_vjp(self, derivative_info.updated_copy(paths=plain, deep=False)))
             if rest:
                 out.update(orig_cmp(self, derivative_info.updated_copy(paths=rest, deep=False), vjp_fns=vjp_fns))
             if geo:

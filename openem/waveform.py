@@ -45,6 +45,13 @@ class Waveform:
         return int(np.argmax(np.abs(self.amp_int)))
 
 
+def central_frequency(source_time) -> float:
+    """``freq0`` of a pulse; for one without a carrier the middle of the band in which its spectrum
+    is above ``exp(-1 / 2)`` of the peak, Hz."""
+    freq0 = getattr(source_time, "freq0", None)
+    return float(freq0 if freq0 is not None else 0.5 * sum(source_time.frequency_range_sigma(1.0)))
+
+
 def sample(source_time, dt: float, num_steps: int) -> Waveform:
     """Sample ``source_time`` into a table of ``num_steps+1`` points.
 

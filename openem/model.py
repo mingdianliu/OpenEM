@@ -61,6 +61,42 @@ class PlaneWaveSource:
 
 
 @dataclass(frozen=True)
+class ColumnWave:
+    """The incident wave of a TFSF box as one column of cells along the injection axis
+    (:mod:`openem.tfsf_column`), with the wave vector along the two other axes ``u`` and ``v``
+    the same at every frequency.
+
+    Attributes:
+        k_t: The wave vector along u and v (rad/m).
+        kappa: What the differences of the grid make of it (``tfsf_column.kappa``).
+        origin: The point of phase zero on the axes u and v (m).
+        dl: ``(n1,)`` the cells of the column (m).
+        eps: ``(3, n1)`` relative permittivity for the components along u, v (on the edges) and
+            the axis (at the centres).
+        sigma: The same for the conductivity (S/m); None without loss.
+        poles: ``(owner, am1, b)`` of the poles as in :class:`Dispersion`, ``owner`` being
+            ``component * n1 + cell``; None without dispersion.
+        mix: The cells of the column that a dispersive medium fills only in part, with 0, 1, 2 for
+            the components along u, v and the axis; None without any.
+        first: The edge of the column that is the edge ``box_lo[axis]`` of the grid.
+        sheet: The edge of the column with the current.
+        drive: ``(2, N+1)`` the current along u and v at the half steps (A/m).
+    """
+
+    k_t: tuple[float, float]
+    kappa: tuple[float, float]
+    origin: tuple[float, float]
+    dl: np.ndarray
+    eps: np.ndarray
+    sigma: np.ndarray | None
+    poles: tuple[np.ndarray, np.ndarray, np.ndarray] | None
+    mix: DispersionMix | None
+    first: int
+    sheet: int
+    drive: np.ndarray
+
+
+@dataclass(frozen=True)
 class TFSFSource:
     """TFSF box: the incident plane wave exists only inside the box; all six faces get a
     correction.
@@ -131,13 +167,21 @@ class TFSFSource:
     #: and those two faces do not exist (tfsf2 in TFSF.ipynb has size=(inf, inf, 4), so both x
     #: and y are open). An empty tuple means all six faces are present.
     open_axes: tuple[int, ...] = ()
-    #: Factor between the actual injected amplitude and ``ex_inc/hy_inc``. At oblique incidence
-    #: it is ``1/√cosθ`` (Tidy3D's solver normalizes power along the **injection axis normal**;
-    #: see scene/sources._tfsf_oblique); at normal incidence it is always 1.0 (multiplying by
-    #: 1.0 is exact in IEEE754, so results stay bitwise identical). The two tables keep the
+    #: Factor between the actual injected amplitude and ``ex_inc/hy_inc``: ``1/√(n·cosθ)`` with
+    #: the refractive index ``n`` of the medium that the wave comes from (Tidy3D's solver
+    #: normalizes power along the **injection axis normal**; see scene/sources._tfsf_oblique),
+    #: which is exactly 1.0 at normal incidence from vacuum. The two tables keep the
     #: reference amplitude, because they are also the normalization divisor
     #: (normalize.source_table).
     amp_scale: float = 1.0
+    #: The incident wave stepped as one column of cells (:mod:`openem.tfsf_column`): of every wave
+    #: at an angle that keeps its wave vector along the box, and of the boxes that the 1D line of
+    #: normal incidence does not take. ``ex_inc`` is then the pulse itself, complex.
+    column: ColumnWave | None = None
+    #: How long the wave of a 1D line travels from the plane of injection to the face where it
+    #: enters the box (s), where it has the phase of the pulse. None in scene files older than the
+    #: field: 3.5 steps, which is right for cells of the same size along all axes in vacuum.
+    delay: float | None = None
 
 
 @dataclass(frozen=True)
@@ -203,6 +247,29 @@ class ModeSource:
         """True when this source has broadband terms that were only checked on real fields; a
         solver with complex fields refuses it."""
         return self.bb_ey is not None and not self.bb_complex
+
+
+@dataclass(frozen=True)
+class Tilt:
+    """The time of a run whose plane wave has the same angle at every frequency: it runs late
+    along the surface, ``t' = t - shift.(r - origin) / c`` (:mod:`openem.tilted`). The wave itself
+    is the one entry of ``Scene.mode_sources``, uniform over its plane.
+
+    Attributes:
+        axis: The axis across the surface, along which the wave enters.
+        shift: ``n sin(theta)`` times the direction of the wave along the surface, per axis;
+            zero along ``axis``.
+        origin: The point (m) where the two times are the same: the centre of the source.
+        amp_e: ``(2 N + 1,)`` the wave at the plane of E of the source, at the half steps
+            ``m dt / 2``, as a factor of the profile of E.
+        amp_h: The same at the plane of H beside it, as a factor of the profile of H.
+    """
+
+    axis: int
+    shift: tuple[float, float, float]
+    origin: tuple[float, float, float]
+    amp_e: np.ndarray
+    amp_h: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -374,6 +441,63 @@ class FluxTimeMonitor:
 
 
 @dataclass(frozen=True)
+class OneWay:
+    """A plane on which the tangential E obeys the wave equation of one direction, so that waves of
+    one wave number leave through it (:mod:`openem.oneway`). With ``E`` on the plane and ``F`` one
+    node in front of it, and a prime for the new values, a step solves
+
+        (1 + a + b) E' = (1 - a - b) F' + (a - 1 - b) E + (1 + a - b) F - (Q' - Q)
+
+    and the ``pole`` ``(w, g)`` steps ``Q' = 2 Q - Q_before - w Q + g (E + F)``.
+
+    Attributes:
+        axis / node: the normal axis and the node of the plane on it, 0 to n; n is the end of the
+            domain, whose E the field arrays do not hold.
+        way: +1 for waves that travel along the axis, -1 for those against it.
+        comps: the two tangential components of E, 0 to 2.
+        ranges: for each, the cells ``((lo, hi), (lo, hi))`` along the other axes, ascending.
+        a / b: for each, numbers or arrays over these cells.
+        pole: ``(w, g)`` or None, for a wave number that follows the frequency over a band.
+    """
+
+    axis: int
+    node: int
+    way: int
+    comps: tuple[int, int]
+    ranges: tuple
+    a: tuple
+    b: tuple
+    pole: tuple | None = None
+
+
+@dataclass(frozen=True)
+class ModeTimeMonitor:
+    """The amplitudes of the modes of a plane at every sampled step. They are linear in the
+    fields: the sum over ``weights`` times the components on the cells of each part, E at the
+    step and H as the mean of the two half steps around it. Made by :mod:`openem.scene.mode_time`.
+
+    Attributes:
+        comps: ``(4,)`` the tangential components, 0 to 5 for Ex to Hz.
+        origins: the first cell of each part.
+        weights: for each part ``(2 * num_modes, ni, nj, nk)`` complex64; the modes that travel along
+            the axis come first, then those that travel against it.
+        freq / n_complex: the frequency of the modes and their effective indices there.
+        step_begin / step_end / interval / num_slots: As in :class:`FieldTimeMonitor`.
+    """
+
+    name: str
+    step_begin: int
+    step_end: int
+    interval: int
+    num_slots: int
+    freq: float
+    n_complex: np.ndarray
+    comps: tuple[int, ...]
+    origins: tuple[tuple[int, int, int], ...]
+    weights: tuple[np.ndarray, ...]
+
+
+@dataclass(frozen=True)
 class PermittivityMonitor:
     """Frequency-domain monitor for the diagonal entries of the ε tensor.
 
@@ -528,6 +652,20 @@ class Dispersion:
         _check_csr("Dispersion", shape, self.comp, self.cell,
                    [("pole_ofs", self.pole_ofs, self.n_pole)])
 
+    def response(self, comp: int, cell: int, freqs, dt: float) -> np.ndarray:
+        """What the poles of one place add to its relative permittivity at ``freqs`` (Hz), with the
+        time step of the grid; zero where there is none.
+
+        A step takes P to ``A P + B (E + E')``, so for ``exp(-i w t)``, with ``z = exp(-i w dt)``, it is
+        ``B (1 + z) / (z - A) E``, and the polarization is P plus its conjugate."""
+        z = np.exp(-2j * np.pi * np.atleast_1d(np.asarray(freqs, dtype=np.float64)) * dt)
+        out = np.zeros(z.size, dtype=np.complex128)
+        for e in np.flatnonzero((self.comp == comp) & (self.cell == cell)):
+            for p in range(int(self.pole_ofs[e]), int(self.pole_ofs[e + 1])):
+                am1, b = complex(self.am1[p]), complex(self.b[p])
+                out += b * (1 + z) / (z - 1 - am1) + np.conj(b) * (1 + z) / (z - 1 - np.conj(am1))
+        return out
+
     def g_dense(self, shape: tuple[int, int, int]) -> tuple[np.ndarray, ...]:
         """Scatter ``g`` into three dense ``shape`` arrays, ready to merge into ``ca``/``cb``."""
         out = [np.zeros(int(np.prod(shape)), dtype=np.float64) for _ in range(3)]
@@ -631,33 +769,40 @@ class TimeModulation:
     (not guessed): ``δε(r,t) = Re[amp_time(t)·amp_space(r)]``, where
     ``amp_time = A_t·exp(i·φ_t − i·2π·f·t)`` and ``amp_space = A_r·exp(i·φ_r)``, which expands
     to ``A_t·A_r·cos(2πft − φ_t − φ_r)``. Stored here are the combined
-    ``amp = A_t·A_r`` and ``phase = φ_t + φ_r``.
+    ``amp = A_t·A_r`` and ``phase = φ_t + φ_r``. The conductivity has a modulation of its own of
+    the same form.
 
     The update equation uses the **D form** (the standard charge-conserving discretization, see
-    kernels/modulation.cu)::
+    kernels/modulation.cu), here with the conductivity in ``s = σ(t_{n+1/2})·dt/(2ε₀)``::
 
-        ε^{n+1} E^{n+1} = ε^n E^n + (dt/ε₀)·curl H
-        ⇒ ca = ε(t_n)/ε(t_{n+1}),  cb = (dt/ε₀)/ε(t_{n+1})
+        ε^{n+1} E^{n+1} = ε^n E^n − s (E^{n+1} + E^n) + (dt/ε₀)·curl H
+        ⇒ ca = (ε(t_n) − s)/(ε(t_{n+1}) + s),  cb = (dt/ε₀)/(ε(t_{n+1}) + s)
 
     which folds straight into the ``ca/cb`` update_e already has: every step the kernel only
     rewrites the coefficients of the modulated cells, and in a scene without modulation it is
     never launched at all (a single path, the same approach as the absorber).
 
     Attributes:
-        freq: Modulation frequency [Hz] (the validation set only contains cases with one global
-            frequency; multiple frequencies fail closed).
+        freq: Modulation frequency [Hz], or an array of them.
         comp: ``(n_entry,)`` component, 0/1/2 -> Ex/Ey/Ez.
         cell: ``(n_entry,)`` flat cell index ``(i*ny + j)*nz + k``.
         amp: ``(n_entry,)`` modulation amplitude ``A_t·A_r`` (an absolute change of ε,
             dimensionless).
         phase: ``(n_entry,)`` phase ``φ_t + φ_r`` [rad].
+        which: ``(n_entry,)`` place in ``freq`` of the frequency of the entry; None for the first.
+        sigma_amp / sigma_phase / sigma_which: the same for the conductivity [S/m]; None when no
+            conductivity is modulated.
     """
 
-    freq: float
+    freq: float | np.ndarray
     comp: np.ndarray
     cell: np.ndarray
     amp: np.ndarray
     phase: np.ndarray
+    which: np.ndarray | None = None
+    sigma_amp: np.ndarray | None = None
+    sigma_phase: np.ndarray | None = None
+    sigma_which: np.ndarray | None = None
 
     @property
     def n_entry(self) -> int:
@@ -670,14 +815,99 @@ class TimeModulation:
         giving a run that completes but is physically wrong; better to stop here.
         """
         n = self.n_entry
-        for name, arr in (("amp", self.amp), ("phase", self.phase)):
+        nf = np.atleast_1d(self.freq).size
+        for name in ("amp", "phase", "which", "sigma_amp", "sigma_phase", "sigma_which"):
+            arr = getattr(self, name)
+            if arr is None and name not in ("amp", "phase"):
+                continue
             if arr.shape != (n,):
                 raise ValueError(f"TimeModulation.{name} has shape {arr.shape}, expected ({n},)")
             if not np.all(np.isfinite(arr)):
                 raise ValueError(f"TimeModulation.{name} contains non-finite values")
-        if not (self.freq > 0):
+            if name.endswith("which") and n and not (0 <= arr.min() and arr.max() < nf):
+                raise ValueError(f"TimeModulation.{name} points outside the {nf} frequencies")
+        if not np.all(np.asarray(self.freq) > 0):
             raise ValueError(f"TimeModulation.freq = {self.freq}, must be positive")
         _check_csr("TimeModulation", shape, self.comp, self.cell, [])
+
+
+@dataclass(frozen=True)
+class Nonlinearity:
+    """Cells of nonlinear media. With ``u = scale * E`` in V/um, the polarization of a cell over
+    ``eps0`` has, on top of its linear part,
+
+    - ``chi3 u^3`` (the Kerr effect) and ``(shift_e N^exp_e + shift_h N^exp_h) u`` (the index
+      change by ``N`` free carriers per um^3);
+    - the parts that grow at the rates ``tpa u^3`` (two-photon absorption) and ``fca N u``
+      (absorption by the carriers), which are currents;
+    - with ``dN/dt = gen u^4 - N / tau``.
+
+    The step makes the linear update first and then solves, for the new ``u`` of each cell, the
+    equation with these terms (kernels/nonlinear.cu): the currents at the middle of the step, as
+    the conductivity is, and ``N`` stepped at the middles of the steps.
+
+    Attributes:
+        comp / cell: as in :class:`Dispersion`.
+        which: ``(n,)`` row of ``table`` with the parameters of the entry.
+        table: ``(media, 9)``, the columns in the order of :attr:`PARAMETERS`, in the units of um,
+            V, s.
+        scale: V/um per unit of the field of the solver.
+    """
+
+    PARAMETERS = ("chi3", "tpa", "fca", "gen", "tau", "shift_e", "shift_h", "exp_e", "exp_h")
+
+    comp: np.ndarray
+    cell: np.ndarray
+    which: np.ndarray
+    table: np.ndarray
+    scale: float
+
+    @property
+    def n_entry(self) -> int:
+        return int(self.comp.size)
+
+    @property
+    def carriers(self) -> bool:
+        """Whether any medium builds up free carriers."""
+        return bool(np.any(self.table[:, self.PARAMETERS.index("tau")] > 0.0))
+
+    def coefficients(self, dt: float) -> np.ndarray:
+        """``(media, 10)`` what the step of a cell needs, in the order ``(a3, b3, fca, keep, add,
+        shift_e, shift_h, exp_e, exp_h, carriers)``: the factors of the new and of the old
+        ``u^3``, the factor of ``N`` in ``s = sigma dt / (2 eps0)``, and
+        ``N <- keep N + add u^4`` over a step."""
+        chi3, tpa, fca, gen, tau, shift_e, shift_h, exp_e, exp_h = self.table.T
+        have = tau > 0.0
+        den = 1.0 / dt + 0.5 / np.where(have, tau, 1.0)
+        keep = np.where(have, (2.0 / dt) / den - 1.0, 0.0)
+        return np.stack([chi3 + 0.5 * dt * tpa, chi3 - 0.5 * dt * tpa, 0.5 * dt * fca, keep,
+                         np.where(have, gen / den, 0.0), shift_e, shift_h, exp_e, exp_h,
+                         have.astype(float)], axis=1)
+
+    def linear_factor(self, sc: Scene) -> np.ndarray:
+        """``(n,)`` the factor of the new field in the linear update, ``eps + g + sigma dt /
+        (2 eps0)``."""
+        out = np.zeros(self.n_entry)
+        g = sc.dispersion.g_dense(sc.shape) if sc.any_dispersion else (None,) * 3
+        for c, (eps, sigma) in enumerate(((sc.eps_ex, sc.sigma_ex), (sc.eps_ey, sc.sigma_ey),
+                                          (sc.eps_ez, sc.sigma_ez))):
+            mine = self.comp == c
+            for table, factor in ((eps, 1.0), (sigma, sc.dt / (2.0 * cpml.EPSILON_0)), (g[c], 1.0)):
+                if table is not None:
+                    out[mine] += factor * np.asarray(table).reshape(-1)[self.cell[mine]]
+        return out
+
+    def validate(self, shape: tuple[int, int, int]) -> None:
+        n = self.n_entry
+        if self.which.shape != (n,) or (n and not (0 <= self.which.min()
+                                                   and self.which.max() < len(self.table))):
+            raise ValueError("Nonlinearity.which points outside the table of media")
+        if self.table.shape[1:] != (len(self.PARAMETERS),) or not np.all(np.isfinite(self.table)):
+            raise ValueError(f"Nonlinearity.table has shape {self.table.shape} or values that are "
+                             "not finite")
+        if not (np.isfinite(self.scale) and self.scale > 0.0):
+            raise ValueError(f"Nonlinearity.scale = {self.scale}, must be positive")
+        _check_csr("Nonlinearity", shape, self.comp, self.cell, [])
 
 
 @dataclass(frozen=True)
@@ -703,12 +933,16 @@ class TensorEps:
             entries are set to 1).
         sigma: ``(n, 3, 3)`` conductivity [S/m]. **Symmetry is not required**: the antisymmetric
             part is exactly the gyrotropic (magneto-optic) term.
+        g: ``(n,)`` the implicit coupling of the poles of a dispersive halo cell
+            (:class:`Dispersion`), which adds to the diagonal element of ``A``; None without
+            dispersive media.
     """
 
     comp: np.ndarray
     cell: np.ndarray
     eps: np.ndarray
     sigma: np.ndarray
+    g: np.ndarray | None = None
 
     @property
     def n_entry(self) -> int:
@@ -717,10 +951,13 @@ class TensorEps:
     def rows(self, dt: float) -> tuple[np.ndarray, np.ndarray]:
         """``(m1, m2)``, each ``(n, 3)`` float64: the two coefficient rows the kernel uses."""
         s = self.sigma * (dt / (2.0 * cpml.EPSILON_0))
-        a_inv = np.linalg.inv(self.eps + s)
+        rows = np.arange(self.n_entry)
+        a = self.eps + s
+        if self.g is not None:
+            a[rows, self.comp, self.comp] += self.g
+        a_inv = np.linalg.inv(a)
         m1_full = a_inv @ (self.eps - s)
         m2_full = (dt / cpml.EPSILON_0) * a_inv
-        rows = np.arange(self.n_entry)
         return m1_full[rows, self.comp, :], m2_full[rows, self.comp, :]
 
     def coupled_mask(self) -> np.ndarray:
@@ -731,9 +968,10 @@ class TensorEps:
             | (np.abs(self.sigma[:, off]).max(axis=1) > 0.0)
 
     def validate(self, shape: tuple[int, int, int],
-                 tables: list[dict] | None = None) -> None:
+                 tables: list[dict] | None = None, also: np.ndarray | None = None) -> None:
         """Shapes, uniqueness, and (when the neighbor tables are given) closure of the
-        4-neighbor stencil.
+        4-neighbor stencil. ``also``: field components (component times the number of cells plus
+        the cell) that pass their curl through, or hold zero, without an entry of this table.
 
         With closure broken the kernel takes a neighboring cell's E^{n+1} for the "stretched
         curl": the run completes but is physically wrong, so better to stop here.
@@ -746,7 +984,7 @@ class TensorEps:
         if n == 0 or tables is None:
             return
         ncell = int(np.prod(shape))
-        have = set(key.tolist())
+        have = key if also is None else np.concatenate([key, also])
         coords = unravel_cells(self.cell, shape)
         cpl = self.coupled_mask()
         missing = 0
@@ -769,7 +1007,7 @@ class TensorEps:
                             q[b] = tables[b]["prv"][c[b]]
                         flat = ravel_cells(q[0].astype(np.int64), q[1], q[2], shape)
                         want = np.int64(b) * ncell + flat
-                        missing += sum(1 for w in want.tolist() if w not in have)
+                        missing += int(np.count_nonzero(~np.isin(want, have)))
         if missing:
             raise ValueError(
                 f"TensorEps closure is broken: {missing} of the 4-neighbor stencil points are "
@@ -779,13 +1017,11 @@ class TensorEps:
 
 @dataclass(frozen=True)
 class AbsorberSlab:
-    """One ``Absorber`` face: a **matched** lossy medium graded layer by layer (an adiabatic
-    absorber).
+    """One face of layers in which the fields decay by a factor per step (an adiabatic absorber).
 
-    Tidy3D's Absorber is a "multilayer system with graded conductivity terminated by a PEC" (its
-    own docstring), not a coordinate stretch; OpenEM's reference implementation carries a
-    matched magnetic loss (``matkh.bin``). Our implementation: every step, E and H inside the
-    layers are each multiplied once by the same ``exp(−Γ·dt)``.
+    A scene made from a simulation with an ``Absorber`` boundary has slabs in which H decays; the
+    loss of E is part of the conductivity (``scene.boundaries``). With ``magnetic=False`` E is
+    multiplied by the same factors.
 
     Attributes:
         axis: Absorbing axis.
@@ -793,12 +1029,15 @@ class AbsorberSlab:
             n−nlay at the hi end).
         decay_int: ``(nlay,)`` per-step decay factor at the whole-cell positions.
         decay_half: ``(nlay,)`` the same at the half-cell positions.
+        magnetic: Only H decays; the electric loss of the layer is part of the conductivity of the
+            scene. All slabs of a scene have the same setting.
     """
 
     axis: int
     g0: int
     decay_int: np.ndarray
     decay_half: np.ndarray
+    magnetic: bool = False
 
     def validate(self) -> None:
         for nm in ("decay_int", "decay_half"):
@@ -1064,7 +1303,8 @@ class Conformal:
         face_comp: ``(n_face,)`` component, 0/1/2 -> Hx/Hy/Hz.
         face_cell: ``(n_face,)`` flat cell index; a pair (comp, cell) appears once.
         face_part: ``(n_face,)`` the part of the face outside the conductor, between 0 and 1,
-            raised where the time step needs it.
+            raised where the time step needs it; infinite for an H component inside a perfect
+            magnetic conductor, which stays zero (:mod:`openem.scene.magnetic`).
         limited: how many of the faces had their part raised to keep the time step stable.
     """
 
@@ -1082,6 +1322,8 @@ class Conformal:
                                 for name in ("comp", "cell", "part"))
             if not comp.shape == cell.shape == part.shape or comp.ndim != 1:
                 raise ValueError(f"the {what} arrays of a Conformal table differ in length")
+            if what == "face":
+                part = part[~np.isinf(part)]
             if part.size and not (np.all(part > 0.0) and np.all(part < 1.0)):
                 raise ValueError(f"{what}_part must lie between 0 and 1")
 
@@ -1149,6 +1391,9 @@ class Scene:
     #: never launches the modulation kernel even once, leaving results bitwise identical.
     modulation: TimeModulation | None = None
 
+    #: Nonlinear cells (nonlinear_spec). ``None`` means every medium is linear.
+    nonlinear: Nonlinearity | None = None
+
     #: Cells of a fully anisotropic medium (FullyAnisotropicMedium). ``None`` means there are
     #: none.
     tensor: TensorEps | None = None
@@ -1165,6 +1410,9 @@ class Scene:
     #: solver._refuse_unsupported_bloch.
     bloch_k: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
+    #: The time that goes with a plane wave of a fixed angle; ``None`` for the ordinary one.
+    tilt: Tilt | None = None
+
     sources: list[PlaneWaveSource] = field(default_factory=list)
     tfsf_sources: list[TFSFSource] = field(default_factory=list)
     dipoles: list[PointDipole] = field(default_factory=list)
@@ -1173,11 +1421,26 @@ class Scene:
     field_monitors: list[FieldMonitor] = field(default_factory=list)
     field_time_monitors: list[FieldTimeMonitor] = field(default_factory=list)
     flux_time_monitors: list[FluxTimeMonitor] = field(default_factory=list)
+    mode_time_monitors: list[ModeTimeMonitor] = field(default_factory=list)
+    #: Planes that let waves of one direction out
+    one_way: list[OneWay] = field(default_factory=list)
+    #: Density of the free carriers (1/um^3) that act on Ex, Ey and Ez (components 0 to 2)
+    carrier_time_monitors: list[FieldTimeMonitor] = field(default_factory=list)
     permittivity_monitors: list[PermittivityMonitor] = field(default_factory=list)
     projection_monitors: list[ProjectionMonitor] = field(default_factory=list)
     box_flux_monitors: list[BoxFluxMonitor] = field(default_factory=list)
     mode_monitors: list[ModeMonitorSpec] = field(default_factory=list)
     absorbers: list[AbsorberSlab] = field(default_factory=list)
+
+    def off_the_walls(self, dipole: PointDipole) -> PointDipole:
+        """An electric dipole without its current on conducting walls: a wall holds the E along
+        itself at zero, and carries whatever current is put on it without any field."""
+        at = np.asarray(dipole.indices, dtype=np.int64).reshape(-1, 3)
+        free = np.ones(len(at))
+        for ax in range(3):
+            if ax != dipole.component:
+                free = free * np.asarray(self.grid.axes[ax].index_tables()["pec"])[at[:, ax]]
+        return dipole if free.all() else replace(dipole, coef=np.asarray(dipole.coef) * free)
 
     @property
     def shape(self) -> tuple[int, int, int]:
@@ -1215,6 +1478,11 @@ class Scene:
     def any_modulation(self) -> bool:
         """Whether any cell is modulated."""
         return self.modulation is not None and self.modulation.n_entry > 0
+
+    @property
+    def any_nonlinear(self) -> bool:
+        """Whether any cell is nonlinear."""
+        return self.nonlinear is not None and self.nonlinear.n_entry > 0
 
     @property
     def any_dispersion(self) -> bool:
@@ -1289,6 +1557,7 @@ def homogeneous(sc: Scene) -> Scene:
     const = np.full(sc.eps_ex.shape, float(sc.eps_ex[at]), dtype=np.float64)
     out = replace(sc, eps_ex=const, eps_ey=const.copy(), eps_ez=const.copy(),
                   pec_ex=None, pec_ey=None, pec_ez=None, surface_loss=None, conformal=None,
+                  nonlinear=None,
                   dispersion=_homogeneous_dispersion(sc, at))
     if sc.sigma_ex is not None:
         sig = np.full(sc.eps_ex.shape, float(sc.sigma_ex[at]), dtype=np.float64)

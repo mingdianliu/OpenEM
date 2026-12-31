@@ -473,9 +473,27 @@ def test_scene_refuses_inconsistent_port_simulations():
     spec["drive"] = None
     with pytest.raises(ValueError, match="do not match the driven port"):
         scene.from_simulation(good.updated_copy(attrs={"openem": spec}))
-    sym = rf.attach(sim.updated_copy(symmetry=(1, 0, 0)), [p1], drive="in", source_time=st)
-    with pytest.raises(NotImplementedError, match="symmetry"):
-        scene.from_simulation(sym)
+
+
+def test_ports_and_symmetry():
+    """A port that is its own mirror image is one like any other, for the whole domain is solved."""
+    td = pytest.importorskip("tidy3d")
+    from openem import rf, scene
+    sim = _plate_sim(td)
+    st = rf.default_source_time(np.linspace(40e9, 80e9, 5))
+
+    def built(symmetry, x=0):
+        port = LumpedPort("in", (x, -2500, 0), (500, 0, 1000), 2, 50)
+        return scene.from_simulation(
+            rf.attach(sim.updated_copy(symmetry=symmetry), [port], drive="in", source_time=st))
+
+    with_it, without = built((1, 0, 0)), built((0, 0, 0))
+    np.testing.assert_array_equal(with_it.sigma_ez, without.sigma_ez)
+    np.testing.assert_array_equal(with_it.dipoles[0].coef, without.dipoles[0].coef)
+    with pytest.raises(ValueError, match="makes zero"):
+        built((-1, 0, 0))
+    with pytest.raises(NotImplementedError, match="beside the symmetry plane"):
+        built((1, 0, 0), x=250)
 
 
 def test_port_voltage_is_read_from_the_port_cells():

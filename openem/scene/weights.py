@@ -21,16 +21,17 @@ OpenEM's own averaging knows fᵢ and β of every cell, so there nothing is samp
 
 from __future__ import annotations
 
+import hashlib
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
 from openem import knobs
 from openem.scene import geometry
-from openem.scene.kinds import library, name_of
+from openem.scene.kinds import is_a, library, name_of
 from openem.scene.media import (
-    epsilon_complex, media_structures, mix_key, monitor_freqs, own_averaging)
-from openem.scene.poles import ANISOTROPIC
+    epsilon_complex, hash_data_arrays, media_structures, mix_key, monitor_freqs, own_averaging)
+from openem.scene.poles import ANISOTROPIC, CUSTOM_DISPERSIVE
 from openem.units import C_UM
 
 if TYPE_CHECKING:
@@ -178,11 +179,24 @@ def media_columns(sim: td.Simulation, axis: int) -> list:
 
 def _along(med, axis: int) -> tuple:
     """The scalar medium that the field component along ``axis`` sees in ``med``, and a key made
-    of its content without the name."""
+    of its content without the name. A medium without dispersion that varies in space is
+    represented by its mean (:func:`_from_fractions` puts the variation into the weights)."""
     if name_of(med) in ANISOTROPIC:
         med = (med.xx, med.yy, med.zz)[axis]
+    content = _content(med) if is_a(med, *CUSTOM_DISPERSIVE) else ""
+    if name_of(med) == "CustomMedium":
+        mean = [0.0 if d is None else float(np.mean(d.values)) for d in (med.permittivity, med.conductivity)]
+        med = library(med).Medium(permittivity=mean[0], conductivity=mean[1])
     bare = med if med.name is None else med.updated_copy(name=None)
-    return med, bare.json()
+    return med, bare.json() + content
+
+
+def _content(med) -> str:
+    """The data of a dispersive medium that varies in space, which its json leaves out."""
+    h = hashlib.sha256()
+    hash_data_arrays(med, h)
+    return h.hexdigest()
+
 
 #: Ceiling on the relative drift of the per-cell residue strength s_c with frequency. By definition
 #: s_c does not depend on frequency (ε is affine in the residues); more drift than this means **the
@@ -831,9 +845,11 @@ def _report_mix_residual(coord_key: str, r_out: np.ndarray, ncell: int,
 
 def decompose_full(
     sim: td.Simulation, coord_key: str, freqs: np.ndarray, mediums: list,
-    groups: list | None = None,
+    groups: list | None = None, graded: list | tuple = (),
 ) -> tuple:
-    """The geometric weight of every medium per cell, ``(nmat, nx, ny, nz)``.
+    """The geometric weight of every medium per cell, ``(nmat, nx, ny, nz)``. ``graded`` are the
+    media whose poles are read cell by cell (:mod:`openem.scene.graded`); none of the ``groups``
+    holds one of them.
 
     Returns:
         ``(weights, mix, mask, pole_scale)``. ``weights`` are those of the arithmetic mean.
@@ -847,6 +863,8 @@ def decompose_full(
         ValueError: the design matrix is still ill-conditioned after collinear columns were merged,
             so the weights cannot be trusted.
     """
+    if graded:
+        return _from_fractions(sim, coord_key, freqs, mediums, groups, graded)
     pc = percell_indices(mediums)
     if pc:
         # Custom dispersive medium with per-cell coefficients: **read** its own ε(f) **directly**
@@ -859,7 +877,7 @@ def decompose_full(
 
 
 def _from_fractions(sim: td.Simulation, coord_key: str, freqs: np.ndarray, mediums: list,
-                    groups: list) -> tuple:
+                    groups: list, graded: list | tuple = ()) -> tuple:
     """:func:`decompose_full` with OpenEM's own averaging, which knows the fill fraction of every
     medium in every cell and β.
 
@@ -868,14 +886,28 @@ def _from_fractions(sim: td.Simulation, coord_key: str, freqs: np.ndarray, mediu
     for first, with the fit and the tolerance of :func:`_from_samples`: an ordinary cell takes less
     work in every time step than a mixed one. A cell without such weights is a mixed one, with its
     own fractions and β.
+
+    A medium without dispersion that varies in space has one column too, that of its mean, and in
+    every cell its value there over the mean as the weight. Next to a ``graded`` medium a cell holds
+    the arithmetic mean.
     """
     axis = "xyz".index(coord_key[1])
-    mix, media = geometry.mix_of(sim, coord_key, float(freqs[len(freqs) // 2]),
-                                 mix_key(sim))
+    freq = float(freqs[len(freqs) // 2])
+    mix, media = geometry.mix_of(sim, coord_key, freq, mix_key(sim))
     place = {_along(m, axis)[1]: i for i, m in enumerate(mediums)}
     column = np.array([place[_along(m, axis)[1]] for m in media], dtype=mix.top.dtype)
     top = column[mix.top]
     w = np.array([top == i for i in range(len(mediums))], dtype=np.float64)
+    for m, block, field in geometry.varying(sim, coord_key, freq, mix_key(sim), mix, media):
+        if column[m] in graded:
+            continue
+        mean = _eps_col(mediums[column[m]], freqs)
+        if np.any(field.imag) or np.any(mean.imag) or np.any(mix.frac[:, m]):
+            raise NotImplementedError(
+                f"{coord_key}: next to a dispersive medium, a medium that varies in space can have "
+                "no conductivity and no subpixel averaging of its own surface")
+        pure = mix.top[block] == m
+        w[column[m]][block][pure] = field.real[pure] / mean[0].real
     mask = np.zeros(top.shape, dtype=bool)
     if not mix.cells.size:
         return w, None, mask, None
@@ -883,7 +915,8 @@ def _from_fractions(sim: td.Simulation, coord_key: str, freqs: np.ndarray, mediu
     frac = mix.frac @ np.eye(len(mediums))[column]
     flat[:, mix.cells] = frac.T
 
-    part = np.flatnonzero(mix.beta > 0.0)            # the cells with a harmonic part
+    part = np.flatnonzero((mix.beta > 0.0)           # the cells with a harmonic part
+                          & ~(frac[:, list(graded)] > 0.0).any(axis=1))
     eps = np.stack([_eps_col(m, freqs) for m in mediums])                    # (nmat, nf)
     beta = mix.beta[part, None]
     want = (1.0 - beta) * (frac[part] @ eps) + beta / (frac[part] @ (1.0 / eps))

@@ -43,3 +43,13 @@ try:
     td.SimulationData.from_file = classmethod(_patched_sd_from_file)
 except Exception:  # do nothing when tidy3d is absent
     pass
+
+
+@pytest.fixture
+def add_on():
+    """Skips the test where ``tidy3d-extras`` is missing or has no licence for its averaging."""
+    pytest.importorskip("tidy3d_extras")
+    from openem.scene import subpixel
+
+    if "local_subpixel" not in (subpixel._extras_features() or ()):
+        pytest.skip("needs tidy3d-extras with local_subpixel")

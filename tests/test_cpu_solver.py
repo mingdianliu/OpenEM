@@ -319,13 +319,9 @@ def test_what_it_does_not_cover_is_refused_before_the_first_step():
     """Fail closed: a scene that needs a feature this solver lacks raises, naming the feature."""
     import dataclasses
 
-    from openem.model import AbsorberSlab, FluxTimeMonitor
+    from openem.model import AbsorberSlab
     sc = _box(shape=(8, 8, 12), kinds=("Periodic", "Periodic", "PML"), steps=50, n_pml=4,
               monitors=False)
-    ftm = FluxTimeMonitor(name="p", axis=2, plane_index=6, normal_dir=1, step_begin=0,
-                          step_end=51, interval=1, num_slots=51)
-    with pytest.raises(NotImplementedError, match="flux time monitors"):
-        cpu_solver.run(dataclasses.replace(sc, flux_time_monitors=[ftm]), verbose=False)
     slab = AbsorberSlab(axis=2, g0=0, decay_int=np.ones(4), decay_half=np.ones(4))
     with pytest.raises(NotImplementedError, match="absorber"):
         cpu_solver.run(dataclasses.replace(sc, absorbers=[slab]), verbose=False)

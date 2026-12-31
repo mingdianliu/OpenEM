@@ -35,8 +35,8 @@ def install(steps: int | None = None, max_cells: int | None = 80_000_000,
             staircase_local_modesolver: bool = True) -> None:
     """Install OpenEM as tidy3d's solver backend.
 
-    After this call, ``tidy3d.web.run``, ``web.Batch`` and autograd's ``grad`` all land on the
-    local GPU, with no change to the notebook.
+    After this call, ``tidy3d.web.run``, ``web.Batch``, ``web.upload`` with ``web.load``, and
+    autograd's ``grad`` all land on the local GPU, with no change to the notebook.
 
     Args:
         steps: pin the number of time steps. The default, None, means the scene's nominal step
@@ -49,8 +49,9 @@ def install(steps: int | None = None, max_cells: int | None = 80_000_000,
             is what the reference notebooks ran against. Work OpenEM does internally on the
             reference solver's behalf (mode source basis, ``web.run(ModeSolver)``) is unaffected.
     """
-    from openem.nb import autograd_hook
+    from openem.nb import autograd_hook, tasks
     autograd_hook.install(steps=steps, max_cells=max_cells)
+    tasks.install()
     if staircase_local_modesolver:
         from openem.scene import media
         media.install_notebook_staircase()

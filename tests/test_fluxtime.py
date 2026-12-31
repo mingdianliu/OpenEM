@@ -126,12 +126,12 @@ def test_converter_respects_start_interval():
     assert m.num_slots == (end - beg + 1) // 2
 
 
-def test_refuses_box():
-    """A 3-D monitor (a closed box) is not supported yet. ``interval_space≠1`` is blocked by
-    tidy3d's own schema (the field is Literal[1]), so our gate never sees it for this type."""
-    with pytest.raises(NotImplementedError, match="3-D FluxTimeMonitor"):
-        scene_mod.from_simulation(_sim([
-            _ftm(center=(0, 0, 0), size=(0.2, 0.2, 0.2))]))
+def test_a_box_is_its_faces():
+    """A monitor with a volume becomes one plane per face, each counted outwards."""
+    sc = scene_mod.from_simulation(_sim([_ftm(center=(0, 0, 0), size=(0.2, 0.2, 0.2))]))
+    assert sc.box_flux_monitors[0].face_names == tuple(m.name for m in sc.flux_time_monitors)
+    assert [(m.axis, m.normal_dir) for m in sc.flux_time_monitors] == [
+        (a, s) for a in range(3) for s in (-1, 1)]
 
 
 def test_full_periodic_plane_wraps():

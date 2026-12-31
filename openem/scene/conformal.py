@@ -50,6 +50,8 @@ Inside the absorbing layers the staircase stays.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import itertools
 from typing import TYPE_CHECKING
 
@@ -77,6 +79,9 @@ SNAP = 1e-3
 #: Parts of edges are multiples of this, so that the E update keeps its table of coefficients.
 STEP = 1.0 / 4096
 
+#: Whether the parts are left as they are found, see :func:`exact`.
+_EXACT = contextvars.ContextVar("openem_conformal_exact", default=False)
+
 #: How often the place of a cut is halved.
 HALVINGS = 30
 
@@ -85,6 +90,17 @@ BUDGET = 3.9
 
 C_0 = 299792458.0
 LO, HI = slice(0, -1), slice(1, None)
+
+
+@contextlib.contextmanager
+def exact():
+    """Within it the places of the cuts are not rounded to :data:`STEP`: for the derivative of the
+    tables with respect to a shape that moves by a small part of a cell."""
+    token = _EXACT.set(True)
+    try:
+        yield
+    finally:
+        _EXACT.reset(token)
 
 
 def _treats_conductors(subpixel) -> bool:
@@ -227,7 +243,9 @@ class _Window:
             mid = 0.5 * (near + far)
             inside = _kind_at(parts, *(s + mid * (e - s) for s, e in zip(start, end))) == PERFECT
             near, far = np.where(inside, mid, near), np.where(inside, far, mid)
-        part = np.round((1.0 - 0.5 * (near + far)) / STEP) * STEP
+        part = 1.0 - 0.5 * (near + far)
+        if not _EXACT.get():
+            part = np.round(part / STEP) * STEP
         part[part < SNAP] = 0.0
         part[part > 1.0 - SNAP] = 1.0
         return index, part

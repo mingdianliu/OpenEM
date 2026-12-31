@@ -4,8 +4,10 @@
 
 - :mod:`~openem.nb.autograd_hook`  takes over tidy3d's forward and adjoint entry points along with
   the Job and Batch shells; once installed, web.run and ag.grad land on OpenEM
-- :mod:`~openem.nb.shapegrad`      patches for adjoint gradients with respect to geometry
-  parameters (zeroing the mirror side, perturbing the eps map)
+- :mod:`~openem.nb.field_adjoint`  the adjoint sources of field and mode monitors as the exact
+  transpose of the read-out
+- :mod:`~openem.nb.shapegrad`      patches for adjoint gradients with respect to the parameters of
+  shapes and media (zeroing the mirror side, perturbing the eps map)
 
 Like ``scene/``, this package is allowed to import tidy3d; tests/test_no_tidy3d_leak.py locks only
 the solver chain. **This __init__ imports no submodule**: ``autograd_hook`` pulls in solver and

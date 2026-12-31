@@ -376,21 +376,3 @@ def test_tensor_closure_validation():
     tabs = [a.index_tables() for a in grid.axes]
     with pytest.raises(ValueError, match="closure"):
         t.validate(grid.shape, tabs)
-
-
-def test_tensor_plus_dispersive_fails_closed():
-    sim, _ = _slab_pair()
-    sim = sim.updated_copy(structures=list(sim.structures) + [td.Structure(
-        geometry=td.Box(center=(0, 0, -0.6), size=(td.inf, td.inf, 0.2)),
-        medium=td.Lorentz(eps_inf=2.0, coeffs=((1.0, 3e14, 1e13),)))])
-    with pytest.raises(NotImplementedError, match="dispersive"):
-        scene_mod.from_simulation(sim)
-
-
-def test_tensor_plus_pec_fails_closed():
-    sim, _ = _slab_pair()
-    sim = sim.updated_copy(structures=list(sim.structures) + [td.Structure(
-        geometry=td.Box(center=(0, 0, -0.6), size=(0.1, 0.1, 0.1)),
-        medium=td.PECMedium())])
-    with pytest.raises(NotImplementedError, match="PEC"):
-        scene_mod.from_simulation(sim)

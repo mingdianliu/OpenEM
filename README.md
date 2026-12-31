@@ -41,9 +41,8 @@ compiled by
 cupy on first use, so there is no build step and no `nvcc` needed at install time. On a machine
 without a GPU the package still imports and the tests that do not need CUDA still run (that is the
 configuration CI uses). There, `OPENEM_ENGINE=cpu` selects a numpy solver that is far slower and
-covers most of what the chat interface builds (lumped ports, dipoles, plane waves at any angle,
-dispersive and lossy media, periodic boundaries with or without a phase between the cells);
-gradients and a few kinds of media and sources need the GPU. See [`docs/chat.md`](docs/chat.md).
+covers nearly all of the table below; gradients for Tidy3D scripts need the GPU. See
+[`docs/chat.md`](docs/chat.md).
 
 ## 30 seconds
 
@@ -168,12 +167,15 @@ The pieces behind the page also work on their own from Python:
 
 | | |
 |---|---|
-| **Media** | `Medium` (with `conductivity`), anything that reduces to `PoleResidue` (`Lorentz`, `Drude`, `Sellmeier`, `Debye`, and the spatially varying `CustomPoleResidue`, `CustomLorentz`, `CustomDrude`, `CustomSellmeier`), `CustomMedium`, `AnisotropicMedium` (diagonal), `FullyAnisotropicMedium` (full tensor, staircased), `PECMedium` on structures, `LossyMetalMedium` (a perfect conductor whose surfaces lose power with the surface resistance of the middle of its band), `Medium2D` through the client's volumetric equivalent, and time-modulated media (`modulation_spec`) |
-| **Boundaries** | `PML` / `StablePML` (CPML), `Absorber`, `Periodic`, `BlochBoundary`, `PECBoundary`, `PMCBoundary`, and mirror `symmetry` planes |
-| **Sources** | `PlaneWave` (normal and oblique), `ModeSource`, `PointDipole`, `UniformCurrentSource`, `GaussianBeam`, `TFSF`, `CustomFieldSource`, `CustomCurrentSource` |
+| **Media** | `Medium` (with `conductivity`), anything that reduces to `PoleResidue` (`Lorentz`, `Drude`, `Sellmeier`, `Debye`, and the spatially varying `CustomPoleResidue`, `CustomLorentz`, `CustomDrude`, `CustomSellmeier`), `CustomMedium`, `AnisotropicMedium` (diagonal), `FullyAnisotropicMedium` (full tensor, staircased), `PECMedium` on structures, `LossyMetalMedium` (a perfect conductor whose surfaces lose power with the surface resistance of the middle of its band; `HammerstadSurfaceRoughness` and `HuraySurfaceRoughness` make them rough), sheets without a thickness (`Medium2D`, `PEC2D`, `Graphene`) through their volumetric equivalent, `PMCMedium`, time-modulated media (`modulation_spec`), and nonlinear ones (`nonlinear_spec`: `NonlinearSusceptibility`, `KerrNonlinearity`, `TwoPhotonAbsorption` with its free carriers). One simulation can hold several of these kinds. `em.material_library` has the metals, glasses and crystals whose optical constants were published as a formula |
+| **Shapes** | `Box`, `Sphere`, `Cylinder` and `PolySlab` (with slanted side walls), `TriangleMesh`, `GeometryGroup`, `GeometryArray`, `ClipOperation` and `Transformed` |
+| **Grid** | `UniformGrid`, `CustomGrid`, `CustomGridBoundaries`, `QuasiUniformGrid` and `AutoGrid`, with `override_structures`, `snapping_points` and `layer_refinement_specs` |
+| **Boundaries** | `PML` / `StablePML` (CPML), `Absorber`, `Periodic`, `BlochBoundary`, `PECBoundary`, `PMCBoundary`, mirror `symmetry` planes, and absorbing planes for one wave or one mode: `ABCBoundary` and `ModeABCBoundary` on the outer walls, `InternalAbsorber` inside, and the `PECFrame` around a mode source |
+| **Sources** | `PlaneWave` (normal and oblique, with a fixed wave vector along the surface or with a fixed angle over the whole band), `ModeSource` (also in a bend, and in a waveguide that crosses its plane at an angle), `PointDipole`, `UniformCurrentSource`, `GaussianBeam`, `AstigmaticGaussianBeam`, `ThinLensBeam`, `TFSF` (at any angle, also in layers), `CustomFieldSource`, `CustomCurrentSource`, and any mix of them |
+| **Lumped elements** | `LumpedResistor`, `CoaxialLumpedResistor`, and `LinearLumpedElement` with an `RLCNetwork` or an `AdmittanceNetwork` |
 | **Ports** | lumped ports (`openem.rf.LumpedPort`): S-parameters, input impedance, Touchstone export |
-| **Monitors** | `FluxMonitor` (plane or box), `FluxTimeMonitor`, `FieldMonitor`, `FieldTimeMonitor`, `ModeMonitor`, `ModeSolverMonitor`, `PermittivityMonitor`, `DiffractionMonitor`, and field projection monitors (angle domain and k-space) |
-| **Gradients** | for `openem.em`, the discrete adjoint of OpenEM (`openem.gradient`): any parameter that moves a dielectric shape or changes its permittivity, and every value of a `CustomMedium`, for objectives made of mode amplitudes and of fields at points. For a `td.Simulation`, the adjoint behind Tidy3D's autograd interface: permittivity, `CustomMedium` pixels, and the parameters of `Box` / `Cylinder` / `PolySlab` / `GeometryGroup` |
+| **Monitors** | `FluxMonitor` (plane or box), `FluxTimeMonitor`, `FieldMonitor`, `FieldTimeMonitor`, `ModeMonitor`, `ModeSolverMonitor`, `ModeTimeMonitor`, `PermittivityMonitor`, `MediumMonitor`, `AuxFieldTimeMonitor` (the free carriers), `DiffractionMonitor`, the overlap with a beam (`GaussianOverlapMonitor`, `AstigmaticGaussianOverlapMonitor`, `ThinLensOverlapMonitor`), clouds of points (`PointCloudFieldMonitor`, `PointCloudPermittivityMonitor`), `DipoleEmissionMonitor`, and field projection monitors (angles, a distant plane, k-space, and `DirectivityMonitor`; in two dimensions as well) |
+| **Gradients** | for `openem.em`, the discrete adjoint of OpenEM (`openem.gradient`): any parameter that moves a shape or changes a permittivity, a conductivity or the strength of a pole, and every value of a `CustomMedium`, for objectives made of mode amplitudes, fluxes, fields at points, on lines, planes and in volumes, diffraction orders, port quantities (S-parameters, voltages, impedances) and far fields. For a `td.Simulation`, the adjoint behind Tidy3D's autograd interface: permittivity, conductivity, `CustomMedium` pixels, and the parameters of `Box` / `Cylinder` / `PolySlab` / `GeometryGroup` |
 
 Everything outside this list fails closed — the scene builder raises `NotImplementedError` rather than
 quietly substituting something else.
@@ -351,16 +353,49 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 - **One GPU.** No multi-GPU and no multi-node. A simulation has to fit on a single card;
   `install()` refuses anything above 80 M cells by default, and `install(max_cells=...)` moves that
   ceiling.
-- **OpenEM's own objects cover less than a `td.Simulation` can.** `openem.em` has no fully anisotropic,
-  two-dimensional or time-modulated media, no dispersive media that vary in space, no triangle meshes,
-  no `CustomFieldSource`, and no field projection monitors: far fields come from the field on a box
-  (`openem.farfield`). A `CustomMedium` needs `subpixel=False`. The mode solver takes media with a
-  diagonal permittivity; against Tidy3D's, the effective index of straight waveguides agrees to
-  6e-11 on the same grid and that of bent ones to 3e-3 to 8e-3 at cells of 20 nm, and a waveguide that
-  crosses the plane at an angle converges at first order. Gradients of these objects are for
-  objectives made of mode amplitudes and of electric fields at points; an objective made of a flux,
-  of a field over a surface, of diffraction orders or of the quantities of a port is refused, and so
-  are symmetry planes and perfect conductors that move.
+- **OpenEM's own objects cover most of what the solver can run, not all of it.** Class names, field
+  names, units and defaults are those of Tidy3D's documented interface, with these gaps and
+  differences:
+  - a `TriangleMesh` is averaged by sampling, which takes long on a fine grid: over a minute for a
+    ball of 1,280 triangles that is 40 cells across;
+  - `ModeSpec(angle_rotation=True)` and the corner finder settings `distance_threshold` and
+    `corner_rounding_collapse_extent` are refused;
+  - some defaults differ, so that a grid or a set of modes does not change without a word:
+    `AutoGrid.min_steps_per_sim_size` is None (10 in Tidy3D), and `ModeSpec.track_freq` is None,
+    which takes the value of its `sort_spec`;
+  - a `RunTimeSpec` takes the highest refractive index of the simulation, as its documentation says;
+    Tidy3D 2.12 takes a mean, so its run is shorter when there are structures;
+  - a line through the corners of a thin conducting sheet, which a `LayerRefinementSpec` asks for,
+    takes the place of the rule that lets the sheet act as wide as it is drawn
+    (`corner_snapping=False` keeps that rule);
+  - `em.material_library` has 27 of the 59 materials: graphene and those with a published formula,
+    which equal the entries of the same name to 2e-9 (silicon 6e-5). Fits to measured tables are not
+    repeated; any `PoleResidue` can be written with its poles.
+- **Not simulated:** heat, charge transport in semiconductors and eigenmode expansion. Refused, for a
+  `td.Simulation` too: monitors of the fields on the surface of a metal, terminal modes of a
+  transmission line and the automatic search for the paths of its voltage and current, and a plane
+  wave of a fixed angle beside another source, a monitor in time, an absorber, a conductor with a
+  loss, or a medium that is fully anisotropic, nonlinear or modulated.
+- **The mode solver of `openem.em`** takes media with a diagonal permittivity; against Tidy3D's, the
+  effective index of straight waveguides agrees to 6e-11 on the same grid and that of bent ones to
+  3e-3 to 8e-3 at cells of 20 nm, and a waveguide that crosses the plane at an angle converges at
+  first order.
+- **Gradients of a simulation made with `openem.em`** are the slope of the number that the simulation
+  returns on its grid, and agree with central differences to about 0.1 %. Perfect conductors that move
+  need the conformal treatment and come to 1 %; so do media with a permittivity tensor. Refused are
+  objectives of recorded time signals, metal sheets and staircased conductors that move, the shape of
+  a body with a tensor, magneto-optic entries, media that are nonlinear or vary in time, and plane
+  waves of a fixed angle. Two things are held fixed: the profile of a mode source or monitor, so
+  nothing on its plane may change, and the strength of an absorbing layer, which OpenEM sets from the
+  mean permittivity inside it. For a structure that runs into the layer the second one costs 2e-4 of
+  the derivative with 12 layers and up to 1 % with 8.
+- **Gradients for Tidy3D scripts** take the shape derivative from Tidy3D's own surface integral by
+  default, which on coarse grids is far from the slope of what the grid returns (features of a few
+  cells: 0.6 to 1.5 times the central difference, and more for small entries).
+  `OPENEM_SHAPEGRAD=eps` differentiates the averaged permittivity instead and came within 1 % of
+  the largest derivative in all 13 test cases. With planes of symmetry it also counts the mirror
+  image of a structure that is drawn on one side, which moves with it; the surface integral does
+  not, and gives half of the slope for each such plane.
 - **For a `td.Simulation`, the grid comes from the Tidy3D client**, as described at the top, and so do
   the materials when `tidy3d-extras` is installed and licensed. Without it OpenEM averages the
   permittivity itself (`OPENEM_SUBPIXEL=extras` or `native` forces either one). The two agree closely
@@ -368,9 +403,9 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   and 2.3884 with OpenEM's averaging, against 2.5775 staircased. Between two waveguides only two to
   four cells apart the grid itself is too coarse: in two couplers of the example library the strength
   of the coupling is off by 2 % to 11 % with either averaging, and not by the same amount (table in
-  [`docs/chat.md`](docs/chat.md)), so refine the gap before using such a number. OpenEM's averaging
-  does not handle media that vary in space; there the scene builder falls back to staircasing and
-  prints that it did.
+  [`docs/chat.md`](docs/chat.md)), so refine the gap before using such a number. The surface
+  of a medium that varies in space is staircased unless the medium says `subpixel=True`, as in Tidy3D.
+  `ContourPathAveraging` is taken as `PolarizedAveraging`, with a remark.
 - **Conductors are staircased unless the conformal treatment is switched on**, and that treatment covers
   perfect conductors with a volume only: metal sheets and metals with a loss stay as they are, and so
   does the part of a surface inside an absorbing layer. It cannot be combined with a phase between
@@ -384,11 +419,11 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   agree to 1e-4.
 - **Fail closed.** Unsupported physics raises `NotImplementedError`. There is no silent degradation,
   because a silent fallback makes every later discrepancy impossible to attribute.
-- **One known source of non-determinism.** The adjoint source of a flux objective is a
-  `CustomCurrentSource` that expands into several thousand point dipoles; the batched injection kernel
-  accumulates with `atomicAdd`, and float addition is not associative, so the arrival order changes the
-  last bits. Gradients of that kind can only be compared to a tolerance (measured 4e-7 to 3.7e-6
-  relative over five runs). Mode-objective gradients, and all forward data, are bitwise reproducible.
+- **One known source of non-determinism.** The adjoint source of an objective is a
+  `CustomCurrentSource` that expands into up to several thousand point dipoles; the batched injection
+  kernel accumulates with `atomicAdd`, and float addition is not associative, so the arrival order
+  changes the last bits. Gradients can only be compared to a tolerance (measured 4e-7 to 3.7e-6
+  relative over five runs of a flux objective). All forward data are bitwise reproducible.
 - **In a simulation description, a loss tangent holds at the middle of the band, unless the
   description says `"loss": "wideband"`.** By default the loss of a dielectric is simulated as
   the conductivity that gives the loss tangent there; at another frequency the material acts

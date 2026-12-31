@@ -1,0 +1,220 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mingdian Liu
+"""The gradients that ``openem.install()`` and ``autograd`` give for a tidy3d simulation, against
+central differences of OpenEM's own runs, for one design variable of every kind."""
+import json
+import os
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+td = pytest.importorskip("tidy3d")
+pytest.importorskip("autograd")
+
+F0 = 2.0e14
+PULSE = dict(freq0=F0, fwidth=2e13)
+BAND = [0.96 * F0, F0, 1.01 * F0, 1.04 * F0]
+
+#: (variable, objective): the largest deviation, relative to the largest derivative
+CASES = {
+    ("hole", "mode"): 0.02, ("block", "flux"): 0.02, ("slanted", "plane"): 0.02, ("bounds", "mode"): 0.02,
+    ("permittivity", "both"): 0.02, ("pixels", "volume"): 0.02, ("across", "mode"): 0.02,
+    ("across", "plane"): 0.02, ("hole", "orders"): 0.02, ("hole", "period"): 0.02,
+    ("half", "mode"): 0.02, ("halves", "mode"): 0.02, ("across", "modes"): 0.005, ("several", "runs"): 0.02}
+
+
+def _structures(kind, p):
+    """The start values of the parameters without ``p``, and the structures with it."""
+    import autograd.numpy as anp
+
+    glass, air = td.Medium(permittivity=6.0, conductivity=0.005), td.Medium()
+    strip = td.Structure(geometry=td.Box(size=(td.inf, 0.5, 0.3)), medium=glass)
+    if kind == "hole":                      # radius and place
+        start = [0.17, 0.04, 0.03]
+        made = p is not None and td.Structure(
+            geometry=td.Cylinder(center=(p[1], p[2], 0), radius=p[0], length=0.3, axis=2), medium=air)
+    elif kind == "block":                   # two sizes and a place
+        start = [0.52, 0.31, 0.02]
+        made = p is not None and td.Structure(
+            geometry=td.Box(center=(p[2], 0.33, 0), size=(p[0], p[1], 0.3)), medium=glass)
+    elif kind == "slanted":                 # vertices of a body with sloped walls
+        start = [-0.31, 0.12, 0.33, 0.09, 0.27, 0.52, -0.22, 0.47]
+        made = p is not None and td.Structure(geometry=td.PolySlab(
+            vertices=anp.reshape(p, (-1, 2)), axis=2, slab_bounds=(-0.15, 0.15), sidewall_angle=0.15),
+            medium=glass)
+    elif kind == "bounds":                  # bottom and top
+        start = [-0.14, 0.17]
+        made = p is not None and td.Structure(geometry=td.PolySlab(
+            vertices=[(-0.3, 0.1), (0.3, 0.1), (0.25, 0.55), (-0.2, 0.5)], axis=2, slab_bounds=(p[0], p[1])),
+            medium=glass)
+    elif kind == "permittivity":
+        start = [4.0]
+        made = p is not None and td.Structure(geometry=td.Box(center=(0, 0.35, 0), size=(0.6, 0.4, 0.3)),
+                                              medium=td.Medium(permittivity=p[0]))
+    elif kind == "pixels":
+        start = (3 + 2 * np.random.default_rng(1).random(6)).tolist()
+        x, y = np.linspace(-0.25, 0.25, 3), np.linspace(0.2, 0.5, 2)
+        made = p is not None and td.Structure(
+            geometry=td.Box(center=(0, 0.35, 0), size=(0.6, 0.4, 0.3)),
+            medium=td.CustomMedium(permittivity=td.SpatialDataArray(
+                anp.reshape(p, (3, 2, 1)), coords=dict(x=x, y=y, z=[0.0]))))
+    elif kind in ("half", "halves"):        # beside the plane of symmetry: on one side of it, on both
+        start = [0.11, 0.42, 0.31]
+        sides = (1, -1) if kind == "halves" else (1,)
+        made = p is not None and td.Structure(medium=td.Medium(permittivity=3.0), geometry=td.GeometryGroup(
+            geometries=[g for s in sides for g in (
+                td.Cylinder(center=(0.3, s * p[1], 0), radius=p[0], length=0.3, axis=2),
+                td.Box(center=(-0.15, s * 0.4, 0), size=(p[2], 0.3, 0.3)))]))
+    else:                                   # "across": a block through the plane of symmetry
+        start = [0.52, 0.81]
+        made = p is not None and td.Structure(geometry=td.Box(size=(p[0], p[1], 0.3)), medium=glass)
+    return start if p is None else [strip, made]
+
+
+def _simulation(kind, objective, p):
+    side = dict(center=(0.8, 0, 0), size=(0, 1.6, 1.4), freqs=[F0])
+    if objective in ("orders", "period"):
+        plane = dict(center=(0, 0, 0.8), size=(td.inf, td.inf, 0), freqs=[F0])
+        bounds = td.BoundarySpec(x=td.Boundary.periodic(), y=td.Boundary.periodic(),
+                                 z=td.Boundary.absorber(num_layers=60))
+        return td.Simulation(
+            size=(1.9, 1.3, 2.2), run_time=4e-13, shutoff=1e-8, grid_spec=td.GridSpec.uniform(dl=0.05),
+            structures=_structures(kind, p), boundary_spec=bounds,
+            sources=[td.PlaneWave(center=(0, 0, -0.7), size=(td.inf, td.inf, 0), direction="+",
+                                  source_time=td.GaussianPulse(**PULSE))],
+            monitors=[td.DiffractionMonitor(name="orders", **plane) if objective == "orders"
+                      else td.FieldMonitor(name="field", fields=["Ex"], **plane)])
+    monitors = dict(
+        mode=td.ModeMonitor(mode_spec=td.ModeSpec(num_modes=1), name="mode", **side),
+        modes=td.ModeMonitor(mode_spec=td.ModeSpec(num_modes=1), name="mode", **{**side, "freqs": BAND}),
+        flux=td.FluxMonitor(name="flux", enable_adjoint=True, **side),
+        plane=td.FieldMonitor(center=(0.8, 0, 0), size=(0, 0.6, 0.4), freqs=[F0], name="field"),
+        volume=td.FieldMonitor(center=(0.7, 0.1, 0.0), size=(0.2, 0.33, 0.21), freqs=[F0], name="field",
+                               colocate=False))
+    used = [monitors["mode"], monitors["plane"]] if objective == "both" else [monitors[objective]]
+    return td.Simulation(
+        size=(2.6, 1.9, 1.6), run_time=4e-13, shutoff=1e-8, grid_spec=td.GridSpec.uniform(dl=0.05),
+        structures=_structures(kind, p),
+        symmetry=(0, -1, 0) if kind in ("across", "half", "halves") else (0, 0, 0),
+        boundary_spec=td.BoundarySpec.all_sides(td.PML()), monitors=used,
+        sources=[td.ModeSource(center=(-0.8, 0, 0), size=(0, 1.6, 1.4), direction="+", mode_index=0,
+                               mode_spec=td.ModeSpec(num_modes=1), source_time=td.GaussianPulse(**PULSE))])
+
+
+def _value(objective, data):
+    import autograd.numpy as anp
+
+    out = 0.0
+    if objective in ("mode", "both"):
+        out = out + anp.sum(anp.abs(data["mode"].amps.sel(direction="+").values) ** 2)
+    if objective == "modes":
+        amps = data["mode"].amps.sel(direction="+", mode_index=0).values
+        out = out + anp.sum(anp.abs(amps) ** 2 * np.array([1.0, -0.5, 0.3, 0.8]))
+    if objective == "flux":
+        out = out + anp.sum(data["flux"].flux.values)
+    if objective in ("plane", "volume", "both"):
+        for name, scale in (("Ey", 1e-3), ("Hz", 1e2)):
+            out = out + scale * anp.sum(anp.abs(getattr(data["field"], name).values) ** 2)
+    if objective == "period":                # against a constant field, so that the sum does change
+        out = out + 1e-6 * anp.sum(anp.abs(data["field"].Ex.values + 25j) ** 2)
+    if objective == "orders":
+        power = data["orders"].power
+        out = out + anp.sum(power.sel(orders_x=1, orders_y=0).values)
+        out = out + 0.3 * anp.sum(power.sel(orders_x=0, orders_y=0).values)
+    return out
+
+
+def _measure():
+    """All cases, in a process of its own: the hook replaces functions of tidy3d."""
+    import autograd
+    from tidy3d import web
+
+    import openem
+
+    openem.install()
+    out = {}
+    for kind, objective in CASES:
+        def f(p):
+            if kind != "several":
+                data = web.run(_simulation(kind, objective, p), task_name="t", verbose=False)
+                return _value(objective, data)
+            data = web.run_async({"a": _simulation("block", "mode", p), "b": _simulation(
+                "permittivity", "mode", 8.0 * p[:1])}, verbose=False)
+            return _value("mode", data["a"]) + 0.5 * _value("mode", data["b"])
+
+        p, step = np.array(_structures("block" if kind == "several" else kind, None)), 2e-3
+        gradient = autograd.grad(f)(p)
+        which = range(p.size) if p.size < 4 else (0, 3, 5)
+        differences = [(float(f(p + step * e)) - float(f(p - step * e))) / (2 * step)
+                       for e in np.eye(p.size)[list(which)]]
+        out[f"{kind} {objective}"] = [[float(gradient[i]) for i in which], differences]
+    return out
+
+
+@pytest.fixture(scope="module")
+def measured():
+    pytest.importorskip("cupy", reason="needs CUDA and cupy")
+    env = dict(os.environ, OPENEM_SUBPIXEL="native", OPENEM_SHAPEGRAD="eps", OPENEM_EPS_CACHE="")
+    done = subprocess.run([sys.executable, __file__], capture_output=True, text=True, env=env, timeout=900)
+    lines = [text for text in done.stdout.splitlines() if text.startswith("RESULT ")]
+    assert done.returncode == 0 and lines, done.stderr[-3000:]
+    return json.loads(lines[0][len("RESULT "):])
+
+
+@pytest.mark.parametrize("case", list(CASES), ids=" ".join)
+def test_against_differences(measured, case):
+    gradient, differences = (np.array(v) for v in measured[" ".join(case)])
+    off = np.abs(gradient - differences).max() / np.abs(differences).max()
+    print("ratio", gradient / differences, "largest deviation", off)
+    assert off < CASES[case]
+
+
+def test_a_structure_drawn_on_one_side_of_a_plane_of_symmetry(measured):
+    """It moves its image with it, as when both are drawn."""
+    half, whole = (np.array(measured[f"{kind} mode"][0]) for kind in ("half", "halves"))
+    assert half == pytest.approx(whole, rel=1e-3)
+
+
+@pytest.mark.parametrize("symmetric", [False, True])
+@pytest.mark.parametrize("way", "+-")
+def test_the_transpose_of_a_mode_amplitude(monkeypatch, way, symmetric):
+    """What a current gives as the amplitude of a mode, the transposed currents give as the field at
+    its place. (The mode source that tidy3d writes gives it to a few per cent only.)"""
+    import openem
+    from openem import scene
+    from openem.nb import field_adjoint
+
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setenv("OPENEM_SUBPIXEL", "native")
+    pulse, sign = td.GaussianPulse(freq0=F0, fwidth=3e13), 1 if way == "+" else -1
+
+    def simulation(source, monitor):
+        slab = td.Structure(geometry=td.Box(size=(td.inf, td.inf, 0.22)), medium=td.Medium(permittivity=9.0))
+        return td.Simulation(
+            size=(2.6, 0, 1.8), structures=[slab], sources=[source], monitors=[monitor], run_time=2e-13,
+            shutoff=1e-7, symmetry=(0, 0, 1) if symmetric else (0, 0, 0),
+            grid_spec=td.GridSpec.auto(min_steps_per_wvl=10, wavelength=1.5),
+            boundary_spec=td.BoundarySpec(x=td.Boundary.pml(), y=td.Boundary.periodic(), z=td.Boundary.pml()))
+
+    place = dict(center=(0.6 * sign, 0, 0), size=(0, td.inf, 1.1))
+    spec = td.ModeSpec(num_modes=1)
+    dipole = td.PointDipole(center=(-0.7 * sign, 0, 0), source_time=pulse, polarization="Ey")
+    forwards = simulation(dipole, td.ModeMonitor(freqs=[F0], mode_spec=spec, name="mode", **place))
+    amplitude = openem.run(forwards)["mode"].amps.sel(direction=way).values.item()
+    run = field_adjoint.record(forwards, scene.from_simulation(forwards))
+    source = td.ModeSource(direction="-" if way == "+" else "+", mode_spec=spec, mode_index=0,
+                           source_time=pulse, **place)
+    there = td.FieldMonitor(center=dipole.center, size=(0, 0, 0), freqs=[F0], fields=["Ey"], name="field")
+    exact = field_adjoint.transposed(simulation(source, there), run)
+    assert type(exact.sources[0]).__name__ == "CustomCurrentSource"
+    ratio = openem.run(exact)["field"].Ey.values.ravel()[0] / amplitude
+    # -4 J for a power of 1 W, over the one cell along y; a dipole on the plane of symmetry coincides
+    # with its image and counts twice
+    width = run.grid.axes[1].dl[0] / 1e-6
+    assert ratio == pytest.approx(-4 * width * (0.5 if symmetric else 1.0), rel=1e-4)
+
+
+if __name__ == "__main__":
+    print("RESULT " + json.dumps(_measure()))

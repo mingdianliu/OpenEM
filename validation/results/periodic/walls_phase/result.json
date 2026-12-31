@@ -3,7 +3,7 @@
  "options": {},
  "cells": 83752,
  "time_steps": 15206,
- "seconds": 0.75,
+ "seconds": 0.54,
  "engine": "gpu",
  "truncation": {
   "feed": 2.6601276005723557e-06
@@ -35,6 +35,6 @@
    0
   ]
  ],
- "balance_off": 0.0005936219481342819,
- "orders_spread": 1.5500000000001624e-05
+ "balance_off": 0.0005329077545733751,
+ "orders_spread": 0.0
 }

@@ -76,3 +76,22 @@ def test_env_override_downgrades(scene_and_ours, monkeypatch, capsys):
     assert sd is not None
     out = capsys.readouterr().out
     assert "fld:field" in out and "WARNING" in out
+
+
+@pytest.mark.parametrize("edge, metal, said", [("PML", True, True), ("StablePML", True, False),
+                                               ("PML", False, False)])
+def test_a_metal_in_a_pml_is_named(edge, metal, said, capsys, monkeypatch):
+    """When a run grew, the simulation has a metal and a PML, the remedy is printed."""
+    import openem.em as em
+    from openem.nb import backend
+    from openem.scene import unread
+
+    monkeypatch.setattr(unread, "_SAID", set())
+    medium = em.Drude(eps_inf=5.0, coeffs=[(2e15, 1e13)]) if metal else em.Medium(permittivity=4)
+    sim = em.Simulation(
+        size=(1, 1, 1), run_time=1e-13, grid_spec=em.GridSpec.uniform(dl=0.05),
+        structures=[em.Structure(geometry=em.Box(size=(em.inf, em.inf, 0.1)), medium=medium)],
+        sources=[em.PointDipole(polarization="Ex", source_time=em.GaussianPulse(freq0=2e14, fwidth=2e13))],
+        boundary_spec=em.BoundarySpec.all_sides(getattr(em, edge)()))
+    backend._advise_on_layers(sim)
+    assert ("use StablePML or Absorber" in capsys.readouterr().out) is said

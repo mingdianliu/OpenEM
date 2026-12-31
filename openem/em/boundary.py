@@ -8,10 +8,11 @@ import math
 
 import numpy as np
 
-from openem.em.base import (Component, component, entry, finite, flag, instance, integer,
-                            not_negative, optional, text)
+from openem.em.base import (Component, component, entry, finite, flag, instance, integer, not_negative,
+                            one_of, optional, positive, several, text)
 from openem.em.constants import C_0
-from openem.em.geometry import across
+from openem.em.geometry import Box, across, flat_axis
+from openem.em.mode import ModeSpec
 from openem.em.source import PlaneWave
 
 
@@ -66,6 +67,63 @@ class BlochBoundary(BoundaryEdge):
     """The fields repeat with a phase: ``exp(2 pi i bloch_vec)`` over the length of the domain."""
 
     bloch_vec: float = entry(finite)
+
+
+@component
+class ABCBoundary(BoundaryEdge):
+    """A side on which the field obeys the wave equation of one direction (G. Mur, IEEE Trans.
+    Electromagn. Compat. 23, 377 (1981)): it takes no cells, and lets out without reflection the waves
+    that meet it at a right angle at the central frequency of the first source. They travel in a medium
+    of ``permittivity`` and ``conductivity`` (S/um); when both are None, in the one found there."""
+
+    permittivity: float | None = entry(optional(positive), None)
+    conductivity: float | None = entry(optional(not_negative), None)
+
+
+@component
+class BroadbandModeABCSpec(Component):
+    """Asks a :class:`ModeABCBoundary` to follow the index of its mode over ``frequency_range``, two
+    frequencies in Hz."""
+
+    frequency_range: tuple = entry(several(positive, 2))
+
+    def _check(self) -> None:
+        if self.frequency_range[0] >= self.frequency_range[1]:
+            raise ValueError("BroadbandModeABCSpec.frequency_range must rise")
+
+
+def _band(value):
+    return instance("BroadbandModeABCSpec")(value) if isinstance(value, Component) else positive(value)
+
+
+@component
+class ModeABCBoundary(BoundaryEdge):
+    """The same for a guided mode: number ``mode_index`` of those that ``mode_spec`` asks for on
+    ``plane``. ``freq_spec`` is the frequency in Hz at which its index is taken, None for the central one
+    of the first source, or a :class:`BroadbandModeABCSpec`."""
+
+    plane: Box = entry(instance("Box"))
+    mode_spec: ModeSpec = entry(instance("ModeSpec"), ModeSpec())
+    mode_index: int = entry(integer(0), 0)
+    freq_spec: float | BroadbandModeABCSpec | None = entry(optional(_band), None)
+
+    def _check(self) -> None:
+        flat_axis(self.plane)
+
+
+@component
+class InternalAbsorber(Box):
+    """A plane inside the domain that takes up the waves that travel towards ``direction``, as
+    ``boundary_spec`` says. ``grid_shift`` moves it by so many cells along its normal: 1 or -1 puts it
+    right behind a source given the same place. A conducting frame and a plate behind it close it off."""
+
+    direction: str = entry(one_of("+", "-"))
+    boundary_spec: BoundaryEdge = entry(instance("ABCBoundary", "ModeABCBoundary"))
+    grid_shift: int = entry(lambda value: int(finite(value)), 0)
+    name: str | None = entry(optional(text), None)
+
+    def _check(self) -> None:
+        flat_axis(self)
 
 
 @component

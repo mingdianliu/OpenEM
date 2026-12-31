@@ -38,6 +38,7 @@ What a structure asks of the grid:
 
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -45,13 +46,14 @@ import numpy as np
 from openem import mesh
 from openem.scene.kinds import is_a, library
 from openem.scene.poles import is_pec_like
+from openem.scene.refinement import regions_asked
 from openem.units import C_UM
 
 if TYPE_CHECKING:
     import tidy3d as td
 
 __all__ = ["auto_grid", "crowded_edges_of", "describe", "domain_lines", "gaps_of",
-           "regions_of"]
+           "lines_asked", "regions_of"]
 
 #: Cell across the gap between two conducting sheets that a port bridges (the feed gap of a
 #: dipole, a gap in a line with an element across it), as a part of the gap: three equal cells
@@ -441,6 +443,33 @@ def auto_grid(sim: td.Simulation, cells_per_wavelength: float = 20.0,
     spec = lib.GridSpec(**{f"grid_{name}": lib.CustomGridBoundaries(coords=x)
                            for name, x in zip("xyz", lines)})
     return sim.updated_copy(grid_spec=spec)
+
+
+def lines_asked(sim, spec, freq: float) -> list[np.ndarray]:
+    """The lines along the three axes that ``spec``, an :class:`openem.em.AutoGrid` or a
+    :class:`openem.em.QuasiUniformGrid`, gives for a simulation of :mod:`openem.em` at the frequency
+    ``freq`` (Hz), with everything else that ``sim.grid_spec`` asks for."""
+    quasi = is_a(spec, "QuasiUniformGrid")
+    cells = C_UM / (freq * spec.dl) if quasi else spec.min_steps_per_wvl
+    asked, closest = regions_asked(sim.updated_copy(lumped_elements=()) if quasi else sim,
+                                   C_UM / (freq * cells))
+    drawn = [o for o in sim.grid_spec.override_structures if is_a(o, "Structure")]
+    sim = sim.updated_copy(structures=(*sim.structures, *drawn))
+    lo, hi, regions, max_step, min_step, symmetric = _grid_request(
+        sim, cells, freq, spec.max_scale, None, (), spec.dl_min, not quasi, 0 if quasi else None)
+    if quasi:
+        max_step = spec.dl
+        regions = [dataclasses.replace(r, step=None) for r in regions + asked]
+        min_step = spec.dl_min or max_step / 20.0
+    else:
+        regions += asked
+        if spec.min_steps_per_sim_size:
+            max_step = min(max_step, max(sim.size) / spec.min_steps_per_sim_size)
+        if spec.dl_min is None:
+            steps = [v for r in asked if r.step is not None for v in r.step if np.isfinite(v)]
+            min_step = min([min_step, closest, max_step / 20.0] + [v / 20.0 for v in steps])
+    return mesh.grid_lines(lo, hi, regions, max_step, grading=spec.max_scale, min_step=min_step,
+                           symmetric=symmetric)
 
 
 def domain_lines(sim: td.Simulation) -> list[np.ndarray]:

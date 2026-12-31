@@ -20,10 +20,14 @@ of a run), lengths are in metres, and angles follow the physics convention, ``th
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from types import SimpleNamespace
+
 import numpy as np
 
-__all__ = ["ETA0", "Pattern", "angles", "beamwidth", "from_data", "mirror", "pattern",
-           "summary", "transform", "trapezoid_weights"]
+__all__ = ["ETA0", "Pattern", "PatternData", "angles", "beamwidth", "box", "far_field", "from_data",
+           "mirror", "near_field", "pattern", "pattern_data", "slopes_of_faces", "summary",
+           "transform", "trapezoid_weights"]
 
 C0 = 299_792_458.0
 ETA0 = 376.730313668
@@ -84,35 +88,30 @@ def transform(faces: list, freq: float, theta: np.ndarray, phi: np.ndarray,
         ``(e_theta, e_phi)``, each of shape ``(len(theta), len(phi))``: the far electric field
         times the distance, with the factor ``exp(i k r)`` left out, in volts.
     """
-    k = 2.0 * np.pi * freq / C0
     th, ph = np.meshgrid(np.asarray(theta, dtype=float), np.asarray(phi, dtype=float),
                          indexing="ij")
-    st, ct, sp, cp = np.sin(th), np.cos(th), np.sin(ph), np.cos(ph)
-    direction = np.stack([st * cp, st * sp, ct]).reshape(3, -1)          # (3, ndir)
+    e_theta, e_phi = far_field(faces, 2.0 * np.pi * freq / C0, ETA0, th.ravel(), ph.ravel(), origin)
+    return e_theta.reshape(th.shape), e_phi.reshape(th.shape)
+
+
+def far_field(faces: list, k, eta, theta: np.ndarray, phi: np.ndarray, origin=(0.0, 0.0, 0.0)
+              ) -> tuple[np.ndarray, np.ndarray]:
+    """What :func:`transform` gives, in a medium of wavenumber ``k`` and impedance ``eta`` (ohm;
+    both complex where it absorbs) and in the directions ``(theta[i], phi[i])``. Any unit of length
+    will do as long as ``k``, the faces and the fields on them have the same."""
+    st, ct, sp, cp = np.sin(theta), np.cos(theta), np.sin(phi), np.cos(phi)
+    direction = np.stack([st * cp, st * sp, ct])                         # (3, ndir)
     n_vec = np.zeros((3, direction.shape[1]), dtype=np.complex128)
     l_vec = np.zeros_like(n_vec)
     for face in faces:
-        a = int(face["axis"])
-        b, c = CYCLIC[a]
-        s = float(face["sign"])
-        u = np.asarray(face["u"], dtype=float) - origin[b]
-        v = np.asarray(face["v"], dtype=float) - origin[c]
-        (u_lo, u_hi), (v_lo, v_hi) = face["bounds"]
-        wu = trapezoid_weights(u, u_lo - origin[b], u_hi - origin[b])
-        wv = trapezoid_weights(v, v_lo - origin[c], v_hi - origin[c])
+        a, b, c = int(face["axis"]), *CYCLIC[int(face["axis"])]
+        u, v, wu, wv = _samples(face, origin)
         pu = wu[None, :] * np.exp(-1j * k * np.outer(direction[b], u))   # (ndir, nu)
         pv = wv[None, :] * np.exp(-1j * k * np.outer(direction[c], v))   # (ndir, nv)
         lead = np.exp(-1j * k * direction[a] * (float(face["position"]) - origin[a]))
-
-        def integral(f, pu=pu, pv=pv, lead=lead):
-            return lead * np.einsum("dv,dv->d", pu @ np.asarray(f, dtype=np.complex128), pv)
-
-        # J = n x H and M = -n x E for the outward normal n = s * (unit vector of the axis)
-        n_vec[b] += -s * integral(face["h"]["v"])
-        n_vec[c] += s * integral(face["h"]["u"])
-        l_vec[b] += s * integral(face["e"]["v"])
-        l_vec[c] += -s * integral(face["e"]["u"])
-    st, ct, sp, cp = (x.ravel() for x in (st, ct, sp, cp))
+        for vec, current in zip((n_vec, l_vec), _currents(face)):
+            for axis, (sign, values) in current.items():
+                vec[axis] += sign * (lead * np.einsum("dv,dv->d", pu @ values, pv))
 
     def spherical(vec):
         along_theta = vec[0] * ct * cp + vec[1] * ct * sp - vec[2] * st
@@ -122,9 +121,88 @@ def transform(faces: list, freq: float, theta: np.ndarray, phi: np.ndarray,
     n_theta, n_phi = spherical(n_vec)
     l_theta, l_phi = spherical(l_vec)
     factor = 1j * k / (4.0 * np.pi)
-    e_theta = factor * (l_phi + ETA0 * n_theta)
-    e_phi = -factor * (l_theta - ETA0 * n_phi)
-    return e_theta.reshape(th.shape), e_phi.reshape(th.shape)
+    return factor * (l_phi + eta * n_theta), -factor * (l_theta - eta * n_phi)
+
+
+def near_field(faces: list, k, eta, points: np.ndarray, flat: int | None = None
+               ) -> tuple[np.ndarray, np.ndarray]:
+    """The field of the equivalent currents at any distance: ``(E, H)`` at the ``points``, each of
+    shape ``(n, 3)``, in a medium as for :func:`far_field`. Outside the box it is that of the
+    sources inside; on the faces themselves it has no value.
+
+    A current element ``J`` at the distance ``R`` in the direction ``n`` gives, with the Green's
+    function ``G = exp(i k R) / (4 pi R)`` and ``u = 1 / (k R)``,
+
+        E = i k eta G [(1 + i u - u^2) J + (-1 - 3 i u + 3 u^2) (J . n) n],
+        H = (i k - 1 / R) G n x J,
+
+    and a magnetic one ``M`` the same with ``E -> H``, ``H -> -E`` and ``eta -> 1 / eta``.
+
+    With ``flat``, an axis along which nothing changes, the elements are lines along it and
+    ``G = (i / 4) H0(k R)`` with the Hankel function of the first kind and R across the axis:
+
+        E = i k eta [G J + (G'' (J . n) n + G' / R (J - (J . n) n - (J . a) a)) / k^2],
+        H = G' n x J,        a the direction of the axis.
+    """
+    if flat is not None:
+        from scipy.special import hankel1
+    e, h = (np.zeros((len(points), 3), dtype=np.complex128) for _ in range(2))
+    for face in faces:
+        a, b, c = int(face["axis"]), *CYCLIC[int(face["axis"])]
+        u, v, wu, wv = _samples(face, (0.0, 0.0, 0.0))
+        at = np.zeros((u.size, v.size, 3))
+        at[..., a], at[..., b], at[..., c] = float(face["position"]), u[:, None], v[None, :]
+        electric, magnetic = (np.zeros((u.size, v.size, 3), dtype=np.complex128) for _ in range(2))
+        for out, current in zip((electric, magnetic), _currents(face)):
+            for axis, (sign, values) in current.items():
+                out[..., axis] = sign * values * np.outer(wu, wv)
+        for i, point in enumerate(points):
+            away = point - at
+            if flat is not None:
+                away[..., flat] = 0.0
+            r = np.sqrt(np.sum(away ** 2, axis=-1, keepdims=True))
+            n, x = away / r, 1.0 / (k * r)
+            if flat is not None:
+                green = 0.25j * hankel1(0, k * r)
+                first = -0.25j * k * hankel1(1, k * r)
+                second = -k ** 2 * green - first / r
+                for current, own, other, sign, z in ((electric, e, h, 1.0, eta),
+                                                     (magnetic, h, e, -1.0, 1.0 / eta)):
+                    along = np.sum(current * n, axis=-1, keepdims=True) * n
+                    turned = current - along
+                    turned[..., flat] = 0.0
+                    own[i] += np.sum(1j * k * z * (green * current + (
+                        second * along + first / r * turned) / k ** 2), axis=(0, 1))
+                    other[i] += sign * np.sum(first * np.cross(n, current), axis=(0, 1))
+                continue
+            green = np.exp(1j * k * r) / (4.0 * np.pi * r)
+            for current, own, other, sign, z in ((electric, e, h, 1.0, eta),
+                                                 (magnetic, h, e, -1.0, 1.0 / eta)):
+                along = np.sum(current * n, axis=-1, keepdims=True) * n
+                own[i] += np.sum(1j * k * z * green * ((1.0 + 1j * x - x ** 2) * current
+                                 + (-1.0 - 3j * x + 3.0 * x ** 2) * along), axis=(0, 1))
+                other[i] += sign * np.sum((1j * k - 1.0 / r) * green * np.cross(n, current),
+                                          axis=(0, 1))
+    return e, h
+
+
+def _samples(face: dict, origin) -> tuple:
+    """Positions of the samples of a face along its two axes, relative to ``origin``, and the
+    weights that integrate over its extent."""
+    out = []
+    for name, axis, (low, high) in zip("uv", CYCLIC[int(face["axis"])], face["bounds"]):
+        x = np.asarray(face[name], dtype=float) - origin[axis]
+        out.append((x, trapezoid_weights(x, low - origin[axis], high - origin[axis])))
+    return out[0][0], out[1][0], out[0][1], out[1][1]
+
+
+def _currents(face: dict) -> tuple[dict, dict]:
+    """``J = n x H`` and ``M = -n x E`` for the outward normal ``n``, as ``{axis: (sign, values)}``."""
+    b, c = CYCLIC[int(face["axis"])]
+    s = float(face["sign"])
+    e, h = ({key: np.asarray(field[key], dtype=np.complex128) for key in "uv"}
+            for field in (face["e"], face["h"]))
+    return {b: (-s, h["v"]), c: (s, h["u"])}, {b: (s, e["v"]), c: (-s, e["u"])}
 
 
 def mirror(e_theta: np.ndarray, e_phi: np.ndarray, axis: int, side: int, kind: str = "pec"
@@ -378,4 +456,170 @@ def summary(pat: Pattern, freq: float, available: float | None = None,
     if available is not None and available > 0:
         out["total_efficiency"] = pat.radiated_power / available
         out["realized_gain_dbi"] = peak["directivity_dbi"] + db(out["total_efficiency"])
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
+# The far field as data of a run, and the way back from it: for openem.gradient
+# ---------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, eq=False)
+class PatternData:
+    """The patterns of a ``far_field`` monitor of a description, as the other monitor data of a run
+    are held: arrays with named axes. ``Etheta``, ``Ephi`` (the far electric field times the
+    distance, V) and ``directivity`` (a plain ratio) over ``(theta, phi, f)``, the angles in
+    radians, and ``radiated_power`` (W) over ``f``."""
+
+    monitor: object
+    Etheta: object
+    Ephi: object
+    directivity: object
+    radiated_power: object
+
+
+def box(name: str, freqs, low, high, origin=None, walls=()) -> tuple[dict, list]:
+    """The faces of a closed box around everything that radiates in an :class:`openem.em.Simulation`.
+
+    Args:
+        name: Name of the pattern.
+        freqs: Frequencies in Hz.
+        low, high: Corners of the box in um. On a conducting wall the box reaches it.
+        origin: The point in um that the phase refers to, by default the middle of the box; on
+            every wall.
+        walls: The conducting walls that the box reaches, as ``(axis, side, kind)`` with the
+            meanings of :func:`mirror`.
+
+    Returns:
+        ``(record, monitors)``: the record that :func:`from_data` and :mod:`openem.gradient` take,
+        and the monitors on the faces for the simulation.
+    """
+    from openem import em
+
+    low, high = np.asarray(low, dtype=float), np.asarray(high, dtype=float)
+    faces, monitors = [], []
+    for d in range(3):
+        for sign, at in ((-1, low), (1, high)):
+            if any(axis == d and side == sign for axis, side, _kind in walls):
+                continue
+            centre, size = 0.5 * (low + high), high - low
+            centre[d], size[d] = at[d], 0.0
+            face = f"{name}__far_{'xyz'[d]}{'m' if sign < 0 else 'p'}"
+            faces.append([d, sign, face])
+            monitors.append(em.FieldMonitor(center=tuple(centre), size=tuple(size),
+                                            freqs=[float(f) for f in freqs], name=face))
+    middle = 0.5 * (low + high) if origin is None else np.asarray(origin, dtype=float)
+    return dict(name=name, freqs=[float(f) for f in freqs], low=low.tolist(), high=high.tolist(),
+                origin=middle.tolist(), faces=faces, walls=[list(w) for w in walls]), monitors
+
+
+def pattern_data(data, record: dict, step_deg: float = 3.0) -> PatternData:
+    """The :class:`PatternData` of a record (:func:`from_data`); its ``monitor`` has the name and
+    the frequencies of the record."""
+    import xarray as xr
+
+    patterns = from_data(data, record, step_deg)
+    freqs = [float(f) for f in record["freqs"]]
+    coords = dict(theta=patterns[0].theta, phi=patterns[0].phi, f=freqs)
+
+    def over_angles(name):
+        return xr.DataArray(np.stack([getattr(p, name) for p in patterns], axis=-1), coords=coords,
+                            dims=("theta", "phi", "f"))
+
+    return PatternData(
+        monitor=SimpleNamespace(name=record["name"], freqs=freqs), Etheta=over_angles("e_theta"),
+        Ephi=over_angles("e_phi"), directivity=over_angles("directivity"),
+        radiated_power=xr.DataArray([p.radiated_power for p in patterns], coords=dict(f=freqs), dims="f"))
+
+
+def slopes_of_faces(data, record: dict, found: dict, step_deg: float = 3.0) -> dict:
+    """From the derivative of a number with respect to the arrays of :class:`PatternData`,
+    ``found = {array: dJ/dRe z + i dJ/dIm z}``, to that with respect to the fields on the faces,
+    ``{(monitor, array): ...}`` in the shape of the data: :func:`transform` and :func:`mirror`
+    backwards."""
+    um = 1e-6
+    theta, phi = angles(step_deg)
+    origin = np.asarray(record["origin"], dtype=float) * um
+    walls = [tuple(w) for w in record["walls"]]
+    out: dict = {}
+    for n, (faces, freq) in enumerate(zip(faces_of(data, record), record["freqs"])):
+        pat = pattern(faces, freq, origin, walls, step_deg)
+        back = [np.array(found[name][..., n], dtype=np.complex128) if name in found
+                else np.zeros(pat.e_theta.shape, dtype=np.complex128) for name in ("Etheta", "Ephi")]
+        # directivity and radiated power follow from the intensity (|Etheta|^2 + |Ephi|^2) / (2 eta0)
+        angle, total = pat.solid_angles(walls), 0.0
+        intensity = np.zeros(pat.intensity.shape)
+        if "directivity" in found:
+            given = np.real(found["directivity"][..., n])
+            intensity += 4.0 * np.pi * given / pat.radiated_power
+            total -= float(np.sum(given * pat.directivity)) / pat.radiated_power
+        if "radiated_power" in found:
+            total += float(np.real(found["radiated_power"][n]))
+        intensity += total * angle
+        back[0] += intensity * pat.e_theta / ETA0
+        back[1] += intensity * pat.e_phi / ETA0
+        for axis, side, kind in reversed(walls):
+            back = _mirror_back(*back, axis, side, kind)
+        spread = _transform_back(faces, freq, theta, phi, origin, back)
+        for (_, _, monitor), one in zip(record["faces"], spread):
+            for name, values in one.items():                           # per V/m -> per V/um
+                array = getattr(data[monitor], name)
+                if (monitor, name) not in out:
+                    out[monitor, name] = np.zeros(array.shape, dtype=np.complex128)
+                out[monitor, name][..., n] += values.reshape(array.shape[:3]) / um
+    return out
+
+
+def _mirror_back(e_theta: np.ndarray, e_phi: np.ndarray, axis: int, side: int, kind: str) -> list:
+    """The transpose of :func:`mirror`, which is real: found from what it does to the place of
+    every direction."""
+    shape = e_theta.shape
+    place = np.arange(e_theta.size, dtype=float).reshape(shape) + 1.0
+    alone = mirror(np.ones(shape), np.ones(shape), axis, side, kind)
+    placed = mirror(place, place, axis, side, kind)
+    mask = np.any([np.abs(a) > 0 for a in placed] + [np.abs(a) > 0 for a in alone], axis=0)
+    out = []
+    for slope, one, two in zip((e_theta, e_phi), alone, placed):
+        # one = 1 + s, two = place + s * (place of the image), with s = +1 or -1
+        sign = np.where(one > 1.0, 1.0, -1.0)
+        image = np.rint((two - place) * sign - 1.0).astype(int)
+        here = np.where(mask, slope, 0.0)
+        total = here.astype(np.complex128)
+        np.add.at(total.reshape(-1), image[mask], (sign * here)[mask])
+        out.append(total)
+    return out
+
+
+def _transform_back(faces: list, freq: float, theta, phi, origin, slopes) -> list:
+    """The transpose of :func:`transform`: for each face the slopes of the tangential fields, in
+    the names of the global components."""
+    k = 2.0 * np.pi * freq / C0
+    th, ph = np.meshgrid(theta, phi, indexing="ij")
+    st, ct, sp, cp = (x.ravel() for x in (np.sin(th), np.cos(th), np.sin(ph), np.cos(ph)))
+    direction = np.stack([st * cp, st * sp, ct])
+    along_theta = np.stack([ct * cp, ct * sp, -st])
+    along_phi = np.stack([-sp, cp, np.zeros_like(sp)])
+    e_theta, e_phi = (np.conj(1j * k / (4.0 * np.pi)) * np.ravel(x) for x in slopes)
+    n_vec = ETA0 * (along_theta * e_theta + along_phi * e_phi)
+    l_vec = along_phi * e_theta - along_theta * e_phi
+    out = []
+    for face in faces:
+        a = int(face["axis"])
+        b, c = CYCLIC[a]
+        s = float(face["sign"])
+        u, v = (np.asarray(face[key], dtype=float) - origin[d] for key, d in (("u", b), ("v", c)))
+        (u_lo, u_hi), (v_lo, v_hi) = face["bounds"]
+        wu = trapezoid_weights(u, u_lo - origin[b], u_hi - origin[b])
+        wv = trapezoid_weights(v, v_lo - origin[c], v_hi - origin[c])
+        pu = wu[None, :] * np.exp(1j * k * np.outer(direction[b], u))
+        pv = wv[None, :] * np.exp(1j * k * np.outer(direction[c], v))
+        lead = np.exp(1j * k * direction[a] * (float(face["position"]) - origin[a]))
+
+        def spread(x, pu=pu, pv=pv, lead=lead):
+            return (pu * (lead * x)[:, None]).T @ pv
+
+        one = {"H" + "xyz"[c]: -s * spread(n_vec[b]), "H" + "xyz"[b]: s * spread(n_vec[c]),
+               "E" + "xyz"[c]: s * spread(l_vec[b]), "E" + "xyz"[b]: -s * spread(l_vec[c])}
+        # (u, v) are in cyclic order, the data in the order x, y, z
+        out.append({name: x if b < c else x.T for name, x in one.items()})
     return out

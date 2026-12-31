@@ -275,10 +275,14 @@ gap         :   -0.1084     -0.1107
 - **两列差不到 1%**；间隙那一项本身接近零，差 0.002。
 - **长度和宽度的导数是负的**：在这个位置，把硅块缩短、变窄都能提高透射。
 
-目标函数可以由模式振幅和某些点上的电场组成。用通量、整个面上的场或者衍射级次做目标函数会直接报错。
+目标函数可以由模式振幅、通量、点线面体上的场、衍射级次组成，也可以用端口的量（`ports=gradient.Ports(...)`）和远场
+（`far_fields=...`）。它依赖的数超过 4000 个时（比如整个面上的场），要用 `autograd.numpy` 来写，或者用 `slopes` 给出
+它的导数。参数可以移动形状，也可以改变介电常数、电导率和色散极点的强度。理想导体的形状会变时，要打开共形处理
+（`attrs={"openem": {"conformal": True}}`）。模式源和模式监视器所在的平面上不能有会变的东西。
 
 **Tidy3D 的脚本**用它自己的 autograd 写法求梯度，不用改：调用 `openem.install()` 之后，`autograd.value_and_grad`
-包住的 `td.web.run` 在本地 GPU 上跑正向和伴随。例子是
+包住的 `td.web.run` 在本地 GPU 上跑正向和伴随。形状的导数默认用 Tidy3D 自己的面积分，网格粗的时候会差很多；
+设环境变量 `OPENEM_SHAPEGRAD=eps`，就和上面一样对平均后的介电常数求导。例子是
 [`examples/05_tidy3d_script_gradient.py`](../examples/05_tidy3d_script_gradient.py)，它求的伴随梯度是 −1.676，
 步长为一格的差分是 −1.700。
 
@@ -293,20 +297,29 @@ gap         :   -0.1084     -0.1107
 
 ```
 NotImplementedError: only PlaneWave / PointDipole / UniformCurrentSource / CustomCurrentSource /
-CustomFieldSource / ModeSource / GaussianBeam / AstigmaticGaussianBeam / TFSF are supported, got ...
+CustomFieldSource / ModeSource / GaussianBeam / AstigmaticGaussianBeam / ThinLensBeam / TFSF are
+supported, got ...
 ```
 
 为什么这么设计：静默降级会让后面所有的偏差都归不到因——你分不清一个 8% 的差异是求解器的问题，
 还是某处悄悄换了个近似。宁可停下。README 的「支持范围」表列了全部支持项，表外的都会这样停。
 
-有两种情况会**降级但打印出来**，不是报错：没装 `tidy3d-extras`、OpenEM 自己的 subpixel 平均又处理
-不了的材料（比如随位置变化的介质）退回阶梯化（`[openem] the builder does not support subpixel
+有两种情况会**降级但打印出来**，不是报错：界面平均用不上的材料组合（比如非线性或时变的介质，正好在
+色散介质的斜界面上）退回阶梯化（`[openem] the builder does not support subpixel
 with this medium combination ...; rebuilding with subpixel=False`），以及 `LossyMetalMedium`：它在网格上
 按理想导体阶梯化处理，表面的损耗按频段中点的表面电阻算（不随频率变，见 README 的「已知的限制」）。
 前一条会在 stdout 上说明。
 
 `install()` 默认还有一道闸门：超过 8000 万格的仿真直接拒绝，防止误提巨型场景。真要跑大的，
 用 `openem.install(max_cells=...)` 抬高上限。
+
+只影响精细程度、求解器又用不上的设置（例如 `precision="double"`）不会报错，会打印一句说明，每种只打印一次。
+
+### 场越来越大，提示求解发散了
+
+先看有没有**金属薄膜伸进 PML**。金属薄膜上有些波的相位和能量朝相反的方向走，PML 会把这样的波越放越大。试过的一个例子是
+50 nm 厚的金属膜：把 PML 加厚、改它的参数都没用，换成 `em.StablePML()` 或 `em.Absorber()`，或者让薄膜在 PML 之前结束，场就正常衰减。
+OpenEM 发现场在增大、仿真里又同时有金属和 PML 时，会打印这条建议。
 
 ### 显存不够
 
@@ -340,16 +353,47 @@ with this medium combination ...; rebuilding with subpixel=False`），以及 `L
 
 每个频率要解一次特征值问题，截面上的格子越多越慢：几千个格子时一个频率约 0.1 秒，两万个格子时约 2 秒。
 显卡在算场的时候，OpenEM 会另开几个进程先解这些模式，几十到一百个频率通常在场算完之前就解好了；
-频率有几百上千个时，还是要等。模式随频率变化得很平缓，仿真是 `td.Simulation` 时可以少解几个频率再插值：
+频率有几百上千个时，还是要等。模式随频率变化得很平缓，可以少解几个频率再插值：
 
 ```python
-mode_spec = td.ModeSpec(num_modes=1, interp_spec=td.ModeInterpSpec.cheb(num_points=9))
+mode_spec = em.ModeSpec(num_modes=1, interp_spec=em.ModeInterpSpec.cheb(num_points=9))
 ```
 
 进程数默认是处理器核数减 2、最多 8 个，`OPENEM_MODE_PROCS` 可改，设成 0 就不另开进程。
 
 包里所有 `OPENEM_*` 开关都在 `openem/knobs.py` 登记了默认值和用途；性能类的开关切换后结果
 逐位不变。
+
+### 想把某一块的网格加密，怎么写
+
+网格用 `em.GridSpec.auto(...)` 自动生成时，有三样东西可以加上去：
+
+```python
+grid_spec = em.GridSpec.auto(
+    min_steps_per_wvl=20, wavelength=1.55,
+    override_structures=[em.MeshOverrideStructure(        # 这个盒子里用 10 nm 的格子，仿真里没有这个物体
+        geometry=em.Box(size=(0.4, 0.4, 0.3)), dl=(0.01, 0.01, 0.01))],
+    snapping_points=[(0.123, None, None)],                # x = 0.123 处要有一条网格线
+    layer_refinement_specs=[em.LayerRefinementSpec.from_layer_bounds(
+        axis=2, bounds=(-0.05, 0.05), min_steps_along_axis=4)])   # 这一层沿 z 至少四格，金属的拐角附近自动加密
+```
+
+`sim.grid.boundaries` 是生成出来的网格线，`sim.num_time_steps` 是要跑的步数，提交之前都可以先看一眼。格子越小，时间步也
+越小：全场最小的一格减半，步数就翻倍。
+
+### 金、硅、二氧化硅这些常见材料，要自己填参数吗
+
+不用。`em.material_library` 收了 27 种材料，光学常数都来自论文里发表过的公式，每种都写着出处和适用的频率范围：
+
+```python
+gold = em.material_library["Au"].medium                    # 色散介质，可以直接给 Structure 用
+glass = em.material_library["FusedSilica"]["ZemaxSellmeier"]     # 指定用哪一套数据
+print(em.material_library["Au"].variants["RakicLorentzDrude1998"].reference)
+crystal = em.material_library["LiNbO3"].medium(optical_axis=2)   # 单轴晶体要说明光轴朝哪
+```
+
+没有收的材料，用 `em.Lorentz`、`em.Drude`、`em.Sellmeier` 或 `em.PoleResidue` 自己写；只知道某个频率上的 n 和 k，
+用 `em.medium_from_nk`。
 
 ### 几何参数的梯度，能用差分校验吗
 

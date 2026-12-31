@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from openem.cpml import C_0
 from openem.grid import YEE_ON_EDGE, Grid
 
 #: Whether each component sits at the cell center along a given axis, as opposed to on the cell
@@ -74,17 +75,61 @@ def _lerp_axis(vals: np.ndarray, src: np.ndarray, dst: np.ndarray, axis: int) ->
 
 
 def interp_to(
-    vals: np.ndarray, coords: list[np.ndarray], dst: list[np.ndarray]
+    vals: np.ndarray, coords: list[np.ndarray], dst: list[np.ndarray],
+    edges: list[np.ndarray] | None = None,
 ) -> np.ndarray:
     """Linearly interpolate the last three dimensions from ``coords`` to ``dst``.
 
-    Both are lists of three coordinate arrays.
+    Both are lists of three coordinate arrays. With the ``edges`` of the grid, a component that is
+    known at the centres of the cells gets to a plane between two edges by way of these edges, as
+    in the data of Tidy3D: its colocated fields are those on the edges. (Checked on the tangential
+    H of the layered case of its TFSF tutorial: 0.1259 there, 0.1258 this way, 0.1361 straight from
+    the centres.)
     """
     first = vals.ndim - 3
     out = vals
     for ax in range(3):
-        out = _lerp_axis(out, coords[ax], dst[ax], first + ax)
+        src, to = coords[ax], dst[ax]
+        if edges is not None and to.size == 1 and src.size > 2:
+            e = np.asarray(edges[ax], dtype=np.float64)
+            i = int(np.clip(np.searchsorted(e, to[0], side="right") - 1, 0, e.size - 2))
+            pair = e[i:i + 2]
+            if np.abs(src[:, None] - pair).min() > 1e-6 * (pair[1] - pair[0]):
+                pair = np.clip(pair, src[0], src[-1])
+                out, src = _lerp_axis(out, src, pair, first + ax), pair
+        out = _lerp_axis(out, src, to, first + ax)
     return out
+
+
+def with_neighbours(sc, vals: np.ndarray, coords: list[np.ndarray], origin, targets, freqs=None):
+    """``(vals, coords)`` with the samples of the neighbouring periods where ``targets`` need them.
+
+    At the two ends of a periodic axis the point half a cell away lies in the next period. It is
+    the sample at the other end, with the phase that the field gains over a period: that of the
+    Bloch vector, or, for a plane wave of a fixed angle (:mod:`openem.tilted`), one that goes with
+    the frequency (``freqs``, along the first dimension of ``vals``). Only for a box that covers
+    the whole period, as nothing else stores the other end.
+    """
+    first = vals.ndim - 3
+    out = list(coords)
+    for ax, (axis, x, to) in enumerate(zip(sc.grid.axes, coords, targets)):
+        if not axis.is_periodic or origin[ax] != 0 or x.size != axis.n or x.size == 1:
+            continue
+        period = float(axis.edges[-1] - axis.edges[0])
+        turn = np.exp(2j * np.pi * sc.bloch_k[ax]) if sc.bloch_k[ax] else 1.0
+        if getattr(sc, "tilt", None) is not None and sc.tilt.shift[ax]:
+            late = sc.tilt.shift[ax] * period / C_0
+            turn = np.exp(2j * np.pi * np.asarray(freqs) * late).reshape(-1, *[1] * (vals.ndim - 1))
+        tiny = 1e-9 * period
+        if np.min(to) < x[0] - tiny:
+            before = np.take(vals, [-1], axis=first + ax) * np.conj(turn)
+            vals = np.concatenate([before, vals], axis=first + ax)
+            out[ax] = np.concatenate([[x[-1] - period], out[ax]])
+        if np.max(to) > x[-1] + tiny:
+            after = np.take(vals, [out[ax].size - x.size], axis=first + ax) * turn
+            vals = np.concatenate([vals, after], axis=first + ax)
+            out[ax] = np.concatenate([out[ax], [x[0] + period]])
+    return vals, out
 
 
 def snap_floor(edges, center: float, tol: float) -> float:

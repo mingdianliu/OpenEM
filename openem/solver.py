@@ -39,10 +39,11 @@ import numpy as np
 
 from openem import cpml, shutoff as shutoff_mod
 from openem import flux as flux_mod
-from openem import knobs
+from openem import knobs, plane_time
 from openem.coeffs import _cacb_lut, _pml_axis_arrays
 from openem.device import Kernels, grid_1d, grid_2d, grid_3d
 from openem.device_tables import (
+    MIX_STATE,
     _alloc_fields,
     _alloc_fields_c,
     _axis_device_tables,
@@ -51,9 +52,11 @@ from openem.device_tables import (
     _dual_volumes_eps,
     _e_coeff_tables,
     _mix_table,
+    _nonlinear_table,
     _plane_wave_tables,
     _step_clock,
     _conformal_table,
+    _one_way_table,
     _surface_loss_table,
     _surface_wide_tables,
 )
@@ -75,13 +78,13 @@ from openem.fusion import (
 )
 from openem.model import COMPONENTS, Scene
 from openem.readout import (
+    ComplexField,
     FlushKernels,
     _flush_args,
     _flush_box,
     _flush_plane,
     _flush_tail,
     _readout,
-    _sample_flux_time,
 )
 from openem.results import Phasors, Result
 from openem.dispersion_setup import (
@@ -108,7 +111,7 @@ from openem.sources_setup import (
     _modulation_phase_table,
     _modulation_setup,
     _plane_source,
-    _tfsf_box,
+    _tfsf_boxes,
 )
 
 #: Shutoff check interval. Tidy3D checks every 400 steps (docs/architecture.md §4.1).
@@ -288,6 +291,8 @@ def _launch_absorb(kabs3, absb, abs_slabs, f3, is_e: int, n32) -> None:
     None (only the batched one is wired up for Bloch). ``f3`` is the three field components, and
     ``is_e`` picks the E-family or H-family profile.
     """
+    if is_e and abs_slabs and abs_slabs[0]["magnetic"]:
+        return                      # the electric loss of these layers is in the conductivity
     kabsb1d, kabsb, kabs = kabs3
     if absb is not None:
         if kabsb1d is not None:
@@ -325,6 +330,26 @@ def _launch_tfsf_corr(kern, corr, fields, tab, step, cb=None) -> None:
               d["base"], d["sp"], d["sq"], d["np"], d["nq"]))
 
 
+def _launch_tfsf(P, side: str, parts) -> None:
+    """The incident waves on the faces of the TFSF boxes, ``side`` ``"h"`` or ``"e"``. ``parts`` are
+    the three components of the field to add to: one triple of them for real fields, those of the
+    real and of the imaginary parts for complex ones."""
+    for box in P.tfsf:
+        if not box["column"]:
+            if side == "h":
+                _launch_tfsf_corr(P.ktfh, box["h_corr"], parts[0], box["ex_tab"], P.stepdev)
+            else:
+                _launch_tfsf_corr(P.ktfe, box["e_corr"], parts[0], box["hy_tab"], P.stepdev,
+                                  cb=P.cb)
+            continue
+        kern, table = ((P.kface_h, box["e_tab"]) if side == "h" else (P.kface_e, box["h_tab"]))
+        for part, fields in enumerate(parts):
+            for d in box[f"{side}_corr"]:
+                coefs = () if side == "h" else (P.cb[d["comp"]],)
+                kern(d["launch"][0], d["launch"][1],
+                     (fields[d["comp"]], *coefs, np.int32(part), table, P.stepdev, *d["args"]))
+
+
 def _launch_p2(kgen, kp2, p2, args_pre, args_mid, args_post) -> None:
     """The 2-pole bucket takes the float2 fast path ``kp2``; the odd buckets at either end go
     through the generic kernel ``kgen`` (sliced range pointers, see fusion._pole_kernels). The
@@ -349,7 +374,8 @@ def _time_mon_guard(sc: Scene) -> int:
     BoundaryConditions run 34,000 steps for nothing. OPENEM_TMON_GUARD=full restores "must be
     recorded in full".
     """
-    _tm = list(sc.field_time_monitors) + list(sc.flux_time_monitors)
+    _tm = [*sc.field_time_monitors, *sc.flux_time_monitors, *sc.mode_time_monitors,
+           *sc.carrier_time_monitors]
     if knobs.env("TMON_GUARD") == "full":
         return max([int(m.step_end) for m in _tm] + [0])
     return max([int(m.step_begin) + 1 for m in _tm] + [0])
@@ -444,9 +470,12 @@ def run(
         return _run_bloch(sc, num_steps=num_steps, use_shutoff=use_shutoff,
                           kernels=kernels, verbose=verbose,
                           return_fields=return_fields, policy=policy)
+    if sc.tilt is not None:
+        from openem import tilted_gpu
+        return tilted_gpu.run(sc, num_steps, use_shutoff, kernels, verbose, return_fields, policy)
     k = kernels or Kernels()
     n_total = int(num_steps if num_steps is not None else sc.num_time_steps)
-    P = StepPlan(sc=sc, k=k, n_total=n_total, verbose=verbose)
+    P = StepPlan(sc=sc, k=k, n_total=n_total, verbose=verbose, tilted=None)
 
     # ---- Fields and auxiliary fields; the 1D tables of the three axes ----
     P.update(_alloc_fields(sc))
@@ -458,7 +487,7 @@ def run(
     P.update(_dispersion_tables(sc, P.dims))                            # hist disp hist_box cw
     # ---- Sources and monitors: pure setup data, lifted out of run (see each function) ----
     P.plane_src = _plane_source(sc)
-    P.tfsf = _tfsf_box(sc, n_total)
+    P.tfsf = _tfsf_boxes(sc, n_total)
     P.update(_dipole_tables(sc, n_total, P.dims))                       # dip dip_h g_dip g_dip_h
     P.surface = _surface_loss_table(sc, P.dims)
     P.wide_faces, P.wide_edges = _surface_wide_tables(sc, P.dims)
@@ -479,7 +508,9 @@ def run(
     # Field monitors on the same box share a snapshot: it depends only on (origin, box), not on
     # the frequency points or the window.
     _share_snapshots(P.fmons, verbose)
-    P.hfuse = _h_fuse_allowed(P.absb, P.plane_src, P.tfsf, P.mode_srcs, P.dip_h, verbose)
+    P.one_way = _one_way_table(sc, P.dims)
+    P.hfuse = P.one_way is None and _h_fuse_allowed(
+        P.absb, P.plane_src, P.tfsf, P.mode_srcs, P.dip_h, verbose)
     P.khf = k["update_h_absorb"] if P.hfuse else None
     _fmon_launch_tables(P.fmons, verbose)
     P.tmon_batch = _tmon_batch(P.tmons, verbose)
@@ -487,6 +518,8 @@ def run(
     P.ten_tables = (*P.nxt, *P.prv, *P.mnx, *P.mpv) if P.ten is not None else None
     P.n32_yz = (np.int32(P.ny), np.int32(P.nzp))   # tensor kernels decode/encode with the pitch
     P.mix = _mix_table(sc, P.dims)
+    P.nl = _nonlinear_table(sc, P.dims)
+    P.ftmons += plane_time.carrier_buffers(sc, P.nl and P.nl["state"][0][1], cp)
     P.update(_step_clock(n_total, sc.dt))                               # stepdev t_e_dev t_h_dev
     P.pw_all = _plane_wave_tables(P.plane_src, P.ex, P.ey, P.hx, P.hy, P.cb)
     P.mod_cs = _modulation_phase_table(P.mod, n_total, sc.dt)
@@ -500,13 +533,13 @@ def run(
     _plan_dispersion(P)
     _plan_hefuse(P)
     _plan_lean_args(P)
-    _plan_mix_args(P)
+    P.args_mpre, P.args_mpost = _mix_args(P.mix, P.e_arr) if P.mix else (None, None)
 
     t0 = time.time()
     # The t=0 sample is the zero field before the loop: inside the loop we always hold E^{n+1},
     # so m=0 is out of reach
     _sample_time(P)
-    _sample_flux_time(0, P.ftmons, P.e_arr, P.h_arr, P.nz)
+    plane_time.sample(0, P.ftmons, P.e_arr, P.h_arr)
     _ph_t1 = time.time()          # end of the setup phase
     P.stepdev[:] = 0          # entering the loop: *step == n
     steps_run, triggered = _time_loop(P, S, use_shutoff)
@@ -562,6 +595,7 @@ def _bind_kernels(P: StepPlan) -> None:
     P.ksurface = k["surface_loss_h"]
     P.kwide_h, P.kwide_e = k["surface_wide_h"], k["surface_wide_e"]
     P.kconformal = k["conformal_h"]
+    P.kone_way = [k["oneway_h"], k["oneway_e"], k["oneway_keep"]]
     P.kbox = k["accumulate_dft_box"]
     P.ktab = k["dft_phase_table"]
     P.kabsb = k["absorb_batch"] if P.absb else None
@@ -583,6 +617,7 @@ def _bind_kernels(P: StepPlan) -> None:
     P.ktime = k["sample_time_box"]
     P.kih, P.kie = k["inject_h"], k["inject_e"]
     P.ktfe, P.ktfh = k["tfsf_corr_e"], k["tfsf_corr_h"]
+    P.kface_e, P.kface_h = k["tfsf_face_e"], k["tfsf_face_h"]
     P.kmh, P.kme = k["inject_mode_h"], k["inject_mode_e"]
     P.kabs = k["absorb_slab"]
     P.kabs3 = (P.kabsb1d, P.kabsb, P.kabs)
@@ -590,6 +625,7 @@ def _bind_kernels(P: StepPlan) -> None:
     P.kmpre, P.kmpost = k["mix_pre"], k["mix_post"]
     P.kmod = k["modulate_coeffs"]
     P.ktdot, P.ktscat = k["tensor_dot"], k["tensor_scatter"]
+    P.knpre, P.knpost = k["nonlinear_pre"], k["nonlinear_post"]
     P.kdft = k["accumulate_dft"]
     P.kadv = k["step_advance"]
     P.ke_ade = k["update_e_ade"]
@@ -704,7 +740,7 @@ def _plan_hefuse(P: StepPlan) -> None:
     nxt, prv = P.nxt, P.prv
     _FBJ, _FBK = 8, 32                # must match BJ/BK in yee_fused.cu
     _FNI = int(knobs.env("HE_NI"))
-    P.hefuse = (P.ke_lut is not None and P.lean is None
+    P.hefuse = (P.ke_lut is not None and P.lean is None and P.one_way is None
                 and knobs.env("HE_FUSE") == "1"
                 # a conductor loss stepped after the curl has a kernel between the two
                 # (surface_wide_h)
@@ -712,7 +748,7 @@ def _plan_hefuse(P: StepPlan) -> None:
                 # and so has a conductor with faces that are partly inside it (conformal_h)
                 and P.conformal is None
                 and _no_h_source(P.plane_src, P.tfsf, P.mode_srcs, P.dip_h)
-                and _plain_step(P.absb, P.abs_slabs, P.disp, P.mix, P.mod, P.ten)
+                and _plain_step(P.absb, P.abs_slabs, P.disp, P.mix, P.mod, P.ten, P.nl)
                 and nx >= 2 * _FNI and _plain_neighbors(nxt, prv, (nx, ny, nz)))
     P.args_hef = P.args_edge = None
     if P.hefuse:
@@ -836,24 +872,24 @@ def _plan_lean_disp_args(P: StepPlan) -> None:
             disp["ofs"], P.ex, P.ey, P.ez, P.dec, P.has_dec, np.int32(ni)))
 
 
-def _plan_mix_args(P: StepPlan) -> None:
-    """Static arguments of mix_pre / mix_post; None when there is no mix."""
-    mix, ex, ey, ez = P.mix, P.ex, P.ey, P.ez
-    P.args_mpre = (
+def _mix_args(mix: dict, e3) -> tuple[tuple, tuple]:
+    """Static arguments of mix_pre and mix_post for the fields ``e3`` and the state in ``mix``."""
+    ex, ey, ez = e3
+    pre = (
         (mix["p_re"], mix["p_im"], mix["q_re"], mix["q_im"], mix["sp"], mix["sq"],
          mix["pa_re"], mix["pa_im"], mix["pb_re"], mix["pb_im"],
          mix["qa_re"], mix["qa_im"], mix["qb_re"], mix["qb_im"],
          mix["p_ofs"], mix["q_ofs"], mix["comp"], mix["cell"], mix["d_h"],
-         ex, ey, ez, mix["n"]) if mix else None
+         ex, ey, ez, mix["n"])
     )
-    P.args_mpost = (
+    post = (
         (ex, ey, ez, mix["d_tot"], mix["d_h"], mix["p_re"], mix["p_im"],
          mix["q_re"], mix["q_im"], mix["pb_re"], mix["pb_im"],
          mix["qb_re"], mix["qb_im"], mix["p_ofs"], mix["q_ofs"],
          mix["comp"], mix["cell"], mix["sp"], mix["sq"],
          mix["k1"], mix["k2"], mix["omb"], mix["invd"], mix["dte"], mix["n"])
-        if mix else None
     )
+    return pre, post
 
 
 # ---------------------------------------------------------------------------
@@ -923,6 +959,8 @@ def _launch_h_phase(P: StepPlan) -> None:
             P.khshell(g_, b_, a_)
     else:
         P.kh(P.g3, P.b3, P.args_h)
+    if P.one_way is not None:
+        _launch_one_way_h(P, P.one_way, P.h_arr)
     if P.dip_h is not None:
         # Magnetic dipoles are injected with the H step, amplitude from the whole-step table
         # (for the timing see the comments in inject_dipole_h)
@@ -937,7 +975,7 @@ def _launch_h_phase(P: StepPlan) -> None:
     if P.tfsf is not None:
         # The H-step correction consumes the incident field at time E^n, same timing as
         # single-plane injection
-        _launch_tfsf_corr(P.ktfh, P.tfsf["h_corr"], P.h_arr, P.tfsf["ex_tab"], P.stepdev)
+        _launch_tfsf(P, "h", (P.h_arr,))
     if P.mode_srcs is not None:
         _launch_mode_inject(P.kmh, P.h3, P.ms_launch, P.mode_srcs,
                             side="h", step=P.stepdev, n32=P.n32)
@@ -949,11 +987,7 @@ def _launch_h_phase(P: StepPlan) -> None:
                   (P.hx, P.hy, P.hz, w["flat"], w["comp"], w["scale"], w["am1"], w["step"],
                    w["terms"], w["prev"], w["total"], w["nterm"], w["n"]))
     if P.conformal is not None:
-        # faces partly in a perfect conductor: what the step added, over their part outside
-        cf = P.conformal
-        P.kconformal(cf["launch"][0], cf["launch"][1],
-                     (P.hx, P.hy, P.hz, cf["flat"], cf["comp"], cf["gain"], cf["prev"],
-                      cf["n"]))
+        _launch_conformal(P, P.conformal, P.h_arr)
 
 
 def _launch_e_phase(P: StepPlan) -> None:
@@ -961,24 +995,25 @@ def _launch_e_phase(P: StepPlan) -> None:
     pass -> update_e (one of four paths) -> E-side source injection (plane wave, TFSF, mode
     sources, electric dipoles)."""
     disp, mix, mod, ten = P.disp, P.mix, P.mod, P.ten
+    if P.nl is not None:
+        _launch_nonlinear(P, P.knpre, (P.e_arr,))
     if disp is not None and P.ade is None and not (P.disp_fused or P.disp_fused_dec):
         P.kdpre(disp["launch"][0], disp["launch"][1], P.args_dpre)
     if mix is not None:
         P.kmpre(mix["launch"][0], mix["launch"][1], P.args_mpre)
     if mod is not None:
-        # The cos/sin table is precomputed in float64 outside the loop and then cast down to
-        # f32 (the same as converting step by step, bitwise identical)
-        P.kmod(mod["launch"][0], mod["launch"][1],
-               (*P.ca, *P.cb, mod["amp"], mod["cph"], mod["sph"], mod["eps"],
-                mod["comp"], mod["cell"],
-                P.mod_cs, mod["sd"], mod["gg"], P.stepdev,
-                mod["dte"], mod["n"]))
+        _launch_modulation(P)
     if ten is not None:
         # First pass: while the E array still holds E^n, store M1·⟨E^n⟩
         P.ktdot(ten["launch"][0], ten["launch"][1],
                 (ten["rhs"], ten["rhs"], np.float32(0.0), P.ex, P.ey, P.ez,
                  ten["m1"], ten["comp"], ten["cell"], *P.ten_tables,
                  *P.n32_yz, ten["n"]))
+        if disp is not None:
+            P.ktdot(ten["launch"][0], ten["launch"][1],
+                    (ten["rhs"], ten["rhs"], np.float32(1.0), *P.hist,
+                     ten["m2_hist"], ten["comp"], ten["cell"], *P.ten_tables,
+                     *P.n32_yz, ten["n"]))
     if P.hefuse:
         pass          # already done in update_he_fused + edge
     elif P.lean is not None:
@@ -996,8 +1031,7 @@ def _launch_e_phase(P: StepPlan) -> None:
                            _px["ks"], *P.n32))
     if P.tfsf is not None:
         # The E-step correction consumes the incident field at time H^{n+1/2}
-        _launch_tfsf_corr(P.ktfe, P.tfsf["e_corr"], P.e_arr, P.tfsf["hy_tab"], P.stepdev,
-                          cb=P.cb)
+        _launch_tfsf(P, "e", (P.e_arr,))
     if P.mode_srcs is not None:
         _launch_mode_inject(P.kme, P.e3, P.ms_launch, P.mode_srcs,
                             side="e", step=P.stepdev, n32=P.n32, cb=P.cb)
@@ -1006,6 +1040,54 @@ def _launch_e_phase(P: StepPlan) -> None:
         P.kdip(P.g_dip[0], P.g_dip[1],
                (P.ex, P.ey, P.ez, P.cb[0], P.cb[1], P.cb[2], d["flat"], d["comp"], d["coef"],
                 d["src_of"], d["amp"], P.stepdev, d["nsteps1"], d["n"]))
+
+
+def _launch_modulation(P: StepPlan) -> None:
+    """ca/cb of the time-varying cells for this step. The cos/sin table is precomputed in float64
+    outside the loop and then cast down to f32 (the same as converting step by step, bitwise
+    identical)."""
+    mod = P.mod
+    P.kmod(mod["launch"][0], mod["launch"][1],
+           (*P.ca, *P.cb, mod["amp"], mod["cph"], mod["sph"], mod["eps"],
+            mod["comp"], mod["cell"], mod["which"],
+            P.mod_cs, mod["sd"], mod["sa"], mod["sb"], mod["which_s"], mod["gg"], P.stepdev,
+            mod["dte"], np.int32(mod["om"].size), mod["n"]))
+
+
+def _launch_conformal(P: StepPlan, cf: dict, h3) -> None:
+    """The faces partly in a perfect conductor: what the step added, over their part outside."""
+    P.kconformal(cf["launch"][0], cf["launch"][1],
+                 (*h3, cf["flat"], cf["comp"], cf["gain"], cf["prev"], cf["n"]))
+
+
+def _launch_one_way_h(P: StepPlan, t: dict, h3) -> None:
+    """The H of the last cells takes the E on the end of the domain, where a plane lies there."""
+    for axis in t["ends"]:
+        P.kone_way[0](*t["launch"], (*h3, t["front"], t["h_comp"], t["h_factor"], t["axis"], t["old"],
+                                     axis, t["n"]))
+
+
+def _launch_one_way_e(P: StepPlan, t: dict, e3) -> None:
+    """The E on the planes that let waves out (kernels/oneway.cu), after everything else."""
+    _, step, keep = P.kone_way
+    for start, count, launch in t["passes"]:
+        step(*launch, (*e3, t["comp"], t["at"], t["front"], t["k"], t["pole"], t["old"], t["old_front"],
+                       t["q"], t["q_before"], start, count, t["n"]))
+    keep(*t["launch"], (*e3, t["comp"], t["front"], t["old_front"], t["n"]))
+
+
+def _launch_nonlinear(P: StepPlan, kernel, fields) -> None:
+    """One of the two passes over the nonlinear cells (kernels/nonlinear.cu): ``P.knpre`` keeps the
+    field before the E update, ``P.knpost`` solves for the new one after every injection.
+    ``fields`` holds the three E arrays of each part of the field."""
+    t = P.nl
+    for e3, (before, carriers) in zip(fields, t["state"]):
+        if kernel is P.knpre:
+            args = (before, *e3, t["comp"], t["cell"], t["scale"], t["n"])
+        else:
+            args = (*e3, carriers, before, t["a0"], t["table"], t["which"], t["comp"], t["cell"],
+                    t["scale"], t["inv_scale"], t["n"])
+        kernel(t["launch"][0], t["launch"][1], args)
 
 
 def _launch_disp_post(P: StepPlan, last: bool) -> None:
@@ -1064,9 +1146,9 @@ def _launch_disp_post(P: StepPlan, last: bool) -> None:
 
 def _launch_post_e(P: StepPlan, last: bool) -> None:
     """E-side wrap-up: the edges on the rim of a foil whose loss follows the frequency, the
-    D->E conversion of mix, the dispersion post, the second tensor pass, the absorber decay of
-    the E family, all placed after every E-side injection (for the reasons see the comments on
-    each part)."""
+    second tensor pass, the D->E conversion of mix, the nonlinear cells, the dispersion post, the
+    absorber decay of the E family, all placed after every E-side injection (for the reasons see
+    the comments on each part)."""
     mix, ten = P.mix, P.ten
     # These edges hold their current now, the curl of H with what the sources added to it
     # (ca = 0, cb = 1): their E is made from it here, after every E-side injection.
@@ -1079,20 +1161,13 @@ def _launch_post_e(P: StepPlan, last: bool) -> None:
     # D form: in those cells the E array currently holds "stretched curl + source term"; convert
     # it into the real E. Placed **after** source injection so that current sources enter the D
     # update automatically (see the note on ca/cb).
-    if mix is not None:
-        P.kmpost(mix["launch"][0], mix["launch"][1], P.args_mpost)
-    # **Must come after source injection**: what the source adds is part of E^{n+1} too, and the
-    # polarization has to respond to it. Placed before, the polarization in the source cells
-    # would miss the source's own contribution: two equivalent scenes were measured 62% apart,
-    # against 1e-5 in the correct order.
-    if P.disp is not None:
-        _launch_disp_post(P, last)
     if ten is not None:
         # The second pass comes **after every E-side injection**: a pass-through cell currently
         # holds "stretched curl − J", so the source current enters the D update automatically
         # (the same mechanism as the ca/cb note for mix). The gather only writes the private
         # enew and only the scatter writes back into E: the neighbor average reads cells that
         # other entries are about to write, so writing in place would create a read/write race.
+        # It reads the cells of mix as well, while they still hold their curl.
         P.ktdot(ten["launch"][0], ten["launch"][1],
                 (ten["enew"], ten["rhs"], np.float32(1.0), P.ex, P.ey, P.ez,
                  ten["m2"], ten["comp"], ten["cell"], *P.ten_tables,
@@ -1100,6 +1175,16 @@ def _launch_post_e(P: StepPlan, last: bool) -> None:
         P.ktscat(ten["launch"][0], ten["launch"][1],
                  (P.ex, P.ey, P.ez, ten["enew"], ten["comp"], ten["cell"],
                   *P.pec, *P.n32_yz, ten["n"]))
+    if mix is not None:
+        P.kmpost(mix["launch"][0], mix["launch"][1], P.args_mpost)
+    if P.nl is not None:
+        _launch_nonlinear(P, P.knpost, (P.e_arr,))
+    # **Must come after source injection**: what the source adds is part of E^{n+1} too, and the
+    # polarization has to respond to it. Placed before, the polarization in the source cells
+    # would miss the source's own contribution: two equivalent scenes were measured 62% apart,
+    # against 1e-5 in the correct order.
+    if P.disp is not None:
+        _launch_disp_post(P, last)
     # The E-family absorber decay goes **after every E-side update** (source, mix, ADE post), so
     # that the in-layer ADE sees the decayed E. What is approximated is the passive dissipative
     # system "a dispersive medium inside a lossy host", not the mismatched stretched system of
@@ -1197,9 +1282,15 @@ def _step_body(P: StepPlan, last: bool) -> None:
     through the device step counter, and the degeneration of kdpost on the last step is carried
     by ``last``. For the launch order of the phases see the module docstring.
     """
-    _launch_h_phase(P)
-    _launch_e_phase(P)
-    _launch_post_e(P, last)
+    if P.tilted is not None:
+        from openem import tilted_gpu
+        tilted_gpu.step(P)
+    else:
+        _launch_h_phase(P)
+        _launch_e_phase(P)
+        _launch_post_e(P, last)
+        if P.one_way is not None:
+            _launch_one_way_e(P, P.one_way, P.e_arr)
     # At this point we hold E^{n+1} (t=(n+1)dt) and H^{n+1/2} (t=(n+0.5)dt)
     _sample_time(P)
     _launch_dft(P)
@@ -1245,7 +1336,7 @@ def _time_loop(P: StepPlan, S: SimpleNamespace, use_shutoff: bool) -> tuple[int,
             graph.launch()
         else:
             _step_body(P, n + 1 >= n_total)
-        _sample_flux_time(n + 1, P.ftmons, P.e_arr, P.h_arr, P.nz)
+        plane_time.sample(n + 1, P.ftmons, P.e_arr, P.h_arr)
         if use_shutoff and _early_stop(S, n + 1, P.e_arr, P.h_arr):
             triggered = True
             break
@@ -1271,38 +1362,27 @@ def _refuse_unsupported_bloch(sc: Scene) -> None:
     """What the complex-field path has no variant of fails closed: running it would drop that
     physics without a word.
 
-    Covered: point dipoles (lumped ports with them) and sources on one plane (a plane wave at
-    an angle, a beam), conductivity, perfectly conducting cells and walls, the loss on
-    conducting faces, dispersive media, CPML, absorbers, periodic and Bloch axes, symmetry
-    planes (the solver is unaware of them; the mirror images are already folded into the Scene's
-    dipole table), and the monitors of fields and flux in time and frequency.
+    Covered: point dipoles (lumped ports with them), sources on one plane (a plane wave at
+    an angle, a beam) and the box of a plane wave at an angle, every kind of medium and conductor, CPML, absorbers, periodic and Bloch
+    axes, symmetry planes (the solver is unaware of them; the mirror images are already folded
+    into the Scene's dipole table), and the monitors of fields and flux in time and frequency.
     """
     bad = []
     if sc.sources:
         # the same wave in every cell cannot go with a phase shift from one cell to the next
         bad.append("plane waves at normal incidence (give the wave the angle that goes with "
                    "the phase shift)")
-    if sc.tfsf_sources:
-        bad.append("TFSF sources")
-    if sc.any_dispersion_mix:
-        bad.append("dispersive media on an oblique interface")
-    if sc.any_modulation:
-        bad.append("time-varying media")
-    if sc.any_tensor:
-        bad.append("tensor media")
-    if sc.any_conformal:
-        bad.append("the conformal treatment of perfect conductors")
-    if sc.flux_time_monitors:
-        bad.append("FluxTimeMonitor")
+    if any(t.column is None for t in sc.tfsf_sources):
+        bad.append("a TFSF source at normal incidence or with a fixed angle whose box has sides")
     if any(m.real_fields_only for m in sc.mode_sources):
         bad.append("mode sources with a profile that changes over the band")
     if bad:
         raise NotImplementedError(
             "the Bloch complex-field path does not support: " + ", ".join(bad))
-    if not sc.dipoles and not sc.mode_sources:
+    if not sc.dipoles and not sc.mode_sources and not sc.tfsf_sources:
         raise NotImplementedError(
-            "the Bloch complex-field path needs a point dipole source or an (oblique) mode "
-            "source, and this scene has neither")
+            "the Bloch complex-field path needs a point dipole, a TFSF or an (oblique) mode "
+            "source, and this scene has none")
 
 
 def _run_bloch(
@@ -1350,9 +1430,21 @@ def _run_bloch(
     P.update(_e_coeff_tables(sc, P.tabs, P.dims))                         # ch ca cb (ten: None)
     P.update(_dipole_tables(sc, n_total, P.dims, complex_amp=True))        # dip dip_h g_dip g_dip_h
     P.update(_parts_tables(sc, P.dims))                 # surface wide_parts disp disp_parts cw
+    P.nl = _nonlinear_table(sc, P.dims, parts=2)
+    P.one_way = [_one_way_table(sc, P.dims) for _ in range(2)] if sc.one_way else ()
+    P.mod = _modulation_setup(sc, P.ny, P.nz, P.nzp)
+    P.mod_cs = _modulation_phase_table(P.mod, n_total, sc.dt)
+    P.stepdev = cp.zeros(1, cp.int32)             # read by modulate_coeffs and the TFSF faces
+    P.tfsf = _tfsf_boxes(sc, n_total)
 
     # ---- FieldTimeMonitor: entries as in _monitor_buffers, with two buffers, re and im ----
     P.tmons = [_tmon_entry(m, complex_buf=True) for m in sc.field_time_monitors]
+    # The flux in time is that of the real parts, which are the fields: in the numbers of a
+    # FieldTimeMonitor its Poynting vector is Re(E) x Re(H)
+    P.ftmons = plane_time.buffers(sc, cp) + plane_time.carrier_buffers(
+        sc, P.nl and P.nl["state"][0][1], cp)
+    flux_fields = [[ComplexField(*pair) for pair in zip(re3, im3)]
+                   for re3, im3 in ((P.er3, P.ei3), (P.hr3, P.hi3))]
     # ---- FieldMonitor frequency-domain accumulation (complex-field phasors, e.g. the
     # xy/xz/yz_freq monitors at oblique incidence) ----
     _te = (np.arange(n_total, dtype=np.float64) + 1.0) * sc.dt
@@ -1392,9 +1484,11 @@ def _run_bloch(
     t0 = time.time()
 
     _sample_time_c(P, 0)
+    plane_time.sample(0, P.ftmons, *flux_fields)
 
     for n in range(n_total):
         _step_body_c(P, n)
+        plane_time.sample(n + 1, P.ftmons, *flux_fields)
         # Bloch fields are complex, so every component is passed as (real, imaginary)
         if use_shutoff and _early_stop(S, n + 1, P.e3c, P.h3c):
             triggered = True
@@ -1408,19 +1502,22 @@ def _run_bloch(
     _warn_nonfinite(ph_c, fphas_c)
     return _result(S, steps_run, triggered, wall, fields,
                    phasors=ph_c, field_phasors=fphas_c, time_samples=tsamp,
-                   time_slots=tfill)
+                   time_slots=tfill, flux_time=plane_time.readout(P.ftmons))
 
 
 def _parts_tables(sc: Scene, d) -> dict:
     """What keeps a state of its own on the complex path, once per part of the field (real,
-    imaginary): the terms of lossy conducting faces and the poles of dispersive media. The
-    tables themselves are those of the real path.
+    imaginary): the terms of lossy conducting faces, the faces partly in a perfect conductor, the
+    poles of dispersive media and of slanted dispersive interfaces. The tables themselves are
+    those of the real path.
 
-    Returns ``{"surface", "wide_parts", "disp", "disp_parts", "cw"}``: ``wide_parts`` is two
-    ``(faces, edges)`` pairs of :func:`_surface_wide_tables`, ``disp_parts`` two
-    ``(p_re, p_im, lost)`` triples (the pole states and the per-entry history term of
-    ``dispersion_pre_part``); ``disp`` is None without dispersion.
+    Returns ``{"surface", "wide_parts", "conf_parts", "mix_parts", "disp", "disp_parts", "cw"}``:
+    ``wide_parts`` is two ``(faces, edges)`` pairs of :func:`_surface_wide_tables`,
+    ``conf_parts`` and ``mix_parts`` two tables each (empty when the scene has none),
+    ``disp_parts`` two ``(p_re, p_im, lost)`` triples (the pole states and the per-entry history
+    term of ``dispersion_pre_part``); ``disp`` is None without dispersion.
     """
+    conf, mix = _conformal_table(sc, d), _mix_table(sc, d)
     disp = _dispersion_entries(sc, d)
     disp_parts = []
     if disp is not None:
@@ -1430,6 +1527,9 @@ def _parts_tables(sc: Scene, d) -> dict:
                        cp.zeros(n, cp.float32))]
     return {"surface": _surface_loss_table(sc, d),
             "wide_parts": [_surface_wide_tables(sc, d) for _ in range(2)],
+            "conf_parts": [conf, {**conf, "prev": cp.zeros_like(conf["prev"])}] if conf else [],
+            "mix_parts": ([mix, {**mix, **{k: cp.zeros_like(mix[k]) for k in MIX_STATE}}]
+                          if mix else []),
             "disp": disp, "disp_parts": disp_parts,
             "cw": np.float32(cpml.EPSILON_0 / sc.dt)}
 
@@ -1444,6 +1544,7 @@ def _bind_kernels_c(P: StepPlan) -> None:
     P.kabs = k["absorb_slab"]
     P.kdip = k["inject_dipole_c"]
     P.kdip_h = k["inject_dipole_h_c"]
+    P.kface_e, P.kface_h = k["tfsf_face_e"], k["tfsf_face_h"]
     P.kmh_c = k["inject_mode_h_c"]
     P.kme_c = k["inject_mode_e_c"]
     P.kdft_c = k["accumulate_dft_box_c"]
@@ -1453,6 +1554,11 @@ def _bind_kernels_c(P: StepPlan) -> None:
     P.kwide_h, P.kwide_e = k["surface_wide_h"], k["surface_wide_e"]
     P.kdpre_part, P.kdlost_part = k["dispersion_pre_part"], k["dispersion_lost_part"]
     P.kdpost = k["dispersion_post"]
+    P.knpre, P.knpost = k["nonlinear_pre"], k["nonlinear_post"]
+    P.kmpre, P.kmpost = k["mix_pre"], k["mix_post"]
+    P.kmod, P.kconformal = k["modulate_coeffs"], k["conformal_h"]
+    P.kone_way = [k["oneway_h"], k["oneway_e"], k["oneway_keep"]]
+    P.ktdot, P.ktscat = k["tensor_dot_c"], k["tensor_scatter"]
 
 
 def _plan_update_args_c(P: StepPlan) -> None:
@@ -1480,6 +1586,42 @@ def _plan_update_args_c(P: StepPlan) -> None:
         mpv_ri[2][0], mpv_ri[2][1],
         *P.pec, *P.n32,
     )
+    P.mix_args_c = [_mix_args(m, e3) for m, e3 in zip(P.mix_parts, (P.er3, P.ei3))]
+    if P.ten is not None:
+        ten = P.ten
+        ten["rhs_i"], ten["enew_i"] = cp.zeros_like(ten["rhs"]), cp.zeros_like(ten["enew"])
+        P.ten_tables = (ten["comp"], ten["cell"], *P.nxt, *P.prv,
+                        *(t for pair in (*mnx_ri, *mpv_ri) for t in pair),
+                        np.int32(P.ny), np.int32(P.nzp), ten["n"])
+        if P.disp is not None:
+            # what a dispersive cell takes off its curl, laid out as fields for the averages of
+            # the tensor cells beside it (m2_hist of _e_coeff_tables), and where it goes
+            size = P.er3[0].size
+            P.lost_at = cp.asarray(P.disp["comp"], cp.int64) * size + P.disp["cell"]
+            P.lost_c = [cp.zeros((3, *P.er3[0].shape), cp.float32) for _ in range(2)]
+
+
+def _launch_tensor_c(P: StepPlan, stage: str) -> None:
+    """The passes over the fully anisotropic cells (kernels/tensor.cu, tensor_dot_c): ``"pre"``
+    on the E from before the step, ``"post"`` on the curl that update_e_c left in its place."""
+    ten = P.ten
+    rhs, out = (ten["rhs"], ten["rhs_i"]), (ten["enew"], ten["enew_i"])
+    if stage == "pre":
+        P.ktdot(ten["launch"][0], ten["launch"][1],
+                (*rhs, *rhs, np.float32(0.0), *P.e6, ten["m1"], *P.ten_tables))
+        return
+    if P.disp is not None:
+        for dense, (_, _, lost) in zip(P.lost_c, P.disp_parts):
+            dense.reshape(-1)[P.lost_at] = lost / P.cw
+        P.ktdot(ten["launch"][0], ten["launch"][1],
+                (*rhs, *rhs, np.float32(1.0), *(f for pair in zip(*P.lost_c) for f in pair),
+                 ten["m2_hist"], *P.ten_tables))
+    P.ktdot(ten["launch"][0], ten["launch"][1],
+            (*out, *rhs, np.float32(1.0), *P.e6, ten["m2"], *P.ten_tables))
+    for e3, new in zip((P.er3, P.ei3), out):
+        P.ktscat(ten["launch"][0], ten["launch"][1],
+                 (*e3, new, ten["comp"], ten["cell"], *P.pec, np.int32(P.ny), np.int32(P.nzp),
+                  ten["n"]))
 
 
 def _launch_absorb_c(P: StepPlan, fr, fi, which: int) -> None:
@@ -1557,15 +1699,23 @@ def _step_body_c(P: StepPlan, n: int) -> None:
     """Every kernel launch of one time step on the complex Bloch path (no graph; the step number
     ``n`` is passed directly as an argument), in the order of :func:`_step_body`: the loss on
     conducting faces -> update_h_c -> magnetic dipoles / mode source H side -> H-family decay
-    -> the faces that are stepped after the curl -> dispersion pre -> update_e_c -> dispersion
-    history -> electric dipoles / mode source E side -> the edges of a rim -> dispersion post
-    -> E-family decay -> time-domain sampling -> complex DFT of the field and flux monitors."""
+    -> the faces that are stepped after the curl, those partly in a conductor -> the
+    coefficients of time-varying cells and what the media need from the E before the step
+    (nonlinear, dispersion, slanted interfaces, tensor) -> update_e_c -> dispersion history -> electric dipoles /
+    mode source E side -> the edges of a rim -> tensor, slanted interfaces, nonlinear cells ->
+    dispersion post -> E-family decay -> time-domain sampling -> complex DFT of the field and flux monitors."""
     if P.surface is not None:
         sf = P.surface
         for h3 in (P.hr3, P.hi3):
             P.ksurface(sf["launch"][0], sf["launch"][1],
                        (*h3, sf["flat"], sf["comp"], sf["g"], sf["n"]))
     P.kh(P.g3, P.b3, P.args_h)
+    for part, h3 in zip(P.one_way, (P.hr3, P.hi3)):
+        _launch_one_way_h(P, part, h3)
+    if P.mod is not None or P.tfsf is not None:
+        P.stepdev.fill(n)
+    if P.tfsf is not None:
+        _launch_tfsf(P, "h", (P.hr3, P.hi3))
     if P.dip_h is not None:
         dh = P.dip_h
         P.kdip_h(P.g_dip_h[0], P.g_dip_h[1],
@@ -1578,11 +1728,24 @@ def _step_body_c(P: StepPlan, n: int) -> None:
                             side="h", step=np.int32(n), n32=P.n32)
     _launch_absorb_c(P, P.hr3, P.hi3, 0)
     _launch_wide_c(P, 0)
+    for cf, h3 in zip(P.conf_parts, (P.hr3, P.hi3)):
+        _launch_conformal(P, cf, h3)
+    if P.mod is not None:
+        # first, because the dispersion takes its share of this step's cb off beforehand
+        _launch_modulation(P)
+    if P.nl is not None:
+        _launch_nonlinear(P, P.knpre, (P.er3, P.ei3))
     if P.disp is not None:
         _launch_disp_c(P, "pre")
+    for mix, (pre, _) in zip(P.mix_parts, P.mix_args_c):
+        P.kmpre(mix["launch"][0], mix["launch"][1], pre)
+    if P.ten is not None:
+        _launch_tensor_c(P, "pre")
     P.ke(P.g3, P.b3, P.args_e)
     if P.disp is not None:
         _launch_disp_c(P, "lost")
+    if P.tfsf is not None:
+        _launch_tfsf(P, "e", (P.er3, P.ei3))
     if P.dip is not None:
         d = P.dip
         P.kdip(P.g_dip[0], P.g_dip[1],
@@ -1595,9 +1758,17 @@ def _step_body_c(P: StepPlan, n: int) -> None:
                             side="e", step=np.int32(n), n32=P.n32, cb=P.cb)
     # after every source of the E step, as on the real path (_launch_post_e)
     _launch_wide_c(P, 1)
+    if P.ten is not None:
+        _launch_tensor_c(P, "post")
+    for mix, (_, post) in zip(P.mix_parts, P.mix_args_c):
+        P.kmpost(mix["launch"][0], mix["launch"][1], post)
+    if P.nl is not None:
+        _launch_nonlinear(P, P.knpost, (P.er3, P.ei3))
     if P.disp is not None:
         _launch_disp_c(P, "post")
     _launch_absorb_c(P, P.er3, P.ei3, 1)
+    for part, e3 in zip(P.one_way, (P.er3, P.ei3)):
+        _launch_one_way_e(P, part, e3)
     _sample_time_c(P, n + 1)
 
     for fm in P.fmons_c:

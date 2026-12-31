@@ -114,6 +114,7 @@ def _absorber_slabs(sc: Scene) -> list[dict]:
             "decay_int": cp.asarray(sl.decay_int, dtype=cp.float32),
             "decay_half": cp.asarray(sl.decay_half, dtype=cp.float32),
             "axis": np.int32(sl.axis),
+            "magnetic": sl.magnetic,
             "org": tuple(np.int32(v) for v in org),
             "box": tuple(np.int32(v) for v in box),
         })
@@ -122,7 +123,7 @@ def _absorber_slabs(sc: Scene) -> list[dict]:
 
 def _absorber_disp_decay(sc: Scene) -> dict | None:
     """Indices and per-step P decay factors of the dispersion terms inside an absorber layer.
-    ``None`` = there are no dispersion terms inside the layer.
+    ``None`` = there are no dispersion terms inside the layer, or only H decays there.
 
     P hangs off an E component, so the factor takes the **E-family** profile value at that
     component's staggered position (half a cell along the normal, a whole cell tangentially, the
@@ -131,7 +132,9 @@ def _absorber_disp_decay(sc: Scene) -> dict | None:
     absorber, with no dispersion, or with all its dispersion outside the layer is bitwise
     unchanged (a single path, the same approach as the absorber).
     """
-    if not sc.absorbers or sc.dispersion is None or not sc.dispersion.n_entry:
+    if not sc.absorbers or sc.absorbers[0].magnetic:
+        return None
+    if sc.dispersion is None or not sc.dispersion.n_entry:
         return None
     d = sc.dispersion
     _, ny, nz = sc.shape
@@ -222,9 +225,9 @@ def _pole_bucket_setup(disp, pabs):
     This is a pure permutation (the pole order inside an entry does not move) and it runs during
     initialization while P is all zeros, so it is bitwise unchanged (the same argument as for
     _ade_defer_setup). The slots of the 2-pole bucket are naturally contiguous (slot0 + 2j); an
-    **orphan slot** is padded in front of the bucket to align slot0 to an even index (float2
-    needs 8-byte alignment), and that orphan slot belongs to no entry range and is never read or
-    written. cellc = comp<<30 | cell (packed on encoding, matched on decoding).
+    **orphan slot** at index 0 aligns slot0 to an even index where needed (float2 needs 8-byte
+    alignment), and that orphan slot belongs to no entry range and is never read or written.
+    cellc = comp<<30 | cell (packed on encoding, matched on decoding).
 
     Returns:
         ``{"lo","n2","n_pre","n_post","slot0","g2","g_pre","g_post"}``, or ``None`` (no 2-pole
@@ -267,9 +270,10 @@ def _pole_bucket_setup(disp, pabs):
 
     new_ofs = xp.zeros(ncnt + 1, xp.int64)
     new_ofs[1:] = xp.cumsum(cs)
-    pad = int(new_ofs[lo]) & 1
-    if pad:
-        new_ofs[lo:] += 1              # one orphan slot before the bucket, even alignment
+    # One orphan slot in front of all entries when the bucket would start at an odd slot. It cannot
+    # go right before the bucket: ofs[lo] is also the end of entry lo - 1, which would take the
+    # orphan for a pole of its own.
+    new_ofs += int(new_ofs[lo]) & 1
     total = int(new_ofs[-1])
 
     new_cidx = xp.zeros(total, xp.int32)   # orphan slot has cidx=0 and is never read

@@ -37,7 +37,7 @@ from openem.sources_setup import (  # noqa: F401
     _modulation_setup,
     _plane_source,
     _plane_source_one,
-    _tfsf_box,
+    _tfsf_boxes,
 )
 from openem.monitors_setup import (  # noqa: F401
     _DFT_TMOD,
@@ -46,7 +46,6 @@ from openem.monitors_setup import (  # noqa: F401
     _field_mon_entry,
     _flush_launch,
     _flux_mon_entry,
-    _flux_time_buffers,
     _monitor_buffers,
     _n2f_cmap,
     _pick_T,

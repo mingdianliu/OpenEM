@@ -91,16 +91,19 @@ def finalize(sc, field_phasors: dict, plans: dict) -> dict:
             key = f"{name}|{comp}"
             if f"{key}:x" not in plans:
                 continue
-            src = colocate.sample_coords(sc.grid, m.origin, m.box, comp)
+            wanted = [np.asarray(plans[f"{key}:{ax}"], np.float64) * _UM for ax in "xyz"]
+            values, src = colocate.with_neighbours(
+                sc, raw[ci], colocate.sample_coords(sc.grid, m.origin, m.box, comp), m.origin,
+                wanted, fs)
             tgt = []
-            for ai, (ax, sa) in enumerate(zip("xyz", src)):
-                t = np.asarray(plans[f"{key}:{ax}"], np.float64) * _UM
+            for ai, (t, sa) in enumerate(zip(wanted, src)):
                 lo, hi = float(sa.min()), float(sa.max())
                 t = np.clip(t, lo, hi)
                 # Zero-thickness axis: snap the interpolation target to the nearest E layer
                 # (tidy3d takes the layer and labels it with the center)
                 tgt.append(_snap_thin_axis_target(t, sa, sc.grid.axes[ai].edges) if _thin_same else t)
-            oc = colocate.interp_to(raw[ci], src, tgt)      # shape (nf, x, y, z)
+            oc = colocate.interp_to(values, src, tgt,       # shape (nf, x, y, z)
+                                    [a.edges for a in sc.grid.axes] if _thin_same else None)
             oc = oc / Dn[:, None, None, None]
             out[f"tdf:{key}"] = np.moveaxis(oc, 0, -1)      # shape (x, y, z, f)
             for ax in "xyz":

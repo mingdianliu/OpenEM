@@ -91,7 +91,7 @@ def test_both_flat_axes_fall_back_to_legacy_bitwise(monkeypatch, capsys):
     assert "in-place Yee integration" in capsys.readouterr().out
 
 
-def test_wall_falls_back_to_legacy_bitwise(monkeypatch, capsys):
+def test_a_plane_at_a_wall_is_summed_in_place(monkeypatch, capsys):
     monkeypatch.setenv("OPENEM_FLUX_COLOCATED", "1")
     rng = np.random.default_rng(5)
     n = 14
@@ -102,5 +102,10 @@ def test_wall_falls_back_to_legacy_bitwise(monkeypatch, capsys):
                       t_bounds=((-1e-6, 1e-6), (-0.3e-6, 0.3e-6)))     # the y end is flush with a PEC wall
     plane = rng.standard_normal((4, 1, n, n)) + 1j * rng.standard_normal((4, 1, n, n))
     got = flux_mod.monitor_flux(plane, grid, mon)
-    assert np.array_equal(got, flux_mod.plane_flux(plane, grid, transverse=None, axis=0))
     assert "in-place Yee integration" in capsys.readouterr().out
+    # -0.3 to 0.3 um along z: cells 4 to 9, and of the dual cells 4 and 10 the inner halves
+    cells, lines = np.zeros(n), np.zeros(n)
+    cells[4:10], lines[4:11] = 1.0, (0.5, *[1.0] * 5, 0.5)
+    (ey, ez), (hy, hz) = plane[[flux_mod.EX, flux_mod.EY], 0], plane[[flux_mod.HX, flux_mod.HY], 0]
+    want = 0.5 * np.real((ey * np.conj(hz) * lines).sum() - (ez * np.conj(hy) * cells).sum()) * 1e-14
+    assert got[0] == pytest.approx(want, rel=1e-6)

@@ -15,7 +15,7 @@ from __future__ import annotations
 import cupy as cp
 import numpy as np
 
-from openem import cpml
+from openem import cpml, oneway
 from openem.coeffs import (
     _apply_conformal,
     _apply_pec,
@@ -196,13 +196,17 @@ def _e_coeff_tables(sc: Scene, tabs, d: Dims) -> dict:
 
     # Tensor cells ride the same passthrough track: update_e writes "stretched curl - J" into
     # the E array unchanged and tensor_dot/tensor_scatter turns it into the real E afterwards
-    # (the derivation is at the top of kernels/tensor.cu). Coexistence with dispersion or mix
-    # already fails closed in build, so the three kinds of passthrough cell cannot overwrite
-    # each other.
+    # (the derivation is at the top of kernels/tensor.cu). The two kinds of passthrough cell are
+    # kept apart where the scene is made (scene/media.py).
     ten = None
     if sc.any_tensor:
         tt = sc.tensor
-        tt.validate(sc.shape, tabs)
+        ncell = int(np.prod(sc.shape))
+        also = [c * ncell + np.asarray(cells, dtype=np.int64)
+                for c, cells in enumerate((sc.pec_ex, sc.pec_ey, sc.pec_ez)) if cells is not None]
+        if sc.any_dispersion_mix:
+            also.append(sc.dispersion_mix.comp.astype(np.int64) * ncell + sc.dispersion_mix.cell)
+        tt.validate(sc.shape, tabs, np.concatenate(also) if also else None)
         _curl_passthrough(tt, ca, cb, d)
         m1_t, m2_t = tt.rows(sc.dt)
         ten = {
@@ -214,6 +218,12 @@ def _e_coeff_tables(sc: Scene, tabs, d: Dims) -> dict:
             "enew": cp.zeros(tt.n_entry, cp.float32),
             "launch": grid_1d(tt.n_entry),
         }
+        if sc.any_dispersion:
+            # The E array of a dispersive neighbor holds its curl minus its polarization current,
+            # which belongs to its own medium and not to the average: this adds it again
+            other = m2_t * (cpml.EPSILON_0 / sc.dt)
+            other[np.arange(tt.n_entry), tt.comp] = 0.0
+            ten["m2_hist"] = _f32(other)
 
     # PEC cells: E is identically 0 (staircasing). ``ca=cb=0`` makes update_e write E back to
     # 0 on every step; the edges on the rim of a foil keep a small cb, their resistance
@@ -284,9 +294,13 @@ def _dispersion_tables(sc: Scene, d: Dims) -> dict:
     return {"hist": hist, "disp": disp, "hist_box": hist_box, "cw": cw}
 
 
+#: What :func:`_mix_table` holds that changes from step to step; complex fields have it twice.
+MIX_STATE = ("d_tot", "d_h", "sp", "sq", "p_re", "p_im", "q_re", "q_im")
+
+
 def _mix_table(sc: Scene, d: Dims) -> dict | None:
-    """Entry table of the dispersion mix plus the state buffers of its two polarizations;
-    returns None when there is no mix."""
+    """Entry table of the dispersion mix plus the state buffers of its two polarizations
+    (:data:`MIX_STATE`); returns None when there is no mix."""
     if not sc.any_dispersion_mix:
         return None
     ny, nz, nzp = d.ny, d.nz, d.nzp
@@ -313,6 +327,28 @@ def _mix_table(sc: Scene, d: Dims) -> dict | None:
         "k1": _f32(k1), "k2": _f32(k2), "omb": _f32(omb), "invd": _f32(invd),
         "dte": np.float32(sc.dt / cpml.EPSILON_0),
         "launch": grid_1d(mm.n_entry),
+    }
+
+
+def _nonlinear_table(sc: Scene, d: Dims, parts: int = 1) -> dict | None:
+    """Entry table of the nonlinear cells and the state of each part of the field (one for real
+    fields, the real and the imaginary part of complex ones, which act on themselves alone):
+    ``(field before the step, carriers)``. None when every medium is linear."""
+    if not sc.any_nonlinear:
+        return None
+    nl = sc.nonlinear
+    nl.validate(sc.shape)
+    return {
+        "n": np.int32(nl.n_entry),
+        "comp": cp.asarray(np.ascontiguousarray(nl.comp, dtype=np.int32)),
+        "cell": cp.asarray(_repitch_cells(nl.cell, d.ny, d.nz, d.nzp)),
+        "which": cp.asarray(np.ascontiguousarray(nl.which, dtype=np.int32)),
+        "table": _f64(nl.coefficients(sc.dt)),
+        "a0": _f32(nl.linear_factor(sc)),
+        "scale": np.float32(nl.scale), "inv_scale": np.float32(1.0 / nl.scale),
+        "state": [(cp.zeros(nl.n_entry, cp.float32),
+                   cp.zeros(nl.n_entry if nl.carriers else 1, cp.float64)) for _ in range(parts)],
+        "launch": grid_1d(nl.n_entry),
     }
 
 
@@ -347,6 +383,30 @@ def _conformal_table(sc: Scene, d: Dims) -> dict | None:
         "gain": _f32(conf.gains()),
         "prev": cp.zeros(conf.n_face, cp.float32),
         "launch": grid_1d(conf.n_face),
+    }
+
+
+def _one_way_table(sc: Scene, d: Dims) -> dict | None:
+    """The values of E on the planes that let waves out (openem/oneway.py), for the kernels of
+    kernels/oneway.cu with their state, zero at the start; None without such a plane."""
+    t = oneway.table(sc)
+    if t is None:
+        return None
+    n = int(t.comp.size)
+
+    def cells(flat):
+        moved = _repitch_cells(np.maximum(flat, 0).astype(np.int64), d.ny, d.nz, d.nzp)
+        return cp.asarray(np.where(flat < 0, -1, moved).astype(np.int32))
+
+    return {
+        "n": np.int32(n), "at": cells(t.at), "front": cells(t.front),
+        **{name: cp.asarray(getattr(t, name).astype(np.int32)) for name in ("comp", "h_comp", "axis")},
+        **{name: _f32(getattr(t, name)) for name in ("k", "pole", "h_factor")},
+        **{name: cp.zeros(n, cp.float32) for name in ("old", "old_front", "q", "q_before")},
+        "ends": [np.int32(a) for a in np.unique(t.axis[t.h_factor != 0])],
+        "passes": [(np.int32(a), np.int32(b - a), grid_1d(b - a))
+                   for a, b in ((0, t.n_first), (t.n_first, n)) if b > a],
+        "launch": grid_1d(n),
     }
 
 

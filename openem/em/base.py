@@ -169,6 +169,13 @@ def _same(a, b) -> bool:
     return a == b
 
 
+def _hashable(value):
+    """``value`` with the bytes of every array in its place."""
+    if isinstance(value, tuple):
+        return tuple(map(_hashable, value))
+    return np.asarray(value).tobytes() if isinstance(value, np.ndarray) or _labelled(value) else value
+
+
 def _plain(value):
     """``value`` in terms of what JSON knows."""
     if isinstance(value, Component):
@@ -247,8 +254,7 @@ class Component:
 
     def __hash__(self) -> int:
         return hash((type(self).__name__, *(
-            np.asarray(v).tobytes() if isinstance(v, np.ndarray) or _labelled(v) else v
-            for k, v in self._fields().items() if k != "attrs")))
+            _hashable(v) for k, v in self._fields().items() if k != "attrs")))
 
     def __repr__(self) -> str:
         """The class with the fields that differ from their defaults."""

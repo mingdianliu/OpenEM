@@ -141,6 +141,39 @@ def test_colocated_converges_second_order_to_analytic():
     assert errs_y[-1] < 1e-3 and errs_c[-1] < 2e-3, (errs_c, errs_y)
 
 
+@pytest.mark.parametrize("ends", [("Periodic",) * 2, ("BlochBoundary",) * 2, ("PEC", "PEC"), ("PEC", "PML")])
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_a_part_that_touches_the_edge_of_the_grid(axis, ends):
+    """A uniform field through a monitor that covers a part of the plane and touches its edge gives
+    the area of the monitor, however the axes end and on unequal cells: the parts of the plane add up
+    to the whole."""
+    grid = _grid()
+    axes = [Axis(edges=a.edges, boundary_lo=ends[0], boundary_hi=ends[1]) for a in grid.axes]
+    grid = Grid(*axes)
+    t1, t2 = (t for t in range(3) if t != axis)
+    (l1, h1), (l2, h2) = ((axes[t].edges[0], axes[t].edges[-1]) for t in (t1, t2))
+    plane = np.zeros((4, 1, axes[t1].n, axes[t2].n), complex)
+    plane[flux_mod.EX], plane[flux_mod.HY] = 1.0, -1.0 if axis == 1 else 1.0
+    cut1, cut2 = l1 + 0.43 * (h1 - l1), l2 + 0.61 * (h2 - l2)
+    total = 0.0
+    for b1 in ((l1, cut1), (cut1, h1)):
+        for b2 in ((l2, cut2), (cut2, h2)):
+            mon = FluxMonitor(name="part", axis=axis, plane_index=3, normal_dir=+1, freqs=np.array([2e14]),
+                              source_spectrum=np.array([1.0 + 0j]), transverse=None, t_bounds=(b1, b2))
+            total += flux_mod.monitor_flux(plane, grid, mon)[0]
+            left, dS, _ = flux_mod.flux_form(grid, mon)
+            at_points = left[flux_mod.EX][0] @ plane[flux_mod.EX, 0] @ left[flux_mod.EX][1].T
+            assert 0.5 * (at_points * dS).sum().real == pytest.approx(
+                (-1 if axis == 1 else 1) * flux_mod.monitor_flux(plane, grid, mon)[0], rel=1e-9)
+            if ends[0] != "PEC":
+                assert flux_mod.monitor_flux(plane, grid, mon)[0] == pytest.approx(
+                    0.5 * (b1[1] - b1[0]) * (b2[1] - b2[0]), rel=1e-6)
+    whole = FluxMonitor(name="whole", axis=axis, plane_index=3, normal_dir=+1, freqs=np.array([2e14]),
+                        source_spectrum=np.array([1.0 + 0j]), transverse=None, t_bounds=((l1, h1), (l2, h2)))
+    if ends[0] != "PEC":
+        assert total == pytest.approx(flux_mod.monitor_flux(plane, grid, whole)[0], rel=1e-6)
+
+
 def test_switch_keeps_legacy_bitwise(monkeypatch):
     grid = _grid()
     n = tuple(grid.axes[t].n for t in range(3))

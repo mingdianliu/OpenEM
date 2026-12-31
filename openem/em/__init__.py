@@ -21,52 +21,108 @@ Only numpy is needed. The classes of the results (:mod:`openem.em.data`) need xa
 are loaded when one of them is first asked for.
 """
 
-from openem.em.arrays import FieldDataset, SpatialDataArray
+from openem.em.arrays import FieldDataset, SpatialDataArray, TimeDataArray, TimeDataset
 from openem.em.base import Component
-from openem.em.boundary import (PML, Absorber, AbsorberParams, BlochBoundary, Boundary,
-                                BoundarySpec, PECBoundary, Periodic, PMCBoundary, PMLParams,
+from openem.em.boundary import (PML, ABCBoundary, Absorber, AbsorberParams, BlochBoundary, Boundary,
+                                BoundarySpec, BroadbandModeABCSpec, InternalAbsorber,
+                                ModeABCBoundary, PECBoundary, Periodic, PMCBoundary, PMLParams,
                                 StablePML)
 from openem.em.constants import C_0, EPSILON_0, ETA_0, MU_0, PEC_VAL, inf
-from openem.em.dispersive import Debye, DispersiveMedium, Drude, Lorentz, PoleResidue, Sellmeier
-from openem.em.geometry import (Box, ClipOperation, Cylinder, Geometry, GeometryGroup, PolySlab,
-                                Sphere, Transformed)
-from openem.em.grid import AutoGrid, Coords, CustomGridBoundaries, Grid, GridSpec, UniformGrid
-from openem.em.medium import (PEC, AnisotropicMedium, CustomMedium, LossyMetalMedium, Medium,
-                              PECMedium)
-from openem.em.mode import ModeSpec
+from openem.em.custom import (CustomDebye, CustomDispersiveMedium, CustomDrude, CustomLorentz,
+                              CustomPoleResidue, CustomSellmeier)
+from openem.em.dispersive import (Debye, DispersiveMedium, Drude, Lorentz, PoleResidue, Sellmeier,
+                                  medium_from_nk)
+from openem.em.geometry import (Box, ClipOperation, Cylinder, Geometry, GeometryArray,
+                                GeometryGroup, PolySlab, Sphere, Transformed)
+from openem.em.graphene import Graphene
+from openem.em.grid import (AutoGrid, Coords, CustomGrid, CustomGridBoundaries, Grid, GridSpec,
+                            QuasiUniformGrid, UniformGrid)
+from openem.em.lumped import (AdmittanceNetwork, CoaxialLumpedResistor, LinearLumpedElement,
+                              LumpedResistor, RLCNetwork)
+from openem.em.materials import material_library
+from openem.em.medium import (PEC, PMC, AnisotropicMedium, CustomAnisotropicMedium, CustomMedium,
+                              FullyAnisotropicMedium, LossyMetalMedium, Medium, PECMedium,
+                              PMCMedium)
+from openem.em.mode import (ChebSampling, CustomSampling, ModeInterpSpec, ModeSortSpec, ModeSpec,
+                            UniformSampling)
 from openem.em.mode_solver import ModeSolver
-from openem.em.monitor import (ApodizationSpec, DiffractionMonitor, FieldMonitor, FieldTimeMonitor,
-                               FluxMonitor, FluxTimeMonitor, ModeMonitor, ModeSolverMonitor,
-                               PermittivityMonitor)
-from openem.em.pulse import ContinuousWave, GaussianPulse
-from openem.em.simulation import Scene, Simulation, Structure
-from openem.em.source import (TFSF, AstigmaticGaussianBeam, CustomCurrentSource, GaussianBeam,
-                              ModeSource, PlaneWave, PointDipole, UniformCurrentSource)
+from openem.em.modulation import (ContinuousWaveTimeModulation, ModulationSpec, SpaceModulation,
+                                  SpaceTimeModulation)
+from openem.em.monitor import (ApodizationSpec, AstigmaticGaussianOverlapMonitor,
+                               AuxFieldTimeMonitor, DiffractionMonitor, DipoleEmissionMonitor,
+                               DirectivityMonitor, GaussianOverlapMonitor, MediumMonitor,
+                               PointCloudFieldMonitor, PointCloudPermittivityMonitor,
+                               ThinLensOverlapMonitor,
+                               FieldMonitor, FieldProjectionAngleMonitor,
+                               FieldProjectionCartesianMonitor, FieldProjectionKSpaceMonitor,
+                               FieldTimeMonitor, FluxMonitor, FluxTimeMonitor, ModeMonitor,
+                               ModeSolverMonitor, ModeTimeMonitor, PermittivityMonitor)
+from openem.em.nonlinear import (KerrNonlinearity, NonlinearSpec, NonlinearSusceptibility,
+                                 TwoPhotonAbsorption)
+from openem.em.pulse import (BasebandCustomSourceTime, BasebandGaussianPulse,
+                             BasebandRectangularPulse, BasebandStep, BroadbandPulse, ContinuousWave,
+                             CustomSourceTime, GaussianPulse)
+from openem.em.refinement import (CornerFinderSpec, GridRefinement, LayerRefinementSpec,
+                                  MeshOverrideStructure)
+from openem.em.rotation import RotationAroundAxis
+from openem.em.roughness import HammerstadSurfaceRoughness, HuraySurfaceRoughness
+from openem.em.sheet import PEC2D, AnisotropicMediumFromMedium2D, Medium2D
+from openem.em.simulation import RunTimeSpec, Scene, Simulation, Structure
+from openem.em.source import (TFSF, AstigmaticGaussianBeam, CustomCurrentSource, CustomFieldSource,
+                              FixedAngleSpec, FixedInPlaneKSpec, GaussianBeam, ModeSource,
+                              PECFrame, PlaneWave, PointDipole, ThinLensBeam,
+                              UniformCurrentSource)
 from openem.em.subpixel import (PECConformal, PolarizedAveraging, Staircasing, SubpixelSpec,
                                 SurfaceImpedance, VolumetricAveraging)
+from openem.em.triangles import TriangleMesh
 
 #: Version of this interface.
 __version__ = "1.0"
 
-_DATA = ("DiffractionData", "DiffractionDataArray", "FieldData", "FieldTimeData", "FluxData",
-         "FluxDataArray", "FluxTimeData", "FluxTimeDataArray", "ModeAmpsDataArray", "ModeData",
-         "ModeIndexDataArray", "ModeSolverData", "PermittivityData", "ScalarFieldDataArray",
-         "ScalarFieldTimeDataArray", "ScalarModeFieldDataArray", "SimulationData")
+_DATA = ("AuxFieldTimeData", "DiffractionData", "DiffractionDataArray", "DipoleEmissionData",
+         "DipoleEmissionDataArray", "DipoleEmissionPositionDataArray", "DirectivityData", "FieldData",
+         "FieldOverlapData", "IndexedFreqDataArray", "MediumData", "PointCloudFieldData",
+         "PointCloudPermittivityData",
+         "FieldProjectionAngleData", "FieldProjectionAngleDataArray",
+         "FieldProjectionCartesianData", "FieldProjectionCartesianDataArray",
+         "FieldProjectionKSpaceData", "FieldProjectionKSpaceDataArray", "FieldTimeData",
+         "FluxData", "FluxDataArray", "FluxTimeData", "FluxTimeDataArray", "ModeAmpsDataArray",
+         "ModeAmpsTimeDataArray", "ModeData", "ModeIndexDataArray", "ModeSolverData",
+         "ModeTimeData", "PermittivityData",
+         "ScalarFieldDataArray", "ScalarFieldTimeDataArray", "ScalarModeFieldDataArray",
+         "SimulationData")
 
-__all__ = ["Absorber", "AbsorberParams", "AnisotropicMedium", "ApodizationSpec",
-           "AstigmaticGaussianBeam", "AutoGrid", "BlochBoundary", "Boundary", "BoundarySpec", "Box",
-           "C_0", "ClipOperation", "Component", "ContinuousWave", "Coords", "CustomCurrentSource",
-           "CustomGridBoundaries", "CustomMedium", "Cylinder", "Debye", "DiffractionMonitor",
-           "DispersiveMedium", "Drude", "EPSILON_0", "ETA_0", "FieldDataset", "FieldMonitor",
-           "FieldTimeMonitor", "FluxMonitor", "FluxTimeMonitor", "GaussianBeam", "GaussianPulse",
-           "Geometry", "GeometryGroup", "Grid", "GridSpec", "Lorentz", "LossyMetalMedium", "MU_0",
-           "Medium", "ModeMonitor", "ModeSolver", "ModeSolverMonitor", "ModeSource", "ModeSpec",
-           "PEC", "PECBoundary", "PECConformal", "PECMedium", "PEC_VAL", "PMCBoundary", "PML",
-           "PMLParams", "Periodic",
-           "PermittivityMonitor", "PlaneWave", "PointDipole", "PolarizedAveraging", "PoleResidue",
-           "PolySlab", "Scene", "Sellmeier", "Simulation", "SpatialDataArray", "Sphere",
-           "StablePML", "Staircasing", "Structure", "SubpixelSpec", "SurfaceImpedance", "TFSF",
-           "Transformed", "UniformCurrentSource", "UniformGrid", "VolumetricAveraging", "inf",
+__all__ = ["ABCBoundary", "Absorber", "AbsorberParams", "AdmittanceNetwork", "AnisotropicMedium",
+           "AnisotropicMediumFromMedium2D", "ApodizationSpec", "AstigmaticGaussianBeam",
+           "AstigmaticGaussianOverlapMonitor", "AutoGrid", "AuxFieldTimeMonitor",
+           "BasebandCustomSourceTime", "BasebandGaussianPulse", "BasebandRectangularPulse",
+           "BasebandStep", "BlochBoundary", "Boundary", "BoundarySpec", "Box", "BroadbandModeABCSpec",
+           "BroadbandPulse", "C_0", "ChebSampling", "ClipOperation", "CoaxialLumpedResistor", "Component",
+           "ContinuousWave", "ContinuousWaveTimeModulation", "Coords", "CornerFinderSpec",
+           "CustomAnisotropicMedium", "CustomCurrentSource", "CustomDebye",
+           "CustomDispersiveMedium", "CustomDrude", "CustomFieldSource", "CustomGrid",
+           "CustomGridBoundaries", "CustomLorentz", "CustomMedium", "CustomPoleResidue",
+           "CustomSampling", "CustomSellmeier", "CustomSourceTime", "Cylinder", "Debye",
+           "DiffractionMonitor", "DipoleEmissionMonitor", "DirectivityMonitor", "DispersiveMedium", "Drude", "EPSILON_0",
+           "ETA_0", "FieldDataset", "FieldMonitor", "FieldProjectionAngleMonitor",
+           "FieldProjectionCartesianMonitor", "FieldProjectionKSpaceMonitor", "FieldTimeMonitor",
+           "FixedAngleSpec", "FixedInPlaneKSpec", "FluxMonitor", "FluxTimeMonitor",
+           "FullyAnisotropicMedium", "GaussianBeam", "GaussianOverlapMonitor", "GaussianPulse", "Geometry", "GeometryArray",
+           "GeometryGroup", "Graphene", "Grid", "GridRefinement", "GridSpec", "HammerstadSurfaceRoughness",
+           "HuraySurfaceRoughness", "InternalAbsorber", "KerrNonlinearity",
+           "LayerRefinementSpec", "LinearLumpedElement", "Lorentz", "LossyMetalMedium",
+           "LumpedResistor", "MU_0", "Medium", "Medium2D", "MediumMonitor", "MeshOverrideStructure",
+           "ModeABCBoundary", "ModeInterpSpec", "ModeMonitor", "ModeSolver", "ModeSolverMonitor", "ModeSortSpec",
+           "ModeSource", "ModeSpec", "ModeTimeMonitor", "ModulationSpec", "NonlinearSpec", "NonlinearSusceptibility",
+           "PEC", "PEC2D", "PECBoundary", "PECConformal", "PECFrame", "PECMedium", "PEC_VAL", "PMC",
+           "PMCBoundary", "PMCMedium", "PML", "PMLParams", "Periodic", "PermittivityMonitor",
+           "PlaneWave", "PointCloudFieldMonitor", "PointCloudPermittivityMonitor", "PointDipole", "PolarizedAveraging", "PoleResidue", "PolySlab",
+           "QuasiUniformGrid", "RLCNetwork", "RotationAroundAxis", "RunTimeSpec", "Scene",
+           "Sellmeier", "Simulation", "SpaceModulation", "SpaceTimeModulation", "SpatialDataArray",
+           "Sphere", "StablePML", "Staircasing", "Structure", "SubpixelSpec", "SurfaceImpedance",
+           "TFSF", "ThinLensBeam", "ThinLensOverlapMonitor", "TimeDataArray", "TimeDataset", "Transformed", "TriangleMesh",
+           "TwoPhotonAbsorption", "UniformCurrentSource", "UniformGrid", "UniformSampling",
+           "VolumetricAveraging", "inf", "material_library", "medium_from_nk",
            *_DATA]
 
 

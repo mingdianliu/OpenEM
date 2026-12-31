@@ -64,6 +64,7 @@ def test_solve_statically_fies_traced_sim(monkeypatch):
         steps_run=1, phasors={}, field_phasors={}, time_samples={}, flux_time={}))
     from openem.nb import backend as nb
     monkeypatch.setattr(nb, "build", lambda sim, sc, arrs: "SD")
+    monkeypatch.setattr(H.field_adjoint, "record", lambda sim, sc: None)
     monkeypatch.setitem(H._STATE, "kernels", object())
     monkeypatch.setitem(H._STATE, "max_cells", None)
 

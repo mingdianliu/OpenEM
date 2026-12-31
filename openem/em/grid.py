@@ -10,8 +10,10 @@ from functools import cached_property
 
 import numpy as np
 
-from openem.em.base import Component, array, component, entry, instance, optional, positive
+from openem.em.base import (Component, array, component, entry, finite, instance, optional, positive,
+                            several)
 from openem.em.constants import SINGLE_EPS
+from openem.em.refinement import limit, snapping_point
 
 #: The positions at which the material and the fields can be asked for
 COORD_KEYS = ("centers", "boundaries", "Ex", "Ey", "Ez", "Hx", "Hy", "Hz")
@@ -147,6 +149,21 @@ class CustomGridBoundaries(Component):
         return np.concatenate([before[::-1], kept, after])
 
 
+@component
+class CustomGrid(Component):
+    """Cells of given sizes ``dl``, with the middle of the domain in the middle of them or with the
+    first line at ``custom_offset``. Those outside the domain are left out, and where they end
+    inside it the first and the last one are repeated up to its edges."""
+
+    dl: tuple = entry(several(positive, least=1))
+    custom_offset: float | None = entry(optional(finite), None)
+
+    def lines(self, center: float, size: float) -> np.ndarray:
+        at = np.concatenate([[0.0], np.cumsum(self.dl)])
+        start = center - at[-1] / 2 if self.custom_offset is None else self.custom_offset
+        return CustomGridBoundaries(coords=start + at).lines(center, size)
+
+
 def mirrored(lines: np.ndarray, center: float) -> np.ndarray:
     """The lines moved so that the one closest to ``center`` lies on it, with the lower half
     replaced by the mirror image of the upper one."""
@@ -167,42 +184,83 @@ class AutoGrid(Component):
     """Lines placed by OpenEM's own mesh generator, :mod:`openem.mesh`: at least
     ``min_steps_per_wvl`` cells per wavelength in every medium, lines on the faces of the
     structures, cells that grow by no more than about ``max_scale`` from one to the next. Lines
-    closer than ``dl_min`` (um) are merged."""
+    closer than ``dl_min`` (um) are merged. ``min_steps_per_sim_size`` asks for at least so many
+    cells along the longest side of the domain, for one that is small against the wavelength; None,
+    the default here, asks for nothing."""
 
     min_steps_per_wvl: float = entry(positive, 10.0)
     max_scale: float = entry(positive, 1.4)
-    dl_min: float | None = entry(optional(positive), None)
+    dl_min: float | None = entry(limit, None)
+    min_steps_per_sim_size: float | None = entry(optional(positive), None)
 
     def _check(self) -> None:
         if self.min_steps_per_wvl < 6:
             raise ValueError("AutoGrid.min_steps_per_wvl must be at least 6: with fewer cells the "
                              "waves travel at a wrong speed")
-        if not 1.2 <= self.max_scale < 2:
-            raise ValueError("AutoGrid.max_scale must be at least 1.2 and below 2")
+        _check_growth(self)
 
 
-_ALONG_AN_AXIS = instance("AutoGrid", "UniformGrid", "CustomGridBoundaries")
+@component
+class QuasiUniformGrid(Component):
+    """Cells of the size ``dl`` (um) or a little below, whatever the media are, with lines on the
+    faces of the structures; ``max_scale`` and ``dl_min`` as for an :class:`AutoGrid`."""
+
+    dl: float = entry(positive)
+    max_scale: float = entry(positive, 1.4)
+    dl_min: float | None = entry(limit, None)
+
+    def _check(self) -> None:
+        _check_growth(self)
+
+
+def _check_growth(spec) -> None:
+    if not 1.2 <= spec.max_scale < 2:
+        raise ValueError(f"{type(spec).__name__}.max_scale must be at least 1.2 and below 2")
+
+
+_ALONG_AN_AXIS = instance("AutoGrid", "UniformGrid", "CustomGridBoundaries", "QuasiUniformGrid",
+                          "CustomGrid")
 
 
 @component
 class GridSpec(Component):
     """How the lines are placed along each axis. ``wavelength`` (um, in vacuum) is the one an
     :class:`AutoGrid` counts its cells for; that of the central frequency of the sources, the
-    highest if they differ, when it is None."""
+    highest if they differ, when it is None.
+
+    What follows counts along the axes with an :class:`AutoGrid` or a :class:`QuasiUniformGrid`, along
+    the second kind for the lines only: ``override_structures``, boxes with cells of their own
+    (:class:`openem.em.MeshOverrideStructure`, or a structure, which asks for the cells of its medium
+    without being in the simulation); ``snapping_points``, through which lines are put, along the axes
+    where the coordinate is not None; and ``layer_refinement_specs``
+    (:class:`openem.em.LayerRefinementSpec`)."""
 
     grid_x: Component = entry(_ALONG_AN_AXIS, AutoGrid())
     grid_y: Component = entry(_ALONG_AN_AXIS, AutoGrid())
     grid_z: Component = entry(_ALONG_AN_AXIS, AutoGrid())
     wavelength: float | None = entry(optional(positive), None)
+    override_structures: tuple = entry(
+        several(instance("MeshOverrideStructure", "Structure")), ())
+    snapping_points: tuple = entry(several(snapping_point), ())
+    layer_refinement_specs: tuple = entry(several(instance("LayerRefinementSpec")), ())
 
     @classmethod
     def auto(cls, min_steps_per_wvl: float = 10.0, wavelength: float | None = None,
-             max_scale: float = 1.4, dl_min: float | None = None) -> "GridSpec":
+             max_scale: float = 1.4, dl_min: float | None = None,
+             min_steps_per_sim_size: float | None = None, **fields) -> "GridSpec":
         """An :class:`AutoGrid` along all axes. The lines are OpenEM's own: another program makes
         another grid from the same numbers. :func:`openem.scene.meshing.auto_grid` offers more
-        settings."""
-        same = AutoGrid(min_steps_per_wvl=min_steps_per_wvl, max_scale=max_scale, dl_min=dl_min)
-        return cls(grid_x=same, grid_y=same, grid_z=same, wavelength=wavelength)
+        settings. ``fields`` are further ones of the :class:`GridSpec`."""
+        same = AutoGrid(min_steps_per_wvl=min_steps_per_wvl, max_scale=max_scale, dl_min=dl_min,
+                        min_steps_per_sim_size=min_steps_per_sim_size)
+        return cls(grid_x=same, grid_y=same, grid_z=same, wavelength=wavelength, **fields)
+
+    @classmethod
+    def quasiuniform(cls, dl: float, max_scale: float = 1.4, dl_min: float | None = None,
+                     **fields) -> "GridSpec":
+        """A :class:`QuasiUniformGrid` along all axes."""
+        same = QuasiUniformGrid(dl=dl, max_scale=max_scale, dl_min=dl_min)
+        return cls(grid_x=same, grid_y=same, grid_z=same, **fields)
 
     @classmethod
     def uniform(cls, dl: float) -> "GridSpec":

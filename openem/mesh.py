@@ -389,6 +389,11 @@ class Region:
             The two faces of the region along ``axis`` are the edges of the sheets, and each is
             held by a cell ``cell`` long that begins ``inset`` inside its sheet, in place of
             what the one-third rule would make of the cells around.
+        hides: What this region does to the ones before it in the list, along every axis on which
+            it has a finite ``step`` and as far as it reaches there: ``""`` nothing, the smaller
+            step counts; ``"covered"`` its step takes the place of that of the regions it covers
+            along the two other axes, and their lines are given up unless they are conductors;
+            ``"all"`` the same with every region.
         name: Shown in error messages.
     """
 
@@ -400,6 +405,7 @@ class Region:
     conductor: bool = False
     edge: object = False
     edge_cell: tuple | None = None
+    hides: str = ""
     name: str = ""
 
     def __post_init__(self) -> None:
@@ -530,6 +536,25 @@ def _edge_lines(edges: list, intervals: list, lines: list, lo: float, hi: float,
     return fixed, [(a, b, s) for a, b, s in out if b > a], cells
 
 
+def _hidden(k: int, d: int, regions: list) -> list:
+    """The spans of axis ``d`` in which a later region takes the place of ``regions[k]``, see
+    :attr:`Region.hides`."""
+    r = regions[k]
+    return [(q.lo[d], q.hi[d]) for q in regions[k + 1:]
+            if q.hides and q.step is not None and np.isfinite(q.step[d]) and q.hi[d] > q.lo[d]
+            and (q.hides == "all" or all(q.lo[t] <= r.lo[t] and q.hi[t] >= r.hi[t]
+                                         for t in range(3) if t != d))]
+
+
+def _visible(a: float, b: float, hidden: list) -> list:
+    """The parts of ``[a, b]`` outside the spans ``hidden``."""
+    out = [(a, b)]
+    for low, high in hidden:
+        out = [part for p, q in out for part in ((p, min(q, low)), (max(p, high), q))
+               if part[1] > part[0]]
+    return out
+
+
 def _axis_spec(d: int, lo: float, hi: float, regions: list, max_step: float, grading: float,
                min_step: float, max_cells: int, mirror: float | None,
                crowded: list | None = None) -> AxisSpec:
@@ -538,17 +563,18 @@ def _axis_spec(d: int, lo: float, hi: float, regions: list, max_step: float, gra
     edges that keep their line because of another edge (see :func:`_edge_lines`), each with the
     names of the regions that end there."""
     intervals, lines, edges, held, owners = [], [], [], [], {}
-    for r in regions:
+    for number, r in enumerate(regions):
         if r.edge_cell is not None and r.edge_cell[0] == d:
             for pos in (r.lo[d], r.hi[d]):
                 held.append((pos,) + tuple(r.edge_cell[1:]))
                 if mirror is not None:
                     held.append((2 * mirror - pos,) + tuple(r.edge_cell[1:]))
-        spans = [(r.lo[d], r.hi[d], r.snap[d], r.edge[d])]
+        hidden = _hidden(number, d, regions)
+        spans = [(r.lo[d], r.hi[d], r.snap[d], r.edge[d], hidden)]
         if mirror is not None:
             spans.append((2 * mirror - r.hi[d], 2 * mirror - r.lo[d], r.snap[d][::-1],
-                          r.edge[d][::-1]))
-        for a0, b0, snap, edge in spans:
+                          r.edge[d][::-1], [(2 * mirror - q, 2 * mirror - p) for p, q in hidden]))
+        for a0, b0, snap, edge, hidden in spans:
             a, b = max(a0, lo), min(b0, hi)
             if b < a:
                 continue
@@ -556,7 +582,7 @@ def _axis_spec(d: int, lo: float, hi: float, regions: list, max_step: float, gra
             # between two grid lines
             firm = r.conductor or b == a
             for pos, cut, side, k in ((a, a0 <= lo, +1, 0), (b, b0 >= hi, -1, 1)):
-                if not snap[k]:
+                if not snap[k] or (not firm and any(p < pos < q for p, q in hidden)):
                     continue
                 # a face the domain cut off is not an edge
                 if edge[k] and b > a and not cut:
@@ -565,10 +591,9 @@ def _axis_spec(d: int, lo: float, hi: float, regions: list, max_step: float, gra
                 else:
                     lines.append((pos, firm))
             if b > a:
-                if r.step is not None:
-                    intervals.append((a, b, r.step[d]))
-                if r.cells[d] > 0:
-                    intervals.append((a, b, (b - a) / r.cells[d]))
+                asked = [r.step[d]] if r.step is not None else []
+                asked += [(b - a) / r.cells[d]] if r.cells[d] > 0 else []
+                intervals += [(p, q, step) for step in asked for p, q in _visible(a, b, hidden)]
     found = None if crowded is None else []
     fixed, intervals, cells = _edge_lines(edges, intervals, lines, lo, hi, max_step, min_step,
                                           held, found)

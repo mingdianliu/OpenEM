@@ -23,6 +23,7 @@ Split by physics, with each piece responsible for failing closed on its own:
 - :mod:`~openem.scene.dispersion`   poles -> ADE entry tables, including the mix entries on a
                                     slanted interface
 - :mod:`~openem.scene.modulation`   time-modulated media
+- :mod:`~openem.scene.nonlinear`    media whose polarization depends on the field strength
 - :mod:`~openem.scene.boundaries`   boundary types, CPML coefficients, topology, Absorber
 - :mod:`~openem.scene.sources`      one-way plane wave injection, TFSF boxes, point dipoles,
                                     mirroring across a symmetry plane

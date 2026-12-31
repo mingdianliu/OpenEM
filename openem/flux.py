@@ -72,6 +72,41 @@ def area_weights(grid: Grid, axis: int = 2) -> tuple[np.ndarray, np.ndarray]:
     return dA_x, dA_y
 
 
+def _covered(ax, lo: float, hi: float) -> tuple[np.ndarray, np.ndarray]:
+    """The parts of the cells and of the dual cells of one axis that ``[lo, hi]`` covers, 0 to 1.
+    The dual cell of the first line of a periodic axis has its lower half at the upper end."""
+    if ax.is_flat:
+        return np.ones(1), np.ones(1)
+
+    def within(a, b):
+        return np.clip(b, lo, hi) - np.clip(a, lo, hi)
+
+    lines, middles = ax.edges, ax.centers
+    cells = within(lines[:-1], lines[1:]) / np.diff(lines)
+    low, wide = within(lines[:1], middles[:1]), middles[:1] - lines[:1]
+    if ax.boundary_lo in ("Periodic", "BlochBoundary"):
+        low, wide = low + within(middles[-1:], lines[-1:]), wide + lines[-1:] - middles[-1:]
+    duals = np.concatenate([low / wide, within(middles[:-1], middles[1:]) / np.diff(middles)])
+    return np.round(cells, 9), np.round(duals, 9)
+
+
+def monitor_areas(grid: Grid, mon) -> tuple[np.ndarray, np.ndarray]:
+    """:func:`area_weights` of what a :class:`~openem.model.FluxMonitor` covers: cut at its bounds,
+    or whole cells in a scene that does not give them and with the old quadrature."""
+    dA_x, dA_y = area_weights(grid, mon.axis)
+    bounds = getattr(mon, "t_bounds", None)
+    if bounds is not None and flux_quadrature() == "colocated":
+        (cells1, duals1), (cells2, duals2) = (
+            _covered(grid.axes[t], *b) for t, b in zip(transverse_axes(mon.axis), bounds))
+        return dA_x * np.outer(cells1, duals2), dA_y * np.outer(duals1, cells2)
+    if mon.transverse is None:
+        return dA_x, dA_y
+    mask = np.zeros(dA_x.shape, dtype=np.float64)
+    (j0, j1), (k0, k1) = mon.transverse
+    mask[j0:j1 + 1, k0:k1 + 1] = 1.0
+    return dA_x * mask, dA_y * mask
+
+
 def plane_flux(data: np.ndarray, grid: Grid,
                transverse: tuple[tuple[int, int], tuple[int, int]] | None = None,
                axis: int = 2) -> np.ndarray:
@@ -98,6 +133,11 @@ def plane_flux(data: np.ndarray, grid: Grid,
         mask[j0:j1 + 1, k0:k1 + 1] = 1.0
         dA_x = dA_x * mask
         dA_y = dA_y * mask
+    return _in_place(data, dA_x, dA_y)
+
+
+def _in_place(data: np.ndarray, dA_x: np.ndarray, dA_y: np.ndarray) -> np.ndarray:
+    """The sum of :func:`plane_flux` over given areas."""
     ex, ey, hx, hy = data[EX], data[EY], data[HX], data[HY]
     term_x = np.real(ex * np.conj(hy)) * dA_x[None, :, :]
     term_y = np.real(ey * np.conj(hx)) * dA_y[None, :, :]
@@ -174,16 +214,10 @@ def _colocate_2d(a: np.ndarray, g: dict, comp: str) -> np.ndarray:
     return _center_to_edge(a[sl[0], sl[1]], g, comp, t_ax)
 
 
-def _flux_colocated_flat(data: np.ndarray, grid: Grid, mon, u: int, u_first: bool) -> np.ndarray:
-    """Colocated convention for a 2D simulation (one transverse axis is flat): center->edge
-    colocation plus trapezoidal face elements along the non-flat axis ``u``, while the single
-    sample of the flat axis is used as it is, with width :data:`FLAT_AXIS_M` (the same convention
-    as :func:`axis_dl` and the old quadrature).
-    ``u_first``: u is the first of the ascending transverse pair (so E_u/H_v sit at cell centres
-    along u and need interpolating along u, while E_v/H_u sit on the boundary along u and stay).
-    Boundaries: a sample right at the edge may only be dropped at an absorbing end of the u axis;
-    a symmetry/periodic/PEC end fails closed and the caller falls back to the old quadrature.
-    """
+def _flat_geometry(grid: Grid, mon, u: int, u_first: bool) -> tuple:
+    """For :func:`_flux_colocated_flat`: the range ``i0..i1`` of the samples along ``u``, their
+    trapezoidal weights, and the weights of the cells below and above each of them in the
+    center->edge interpolation."""
     axu = grid.axes[u]
     lo, hi = mon.t_bounds[0 if u_first else 1]
     i0, i1, w = colocated_axis_weights(axu.edges, lo, hi)
@@ -200,7 +234,20 @@ def _flux_colocated_flat(data: np.ndarray, grid: Grid, mon, u: int, u_first: boo
         i1 = axu.n - 1
     eg, cen = axu.edges[i0:i1 + 1], axu.centers
     wlo = (cen[i0:i1 + 1] - eg) / (cen[i0:i1 + 1] - cen[i0 - 1:i1])
-    whi = 1.0 - wlo
+    return i0, i1, w, wlo, 1.0 - wlo
+
+
+def _flux_colocated_flat(data: np.ndarray, grid: Grid, mon, u: int, u_first: bool) -> np.ndarray:
+    """Colocated convention for a 2D simulation (one transverse axis is flat): center->edge
+    colocation plus trapezoidal face elements along the non-flat axis ``u``, while the single
+    sample of the flat axis is used as it is, with width :data:`FLAT_AXIS_M` (the same convention
+    as :func:`axis_dl` and the old quadrature).
+    ``u_first``: u is the first of the ascending transverse pair (so E_u/H_v sit at cell centres
+    along u and need interpolating along u, while E_v/H_u sit on the boundary along u and stay).
+    Boundaries: a sample right at the edge may only be dropped at an absorbing end of the u axis;
+    a symmetry/periodic/PEC end fails closed and the caller falls back to the old quadrature.
+    """
+    i0, i1, w, wlo, whi = _flat_geometry(grid, mon, u, u_first)
 
     def along_u(a):            # a: (n_u, 1) or (1, n_u), centres along u -> edges i0..i1
         v = a if u_first else a.T
@@ -301,7 +348,55 @@ def monitor_flux(data: np.ndarray, grid: Grid, mon) -> np.ndarray:
             print(f"[openem] monitor {mon.name} cannot use the colocated convention "
                   f"({str(_e)[:70]}...), falling back to the in-place Yee integration")
     sign = -1.0 if mon.axis == 1 else 1.0
-    return sign * plane_flux(data, grid, transverse=mon.transverse, axis=mon.axis)
+    return sign * _in_place(data, *monitor_areas(grid, mon))
+
+
+def flux_form(grid: Grid, mon) -> tuple[dict, np.ndarray, np.ndarray]:
+    """:func:`monitor_flux` written out as the quadratic form that it is, for the derivative of a
+    flux with respect to the phasors (:mod:`openem.pullback`).
+
+    Returns ``(to_points, dS1, dS2)``: for each of ``EX, EY, HX, HY`` the real matrices
+    ``(left, right)`` that bring the phasors of a plane to the points of the quadrature,
+    ``left @ a @ right.T``, and the areas of the two terms, so that the flux is
+    ``1/2 Re sum(dS1 E_t1 conj(H_t2) - dS2 E_t2 conj(H_t1))`` of what comes out.
+    """
+    t1, t2 = transverse_axes(mon.axis)
+    a1, a2 = grid.axes[t1], grid.axes[t2]
+    sign = -1.0 if mon.axis == 1 else 1.0
+    if flux_quadrature() == "colocated" and getattr(mon, "t_bounds", None) is not None:
+        try:
+            return _colocated_form(grid, mon, a1, a2, sign)
+        except (ValueError, NotImplementedError):
+            pass                            # monitor_flux takes the quadrature on the Yee cells too
+    dS1, dS2 = monitor_areas(grid, mon)
+    same = (np.eye(a1.n), np.eye(a2.n))
+    return dict.fromkeys((EX, EY, HX, HY), same), sign * dS1, sign * dS2
+
+
+def _colocated_form(grid: Grid, mon, a1, a2, sign: float) -> tuple:
+    """:func:`flux_form` of :func:`monitor_flux_colocated`."""
+    if a1.is_flat and a2.is_flat:
+        raise ValueError(f"both transverse axes of monitor {mon.name} are flat")
+    if a1.is_flat or a2.is_flat:
+        u_first = a2.is_flat
+        i0, i1, w, wlo, whi = _flat_geometry(grid, mon, transverse_axes(mon.axis)[not u_first], u_first)
+        eye = np.eye((a1 if u_first else a2).n)
+        between = wlo[:, None] * eye[i0 - 1:i1] + whi[:, None] * eye[i0:i1 + 1]
+        on_line, one = eye[i0:i1 + 1], np.ones((1, 1))
+        # E_t1 and H_t2 lie between the lines along t1, E_t2 and H_t1 along t2
+        first, second = ((between, one), (on_line, one)) if u_first else ((one, on_line), (one, between))
+        dS = sign * w * FLAT_AXIS_M
+        dS = dS[:, None] if u_first else dS[None, :]
+        return {EX: first, HY: first, EY: second, HX: second}, dS, dS
+    g = flux_time_geometry(grid, _PlaneGeomSpec(mon))
+    e1, e2 = np.eye(a1.n), np.eye(a2.n)
+    to_points = {}
+    for comp, name in ((EX, "Eu"), (EY, "Ev"), (HX, "Hu"), (HY, "Hv")):
+        if name in ("Eu", "Hv"):
+            to_points[comp] = (_center_to_edge(e1[g["sl_cell"][0]], g, name, 0), e2[g["sl_edge"][1]])
+        else:
+            to_points[comp] = (e1[g["sl_edge"][0]], _center_to_edge(e2[:, g["sl_cell"][1]], g, name, 1).T)
+    return to_points, g["dS"], g["dS"]
 
 
 def colocated_axis_weights(edges: np.ndarray, lo: float,
@@ -365,11 +460,15 @@ def _normal_planes(grid: Grid, mon) -> list[dict]:
     return planes
 
 
-def _wrap_channel(axt, wlo: np.ndarray, i1: int, p: int) -> tuple:
-    """A fully spanned pure-periodic axis: the low neighbour of sample 0 wraps round to ctr[n-1]
-    (parity factor +1). Returns ``(idx_lo, wlo_c)``, sharing the same two channels as a folded
+def _wrap_channel(axt, wlo: np.ndarray, i1: int, p: int, shift: float = 0.0) -> tuple:
+    """A periodic axis: the low neighbour of sample 0 wraps round to ctr[n-1]
+    (parity factor +1), times exp(-i 2 pi shift) when the field turns by 2 pi ``shift`` from one
+    period to the next. Returns ``(idx_lo, wlo_c)``, sharing the same two channels as a folded
     axis."""
     shape = _bcast(p)
+    if shift:
+        wlo = wlo.astype(np.complex128)
+        wlo[0] *= np.exp(-2j * np.pi * shift)
     return (np.concatenate([[axt.n - 1], np.arange(i1)]).astype(np.int64),
             {k: wlo.reshape(shape).copy() for k in ("Eu", "Hv", "Ev", "Hu")})
 
@@ -393,11 +492,13 @@ def _fold_channel(axt, wlo: np.ndarray, i1: int, p: int, tax: tuple) -> tuple:
     return np.concatenate([[0], np.arange(i1)]).astype(np.int64), wc
 
 
-def _tangential_axis(axt, mon, p: int, tax: tuple) -> dict:
+def _tangential_axis(axt, mon, p: int, tax: tuple, shift: float | None = None) -> dict:
     """The colocated convention on one transverse axis: the sample run ``sl_edge``, the cell run
     ``sl_cell``, the center->edge interpolation weights ``wlo``/``whi``, the trapezoidal weights
     ``trap``, plus the ``idx_lo``/``wlo_c`` channel for the two special cases where the low
-    neighbour of sample 0 falls outside the domain (``idx_lo`` None = not taken).
+    neighbour of sample 0 falls outside the domain (``idx_lo`` None = not taken). ``shift`` is
+    the phase, in turns, between two periods of a Bloch axis; None when the caller has not said
+    what it is.
 
     Raises:
         ValueError: a sample sits right at the grid edge and that end is not an absorbing
@@ -413,17 +514,16 @@ def _tangential_axis(axt, mon, p: int, tax: tuple) -> dict:
     # the whole cell exactly.
     fold_lo = (i0 == 0
                and axt.boundary_lo in ("SymmetryPEC", "SymmetryPMC"))
-    # A fully spanned pure-periodic axis (AndersonLocalization: the flux plane spans the periodic
-    # direction): sample n and sample 0 are the same degree of freedom, so the end weight is
-    # merged into sample 0 and the low neighbouring cell centre wraps round to ctr[n-1] (shifted
-    # by one period in coordinate), which puts the integration measure back on a whole period.
+    # A pure-periodic axis that the plane spans (AndersonLocalization) or touches with one edge:
+    # sample n and sample 0 are the same degree of freedom, so the end weight is merged into
+    # sample 0 and the low neighbouring cell centre wraps round to ctr[n-1] (shifted by one period
+    # in coordinate). All samples of the period are read then; those outside the plane weigh 0.
     # This reuses the idx_lo/wlo_c channel of fold_lo (parity factor +1, so the solver's GPU
     # packing needs no change).
-    # Pure Periodic only: a Bloch wrap-around sample carries an exp(i k L) phase, and with no
-    # case that needs it, it is not done.
-    wrap_lo = (i0 == 0 and i1 == axt.n
-               and axt.boundary_lo == "Periodic"
-               and axt.boundary_hi == "Periodic")
+    # The wrap-around sample of a Bloch axis carries a phase, so it needs ``shift``.
+    round_ = ("Periodic",) if shift is None else ("Periodic", "BlochBoundary")
+    wrap_lo = ((i0 == 0 or i1 == axt.n)
+               and axt.boundary_lo in round_ and axt.boundary_hi in round_)
     # Samples right at the grid edge (the monitor spans or overruns the simulation domain; all
     # six faces of NanobeamCavity overrun): at an absorbing end they are dropped, since that is
     # the deepest part of the PML where the outermost E_t is pinned to 0 anyway, and only half a
@@ -437,8 +537,10 @@ def _tangential_axis(axt, mon, p: int, tax: tuple) -> dict:
                 f"the grid edge (1..{axt.n - 1} allowed) and the {end} end is not an absorbing "
                 "boundary, so they cannot be dropped safely")
     if wrap_lo:
-        w = np.concatenate([[w[0] + w[-1]], w[1:-1]])
-        i1 = axt.n - 1
+        whole = np.zeros(axt.n + 1)
+        whole[i0:i1 + 1] = w
+        whole[0] += whole[-1]
+        i0, i1, w = 0, axt.n - 1, whole[:-1]
     if i0 < 1 and not fold_lo and not wrap_lo:
         w = w[1 - i0:]
         i0 = 1
@@ -463,7 +565,7 @@ def _tangential_axis(axt, mon, p: int, tax: tuple) -> dict:
     shape = _bcast(p)
     idx_lo = wlo_c = None
     if wrap_lo:
-        idx_lo, wlo_c = _wrap_channel(axt, wlo, i1, p)
+        idx_lo, wlo_c = _wrap_channel(axt, wlo, i1, p, shift or 0.0)
     elif fold_lo:
         idx_lo, wlo_c = _fold_channel(axt, wlo, i1, p, tax)
     return {
@@ -477,7 +579,7 @@ def _tangential_axis(axt, mon, p: int, tax: tuple) -> dict:
     }
 
 
-def flux_time_geometry(grid: Grid, mon) -> dict:
+def flux_time_geometry(grid: Grid, mon, bloch_k=(None, None, None)) -> dict:
     """The complete spatial convention of the time-domain instantaneous flux (colocated
     integration).
 
@@ -491,6 +593,9 @@ def flux_time_geometry(grid: Grid, mon) -> dict:
     frac(1-frac)(ΔE)² level, 9% on the z faces of NanobeamCavity). sign is made up of
     ``normal_dir`` and the cyclic-order fix for axis=1; there is **no ½ here** as there is in the
     frequency domain, where it is the CW time-averaging factor.
+
+    ``bloch_k`` (``Scene.bloch_k``) is what a plane over the whole period of a Bloch axis needs;
+    its weights are complex, for complex fields, and what counts is the real part of the result.
 
     Returns:
         dict: ``axis / tax``; ``planes``, one entry for each of the 1-2 planes,
@@ -518,7 +623,7 @@ def flux_time_geometry(grid: Grid, mon) -> dict:
     g["wlo_c"] = [None, None]
     trap = []
     for p, t in enumerate(g["tax"]):
-        part = _tangential_axis(grid.axes[t], mon, p, g["tax"])
+        part = _tangential_axis(grid.axes[t], mon, p, g["tax"], bloch_k[t])
         for key in ("sl_edge", "sl_cell", "wlo", "whi"):
             g[key].append(part[key])
         trap.append(part["trap"])

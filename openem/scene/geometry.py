@@ -20,7 +20,8 @@ What is averaged:
 - every other geometry (triangle meshes, cones, transformed or clipped shapes): sampled through
   its ``inside`` function;
 - a medium whose permittivity has a real part below 1 is a metal and is staircased, as the
-  reference solver does by default; so is a perfect conductor. A cell that holds a metal next to
+  reference solver does by default (``SubpixelSpec.metal`` can ask for the mean over the volume
+  instead); a perfect conductor is staircased always. A cell that holds a metal next to
   anything else takes the medium at the position of the field component. The medium is judged at
   the frequency the permittivity is asked for, so a dispersive medium can be averaged at one
   frequency and staircased at another (below and above a resonance, say);
@@ -30,8 +31,10 @@ What is averaged:
 
 Media that differ in nothing but their name are one medium.
 
-A medium that varies in space is not handled: the caller gets a ``NotImplementedError`` whose
-message mentions subpixel averaging, which makes the run fall back to staircasing.
+A medium that varies in space (``CustomMedium`` and its like) has in every cell the value at the
+position of the field component, or at the nearest position within the bounds of its structures. At
+its surface it is averaged with that value when its ``subpixel`` flag is set, and staircased when
+it is not, which is Tidy3D's default; the surfaces between the other media are averaged either way.
 """
 
 from __future__ import annotations
@@ -43,18 +46,20 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from openem import mixing
+from openem.scene import balls
 from openem.scene.kinds import is_a, is_own, name_of
 from openem.scene.poles import is_pec_like
+from openem.scene.unread import note
 
 if TYPE_CHECKING:
     import tidy3d as td
 
 #: Bump when the averaging changes, so that mode profiles kept on disk are not reused.
-VERSION = "native-6"
+VERSION = "native-7"
 
 _LOCK = threading.Lock()
 _MEDIA: OrderedDict = OrderedDict()          # key -> (media, medium index of every structure)
-_MIXES: OrderedDict = OrderedDict()          # (key, axis, staircased media) -> Mix
+_MIXES: OrderedDict = OrderedDict()          # (key, axis, how each medium is averaged) -> Mix
 _CACHE_SIZE = 3
 
 
@@ -116,34 +121,48 @@ def _inside(geometry):
         return moved
     if kind == "GeometryArray":
         return _inside(geometry._geometry_group)
+    if balls.many(geometry):
+        return balls.inside(geometry)
     if kind == "GeometryGroup":
         parts = [_inside(g) for g in geometry.geometries]
         return lambda x, y, z: np.any([part(x, y, z) for part in parts], axis=0)
     return geometry.inside
 
 
-def _staircase_all(sim: td.Simulation) -> bool:
-    """Whether ``sim.subpixel`` asks for no averaging of dielectrics; refuses what is not
-    offered."""
+def _ways(sim: td.Simulation) -> tuple[int, int]:
+    """How ``sim.subpixel`` asks for dielectrics and for metals to be averaged, as the constants of
+    :mod:`openem.mixing`. ``ContourPathAveraging``, of which ``PolarizedAveraging`` is an
+    approximation, is taken as that, with a remark."""
     spec = sim.subpixel
-    if spec is True:
-        return False
-    dielectric = type(spec.dielectric).__name__
-    metal = type(spec.metal).__name__
-    if metal != "Staircasing":
+    if isinstance(spec, (bool, np.bool_)):
+        return (mixing.POLARIZED if spec else mixing.STAIRCASED), mixing.STAIRCASED
+    ways = []
+    for part in (spec.dielectric, spec.metal):
+        kind = type(part).__name__
+        if kind == "VolumetricAveraging":
+            ways.append(mixing.ALONG if getattr(part, "staircase_normal_component", True)
+                        else mixing.VOLUMETRIC)
+        else:
+            ways.append(mixing.STAIRCASED if kind == "Staircasing" else mixing.POLARIZED)
+        if kind == "ContourPathAveraging":
+            note("SubpixelSpec.dielectric=ContourPathAveraging is taken as PolarizedAveraging")
+    if ways[1] == mixing.POLARIZED:
         raise NotImplementedError(
-            f"OpenEM's own subpixel averaging staircases metals; metal={metal} is not offered")
-    if dielectric not in ("PolarizedAveraging", "Staircasing"):
-        raise NotImplementedError(
-            "OpenEM's own subpixel averaging offers PolarizedAveraging and Staircasing for "
-            f"dielectrics; dielectric={dielectric} is not offered")
-    return dielectric == "Staircasing"
+            f"SubpixelSpec.metal={type(spec.metal).__name__}: the mean across the surface has no "
+            "meaning for a permittivity below zero; take Staircasing or VolumetricAveraging")
+    return tuple(ways)
 
 
 def _is_metal(medium, axis: int, freq: float | None) -> bool:
-    """Whether ``medium`` is staircased as a metal when the permittivity is asked for at ``freq``
+    """Whether ``medium`` is averaged as a metal when the permittivity is asked for at ``freq``
     (None: at infinite frequency)."""
     return is_pec_like(medium) or bool(np.real(medium.eps_comp(axis, axis, freq)) < 1.0)
+
+
+def _is_rough(medium) -> bool:
+    """Whether ``medium`` is given by data over space and asks for no averaging at its surface.
+    Only such media have the flag, and it holds as well when the data are the same everywhere."""
+    return not getattr(medium, "subpixel", True)
 
 
 def _is_sheet(medium) -> bool:
@@ -159,20 +178,18 @@ def _media(sim: td.Simulation) -> tuple[list, list[int]]:
 
     Media that differ in nothing but their name share one index: the permittivity must not depend
     on how the materials are named, not even in the last bit. The background keeps index 0 to
-    itself.
+    itself. Media that vary in space are not compared: each is a medium of its own.
     """
     media, unnamed, index = [sim.medium], [None], []
     seen: dict[int, int] = {}
     for st in sim.volumetric_structures:
         med = st.medium
-        if not med.is_spatially_uniform:
-            raise NotImplementedError(
-                "OpenEM's own subpixel averaging does not handle a medium that varies in space "
-                f"({type(med).__name__})")
         m = seen.get(id(med))
         if m is None:
-            bare = med if med.name is None else med.updated_copy(name=None)
-            m = next((i for i in range(1, len(media)) if unnamed[i] == bare), None)
+            bare = m = None
+            if med.is_spatially_uniform:
+                bare = med if med.name is None else med.updated_copy(name=None)
+                m = next((i for i in range(1, len(media)) if unnamed[i] == bare), None)
             if m is None:
                 media.append(med)
                 unnamed.append(bare)
@@ -209,9 +226,9 @@ def clip_lines(sim: td.Simulation) -> tuple:
     return tuple(out)
 
 
-def _build(sim: td.Simulation, axis: int, index: list[int], stair: tuple) -> mixing.Mix:
+def _build(sim: td.Simulation, axis: int, index: list[int], ways: tuple) -> mixing.Mix:
     """The mix of one component. ``index`` is the medium index of every volumetric structure and
-    ``stair`` says, per medium index, whether that medium is staircased."""
+    ``ways`` says, per medium index, how that medium is averaged."""
     layers = []
     for st, m in zip(sim.volumetric_structures, index):
         layers.extend(mixing.Layer(shape, m) for shape in shapes_of(st.geometry))
@@ -219,8 +236,7 @@ def _build(sim: td.Simulation, axis: int, index: list[int], stair: tuple) -> mix
     periodic = tuple(type(sim.boundary_spec[a].plus).__name__ in ("Periodic", "BlochBoundary")
                      for a in "xyz")
     lat = mixing.Lattice(edges, axis, periodic, clip_lines(sim))
-    return mixing.mix(lat, layers, n_media=len(stair),
-                      staircased=[m for m, flag in enumerate(stair) if flag])
+    return mixing.mix(lat, layers, n_media=len(ways), ways=ways)
 
 
 def _kept(store: OrderedDict, slot, make):
@@ -246,10 +262,15 @@ def mix_of(sim: td.Simulation, coord_key: str, freq: float | None, key: str) -> 
             in memory under it, and serves every frequency at which the same media are metals.
     """
     axis = "xyz".index(coord_key[1])
-    stair_all = _staircase_all(sim)
+    of_dielectrics, of_metals = _ways(sim)
+
+    def way(med) -> int:
+        if of_dielectrics == mixing.STAIRCASED or _is_rough(med) or _is_sheet(med) or is_pec_like(med):
+            return mixing.STAIRCASED
+        return of_metals if _is_metal(med, axis, freq) else of_dielectrics
 
     def build():
-        m = _build(sim, axis, index, stair)
+        m = _build(sim, axis, index, ways)
         if m.sampled:
             print(f"[openem] eps_{coord_key[1]}{coord_key[1]}: {m.cells.size} interface cells, "
                   f"{m.sampled} of them sampled")
@@ -257,8 +278,8 @@ def mix_of(sim: td.Simulation, coord_key: str, freq: float | None, key: str) -> 
 
     with _LOCK:
         media, index = _kept(_MEDIA, key, lambda: _media(sim))
-        stair = tuple(stair_all or _is_metal(med, axis, freq) or _is_sheet(med) for med in media)
-        return _kept(_MIXES, (key, axis, stair), build), media
+        ways = tuple(way(med) for med in media)
+        return _kept(_MIXES, (key, axis, ways), build), media
 
 
 def epsilon(sim: td.Simulation, coord_key: str, freq: float | None, key: str) -> np.ndarray:
@@ -267,4 +288,27 @@ def epsilon(sim: td.Simulation, coord_key: str, freq: float | None, key: str) ->
     another one costs one evaluation only."""
     axis = "xyz".index(coord_key[1])
     mix, media = mix_of(sim, coord_key, freq, key)
-    return mix.epsilon([complex(med.eps_comp(axis, axis, freq)) for med in media])
+    return mix.epsilon([complex(med.eps_comp(axis, axis, freq)) if med.is_spatially_uniform else 1.0
+                        for med in media],
+                       varying=list(varying(sim, coord_key, freq, key, mix, media)))
+
+
+def varying(sim: td.Simulation, coord_key: str, freq: float | None, key: str, mix: mixing.Mix,
+            media: list):
+    """The media that vary in space, for the ``varying`` of :meth:`openem.mixing.Mix.epsilon`:
+    their permittivity at the positions of the field component."""
+    axis = "xyz".index(coord_key[1])
+    at = sim.grid[coord_key]
+    with _LOCK:
+        index = _kept(_MEDIA, key, lambda: _media(sim))[1]
+    for m, med in enumerate(media):
+        block = None if med.is_spatially_uniform else mix.where(m)
+        if block is None:
+            continue
+        x, y, z = (np.asarray(getattr(at, a), dtype=np.float64)[b] for a, b in zip("xyz", block))
+        boxes = [st.geometry.bounds for st, i in zip(sim.volumetric_structures, index) if i == m]
+        if m and boxes:
+            lo, hi = np.min([b[0] for b in boxes], axis=0), np.max([b[1] for b in boxes], axis=0)
+            x, y, z = (np.clip(v, lo[d], hi[d]) for d, v in enumerate((x, y, z)))
+        field = med.eps_comp_on_grid(axis, axis, freq, type(at)(x=x, y=y, z=z))
+        yield m, block, np.asarray(field, dtype=np.complex128).reshape([b.stop - b.start for b in block])

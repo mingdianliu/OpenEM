@@ -162,8 +162,10 @@ def descriptors(t, grid, strides, ch: float):
         p_ax, q_ax = transverse_axes(fixed_ax)
         mag_corr = term["kind"] == "H"
         on_edge = yee_on_edge(comp, mag_corr)
-        n_p = t.box_hi[p_ax] - t.box_lo[p_ax] + (1 if on_edge[p_ax] else 0)
-        n_q = t.box_hi[q_ax] - t.box_lo[q_ax] + (1 if on_edge[q_ax] else 0)
+        # along an open axis the box ends with the grid, whose last edge is no point of its own
+        n_p, n_q = (t.box_hi[w] - t.box_lo[w]
+                    + (1 if on_edge[w] and w not in getattr(t, "open_axes", ()) else 0)
+                    for w in (p_ax, q_ax))
         idx = [0, 0, 0]
         idx[fixed_ax] = term["fixed_idx"]
         idx[p_ax], idx[q_ax] = t.box_lo[p_ax], t.box_lo[q_ax]
@@ -183,6 +185,85 @@ def descriptors(t, grid, strides, ch: float):
             "sp": np.int64(strides[p_ax]), "sq": np.int64(strides[q_ax]),
             "np": np.int32(n_p), "nq": np.int32(n_q),
         })
+    return e_corr, h_corr
+
+
+def normal_descriptors(t, grid, strides, nk_e: int, ch: float):
+    """The 16 face-correction descriptors of normal-incidence TFSF: ``(e_corr, h_corr)``.
+
+    Which correction lands on which face, and where the coefficients come from, is the table in
+    the ``sources_setup._tfsf_box`` docstring; this transcribes it term by term. The half with a zero
+    coefficient (the absent polarization component) is not generated.
+    """
+    a = t.axis
+    u, v = cyclic_axes(a)
+    bu, bv = float(t.pol_u), float(t.pol_v)
+    alo, ahi = t.box_lo[a], t.box_hi[a]
+    ulo, uhi = t.box_lo[u], t.box_hi[u]
+    vlo, vhi = t.box_lo[v], t.box_hi[v]
+    dl_a, dld_a = grid.axes[a].dl, grid.axes[a].dl_dual
+    dl_u, dld_u = grid.axes[u].dl, grid.axes[u].dl_dual
+    dl_v, dld_v = grid.axes[v].dl, grid.axes[v].dl_dual
+
+    def _corr(out, comp, fixed_ax, fixed_idx, p_ax, np_, q_ax, nq_,
+              coef, c0, cq_follow_a):
+        """One face-correction descriptor. Nothing is generated when coef is 0 (the half where
+        the polarization component is absent).
+
+        The parameters are deliberately flat rather than packed: the 16 calls below are one
+        aligned table with one meaning per column, and grouping parentheses would only blur it.
+        """
+        if coef == 0.0:
+            return
+        pt = [0, 0, 0]
+        pt[fixed_ax] = fixed_idx
+        pt[p_ax] = (ulo if p_ax == u else (vlo if p_ax == v else alo))
+        pt[q_ax] = (ulo if q_ax == u else (vlo if q_ax == v else alo))
+        base = pt[0] * strides[0] + pt[1] * strides[1] + pt[2] * strides[2]
+        out.append({
+            "comp": comp,
+            "coef": np.float32(coef),
+            # Table column positions are real numbers (oblique incidence interpolates, see
+            # kernels/tfsf.cu). Normal incidence always passes integer values, so w in the
+            # kernel is exactly 0 and it reads back the end column itself: bitwise unchanged.
+            "c0": np.float64(c0),
+            "cp": np.float64(0.0),
+            "cq": np.float64(1.0 if cq_follow_a else 0.0),
+            "base": np.int64(base),
+            "sp": np.int64(strides[p_ax]), "sq": np.int64(strides[q_ax]),
+            "np": np.int32(np_), "nq": np.int32(nq_),
+        })
+
+    nu_c, nu_e = uhi - ulo, uhi - ulo + 1
+    nv_c, nv_e = vhi - vlo, vhi - vlo + 1
+    na_c, na_e = ahi - alo, ahi - alo + 1
+
+    e_corr: list[dict] = []      # E step, row = hy_tab[n]
+    h_corr: list[dict] = []      # H step, row = ex_tab[n]
+    # E_u on the a faces (E_u: u cells x v edges)
+    _corr(e_corr, u, a, alo, u, nu_c, v, nv_e, +bu / dld_a[alo], 0, False)
+    _corr(e_corr, u, a, ahi, u, nu_c, v, nv_e, -bu / dld_a[ahi], nk_e, False)
+    # E_v on the a faces (E_v: u edges x v cells)
+    _corr(e_corr, v, a, alo, u, nu_e, v, nv_c, +bv / dld_a[alo], 0, False)
+    _corr(e_corr, v, a, ahi, u, nu_e, v, nv_c, -bv / dld_a[ahi], nk_e, False)
+    # E_a on the u faces (E_a: v edges x a cells; the H table column follows a, column 1 = cell alo)
+    _corr(e_corr, a, u, ulo, v, nv_e, a, na_c, -bu / dld_u[ulo], 1, True)
+    _corr(e_corr, a, u, uhi, v, nv_e, a, na_c, +bu / dld_u[uhi], 1, True)
+    # E_a on the v faces (E_a: u edges x a cells)
+    _corr(e_corr, a, v, vlo, u, nu_e, a, na_c, -bv / dld_v[vlo], 1, True)
+    _corr(e_corr, a, v, vhi, u, nu_e, a, na_c, +bv / dld_v[vhi], 1, True)
+    # H_v on the a cells (H_v: u cells x v edges)
+    _corr(h_corr, v, a, alo - 1, u, nu_c, v, nv_e, +bu * ch / dl_a[alo - 1], 0, False)
+    _corr(h_corr, v, a, ahi, u, nu_c, v, nv_e, -bu * ch / dl_a[ahi], nk_e - 1, False)
+    # H_u on the a cells (H_u: u edges x v cells)
+    _corr(h_corr, u, a, alo - 1, u, nu_e, v, nv_c, -bv * ch / dl_a[alo - 1], 0, False)
+    _corr(h_corr, u, a, ahi, u, nu_e, v, nv_c, +bv * ch / dl_a[ahi], nk_e - 1, False)
+    # H_a on the v cells (H_a: u cells x a edges; E table column 0 = edge alo)
+    _corr(h_corr, a, v, vlo - 1, u, nu_c, a, na_e, -bu * ch / dl_v[vlo - 1], 0, True)
+    _corr(h_corr, a, v, vhi, u, nu_c, a, na_e, +bu * ch / dl_v[vhi], 0, True)
+    # H_a on the u cells (H_a: v cells x a edges)
+    _corr(h_corr, a, u, ulo - 1, v, nv_c, a, na_e, +bv * ch / dl_u[ulo - 1], 0, True)
+    _corr(h_corr, a, u, uhi, v, nv_c, a, na_e, -bv * ch / dl_u[uhi], 0, True)
     return e_corr, h_corr
 
 

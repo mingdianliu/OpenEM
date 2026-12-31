@@ -21,6 +21,12 @@ def SpatialDataArray(values, coords):
     return xr.DataArray(values, coords={d: coords[d] for d in SPACE}, dims=SPACE)
 
 
+def TimeDataArray(values, coords):
+    """Values over the time ``t`` (s): ``TimeDataArray(v, coords={"t": t})``."""
+    import xarray as xr
+    return xr.DataArray(values, coords={"t": coords["t"]}, dims=("t",))
+
+
 def data_over(*dims: str):
     """An ``xarray.DataArray`` over these axes, with increasing positions and finite values; kept
     as a copy that cannot be written to."""
@@ -55,6 +61,13 @@ class FieldDataset(Component):
     Hx: object = entry(optional(data_over(*SPACE, "f")), None)
     Hy: object = entry(optional(data_over(*SPACE, "f")), None)
     Hz: object = entry(optional(data_over(*SPACE, "f")), None)
+
+
+@component
+class TimeDataset(Component):
+    """A quantity over time ``t`` (s)."""
+
+    values: object = entry(data_over("t"))
 
 
 def interpolated(data, x, y, z, method: str) -> np.ndarray:

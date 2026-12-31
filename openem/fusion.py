@@ -36,14 +36,15 @@ def _no_h_source(plane_src, tfsf, mode_src, dip_h) -> bool:
             and dip_h is None)
 
 
-def _plain_step(absb, abs_slabs, disp, mix, mod, ten) -> bool:
+def _plain_step(absb, abs_slabs, disp, mix, mod, ten, nl=None) -> bool:
     """The step does nothing besides update_h / update_e.
 
-    That is, no absorber, dispersion, mixed medium, time-varying medium or tensor medium: only
-    when the gap between the H step and the E step is empty can the two be fused into one kernel.
+    That is, no absorber, dispersion, mixed medium, time-varying, tensor or nonlinear medium:
+    only when the gap between the H step and the E step is empty can the two be fused into one
+    kernel.
     """
     return (absb is None and not abs_slabs and disp is None
-            and mix is None and mod is None and ten is None)
+            and mix is None and mod is None and ten is None and nl is None)
 
 
 def _graph_allowed(ten, mix, ftmons, n_total) -> bool:

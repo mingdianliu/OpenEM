@@ -6,46 +6,101 @@ from __future__ import annotations
 
 import json
 import pathlib
+import warnings
 from functools import cached_property
 
 import numpy as np
 
 from openem.em.base import (Component, component, entry, finite, flag, instance, not_negative,
-                            one_of, optional, point, positive, several, text)
+                            number, one_of, optional, point, positive, several, text)
 from openem.em.boundary import AbsorbingEdge, BlochBoundary, BoundarySpec, Periodic
 from openem.em.constants import C_0
-from openem.em.geometry import Box, Geometry
-from openem.em.grid import (MARGIN, AutoGrid, Coords, Grid, GridSpec, UniformGrid, around,
-                            cells_of_span, extended, mirrored)
+from openem.em.geometry import Box, Geometry, flat_axis
+from openem.em.grid import (MARGIN, AutoGrid, Coords, CustomGridBoundaries, Grid, GridSpec,
+                            QuasiUniformGrid, UniformGrid, around, cells_of_span, extended, mirrored)
 from openem.em.medium import AbstractMedium, AnisotropicMedium, LossyMetalMedium, Medium, PECMedium
+from openem.em.sheet import Medium2D, on_the_grid, sheet_axis
+from openem.em.source import FixedAngleSpec, PlaneWave
 from openem.em.subpixel import SubpixelSpec
+
+
+def _priority(value) -> int:
+    if isinstance(value, bool) or number(value) != int(value):
+        raise ValueError(f"must be an integer, not {value!r}")
+    return int(value)
 
 
 @component
 class Structure(Component):
-    """A shape filled with a medium."""
+    """A shape filled with a medium.
+
+    Where structures overlap, the one with the higher ``priority`` holds, and of two with the same
+    the one that is listed later. A structure without a priority of its own gets one from
+    ``Simulation.structure_priority_mode``. ``background_medium`` is a remark on what lies around
+    the structure; nothing is worked out from it.
+    """
 
     geometry: Geometry = entry(instance("Geometry"))
     medium: AbstractMedium = entry(instance("AbstractMedium"))
     name: str | None = entry(optional(text), None)
+    background_medium: AbstractMedium | None = entry(optional(instance("AbstractMedium")), None)
+    priority: int | None = entry(optional(_priority), None)
+
+    def _check(self) -> None:
+        if isinstance(self.medium, Medium2D):
+            sheet_axis(self.geometry)
 
 
 @component
 class Scene(Component):
-    """The structures in the medium around them. Where structures overlap the later one holds."""
+    """The structures in the medium around them. Where structures overlap the one with the higher
+    priority holds, and among equals the later one."""
 
     medium: AbstractMedium = entry(instance("AbstractMedium"), Medium())
     structures: tuple = entry(several(instance("Structure")), ())
+    structure_priority_mode: str = entry(one_of("equal", "conductor"), "equal")
 
     @property
     def sorted_structures(self) -> list:
-        """The structures, each one over those before it."""
-        return list(self.structures)
+        """The structures, each one over those before it. A structure without a priority has 0; with
+        the mode ``"conductor"`` a lossy metal has 90 and a perfect conductor 100."""
+        def rank(st: Structure) -> int:
+            if st.priority is not None:
+                return st.priority
+            if self.structure_priority_mode == "equal":
+                return 0
+            return 100 if _has_pec(st.medium) else 90 * isinstance(st.medium, LossyMetalMedium)
+
+        return sorted(self.structures, key=rank)
 
     @property
     def mediums(self) -> list:
         """The different media, the one around the structures first."""
         return list(dict.fromkeys([self.medium, *(s.medium for s in self.structures)]))
+
+
+@component
+class RunTimeSpec(Component):
+    """How long a simulation runs: ``source_factor`` times as long as the longest source lasts, and
+    then ``quality_factor`` times as long as light needs along the longest side of the domain in the
+    medium with the highest refractive index at the frequency of the source. Metals do not count.
+    Tidy3D 2.12 takes the mean of the refractive indices instead of the highest, so its time is the
+    shorter one when there are structures."""
+
+    quality_factor: float = entry(positive)
+    source_factor: float = entry(positive, 3.0)
+
+
+def _run_time(value):
+    return instance("RunTimeSpec")(value) if isinstance(value, Component) else positive(value)
+
+
+def _index_of(medium: AbstractMedium, freq: float) -> float:
+    """The largest refractive index of a medium, 1 for one that light does not pass through."""
+    if _has_pec(medium) or isinstance(medium, (LossyMetalMedium, Medium2D)):
+        return 1.0
+    eps = np.stack([np.asarray(e) for e in medium.eps_diagonal(freq)])
+    return max(1.0, float(np.max(np.sqrt(eps[eps.real > 0]).real, initial=1.0)))
 
 
 def _subpixel(value):
@@ -69,22 +124,28 @@ def _index(value) -> int:
 class Simulation(Component):
     """A simulation.
 
-    ``run_time`` is in seconds; the run ends earlier once the field energy has fallen to
-    ``shutoff`` of its peak (0 for never). ``courant`` is the time step as a part of the largest
-    stable one. ``symmetry`` is 1, -1 or 0 per axis: the fields are even, odd or not symmetric
-    about the centre plane. Quantities in frequency are divided by the spectrum of the source
-    ``normalize_index`` (None for none).
+    ``run_time`` is in seconds, or a :class:`RunTimeSpec`; the run ends earlier once the field energy
+    has fallen to ``shutoff`` of its peak (0 for never). ``courant`` is the time step as a part of the
+    largest stable one. ``lumped_elements`` are resistors, capacitors and inductors
+    (:mod:`openem.em.lumped`), which lie over the structures. ``internal_absorbers`` are planes inside
+    the domain that take up waves of one direction. ``symmetry`` is 1, -1 or 0 per axis:
+    the fields are even, odd or not symmetric about the centre plane. Quantities in frequency are
+    divided by the spectrum of the source ``normalize_index`` (None for none).
+    ``structure_priority_mode`` says which structure holds where they overlap, see :class:`Scene`.
     """
 
     center: tuple = entry(point, (0.0, 0.0, 0.0))
     size: tuple = entry(several(lambda v: finite(not_negative(v)), 3))
-    run_time: float = entry(positive)
+    run_time: float | RunTimeSpec = entry(_run_time)
     grid_spec: GridSpec = entry(instance("GridSpec"), GridSpec())
     medium: AbstractMedium = entry(instance("AbstractMedium"), Medium())
     structures: tuple = entry(several(instance("Structure")), ())
+    structure_priority_mode: str = entry(one_of("equal", "conductor"), "equal")
     sources: tuple = entry(several(instance("Source")), ())
     monitors: tuple = entry(several(instance("Monitor")), ())
+    lumped_elements: tuple = entry(several(instance("LumpedElement")), ())
     boundary_spec: BoundarySpec = entry(instance("BoundarySpec"), BoundarySpec())
+    internal_absorbers: tuple = entry(several(instance("InternalAbsorber")), ())
     symmetry: tuple = entry(several(one_of(0, 1, -1), 3), (0, 0, 0))
     subpixel: bool | SubpixelSpec = entry(_subpixel, True)
     courant: float = entry(_courant, 0.99)
@@ -92,14 +153,19 @@ class Simulation(Component):
     normalize_index: int | None = entry(optional(_index), 0)
 
     def _check(self) -> None:
-        names = [m.name for m in self.monitors]
-        if len(set(names)) < len(names):
-            raise ValueError(f"the names of the monitors must differ, but are {names}")
+        for kind in ("monitors", "lumped_elements"):
+            names = [m.name for m in getattr(self, kind)]
+            if len(set(names)) < len(names):
+                raise ValueError(f"the names of the {kind.replace('_', ' ')} must differ, but are "
+                                 f"{names}")
+        if isinstance(self.run_time, RunTimeSpec):
+            self._duration
         if self.normalize_index is not None and self.sources \
                 and self.normalize_index >= len(self.sources):
             raise ValueError(f"Simulation.normalize_index is {self.normalize_index}, but there "
                              f"are only {len(self.sources)} sources")
-        for kind, objects in (("source", self.sources), ("monitor", self.monitors)):
+        for kind, objects in (("source", self.sources), ("monitor", self.monitors),
+                              ("internal absorber", self.internal_absorbers)):
             for i, obj in enumerate(objects):
                 if not self._holds(obj):
                     raise ValueError(f"{kind} {obj.name or i!r} with the bounds {obj.bounds} lies "
@@ -108,6 +174,12 @@ class Simulation(Component):
             if sign and (sides[0] != sides[1] or isinstance(sides[0], BlochBoundary)):
                 raise ValueError(f"a symmetry along {'xyz'[axis]} needs the same boundary on both "
                                  "sides, and not a Bloch boundary")
+        for medium in self.scene.mediums:
+            valid, used = medium.frequency_range, self.frequency_range
+            if self.sources and valid is not None and not valid[0] <= used[0] <= used[1] <= valid[1]:
+                warnings.warn(f"the sources reach from {used[0]:.4g} to {used[1]:.4g} Hz, outside "
+                              f"the frequency_range {valid} of the medium "
+                              f"{medium.name or type(medium).__name__}", stacklevel=4)
 
     def _holds(self, box: Box) -> bool:
         return all(low < high_d and high > low_d if low_d < high_d else low <= low_d <= high
@@ -127,13 +199,24 @@ class Simulation(Component):
 
     @cached_property
     def scene(self) -> Scene:
-        return Scene(medium=self.medium, structures=self.structures)
+        return Scene(medium=self.medium, structures=self.structures,
+                     structure_priority_mode=self.structure_priority_mode)
+
+    @cached_property
+    def volumetric_structures(self) -> tuple:
+        """The structures and over them the lumped elements, each one over those before it, with every
+        sheet of a :class:`openem.em.Medium2D` given what stands for it on the grid."""
+        ordered = self.scene.sorted_structures
+        ordered += [s for element in self.lumped_elements for s in element.to_structures(self.grid)]
+        if not any(isinstance(s.medium, Medium2D) for s in ordered):
+            return tuple(ordered)
+        return tuple(on_the_grid(ordered, self.medium, self.grid.boundaries.to_list, self._repeats))
 
     @property
-    def volumetric_structures(self) -> tuple:
-        """The structures with every medium that only exists on a sheet given a thickness; the
-        structures themselves, since there is no such medium here."""
-        return self.structures
+    def _repeats(self) -> list[bool]:
+        """Whether each axis repeats itself."""
+        return [isinstance(sides[0], (Periodic, BlochBoundary))
+                for sides in self.boundary_spec.to_list]
 
     @property
     def num_pml_layers(self) -> list:
@@ -155,28 +238,33 @@ class Simulation(Component):
         return Grid(boundaries=Coords(**dict(zip("xyz", lines))))
 
     def _placed(self) -> list:
-        """How the lines are placed along each axis, with every :class:`openem.em.AutoGrid`
-        replaced by the lines the mesh generator gives for it."""
+        """How the lines are placed along each axis, with every :class:`openem.em.AutoGrid` and
+        :class:`openem.em.QuasiUniformGrid` replaced by the lines the mesh generator gives for it."""
         out = list(self.grid_spec.to_list)
-        asked = dict.fromkeys(spec for spec in out if isinstance(spec, AutoGrid))
+        asked = dict.fromkeys(spec for spec in out if isinstance(spec, (AutoGrid, QuasiUniformGrid)))
         if not asked:
             return out
-        from openem.scene.meshing import auto_grid       # it is made for these objects itself
-        if self.grid_spec.wavelength is None and not self.sources:
-            raise ValueError("a grid made automatically needs GridSpec.wavelength when the "
-                             "simulation has no source to take it from")
-        freq = (C_0 / self.grid_spec.wavelength if self.grid_spec.wavelength
-                else max(s.source_time.freq0 for s in self.sources))
+        from openem.scene.meshing import lines_asked       # it is made for these objects itself
         for spec in asked:
-            # a flat axis takes one cell of the largest size; the generator needs a thickness
-            largest = C_0 / freq / spec.min_steps_per_wvl
-            thick = self.updated_copy(size=[s or largest for s in self.size],
-                                      grid_spec=GridSpec.uniform(dl=largest))
-            made = auto_grid(thick, spec.min_steps_per_wvl, freq_max=freq,
-                             grading=spec.max_scale, min_step=spec.dl_min).grid_spec.to_list
+            largest = freq = None
+            if self.grid_spec.wavelength is not None:
+                freq = C_0 / self.grid_spec.wavelength
+            elif self.sources:
+                freq = max(s.source_time.freq0 for s in self.sources)
+            if isinstance(spec, QuasiUniformGrid):
+                largest, freq = spec.dl, freq or C_0 / (10 * spec.dl)
+            elif freq is None:
+                raise ValueError("a grid made automatically needs GridSpec.wavelength when the "
+                                 "simulation has no source to take it from")
+            else:
+                # a flat axis takes one cell of the largest size; the generator needs a thickness
+                largest = C_0 / freq / spec.min_steps_per_wvl
+            thick = self.updated_copy(size=[s or largest for s in self.size])
+            made = lines_asked(thick, spec, freq)
             for axis, own in enumerate(self.grid_spec.to_list):
                 if own == spec:
-                    out[axis] = made[axis] if self.size[axis] else UniformGrid(dl=largest)
+                    out[axis] = (CustomGridBoundaries(coords=made[axis]) if self.size[axis]
+                                 else UniformGrid(dl=largest))
         return out
 
     # --- the time steps ----------------------------------------------------------------------
@@ -192,7 +280,8 @@ class Simulation(Component):
     def dt(self) -> float:
         """Time step in seconds: ``courant`` times the largest stable one of the smallest cell,
         ``1 / (c sqrt(sum 1 / d**2))`` over the axes with more than one cell, less what the
-        treatment of the conductor surfaces gives up."""
+        treatment of the conductor surfaces gives up. A plane wave whose angle is the same at every
+        frequency needs a shorter one (:func:`openem.tilted.stable_step`)."""
         smallest = [float(d.min()) for d in self.grid.sizes.to_list if d.size > 1]
         if not smallest:
             raise ValueError("the grid has a single cell: there is no time step for it")
@@ -200,15 +289,41 @@ class Simulation(Component):
         given_up = max(
             treat.pec.timestep_reduction if any(map(_has_pec, media)) else 0.0,
             treat.lossy_metal.timestep_reduction
-            if any(isinstance(m, LossyMetalMedium) for m in media) else 0.0)
+            if any(isinstance(m, LossyMetalMedium) and not m.penetrable for m in media) else 0.0)
         stable = 1 / np.sqrt(np.sum([1 / d ** 2 for d in smallest]))
         slowest = min(m.n_cfl for m in media)
+        for source in self.sources:
+            if isinstance(source, PlaneWave) and source.angle_theta \
+                    and isinstance(source.angular_spec, FixedAngleSpec):
+                from openem.scene.modes import delay
+                from openem.tilted import stable_step
+                cells = [float(d.min()) * 1e-6 if d.size > 1 else np.inf
+                         for d in self.grid.sizes.to_list]
+                stable = stable_step(cells, delay(self, source), flat_axis(source),
+                                     slowest ** 2)
+                if not stable:
+                    raise ValueError("the plane wave cannot travel at its angle in every medium of "
+                                     "the simulation, which FixedAngleSpec needs")
+                return float(self.courant * (1 - given_up) * stable)
         return float(self.courant * (1 - given_up) * slowest * stable / C_0)
 
     @cached_property
     def tmesh(self) -> np.ndarray:
         """The times of the steps, from 0 to ``run_time``."""
-        return np.arange(0.0, self.run_time + self.dt, self.dt)
+        return np.arange(0.0, self._duration + self.dt, self.dt)
+
+    @property
+    def _duration(self) -> float:
+        """``run_time`` in seconds."""
+        if not isinstance(self.run_time, RunTimeSpec):
+            return self.run_time
+        ends = [t for s in self.sources if (t := s.source_time.end_time()) is not None]
+        if not ends:
+            raise ValueError("a RunTimeSpec needs a source that ends: give run_time in seconds")
+        freq = max(s.source_time.freq0 for s in self.sources)
+        slowest = max(_index_of(m, freq) for m in self.scene.mediums)
+        return (self.run_time.source_factor * max(ends)
+                + self.run_time.quality_factor * slowest * max(self.size) / C_0)
 
     @property
     def num_time_steps(self) -> int:
@@ -226,9 +341,9 @@ class Simulation(Component):
 
     def _part(self, spans: list) -> Grid:
         lines = {}
-        for (a, b), sides, (start, stop) in zip(self.grid.boundaries.to_dict.items(),
-                                                self.boundary_spec.to_list, spans):
-            lines[a] = around(b, start, stop, isinstance(sides[0], (Periodic, BlochBoundary)))
+        for (a, b), repeats, (start, stop) in zip(self.grid.boundaries.to_dict.items(),
+                                                  self._repeats, spans):
+            lines[a] = around(b, start, stop, repeats)
         return Grid(boundaries=Coords(**lines))
 
     def discretize(self, box: Box, extend: bool = False) -> Grid:
@@ -280,19 +395,23 @@ class Simulation(Component):
                         ) -> np.ndarray:
         """Relative permittivity at the positions ``coord_key`` of a grid, complex ``(nx, ny,
         nz)``: at those of ``Ex`` the entry that belongs to the x direction, and so on; the mean of
-        the three where there is no direction. Every point takes the medium of the last structure
-        that holds it, with no averaging."""
+        the three where there is no direction. Every point takes the medium of the structure with
+        the highest priority that holds it, with no averaging."""
         points = grid[coord_key].to_list
         axis = "xyz".index(coord_key[1]) if coord_key[0] == "E" else None
 
         def values(medium, at: list):
-            if not medium.is_spatially_uniform:
-                return medium.eps_on_grid(*at, freq)
-            return medium.eps_model(freq) if axis is None else medium.eps_comp(axis, axis, freq)
+            if medium.is_spatially_uniform:
+                return medium.eps_model(freq) if axis is None else medium.eps_comp(axis, axis, freq)
+            entries = [axis or 0]
+            if axis is None and isinstance(medium, AnisotropicMedium):
+                entries = [0, 1, 2]
+            at = Coords(**dict(zip("xyz", at)))
+            return sum(medium.eps_comp_on_grid(a, a, freq, at) for a in entries) / len(entries)
 
         out = np.empty([r.size for r in points], dtype=np.complex128)
         out[...] = values(self.medium, points)
-        for s in self.structures:
+        for s in self.volumetric_structures:
             held = _held(s.geometry, points)
             if held is not None:
                 window, mask = held
@@ -340,5 +459,6 @@ def _held(geometry: Geometry, points: list):
 
 
 def _has_pec(medium) -> bool:
-    return isinstance(medium, PECMedium) or (
-        isinstance(medium, AnisotropicMedium) and any(map(_has_pec, medium.components.values())))
+    parts = (medium.components if isinstance(medium, AnisotropicMedium)
+             else medium.elements if isinstance(medium, Medium2D) else {})
+    return isinstance(medium, PECMedium) or any(map(_has_pec, parts.values()))

@@ -7,8 +7,8 @@ from __future__ import annotations
 import numpy as np
 
 from openem.em.arrays import FieldDataset
-from openem.em.base import (component, entry, extent, finite, flag, instance, integer, one_of,
-                            optional, positive, several, text)
+from openem.em.base import (Component, component, entry, extent, finite, flag, instance, integer,
+                            one_of, optional, positive, several, text)
 from openem.em.geometry import Box, flat_axis
 from openem.em.mode import ModeSpec
 from openem.em.pulse import SourceTime
@@ -38,10 +38,13 @@ class CurrentSource(Source):
 
 @component
 class UniformCurrentSource(CurrentSource):
-    """The same current density all over a box, a plane or a line."""
+    """The same current density all over a box, a plane or a line. The amplitude of the pulse is the
+    density (A/um^2, times the thickness of a flat axis), or with ``current_amplitude_definition="total"``
+    the current through the cross-section (A). ``confine_to_bounds`` leaves out the places of the grid
+    that lie outside the box although part of the cell around them is in it."""
 
     confine_to_bounds: bool = entry(flag, False)
-    current_amplitude_definition: str = entry(one_of("density"), "density")
+    current_amplitude_definition: str = entry(one_of("density", "total"), "density")
 
 
 @component
@@ -64,6 +67,29 @@ class CustomCurrentSource(Source):
     current_dataset: FieldDataset = entry(instance("FieldDataset"))
     interpolate: bool = entry(flag, True)
     confine_to_bounds: bool = entry(flag, False)
+
+
+@component
+class CustomFieldSource(Source):
+    """Waves whose fields on the plane of the source are given: ``Ex``, ``Ey``, ``Ez`` (V/um) and
+    ``Hx``, ``Hy``, ``Hz`` (A/um), complex, at one frequency. Those along the plane are turned into
+    the electric and magnetic surface currents that radiate them (the equivalence principle): with
+    both fields of a wave it leaves to one side, with one of them to both, each half as strong. The
+    positions of the data count from the centre of the source."""
+
+    field_dataset: FieldDataset = entry(instance("FieldDataset"))
+
+    def _check(self) -> None:
+        along = [f"{field}{a}" for i, a in enumerate("xyz") if i != flat_axis(self)
+                 for field in "EH"]
+        if all(getattr(self.field_dataset, name) is None for name in along):
+            raise ValueError("CustomFieldSource.field_dataset has no field along the plane: give at "
+                             f"least one of {', '.join(along)}")
+
+    @property
+    def injection_axis(self) -> int:
+        """The axis along the normal of the plane."""
+        return flat_axis(self)
 
 
 def _nodes(value) -> int:
@@ -110,7 +136,7 @@ class PlanarSource(DirectionalSource):
 
 
 @component
-class AngledSource(DirectionalSource):
+class AngledView(Component):
     """``angle_theta`` tilts the direction of travel away from the injection axis and
     ``angle_phi`` turns it about that axis, counted from the first of the two other axes in the
     order x, y, z. ``pol_angle`` turns the electric field out of the plane of incidence (0 is p,
@@ -122,21 +148,43 @@ class AngledSource(DirectionalSource):
 
 
 @component
+class AngledSource(DirectionalSource, AngledView):
+    """A source with the angles of :class:`AngledView`."""
+
+
+@component
+class AbstractAngularSpec(Component):
+    """What an oblique plane wave keeps from one frequency to the next."""
+
+
+@component
+class FixedInPlaneKSpec(AbstractAngularSpec):
+    """The wave vector across the injection axis is that of the central frequency at all
+    frequencies, so that the angle changes with the frequency."""
+
+
+@component
+class FixedAngleSpec(AbstractAngularSpec):
+    """The angle is the same at all frequencies."""
+
+
+@component
 class PlaneWave(PlanarSource, AngledSource):
-    """A plane wave sent out from a plane; for the angles see :class:`AngledSource`. The wave vector
-    along the plane is that of the central frequency at all frequencies."""
+    """A plane wave sent out from a plane; for the angles see :class:`AngledSource` and for what
+    they mean away from the central frequency ``angular_spec``."""
 
     num_freqs: int = entry(_nodes, 3)
+    angular_spec: AbstractAngularSpec = entry(instance("AbstractAngularSpec"), FixedInPlaneKSpec())
 
 
 @component
 class TFSF(AngledSource):
     """A plane wave inside a box and nothing of it outside, so that a monitor beyond the box sees
-    what a scatterer in the box sends out. The wave enters along ``injection_axis``; its wave
-    vector across that axis is that of the central frequency at all frequencies. Along an axis in
-    which the structure repeats the size may be infinite."""
+    what a scatterer in the box sends out. The wave enters along ``injection_axis``. Along an axis
+    in which the structure repeats the size may be infinite."""
 
     injection_axis: int = entry(one_of(0, 1, 2))
+    angular_spec: AbstractAngularSpec = entry(instance("AbstractAngularSpec"), FixedInPlaneKSpec())
 
     def _check(self) -> None:
         if self.zero_dims:
@@ -172,12 +220,55 @@ class AstigmaticGaussianBeam(PlanarSource, AngledSource):
 
 
 @component
+class Lens(Component):
+    """The lens that a focused beam comes from, seen along the axis of the beam.
+
+    ``numerical_aperture`` is that of the cone of light. ``waist_distance`` (um) lies between the plane
+    and the focus as for a :class:`GaussianBeam`. With ``fill_lens`` the lens is lit evenly, otherwise by
+    a Gaussian beam of ``beam_diameter``, where its power has fallen to ``1 / e^2``, on a lens of
+    ``lens_diameter``, in the same units. The beam is a sum of ``num_plane_waves`` plane waves along each
+    of the two axes across it. ``lens_offset`` (um) moves the focus along the axes of the plane."""
+
+    numerical_aperture: float = entry(positive)
+    waist_distance: float = entry(finite, 0.0)
+    fill_lens: bool = entry(flag, True)
+    lens_diameter: float | None = entry(optional(positive), None)
+    beam_diameter: float | None = entry(optional(positive), None)
+    num_plane_waves: int = entry(integer(1), 51)
+    lens_offset: tuple = entry(several(finite, 2), (0.0, 0.0))
+
+    def _check(self) -> None:
+        super()._check()
+        given = self.lens_diameter is not None, self.beam_diameter is not None
+        if any(given) if self.fill_lens else not all(given):
+            raise ValueError(f"{type(self).__name__}: lens_diameter and beam_diameter go together "
+                             "with fill_lens=False")
+        if not self.fill_lens and self.beam_diameter > self.lens_diameter:
+            raise ValueError(f"{type(self).__name__}.beam_diameter must not be above lens_diameter")
+
+
+@component
+class ThinLensBeam(Lens, PlanarSource, AngledSource):
+    """A beam focused by a lens, sent out from a plane, with the fields of B. Richards and E. Wolf
+    (Proc. R. Soc. Lond. A 253, 358 (1959)); see :class:`Lens`, and :class:`AngledSource` for the
+    angles."""
+
+
+@component
+class PECFrame(Component):
+    """Conducting walls around a source, ``length`` cells long in the direction it sends to."""
+
+    length: int = entry(integer(1), 2)
+
+
+@component
 class ModeSource(PlanarSource):
     """A guided mode sent along a waveguide: the ``mode_index``-th of those that ``mode_spec``
-    asks for on the plane."""
+    asks for on the plane; ``frame`` puts conducting walls around it."""
 
     mode_spec: ModeSpec = entry(instance("ModeSpec"), ModeSpec())
     mode_index: int = entry(integer(0), 0)
+    frame: PECFrame | None = entry(optional(instance("PECFrame")), None)
 
     def _check(self) -> None:
         super()._check()

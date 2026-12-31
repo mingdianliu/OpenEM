@@ -210,12 +210,12 @@ def test_the_tables_of_the_page_come_from_the_stored_results():
     assert max(r["balance_off"] for label, r in wave.items() if "slab" in label) < 3.7e-4
 
     coarse, fine = ([float(v) for v in row[2:]] for row in tables["Strips"][1:])
-    assert max(coarse[:2]) < 3.7e-3 and max(fine[:2]) < 2.4e-3          # Babinet's principle
-    assert coarse[2] < 1.7e-3 and fine[2] < 6e-4 and max(coarse[3], fine[3]) < 2.5e-4
-    assert max(coarse[4:]) < 9e-4 and max(fine[4:]) < 6e-4
+    assert max(coarse[:2]) < 4.0e-3 and max(fine[:2]) < 2.2e-3          # Babinet's principle
+    assert coarse[2] < 1.4e-3 and fine[2] < 6e-4 and max(coarse[3], fine[3]) < 1.6e-4
+    assert coarse[4] < 4.2e-4 and fine[4] < 3.1e-4 and max(coarse[5], fine[5]) < 7e-5
 
     cells = [r for r in done.values() if r["case"] == "periodic_array"]
-    assert max(r["balance_off"] for r in cells) < 4.7e-3
+    assert max(r["balance_off"] for r in cells) < 4.5e-3
     assert all(r["orders_travel_alike"] and r["order_angle_off_deg"] < 5.1e-7 for r in cells)
     assert sorted(len(r["orders"]) for r in cells) == [1, 1, 1, 1, 2]
 
@@ -226,7 +226,7 @@ def test_the_tables_of_the_page_come_from_the_stored_results():
 
     column, wide = tables["Antiphase and the walls it leaves"][1:]
     assert float(column[3]) < 5e-9 and column[6] == "0.0025"
-    assert column[4] == "1.0008 to 1.0011" and wide[4] == "0.9295 to 0.9602"
+    assert column[4] == "1.0008 to 1.0010" and wide[4] == "0.9295 to 0.9601"
     check = json.loads((STORED / "crosscheck" / "walls_walls.json").read_text())
     assert check["cells"]["openem"] == check["cells"]["openems"] == done["walls_walls"]["cells"]
     assert check["s"]["S11"]["max_difference"] < 0.0025

@@ -33,10 +33,8 @@ pip install -e ".[gpu,tidy3d]"    # 还要运行为 Tidy3D 写的脚本和 noteb
 `cupy-cuda12x` ≥ 13（`gpu` 这个 extra 装的就是它）。`tidy3d` 这个 extra 固定装 2.12.0，这里的全部结果都是在
 这个版本上验证的；2.13 还不支持。CUDA 内核由 cupy 在首次用到时编译，
 装的时候不需要编译步骤，也不需要 nvcc。没有 GPU 的机器上包仍然能 import，不依赖 CUDA 的测试也能跑
-（CI 就是这么配的）。在这样的机器上设 `OPENEM_ENGINE=cpu`，可以用一个 numpy 求解器，速度慢得多，对话界面
-搭出来的问题大多能解（集总端口、偶极子、正入射和斜入射的平面波、色散和有损耗的介质、周期边界和带相位差的
-周期边界）；伴随梯度和少数几种介质、源需要 GPU。见
-[`docs/chat.md`](docs/chat.md)。
+（CI 就是这么配的）。在这样的机器上设 `OPENEM_ENGINE=cpu`，可以用一个 numpy 求解器，速度慢得多，下面
+「支持范围」那张表里的内容几乎都能算；Tidy3D 脚本里的伴随梯度需要 GPU。见 [`docs/chat.md`](docs/chat.md)。
 
 ## 30 秒上手
 
@@ -144,12 +142,15 @@ chat-completions 接口：
 
 | | |
 |---|---|
-| **介质** | `Medium`（可带 `conductivity`）、所有能归约成 `PoleResidue` 的色散介质（`Lorentz`、`Drude`、`Sellmeier`、`Debye`，以及逐格变化的 `CustomPoleResidue`、`CustomLorentz`、`CustomDrude`、`CustomSellmeier`）、`CustomMedium`、`AnisotropicMedium`（对角）、`FullyAnisotropicMedium`（全张量，阶梯化）、结构上的 `PECMedium`、`LossyMetalMedium`（按理想导体放进网格，表面按频段中点的表面电阻损耗功率）、经客户端折算成等效体的 `Medium2D`、时变介质（`modulation_spec`） |
-| **边界** | `PML` / `StablePML`（CPML）、`Absorber`、`Periodic`、`BlochBoundary`、`PECBoundary`、`PMCBoundary`，以及镜像对称面（`symmetry`） |
-| **源** | `PlaneWave`（正入射与斜入射）、`ModeSource`、`PointDipole`、`UniformCurrentSource`、`GaussianBeam`、`TFSF`、`CustomFieldSource`、`CustomCurrentSource` |
+| **介质** | `Medium`（可带 `conductivity`）、所有能归约成 `PoleResidue` 的色散介质（`Lorentz`、`Drude`、`Sellmeier`、`Debye`，以及逐格变化的 `CustomPoleResidue`、`CustomLorentz`、`CustomDrude`、`CustomSellmeier`）、`CustomMedium`、`AnisotropicMedium`（对角）、`FullyAnisotropicMedium`（全张量，阶梯化）、结构上的 `PECMedium`、`LossyMetalMedium`（按理想导体放进网格，表面按频段中点的表面电阻损耗功率；加上 `HammerstadSurfaceRoughness` 或 `HuraySurfaceRoughness` 就算粗糙表面）、没有厚度的薄片（`Medium2D`、`PEC2D`、`Graphene`，折算成一层格子里的等效材料）、`PMCMedium`、时变介质（`modulation_spec`）、非线性介质（`nonlinear_spec`：`NonlinearSusceptibility`、`KerrNonlinearity`、`TwoPhotonAbsorption`，后者包括它产生的自由载流子）。同一个仿真里可以同时有好几种。`em.material_library` 收了光学常数以公式形式发表过的金属、玻璃和晶体 |
+| **形状** | `Box`、`Sphere`、`Cylinder` 和 `PolySlab`（侧壁可以倾斜）、`TriangleMesh`、`GeometryGroup`、`GeometryArray`、`ClipOperation`、`Transformed` |
+| **网格** | `UniformGrid`、`CustomGrid`、`CustomGridBoundaries`、`QuasiUniformGrid`、`AutoGrid`，可以加 `override_structures`、`snapping_points` 和 `layer_refinement_specs` |
+| **边界** | `PML` / `StablePML`（CPML）、`Absorber`、`Periodic`、`BlochBoundary`、`PECBoundary`、`PMCBoundary`、镜像对称面（`symmetry`），以及只吸收一种波或一个模式的吸收面：外壁上的 `ABCBoundary` 和 `ModeABCBoundary`、区域内部的 `InternalAbsorber`，还有模式源周围的 `PECFrame` |
+| **源** | `PlaneWave`（正入射与斜入射；斜入射可以固定沿表面的波矢，也可以在整个频段里固定角度）、`ModeSource`（弯曲波导、和截面斜交的波导也可以）、`PointDipole`、`UniformCurrentSource`、`GaussianBeam`、`AstigmaticGaussianBeam`、`ThinLensBeam`、`TFSF`（任意角度，也可以放在分层介质里）、`CustomFieldSource`、`CustomCurrentSource`，这些源可以混着用 |
+| **集总元件** | `LumpedResistor`、`CoaxialLumpedResistor`，以及带 `RLCNetwork` 或 `AdmittanceNetwork` 的 `LinearLumpedElement` |
 | **端口** | 集总端口（`openem.rf.LumpedPort`）：S 参数、输入阻抗、Touchstone 导出 |
-| **监视器** | `FluxMonitor`（面或盒）、`FluxTimeMonitor`、`FieldMonitor`、`FieldTimeMonitor`、`ModeMonitor`、`ModeSolverMonitor`、`PermittivityMonitor`、`DiffractionMonitor`，以及远场投影监视器（角度域与 k 空间） |
-| **梯度** | 用 `openem.em` 写的仿真由 OpenEM 自己的离散伴随求（`openem.gradient`）：凡是移动介质形状、改变介电常数的参数，以及 `CustomMedium` 里的每个数值，都能求；目标函数可以由模式振幅和某些点上的场组成。`td.Simulation` 走 Tidy3D autograd 接口背后的伴随：介电常数、`CustomMedium` 的逐格像素，以及 `Box` / `Cylinder` / `PolySlab` / `GeometryGroup` 的几何参数 |
+| **监视器** | `FluxMonitor`（面或盒）、`FluxTimeMonitor`、`FieldMonitor`、`FieldTimeMonitor`、`ModeMonitor`、`ModeSolverMonitor`、`ModeTimeMonitor`、`PermittivityMonitor`、`MediumMonitor`、`AuxFieldTimeMonitor`（自由载流子）、`DiffractionMonitor`、和光束的重叠（`GaussianOverlapMonitor`、`AstigmaticGaussianOverlapMonitor`、`ThinLensOverlapMonitor`）、一组散点上的场和介电常数（`PointCloudFieldMonitor`、`PointCloudPermittivityMonitor`）、`DipoleEmissionMonitor`，以及远场投影监视器（按角度、远处的平面、k 空间，还有 `DirectivityMonitor`；二维仿真也可以用） |
+| **梯度** | 用 `openem.em` 写的仿真由 OpenEM 自己的离散伴随求（`openem.gradient`）：凡是移动形状，或者改变介电常数、电导率、色散极点强度的参数，以及 `CustomMedium` 里的每个数值，都能求；目标函数可以由模式振幅、通量、点线面体上的场、衍射级次、端口的量（S 参数、电压、阻抗）和远场组成。`td.Simulation` 走 Tidy3D autograd 接口背后的伴随：介电常数、电导率、`CustomMedium` 的逐格像素，以及 `Box` / `Cylinder` / `PolySlab` / `GeometryGroup` 的几何参数 |
 
 这张表之外的东西一律 fail closed——场景构建器直接抛 `NotImplementedError`，不会悄悄换个别的做法。
 
@@ -275,18 +276,39 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
 
 - **单卡**。不支持多卡，也不支持多机。一个仿真必须放得进一张卡；`install()` 默认拒绝 8000 万格以上的
   场景，要放宽用 `install(max_cells=...)`。
-- **OpenEM 自己的对象支持的范围比 `td.Simulation` 小。** `openem.em` 没有全张量介质、二维材料、时变介质、随位置变化的色散介质、
-  三角网格、`CustomFieldSource` 和远场投影监视器（远场用 `openem.farfield`，从包住结构的盒面上的场算）。`CustomMedium`
-  要配 `subpixel=False`。模式求解器只支持对角的介电常数；和 Tidy3D 的比，同一套网格上直波导的有效折射率相差不超过 6e-11，
-  弯曲波导在 20 nm 的格子上差 3e-3 到 8e-3，斜穿过截面的波导只有一阶收敛。求梯度时，目标函数只能由模式振幅和某些点上的
-  电场组成；用通量、整个面上的场、衍射级次或者端口的量做目标函数会报错，有对称面或者理想导体会移动时也会报错。
+- **求解器能算的，用 OpenEM 自己的对象大多都能写，但不是全部。** 类名、参数名、单位和默认值都照 Tidy3D 公开文档里的
+  接口，不同和缺少的地方有：
+  - `TriangleMesh` 的界面平均靠取样算，网格细时很慢：1280 个三角形的球，直径 40 格，要一分多钟；
+  - `ModeSpec(angle_rotation=True)`、找拐角时的 `distance_threshold` 和 `corner_rounding_collapse_extent`
+    会报错；
+  - 有两个默认值不一样，免得已有的网格和模式不知不觉变了：`AutoGrid.min_steps_per_sim_size` 默认是 None（Tidy3D 是 10）；
+    `ModeSpec.track_freq` 默认是 None，意思是用 `sort_spec` 里的值；
+  - `RunTimeSpec` 按文档取仿真里最高的折射率；Tidy3D 2.12 实际取的是平均值，所以有结构时它的运行时间更短；
+  - `LayerRefinementSpec` 会让网格线穿过薄金属片的拐角，这时就不再用「让金属片的等效宽度和画的一样」的那条规则；
+    写 `corner_snapping=False` 可以保留它；
+  - `em.material_library` 有 59 种材料里的 27 种：石墨烯，和论文给出了公式的那些，后者和同名条目相差不超过 2e-9（硅是 6e-5）。
+    对测量数据表的拟合没有收；任何 `PoleResidue` 都可以自己写极点。
+- **不仿真的内容**：热、半导体里的载流子输运、本征模展开。下面这些会报错，用 `td.Simulation` 也一样：金属表面上的场
+  监视器；传输线的端子模式，以及自动寻找电压、电流路径；固定角度的平面波和别的源、时域监视器、`Absorber`、有损耗的导体，
+  或者全张量、非线性、时变介质一起用。
+- **`openem.em` 的模式求解器**只支持对角的介电常数；和 Tidy3D 的比，同一套网格上直波导的有效折射率相差不超过 6e-11，
+  弯曲波导在 20 nm 的格子上差 3e-3 到 8e-3，斜穿过截面的波导只有一阶收敛。
+- **用 `openem.em` 写的仿真求梯度**，得到的是仿真在这套网格上返回的那个数的斜率，和中心差分相差 0.1% 左右。
+  会移动的理想导体要打开共形处理才能求，相差 1% 左右；带介电张量的介质也是 1%。会报错的有：用时域信号做
+  目标函数、金属片和阶梯化的导体移动、张量介质的形状、磁光项、非线性或随时间变化的介质、固定角度的平面波。
+  有两样东西当作不变：模式源和模式监视器的模场，所以它们所在的平面上不能有会变的东西；吸收层的强度，OpenEM
+  按层里的平均介电常数来定它。结构伸进吸收层时，后一条带来的误差在 12 层时是导数的 2e-4，8 层时最多 1%。
+- **Tidy3D 脚本求形状的梯度**，默认用 Tidy3D 自己的面积分，网格粗的时候和网格上那个数的斜率差得很远（只有
+  几格大的结构，是中心差分的 0.6 到 1.5 倍，小的分量差得更多）。设 `OPENEM_SHAPEGRAD=eps`，就改成对平均后的
+  介电常数求导，13 个测试算例里相差都不超过最大那个导数的 1%。有对称面时，它还会算上只画了一侧的结构的镜像，
+  因为镜像也跟着动；面积分不算镜像，每有一个这样的对称面，结果就只有实际斜率的一半。
 - **输入是 `td.Simulation` 时，网格来自 Tidy3D 客户端**，见开头那段；装了 `tidy3d-extras` 并且有许可时，
   材料也来自它。没有的话，介电常数由 OpenEM 自己平均（`OPENEM_SUBPIXEL=extras` 或 `native` 可以强制用其中
   一种）。两种算法的结果很接近，但不是逐位相同：教程里的波导，用附加包得到的有效折射率是 2.3900，用 OpenEM
   自己的平均是 2.3884，阶梯化则是 2.5775。两条波导只隔两到四格时，网格本身就太粗：例子库里的两个耦合器，
   耦合强度用哪种平均都差 2% 到 11%，差的还不一样多（表在 [`docs/chat.md`](docs/chat.md)）；要用这样的数，
-  先把间隙里的网格加密。OpenEM 自己的平均处理不了随位置变化的介质，遇到时场景构建器退回阶梯化，并且会把
-  这件事打印出来。
+  先把间隙里的网格加密。随位置变化的介质，表面默认按台阶处理，写了 `subpixel=True` 才平均，这一点和 Tidy3D 一样。
+  `ContourPathAveraging` 按 `PolarizedAveraging` 算，会打印一句说明。
 - **导体表面默认按台阶处理，要打开共形处理才按实际形状算。** 共形处理只管有体积的理想导体：金属片和有
   损耗的金属还是原来的办法，伸进吸收层的那部分表面也还是台阶；周期单元之间带相位差时不能用。输入是
   `td.Simulation` 时，设 `OPENEM_PEC=conformal` 打开。
@@ -297,9 +319,9 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
   打开 subpixel 平均（Tidy3D 的默认设置）时，两边一致到 1e-4。
 - **fail closed**。不支持的物理直接抛 `NotImplementedError`，不静默降级——静默降级会让后面的偏差
   归因不到任何地方。
-- **已知的一处非确定性**。通量目标的伴随源是 `CustomCurrentSource`，会展开成几千个点偶极子；批量注入的
-  内核用 `atomicAdd` 累加，float 加法不满足结合律，到达次序一变末位就变。这类梯度只能按容差比
-  （5 次运行实测相对差 4e-7～3.7e-6）。模式目标的梯度和全部正向数据都按位可复现。
+- **已知的一处非确定性**。伴随源是 `CustomCurrentSource`，最多会展开成几千个点偶极子；批量注入的
+  内核用 `atomicAdd` 累加，float 加法不满足结合律，到达次序一变末位就变。梯度只能按容差比
+  （通量目标 5 次运行实测相对差 4e-7～3.7e-6）。全部正向数据都按位可复现。
 - **仿真描述里的损耗角正切默认只在频段中点成立；写上 `"loss": "wideband"`，它在整个频段上都成立。**
   默认的做法是把介质损耗折算成一个电导率，取的是让损耗角正切在频段中点正好等于给定值的那个电导率；在别的
   频率上，材料表现出来的损耗角正切是给定值乘以「中点频率 ÷ 该频率」。频段上下限相差超过两倍时，描述构建器

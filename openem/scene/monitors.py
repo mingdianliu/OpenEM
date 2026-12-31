@@ -12,10 +12,11 @@ import numpy as np
 from openem import flux as flux_mod
 from openem import waveform
 from openem.grid import Grid, normal_axis, transverse_axes
-from openem.scene import modes, projection
+from openem.scene import boundaries, derived, mode_time, modes, projection
 from openem.scene._util import plane_index, sign_of
 from openem.model import (
     ModeMonitorSpec,
+    ModeTimeMonitor,
     COMPONENTS,
     FieldMonitor,
     FieldTimeMonitor,
@@ -128,19 +129,6 @@ def _refuse_monitor_extras(mon, allow_interval_space: bool = False) -> None:
         )
 
 
-def _refuse_apodization(mon) -> None:
-    """Monitor types that get expanded into other monitors (mode monitors) would drop the
-    apodization, so they can only be refused.
-
-    Projection monitors are not in this group: ``projection.surface_monitors`` passes the
-    apodization straight into the face monitors.
-    """
-    if _apodization(mon) is not None:
-        raise NotImplementedError(
-            f"monitor {mon.name} ({type(mon).__name__}) carries an apodization; this kind of "
-            "monitor does not support apodization yet")
-
-
 def _time_window(sim: td.Simulation, mon) -> tuple[int, int, int, int]:
     """``(step_begin, step_end, interval, num_slots)`` of a time-domain monitor.
 
@@ -148,7 +136,7 @@ def _time_window(sim: td.Simulation, mon) -> tuple[int, int, int, int]:
     here.
     """
     beg, end = (int(v) for v in mon.time_inds(np.asarray(sim.tmesh)))
-    interval = int(mon.interval)
+    interval = int(mon.interval or 1)
     num_slots = (max(end - beg, 0) + interval - 1) // interval
     return beg, end, interval, num_slots
 
@@ -177,7 +165,8 @@ def field_time_monitor(sim: td.Simulation, mon, grid: Grid) -> FieldTimeMonitor:
     _refuse_monitor_extras(mon, allow_interval_space=True)
     beg, end, interval, num_slots = _time_window(sim, mon)
     origin, box = _monitor_box(mon, grid)
-    comps = tuple(COMPONENTS.index(str(f)) for f in mon.fields)
+    # Nfx, the density of the carriers in an AuxFieldTimeMonitor, belongs to Ex, and so on
+    comps = tuple(COMPONENTS.index(str(f).replace("Nf", "E")) for f in mon.fields)
 
     nbytes = len(comps) * num_slots * box[0] * box[1] * box[2] * 4
     if nbytes > TIME_BUFFER_LIMIT_BYTES:
@@ -294,13 +283,6 @@ def flux_time_monitor(sim: td.Simulation, mon, grid: Grid) -> FluxTimeMonitor:
     ``frac=0`` and takes exactly the same arithmetic as sitting on the boundary.
     """
     _refuse_monitor_extras(mon)
-    if all(float(v) > 0 for v in mon.size):
-        raise NotImplementedError(
-            f"monitor {mon.name} is a 3-D FluxTimeMonitor (a closed box), not supported yet; in "
-            "the validation set NanobeamCavity splits the box into six planes itself")
-    if getattr(mon, "exclude_surfaces", None):
-        raise NotImplementedError(
-            f"monitor {mon.name} carries exclude_surfaces, not supported yet")
     ax = normal_axis(mon.size)
     e = grid.axes[ax].edges
     x0 = float(mon.center[ax]) * UM
@@ -326,7 +308,8 @@ def flux_time_monitor(sim: td.Simulation, mon, grid: Grid) -> FluxTimeMonitor:
         interval=interval,
         num_slots=num_slots,
     )
-    flux_mod.flux_time_geometry(grid, out)   # fail closed: verify interpolation and face range now
+    # fail closed: verify interpolation and face range now
+    flux_mod.flux_time_geometry(grid, out, boundaries.bloch_vector(sim))
     return out
 
 
@@ -334,10 +317,8 @@ def permittivity_monitor(sim: td.Simulation, mon, grid: Grid) -> PermittivityMon
     """``td.PermittivityMonitor`` → :class:`PermittivityMonitor`.
 
     **apodization is not checked**: it windows a time integral, and ε does not depend on time.
-    ``interval_space`` still has to be checked, because spatial downsampling would make the number
-    of output points disagree.
+    ``interval_space`` thins the points when the data are put together.
     """
-    _refuse_monitor_extras(mon)
     origin, box = _monitor_box(mon, grid)
     return PermittivityMonitor(
         name=mon.name,
@@ -359,6 +340,8 @@ class MonitorSet:
     projection: list[ProjectionMonitor] = dataclasses.field(default_factory=list)
     box_flux: list[BoxFluxMonitor] = dataclasses.field(default_factory=list)
     mode: list[ModeMonitorSpec] = dataclasses.field(default_factory=list)
+    mode_time: list[ModeTimeMonitor] = dataclasses.field(default_factory=list)
+    carrier_time: list[FieldTimeMonitor] = dataclasses.field(default_factory=list)
 
 
 def _diffraction_as_flux(mon) -> td.FluxMonitor:
@@ -366,7 +349,8 @@ def _diffraction_as_flux(mon) -> td.FluxMonitor:
     (the same as a FluxMonitor); the near-field to diffraction-order FFT happens on the readout
     side (nb.backend._diffraction_data)."""
     return library(mon).FluxMonitor(center=mon.center, size=mon.size, freqs=mon.freqs,
-                                    name=mon.name, normal_dir=mon.normal_dir)
+                                    name=mon.name, normal_dir=mon.normal_dir,
+                                    apodization=mon.apodization)
 
 
 def _box_flux(sim: td.Simulation, mon, grid: Grid) -> tuple[list[FluxMonitor], BoxFluxMonitor]:
@@ -393,6 +377,23 @@ def _box_flux(sim: td.Simulation, mon, grid: Grid) -> tuple[list[FluxMonitor], B
     return faces, BoxFluxMonitor(name=mon.name, face_names=tuple(names))
 
 
+def _box_flux_time(sim: td.Simulation, mon, grid: Grid
+                   ) -> tuple[list[FluxTimeMonitor], BoxFluxMonitor]:
+    """:func:`_box_flux` for a FluxTimeMonitor with a volume."""
+    excluded = set(getattr(mon, "exclude_surfaces", None) or ())
+    faces = []
+    for ax, name in enumerate("xyz"):
+        for sign, at in zip("-+", (mon.bounds[0][ax], mon.bounds[1][ax])):
+            if f"{name}{sign}" in excluded:
+                continue
+            center, size = list(mon.center), list(mon.size)
+            center[ax], size[ax] = at, 0.0
+            faces.append(flux_time_monitor(sim, mon.updated_copy(
+                center=center, size=size, normal_dir=sign, exclude_surfaces=None,
+                name=BOX_FACE_NAME.format(name=mon.name, axis=name, sign=sign)), grid))
+    return faces, BoxFluxMonitor(name=mon.name, face_names=tuple(f.name for f in faces))
+
+
 def build(sim: td.Simulation, grid: Grid) -> MonitorSet:
     """Every monitor, dispatched by type.
 
@@ -406,10 +407,11 @@ def build(sim: td.Simulation, grid: Grid) -> MonitorSet:
     """
     out = MonitorSet()
     for mon in sim.monitors:
+        if hasattr(getattr(mon, "mode_spec", None), "impedance_specs"):
+            modes.check_impedance_paths(mon)
         if modes.is_mode_monitor(mon):
             # expanded into one planar FieldMonitor; the mode decomposition is done in
             # ``scene/modes.py``
-            _refuse_apodization(mon)
             fm = modes.plane_monitor(mon)
             out.field.append(field_monitor(sim, fm, grid))
             out.mode.append(ModeMonitorSpec(name=mon.name, plane_name=fm.name))
@@ -423,17 +425,28 @@ def build(sim: td.Simulation, grid: Grid) -> MonitorSet:
                 name=mon.name,
                 surface_names=tuple(fm.name for fm, _, _ in faces),
                 normal_dirs=tuple(sign for _, sign, _ in faces)))
+        elif derived.is_derived(mon):
+            out.field.extend(field_monitor(sim, part, grid) for part in derived.recorded(sim, mon))
         elif is_a(mon, "PermittivityMonitor"):
             out.permittivity.append(permittivity_monitor(sim, mon, grid))
+        elif is_a(mon, "ModeTimeMonitor"):
+            out.mode_time.append(mode_time.monitor(sim, mon, grid, _time_window(sim, mon)))
+        elif is_a(mon, "AuxFieldTimeMonitor"):
+            out.carrier_time.append(field_time_monitor(sim, mon, grid))
         elif is_a(mon, "FieldTimeMonitor"):
             out.field_time.append(field_time_monitor(sim, mon, grid))
         elif is_a(mon, "FluxTimeMonitor"):
-            out.flux_time.append(flux_time_monitor(sim, mon, grid))
+            if all(v > 0 for v in mon.size):
+                faces, box = _box_flux_time(sim, mon, grid)
+                out.flux_time.extend(faces)
+                out.box_flux.append(box)
+            else:
+                out.flux_time.append(flux_time_monitor(sim, mon, grid))
         elif type(mon).__name__ == "DiffractionMonitor":
             out.flux.append(flux_monitor(sim, _diffraction_as_flux(mon), grid))
         elif is_a(mon, "FieldMonitor"):
             out.field.append(field_monitor(sim, mon, grid))
-        elif type(mon).__name__ == "ModeSolverMonitor":
+        elif type(mon).__name__ in ("ModeSolverMonitor", "MicrowaveModeSolverMonitor"):
             # Mode profile monitor: it needs no FDTD field and is computed at assembly time with
             # tidy3d's local mode solver (the ModeSolverMonitor branch of nb.backend.build).
             continue
@@ -446,8 +459,6 @@ def build(sim: td.Simulation, grid: Grid) -> MonitorSet:
                 out.flux.append(flux_monitor(sim, mon, grid))
         else:
             raise NotImplementedError(
-                f"only FluxMonitor / FluxTimeMonitor / FieldMonitor / "
-                f"FieldTimeMonitor / PermittivityMonitor / ModeMonitor are supported, "
-                f"got {type(mon).__name__} ({mon.name})"
+                f"a {type(mon).__name__} ({mon.name}) is not supported yet"
             )
     return out

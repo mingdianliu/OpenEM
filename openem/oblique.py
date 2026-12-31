@@ -46,7 +46,7 @@ from __future__ import annotations
 import numpy as np
 
 __all__ = ["BAND", "REACH", "EDGE", "SPECTRUM_LEFT", "grazing", "angle", "pulse_width",
-           "factors", "corrections"]
+           "factors", "corrections", "of_all"]
 
 C0 = 299_792_458.0
 
@@ -66,6 +66,9 @@ EDGE = 2.0
 #: Largest part of its peak that the spectrum of the pulse may still have at the grazing
 #: frequency (:func:`corrections`).
 SPECTRUM_LEFT = 1e-3
+
+#: The sine of the largest angle, against the axis of the wave, that :func:`of_all` makes.
+STEEPEST = 0.95
 
 
 def grazing(f0: float, theta0: float) -> float:
@@ -236,6 +239,19 @@ def corrections(whole: np.ndarray, half: np.ndarray, dt: float, band, f0: float,
         raise ValueError("the pulses of a plane wave at an angle came out with values that are "
                          "not numbers; this is a defect of openem.oblique")
     return a_e, a_h
+
+
+def of_all(whole: np.ndarray, half: np.ndarray, dt: float, f0: float, sines, index: float, pol: str,
+           dz_h: float, dz_e: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """As :func:`corrections`, for a pulse and a band of any width: the wave of the continuum at every
+    frequency from :data:`STEEPEST` on, and nothing changed at ``f0``. Slower frequencies, down to those
+    that do not travel at all, keep the factors of that angle: what they carry is not a plane wave of unit
+    power, but it does not grow without bound either."""
+    fr = np.fft.fftfreq(np.size(whole), dt)
+    lowest, highest = _limits(f0, sines, index, dz_h, None, (None, None))
+    f = np.clip(np.abs(fr), min(lowest / STEEPEST, f0), max(highest, f0))
+    g_e, g_h = (np.where(fr <= 0.0, g, np.conj(g)) for g in factors(f, f0, sines, index, pol, dz_h, dz_e))
+    return (np.fft.ifft(np.fft.fft(whole) * (g_e - 1.0)), np.fft.ifft(np.fft.fft(half) * (g_h - 1.0)))
 
 
 def _fade(x) -> np.ndarray:

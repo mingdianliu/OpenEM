@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Mingdian Liu
 """Shared pieces of the disk cache: hashing a model's spatial arrays, the cache root, atomic writes.
 
-Shared by the eps cache (media.epsilon_complex) and the mode basis cache (modes._cached_solve).
+Shared by the eps cache (media.epsilon_complex) and the mode basis cache (modes.cached_solve).
 """
 
 from __future__ import annotations
@@ -64,6 +64,11 @@ def hash_data_arrays(obj, h, depth: int = 0) -> None:
     vals = getattr(obj, "values", None)          # an xarray DataArray
     if isinstance(vals, np.ndarray):
         h.update(np.ascontiguousarray(vals).tobytes())
+        # and where the values lie: the same pixels moved by half a pixel are another medium
+        coords = getattr(obj, "coords", {})
+        for name in sorted(coords, key=str):
+            h.update(str(name).encode())
+            h.update(np.ascontiguousarray(np.asarray(coords[name])).tobytes())
         return
     flds = getattr(obj, "model_fields", None) or getattr(obj, "__fields__", None)
     if flds:

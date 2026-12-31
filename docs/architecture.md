@@ -45,11 +45,21 @@ openem/
 │   ├── modes.py           模式源与 ModeMonitor：把平面上的场投影到导波模式
 │   ├── mode_ahead.py      显卡计算的同时另开几个进程，先把 ModeMonitor 要用的导波模式解出来
 │   ├── monitors.py        通量 / 频域场 / 时域场三类监视器
-│   ├── projection.py      远场投影监视器拆成六个面的近场监视器，变换本身交给客户端
+│   ├── derived.py         由别的监视器算出来的监视器：和光束的重叠、散点上的场、偶极子辐射，先拆成场监视器
+│   ├── mode_time.py       ModeTimeMonitor：每一步的模式振幅
+│   ├── oneway.py          ABCBoundary、ModeABCBoundary、InternalAbsorber：只让一种波或一个模式出去的面，以及源外面的导体框
+│   ├── projection.py      远场投影监视器拆成六个面的近场监视器；变换本身，td.Simulation 交给客户端，openem.em 的用 farfield.py
+│   ├── graded.py          极点随位置变化的色散介质（CustomPoleResidue 这一类）：每格一组自己的极点
+│   ├── nonlinear.py       非线性介质（nonlinear_spec）：三阶极化率、Kerr、双光子吸收和它产生的自由载流子
+│   ├── magnetic.py        理想磁导体（PMCMedium）：里面的 H 保持为零
+│   ├── mirror.py          有对称面时，把只画在上半边的结构补成两边都有
+│   ├── balls.py           由上千个球组成的一组结构：用最近的球心判断一个点在不在里面
+│   ├── unread.py          求解器不会理会的设置：改变物理的报错，只影响精细程度的打印一次说明
 │   ├── modulation.py      时变介质（modulation_spec）的提取与 fail closed
 │   ├── subpixel.py        local subpixel 的全局开关，以及 subpixel 平均由谁来算（附加包还是 OpenEM 自己）
 │   ├── geometry.py        OpenEM 自己的 subpixel 平均：把仿真里的结构交给 mixing.py，得到每个分量的 ε
 │   ├── meshing.py         OpenEM 自己的网格：从结构里收集要求交给 mesh.py，网格线再写回 Simulation
+│   ├── refinement.py      网格的额外要求：override_structures、snapping_points、金属层的拐角和窄缝
 │   ├── ports.py           集总端口：从 sim.attrs 读出来，落到网格上
 │   ├── surface.py         真实金属的表面损耗：金属仍是理想导体，表面电阻（或整个频段上的表面阻抗）加在贴着表面的 H 上
 │   ├── rim.py             带厚度的铜箔在金属片边缘多出来的那部分损耗
@@ -61,9 +71,12 @@ openem/
 │
 ├── nb/                    运行、组装结果，以及 Tidy3D 脚本和 notebook 的接入
 │   ├── backend.py         openem.run 和被接管的 web.run：建场景 → 求解 → 归一化 → 组装 SimulationData
+│   ├── derived.py         scene/derived.py 那些监视器的数据：由记录下来的场算出来
+│   ├── tasks.py           web.upload / start / monitor / load / download：仿真留在本机，load 时才求解
 │   ├── solve_worker.py    解一个场景（内存里的，或者 scene.npz），结果存成 ours.npz，也可当子进程用
 │   ├── autograd_hook.py   钩子本体：接管 tidy3d 的正向 / 伴随入口，以及 Job / Batch 壳
-│   └── shapegrad.py       几何参数的伴随梯度，改走 ε 图扰动的离散链式法则
+│   ├── field_adjoint.py   场和模式监视器的伴随源：把读数的权重原样转置，放到每个采样点上
+│   └── shapegrad.py       几何参数和介质参数的伴随梯度，改走 ε 图扰动的离散链式法则
 │
 ├── solver.py              主循环：每步按 update_h → 注入 → update_e → 注入 → 色散 → 吸收 → 采样发射内核
 ├── device.py              CUDA 侧的唯一入口：内核编译、发射、内核级计时
@@ -81,6 +94,7 @@ openem/
 ├── fusion.py              各条融合与快路径的门槛和发射参数
 ├── pitch.py               数组 pitch / pad / 上传工具（z 维 pitch 的唯一出处）
 ├── readout.py             监视器的步内采样、批清算与读出
+├── plane_time.py          场以外的时域采样：面上的功率、模式振幅、自由载流子密度
 ├── flux.py                相量 → 坡印廷矢量 → 平面通量
 ├── colocate.py            Yee 原位 → 监视器坐标的共位
 ├── fold.py                对称性折叠：按 symmetry 折成半域 / 四分之一域 / 八分之一域（目前只用于测速，
@@ -90,12 +104,16 @@ openem/
 ├── shutoff.py             早停判据，三个量任一达标即停
 ├── apodization.py         切趾：频域监视器 DFT 累加的时间窗
 ├── tfsf1d.py              TFSF 盒的 1D 辅助网格
-├── tfsf_oblique.py        斜入射 TFSF：辅助线沿 k̂，盒壳按投影位置插值
+├── tfsf_oblique.py        TFSF 盒壳上每一格要的入射场在表里的位置；斜入射时辅助线沿 k̂，按投影位置插值
+├── tfsf_column.py         斜入射或放在分层介质里的 TFSF 盒：入射波由沿注入轴的一列格子算出来
+├── oneway.py              单向吸收面上的 E 怎么更新：系数表和 numpy 实现
+├── tilted.py              在整个频段里保持同一个角度的平面波：换到沿表面推迟的时间里算（只见 numpy）
+├── tilted_gpu.py          上一条在 GPU 上的推进
 ├── oblique.py             周期单元里斜入射的平面波：每个频率的角度、一次运行能覆盖的频段、源随频率的修正（只见 numpy）
 ├── waveform.py            源的时间波形与频谱：调用仿真里脉冲对象自己的函数，逐步采样成表
 ├── serialize.py           Scene 的 npz 存取
 ├── results.py             求解结果的数据类
-├── knobs.py               60 个 OPENEM_* 环境变量的总表：默认值、类别、用途
+├── knobs.py               61 个 OPENEM_* 环境变量的总表：默认值、类别、用途
 ├── units.py               长度单位
 │
 ├── rf.py                  集总端口的用户接口：LumpedPort、solve、S 参数 / 输入阻抗 / Touchstone
@@ -104,7 +122,8 @@ openem/
 ├── raster.py              各种形状在一个平均体积里占多少体积（只见 numpy）
 ├── mixing.py              subpixel 平均：按体积分数和界面法向混合出每格的 ε（只见 numpy）
 ├── waveguide.py           波导模式：在 Yee 网格的一个截面上解特征值问题，直波导、弯曲波导、斜穿过截面的波导（只用 numpy 和 scipy）
-├── gradient.py            em.Simulation 的梯度：再跑一次把模式（或点源）从监视器发回去的仿真，两份场相乘
+├── gradient.py            em.Simulation 的梯度：再跑一次，电流放在监视器读过的每个采样点上，两份场相乘
+├── pullback.py            目标函数对监视器数据的导数 → 对网格上每个采样点的导数（各种读数的转置）
 ├── spec.py                用纯数据写的仿真描述：检查、补默认值、建成 Simulation（用 OpenEM 自己的网格）
 ├── wideband.py            在一个频段上拟合弛豫项：虚部不随频率变的介电常数、(jω)^(-1/2)（只见 numpy）
 ├── farfield.py            远场：包住结构的长方体表面上的场 → 方向图、方向性系数、辐射功率（只见 numpy）
@@ -124,7 +143,7 @@ openem/
 ├── autograd_hook.py       转发 shim → nb/autograd_hook.py
 ├── shapegrad.py           转发 shim → nb/shapegrad.py
 │
-└── kernels/               19 个 .cu 文件，一共 63 个内核，全是 extern "C" __global__
+└── kernels/               22 个 .cu 文件，一共 78 个内核，全是 extern "C" __global__
     ├── yee.cu             通用非均匀 Yee 更新 + 三轴 CPML（每轴独立地是周期或吸收，介质可有损）
     ├── yee_lean.cu        内域瘦内核 + 边界壳分治（默认关，实测更慢）
     ├── yee_habs.cu        update_h 与 H 族吸收衰减融成一个内核
@@ -140,6 +159,9 @@ openem/
     ├── absorber.cu        绝热吸收体：按层渐变的匹配有损介质
     ├── absorb_batch.cu    吸收层衰减批量版，一次发射覆盖所有 slab
     ├── modulation.cu      时变介质：每步把被调制格子的 ca/cb 换成当步的值
+    ├── nonlinear.cu       非线性介质的格子：线性更新之后解一个三次方程
+    ├── oneway.cu          单向吸收面上的 E
+    ├── tilted.cu          固定角度的平面波多出来的那一步：从换过的未知量解出 E 和 H
     ├── surface.cu         真实金属的表面损耗：单个频率的表面电阻，以及整个频段上的表面阻抗（表面旁的 H、铜箔边缘上的 E）
     ├── conformal.cu       弯曲的理想导体表面：被表面切到的面，H 的增量按留在外面的面积补足
     ├── dft_sub.cu         远场投影的面监视器只累加切向分量
@@ -214,12 +236,13 @@ S 参数、输入阻抗、场                   存进项目文件夹，页面�
 
 autograd 的逆设计走 `nb/autograd_hook.py`：tidy3d 的 `local_gradient` 模式自己加监视器、
 自己造伴随源、自己组装梯度，执行只从「正向」和「伴随」两个口下去；钩子把这两个口换成 OpenEM，
-梯度组装仍然是 tidy3d 那套。几何参数的梯度由 `nb/shapegrad.py` 改走 ε 图扰动的离散链式法则
+梯度组装仍然是 tidy3d 那套。场和模式监视器的伴随源由 `nb/field_adjoint.py` 换成读数的严格转置；
+设 `OPENEM_SHAPEGRAD=eps` 时，几何参数和介质参数的梯度由 `nb/shapegrad.py` 改走 ε 图扰动的离散链式法则
 ——它算的是**离散目标函数**的斜率，而不是连续形状导数的面积分。
 
 ## 开关
 
-60 个 `OPENEM_*` 环境变量都在 `openem/knobs.py` 登记（默认值、类别、用途），分三类：
+61 个 `OPENEM_*` 环境变量都在 `openem/knobs.py` 登记（默认值、类别、用途），分三类：
 
 - `perf` 性能开关：切换后结果**逐位不变**，只影响速度和显存，每条都有哨兵测试守着；
 - `policy` 口径开关：会改结果，只在对照实验里用；

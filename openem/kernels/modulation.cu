@@ -3,9 +3,8 @@
 // Time-modulated media (modulation_spec): each step, replace ca/cb of the modulated cells with
 // that step's values.
 //
-// Physics and discretization. A modulated cell is lossless and non-dispersive (the build side
-// fails closed otherwise), with the constitutive relation D = eps0 * eps(t) * E and
-// eps(t) = eps_s + delta_eps(t), where
+// Physics and discretization. The constitutive relation of a modulated cell is
+// D = eps0 * eps(t) * E with eps(t) = eps_s + delta_eps(t), where
 //
 //   delta_eps(t) = amp * cos(omega*t - phi)
 //
@@ -19,14 +18,18 @@
 //   eps0 * eps^{n+1} * E^{n+1} = eps0 * eps^n * E^n + dt * curl H^{n+1/2}
 //   => E^{n+1} = [eps^n/eps^{n+1}] E^n + [(dt/eps0)/eps^{n+1}] * curl H
 //
+// With a conductivity, itself modulated in the same way or not, the current sigma(t_{n+1/2}) *
+// (E^{n+1} + E^n)/2 is moved to the left as in the static update.
+//
 // That is exactly the shape of update_e's ca/cb (ca = eps^n/eps^{n+1},
 // cb = (dt/eps0)/eps^{n+1}), so **update_e needs no change**: this kernel runs just before
 // update_e each step and rewrites only the modulated cells' ca/cb. A scene with no modulation
 // never launches it at all and stays bitwise unchanged, on a single code path, the same way the
 // absorber does it.
 //
-// The trigonometry is not done in the kernel. Each step the host computes two pairs of scalars in
-// float64, (cos omega*t, sin omega*t) at t_n and at t_{n+1}, and passes them in. A cell's own
+// The trigonometry is not done in the kernel. For each step and modulation frequency the host
+// computes three pairs of scalars in float64, (cos omega*t, sin omega*t) at t_n, t_{n+1} and
+// t_{n+1/2}, and passes them in. A cell's own
 // phase is expanded with the angle-sum formula:
 //   cos(omega*t - phi) = cos(omega*t) * cos(phi) + sin(omega*t) * sin(phi)
 // with cos(phi) and sin(phi) precomputed into a table at build time. This avoids the precision
@@ -45,19 +48,23 @@ extern "C" __global__ void modulate_coeffs(
     const float* __restrict__ sph,        // sin(phi)
     const float* __restrict__ eps_stat,   // static eps_s, subpixel averaging included
     const int* __restrict__ comp, const int* __restrict__ cell,
-    const float* __restrict__ cs_tab,     // (n_total, 4) = [c0, s0, c1, s1], computed by the host
-                                          // in float64 then narrowed to f32
+    const int* __restrict__ which,        // the modulation frequency of the entry
+    const float* __restrict__ cs_tab,     // (n_total, nf, 6) = [c0, s0, c1, s1, ch, sh], computed
+                                          // by the host in float64 then narrowed to f32
     const float* __restrict__ sd,         // s = sigma*dt/(2*eps0); all zero when lossless
+    const float* __restrict__ sa,         // the modulation of s, amplitude * (cos phi, sin phi)
+    const float* __restrict__ sb,
+    const int* __restrict__ which_s,
     const float* __restrict__ gg,          // implicit dispersion coupling G; all zero when non-dispersive
     const int* __restrict__ step,
     const float dte,                      // dt / ε₀
-    const int n_entry)
+    const int nf, const int n_entry)
 {
     const int e = blockIdx.x * blockDim.x + threadIdx.x;
     if (e >= n_entry) return;
 
-    const float c0 = cs_tab[4 * (*step) + 0], s0 = cs_tab[4 * (*step) + 1];
-    const float c1 = cs_tab[4 * (*step) + 2], s1 = cs_tab[4 * (*step) + 3];
+    const float* cs = cs_tab + 6 * (nf * (*step) + which[e]);
+    const float c0 = cs[0], s0 = cs[1], c1 = cs[2], s1 = cs[3];
     const int c = comp[e], id = cell[e];
     const float a = amp[e], cp = cph[e], sp = sph[e];
     const float e0 = eps_stat[e] + a * (c0 * cp + s0 * sp);   // eps(t_n)
@@ -66,7 +73,8 @@ extern "C" __global__ void modulate_coeffs(
     // eps_inf at step n and the denominator at step n+1. With s = G = 0 this collapses back to
     // exactly e0/e1, since subtracting and adding zero are exact in IEEE754, so a lossless
     // non-dispersive scene is bitwise identical to before this was added.
-    const float s = sd[e], g = gg[e];
+    const float* ch = cs_tab + 6 * (nf * (*step) + which_s[e]);
+    const float s = sd[e] + (sa[e] * ch[4] + sb[e] * ch[5]), g = gg[e];
     const float den = e1 + s + g;
     const float ca = (e0 - s) / den;
     const float cb = dte / den;

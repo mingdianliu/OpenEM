@@ -12,9 +12,9 @@ from typing import NamedTuple
 import cupy as cp
 import numpy as np
 
-from openem import cpml, tfsf_oblique, tfsf1d
+from openem import cpml, tfsf_column, tfsf_oblique, tfsf1d
 from openem.device import grid_1d, grid_2d
-from openem.grid import cyclic_axes, ravel_cells
+from openem.grid import ravel_cells
 from openem.model import Scene
 from openem.pitch import Dims, _f32, _f64, _pitch, _repitch_cells
 
@@ -153,93 +153,46 @@ def _tfsf_refuse_bad_placement(sc: Scene, t, n_total: int) -> None:
             f"{t.ex_inc.size} points (nominal step count {sc.num_time_steps}).")
 
 
-def _tfsf_face_corrections(t, grid, strides, nk_e: int, ch: float):
-    """The 16 face-correction descriptors of normal-incidence TFSF: ``(e_corr, h_corr)``.
-
-    Which correction lands on which face, and where the coefficients come from, is the table in
-    the :func:`_tfsf_box` docstring; this transcribes it term by term. The half with a zero
-    coefficient (the absent polarization component) is not generated.
-    """
-    a = t.axis
-    u, v = cyclic_axes(a)
-    bu, bv = float(t.pol_u), float(t.pol_v)
-    alo, ahi = t.box_lo[a], t.box_hi[a]
-    ulo, uhi = t.box_lo[u], t.box_hi[u]
-    vlo, vhi = t.box_lo[v], t.box_hi[v]
-    dl_a, dld_a = grid.axes[a].dl, grid.axes[a].dl_dual
-    dl_u, dld_u = grid.axes[u].dl, grid.axes[u].dl_dual
-    dl_v, dld_v = grid.axes[v].dl, grid.axes[v].dl_dual
-
-    def _corr(out, comp, fixed_ax, fixed_idx, p_ax, np_, q_ax, nq_,
-              coef, c0, cq_follow_a):
-        """One face-correction descriptor. Nothing is generated when coef is 0 (the half where
-        the polarization component is absent).
-
-        The parameters are deliberately flat rather than packed: the 16 calls below are one
-        aligned table with one meaning per column, and grouping parentheses would only blur it.
-        """
-        if coef == 0.0:
-            return
-        pt = [0, 0, 0]
-        pt[fixed_ax] = fixed_idx
-        pt[p_ax] = (ulo if p_ax == u else (vlo if p_ax == v else alo))
-        pt[q_ax] = (ulo if q_ax == u else (vlo if q_ax == v else alo))
-        base = pt[0] * strides[0] + pt[1] * strides[1] + pt[2] * strides[2]
-        out.append({
-            "comp": comp,
-            "coef": np.float32(coef),
-            # Table column positions are real numbers (oblique incidence interpolates, see
-            # kernels/tfsf.cu). Normal incidence always passes integer values, so w in the
-            # kernel is exactly 0 and it reads back the end column itself: bitwise unchanged.
-            "c0": np.float64(c0),
-            "cp": np.float64(0.0),
-            "cq": np.float64(1.0 if cq_follow_a else 0.0),
-            "base": np.int64(base),
-            "sp": np.int64(strides[p_ax]), "sq": np.int64(strides[q_ax]),
-            "np": np.int32(np_), "nq": np.int32(nq_),
-            "launch": grid_2d(np_, nq_),
-        })
-
-    nu_c, nu_e = uhi - ulo, uhi - ulo + 1
-    nv_c, nv_e = vhi - vlo, vhi - vlo + 1
-    na_c, na_e = ahi - alo, ahi - alo + 1
-
-    e_corr: list[dict] = []      # E step, row = hy_tab[n]
-    h_corr: list[dict] = []      # H step, row = ex_tab[n]
-    # E_u on the a faces (E_u: u cells x v edges)
-    _corr(e_corr, u, a, alo, u, nu_c, v, nv_e, +bu / dld_a[alo], 0, False)
-    _corr(e_corr, u, a, ahi, u, nu_c, v, nv_e, -bu / dld_a[ahi], nk_e, False)
-    # E_v on the a faces (E_v: u edges x v cells)
-    _corr(e_corr, v, a, alo, u, nu_e, v, nv_c, +bv / dld_a[alo], 0, False)
-    _corr(e_corr, v, a, ahi, u, nu_e, v, nv_c, -bv / dld_a[ahi], nk_e, False)
-    # E_a on the u faces (E_a: v edges x a cells; the H table column follows a, column 1 = cell alo)
-    _corr(e_corr, a, u, ulo, v, nv_e, a, na_c, -bu / dld_u[ulo], 1, True)
-    _corr(e_corr, a, u, uhi, v, nv_e, a, na_c, +bu / dld_u[uhi], 1, True)
-    # E_a on the v faces (E_a: u edges x a cells)
-    _corr(e_corr, a, v, vlo, u, nu_e, a, na_c, -bv / dld_v[vlo], 1, True)
-    _corr(e_corr, a, v, vhi, u, nu_e, a, na_c, +bv / dld_v[vhi], 1, True)
-    # H_v on the a cells (H_v: u cells x v edges)
-    _corr(h_corr, v, a, alo - 1, u, nu_c, v, nv_e, +bu * ch / dl_a[alo - 1], 0, False)
-    _corr(h_corr, v, a, ahi, u, nu_c, v, nv_e, -bu * ch / dl_a[ahi], nk_e - 1, False)
-    # H_u on the a cells (H_u: u edges x v cells)
-    _corr(h_corr, u, a, alo - 1, u, nu_e, v, nv_c, -bv * ch / dl_a[alo - 1], 0, False)
-    _corr(h_corr, u, a, ahi, u, nu_e, v, nv_c, +bv * ch / dl_a[ahi], nk_e - 1, False)
-    # H_a on the v cells (H_a: u cells x a edges; E table column 0 = edge alo)
-    _corr(h_corr, a, v, vlo - 1, u, nu_c, a, na_e, -bu * ch / dl_v[vlo - 1], 0, True)
-    _corr(h_corr, a, v, vhi, u, nu_c, a, na_e, +bu * ch / dl_v[vhi], 0, True)
-    # H_a on the u cells (H_a: v cells x a edges)
-    _corr(h_corr, a, u, ulo - 1, v, nv_c, a, na_e, +bv * ch / dl_u[ulo - 1], 0, True)
-    _corr(h_corr, a, u, uhi, v, nv_c, a, na_e, -bv * ch / dl_u[uhi], 0, True)
-    return e_corr, h_corr
+def _tfsf_column(sc: Scene, t, n_total: int) -> dict:
+    """What a box needs whose incident wave is stepped as a column of cells
+    (:mod:`openem.tfsf_column`): the two tables, ``(steps, columns * 3)`` complex, and the
+    arguments of ``tfsf_face_e`` / ``tfsf_face_h`` for every face."""
+    _tfsf_refuse_bad_placement(sc, t, n_total)
+    e_tab, h_tab = tfsf_column.tables(t, sc.dt, n_total)
+    _, ny, nz = sc.shape
+    nzp = _pitch(nz)
+    strides = (ny * nzp, nzp, 1)
+    sides = []
+    for table, faces in zip((h_tab, e_tab),
+                            tfsf_column.faces(t, sc.grid, sc.dt / cpml.MU_0)):
+        sides.append([{
+            "comp": f["comp"], "launch": grid_2d(*f["shape"]),
+            "args": (np.float32(f["coef"]), np.int32(3 * table.shape[1]),
+                     np.int32(3 * f["column"] + f["inc"]),
+                     *(np.int32(3 * q) for q in f["follow"]),
+                     *(cp.asarray(p.astype(np.complex64)) for p in f["phases"]),
+                     np.int64(sum(i * s for i, s in zip(f["start"], strides))),
+                     *(np.int64(strides[q]) for q in f["over"]),
+                     *(np.int32(n) for n in f["shape"]))}
+            for f in faces])
+    return {"column": True, "h_tab": cp.asarray(h_tab.reshape(len(h_tab), -1)),
+            "e_tab": cp.asarray(e_tab.reshape(len(e_tab), -1)),
+            "e_corr": sides[0], "h_corr": sides[1]}
 
 
-def _tfsf_box(sc: Scene, n_total: int) -> dict | None:
+def _tfsf_boxes(sc: Scene, n_total: int) -> list[dict] | None:
+    """The TFSF boxes of the scene (:func:`_tfsf_box`, :func:`_tfsf_column`); None without any."""
+    if not sc.tfsf_sources:
+        return None
+    if len(sc.tfsf_sources) > 1 and any(t.column is None for t in sc.tfsf_sources):
+        raise NotImplementedError("several TFSF sources of which one has a fixed angle")
+    return [_tfsf_column(sc, t, n_total) if t.column is not None else _tfsf_box(sc, n_total)
+            for t in sc.tfsf_sources]
+
+
+def _tfsf_box(sc: Scene, n_total: int) -> dict:
     """What the TFSF box needs in the kernel: two 1D incident tables (on device) and the face
     correction descriptors.
-
-    ``None`` means the scene has no TFSF source; then the correction kernels are never launched
-    and a scene without TFSF is bitwise unchanged (one code path, the same approach as the
-    absorber).
 
     The correction formulas were derived term by term from the difference equations in
     kernels/yee.cu. Direction and polarization produce no code branch: every sign is folded into
@@ -270,11 +223,6 @@ def _tfsf_box(sc: Scene, n_total: int) -> dict | None:
     The old z-axis injection with Ex polarization is just the special case a=2, β_u=1, β_v=0, with
     the same coefficients term by term.
     """
-    if not sc.tfsf_sources:
-        return None
-    if len(sc.tfsf_sources) != 1:
-        raise NotImplementedError(
-            f"only a single TFSF source is supported, got {len(sc.tfsf_sources)}")
     t = sc.tfsf_sources[0]
     _, ny, nz = sc.shape
     _tfsf_refuse_bad_placement(sc, t, n_total)
@@ -287,8 +235,8 @@ def _tfsf_box(sc: Scene, n_total: int) -> dict | None:
             else t.box_hi[a] - t.box_lo[a] + 1)
 
     # 1D auxiliary grid, precomputed (pure numpy; the zero-at-the-ends check lives in tables)
-    # amp_scale: injection amplitude factor for oblique incidence (1.0 for normal incidence, and
-    # multiplying by 1.0 is exact => bitwise unchanged)
+    # amp_scale: injection amplitude factor for the angle and the medium (1.0 at normal incidence
+    # from vacuum)
     _a = float(getattr(t, "amp_scale", 1.0))
     ex_tab, hy_tab = tfsf1d.tables(
         t.dl1, t.eps1, sc.dt, t.inj, t.direction, t.ex_inc * _a, t.hy_inc * _a,
@@ -306,11 +254,12 @@ def _tfsf_box(sc: Scene, n_total: int) -> dict | None:
         e_corr, h_corr = tfsf_oblique.descriptors(t, sc.grid, strides, ch)
         tfsf_oblique.check_in_table(e_corr, hy_tab.shape[1], "E step")
         tfsf_oblique.check_in_table(h_corr, ex_tab.shape[1], "H step")
-        for d in e_corr + h_corr:
-            d["launch"] = grid_2d(int(d["np"]), int(d["nq"]))
     else:
-        e_corr, h_corr = _tfsf_face_corrections(t, sc.grid, strides, nk_e, ch)
+        e_corr, h_corr = tfsf_oblique.normal_descriptors(t, sc.grid, strides, nk_e, ch)
+    for d in e_corr + h_corr:
+        d["launch"] = grid_2d(int(d["np"]), int(d["nq"]))
     return {
+        "column": False,
         "ex_tab": cp.asarray(ex_tab),          # (n_total+1, nk_e) float64
         "hy_tab": cp.asarray(hy_tab),          # (n_total, nk_e+1)
         "e_corr": e_corr,
@@ -468,16 +417,12 @@ def _modulation_setup(sc: Scene, ny: int, nz: int, nzp: int) -> dict | None:
         return None
     mo = sc.modulation
     mo.validate(sc.shape)
-    # PEC / mix / tensor are still refused: each of them rewrites the same ca/cb, and the
-    # convention for combining them is not settled.
-    # **Dispersion and loss are supported now**: the kernel uses the joint update form
+    # The kernel uses the joint update form
     #   ca = (ε_inf^n - s)/(ε_inf^{n+1} + s + G),  cb = (dt/ε₀)/(...)
     # with ε_inf taken at step n in the numerator and at step n+1 in the denominator; s and G are
-    # passed in per entry.
-    if sc.any_pec or sc.any_dispersion_mix or sc.any_tensor:
-        raise NotImplementedError(
-            "a time-varying medium together with PEC/mix/tensor in one scene is not supported "
-            "yet (ca/cb would be rewritten by two paths)")
+    # passed in per entry. The cells whose ca/cb another part of the solver has in its hands
+    # (conductors, slanted interfaces of dispersive media, tensor media) are kept apart from the
+    # modulated ones where the scene is made (scene/build.py).
     eps_maps = (sc.eps_ex, sc.eps_ey, sc.eps_ez)
     es = np.empty(mo.n_entry, dtype=np.float64)
     for c in range(3):
@@ -502,17 +447,27 @@ def _modulation_setup(sc: Scene, ny: int, nz: int, nzp: int) -> dict | None:
         raise ValueError(
             f"modulated cells: min of ε_s - |amp| is {float(np.min(es - np.abs(mo.amp))):.4f}"
             " <= 0, so ε(t) would go non-positive, which is unstable")
+    none = np.zeros(mo.n_entry)
+    s_amp = none if mo.sigma_amp is None else mo.sigma_amp * sc.dt / (2.0 * cpml.EPSILON_0)
+    s_phase = none if mo.sigma_phase is None else mo.sigma_phase
+
+    def place(which):
+        return cp.asarray(np.ascontiguousarray(none if which is None else which, dtype=np.int32))
+
     return {
         "n": np.int32(mo.n_entry),
         "amp": _f32(mo.amp),
         "cph": _f32(np.cos(mo.phase)),
         "sph": _f32(np.sin(mo.phase)),
         "eps": _f32(es),
+        "which": place(mo.which),
         "sd": _f32(_sd),
+        "sa": _f32(s_amp * np.cos(s_phase)), "sb": _f32(s_amp * np.sin(s_phase)),
+        "which_s": place(mo.sigma_which),
         "gg": _f32(_gg),
         "comp": cp.asarray(np.ascontiguousarray(mo.comp, dtype=np.int32)),
         "cell": cp.asarray(_repitch_cells(mo.cell, ny, nz, nzp)),
-        "om": 2.0 * np.pi * mo.freq,
+        "om": 2.0 * np.pi * np.atleast_1d(np.asarray(mo.freq, dtype=np.float64)),
         "dte": np.float32(sc.dt / cpml.EPSILON_0),
         "launch": grid_1d(mo.n_entry),
     }
@@ -620,7 +575,7 @@ def _dipole_tables(sc: Scene, n_total: int, d: Dims,
     Bloch path). Returns ``{"dip", "dip_h", "g_dip", "g_dip_h"}``."""
     build = _dipole_table_c if complex_amp else _dipole_table
     ny, nzp = d.ny, d.nzp
-    dip = build([dp for dp in sc.dipoles if not dp.magnetic],
+    dip = build([sc.off_the_walls(dp) for dp in sc.dipoles if not dp.magnetic],
                 n_total, ny, nzp, sc.num_time_steps, half=True)
     dip_h = build([dp for dp in sc.dipoles if dp.magnetic],
                   n_total, ny, nzp, sc.num_time_steps, half=False)
@@ -630,13 +585,13 @@ def _dipole_tables(sc: Scene, n_total: int, d: Dims,
 
 
 def _modulation_phase_table(mod, n_total: int, dt: float):
-    """Per-step cos/sin table of a time-varying medium,
-    ``(n_total, 4) = [cos w0, sin w0, cos w1, sin w1]``, computed on the host in float64 and cast
-    down to f32: bitwise identical to the old per-step np.float32(np.cos(...)).
-    Returns None when there is no modulation (``mod is None``)."""
+    """Per-step cos/sin table of a time-varying medium, ``(n_total, frequencies, 6)`` of
+    ``[cos w0, sin w0, cos w1, sin w1, cos w½, sin w½]`` at the start, the end and the middle of
+    the step, computed on the host in float64 and cast down to f32. Returns None when there is no
+    modulation (``mod is None``)."""
     if mod is None:
         return None
-    _t0 = mod["om"] * (np.arange(n_total, dtype=np.float64) * dt)
-    _t1 = mod["om"] * ((np.arange(n_total, dtype=np.float64) + 1.0) * dt)
+    steps = np.arange(n_total, dtype=np.float64)
+    phases = [mod["om"] * (t * dt)[:, None] for t in (steps, steps + 1.0, steps + 0.5)]
     return _f32(np.ascontiguousarray(np.stack(
-        [np.cos(_t0), np.sin(_t0), np.cos(_t1), np.sin(_t1)], axis=1)))
+        [f(ph) for ph in phases for f in (np.cos, np.sin)], axis=2)))

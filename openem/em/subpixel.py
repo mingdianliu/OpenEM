@@ -28,7 +28,11 @@ class Staircasing(SubpixelMethod):
 
 @component
 class VolumetricAveraging(SubpixelMethod):
-    """The mean permittivity of the volume around the position."""
+    """The mean permittivity of the volume around the position. It suits a field along the surface:
+    with ``staircase_normal_component`` a component less than 60 degrees from the normal takes the
+    medium at its own position."""
+
+    staircase_normal_component: bool = entry(flag, True)
 
 
 @component
@@ -60,9 +64,9 @@ class SubpixelSpec(Component):
 
     dielectric: SubpixelMethod = entry(
         instance("Staircasing", "VolumetricAveraging", "PolarizedAveraging"), PolarizedAveraging())
-    metal: SubpixelMethod = entry(
-        instance("Staircasing", "VolumetricAveraging", "PolarizedAveraging"), Staircasing())
+    metal: SubpixelMethod = entry(instance("Staircasing", "VolumetricAveraging"), Staircasing())
     pec: SubpixelMethod = entry(instance("Staircasing", "PECConformal"), PECConformal())
+    pmc: SubpixelMethod = entry(instance("Staircasing"), Staircasing())
     lossy_metal: SubpixelMethod = entry(instance("Staircasing", "SurfaceImpedance"),
                                         SurfaceImpedance())
 
@@ -70,4 +74,4 @@ class SubpixelSpec(Component):
     def staircasing(cls) -> "SubpixelSpec":
         """Every medium in steps along the grid."""
         steps = Staircasing()
-        return cls(dielectric=steps, metal=steps, pec=steps, lossy_metal=steps)
+        return cls(dielectric=steps, metal=steps, pec=steps, pmc=steps, lossy_metal=steps)

@@ -20,9 +20,10 @@
 // of dispersion, perfectly conducting cells and the edges on the rim of a foil. update_e_c has no
 // history term: the dispersive cells get theirs from the two kernels at the end of this file.
 // Everything else that is linear with real coefficients (the loss on conducting faces, the
-// absorber decay, the second pass of the dispersion) is the kernel of the real path, launched
-// once on the real parts and once on the imaginary parts. Tensors, time-varying media and mixed
-// dispersive cells stay out (the host fails closed).
+// absorber decay, the second pass of the dispersion, slanted dispersive interfaces, faces partly
+// in a conductor) is the kernel of the real path, launched once on the real parts and once on the
+// imaginary parts, and so are the nonlinear cells. Only the averages of a tensor cell read across
+// a periodic end; tensor_dot_c is their complex variant.
 //
 // Memory layout and launch match yee.cu: C order (nx, ny, nz), with the thread x dimension mapped
 // to k.
@@ -562,4 +563,75 @@ extern "C" __global__ void dispersion_lost_part(
     if (c == 0)      Ex[id] -= lost[e];
     else if (c == 1) Ey[id] -= lost[e];
     else             Ez[id] -= lost[e];
+}
+
+
+// ---- Averages of a fully anisotropic cell for complex fields ----
+// tensor_dot of kernels/tensor.cu, with the complex masks of the two neighbour reads:
+//   out[e] = wbase*base[e] + sum_b m[e][b] * <F_b>
+// The write back (tensor_scatter) is the real kernel, once per part.
+__device__ __forceinline__ void add_c(
+    float& re, float& im, const float wr, const float wi, const float vr, const float vi)
+{
+    re += wr * vr - wi * vi;
+    im += wr * vi + wi * vr;
+}
+
+extern "C" __global__ void tensor_dot_c(
+    float* __restrict__ out_r, float* __restrict__ out_i,
+    const float* __restrict__ base_r, const float* __restrict__ base_i, const float wbase,
+    const float* __restrict__ Fxr, const float* __restrict__ Fxi,
+    const float* __restrict__ Fyr, const float* __restrict__ Fyi,
+    const float* __restrict__ Fzr, const float* __restrict__ Fzi,
+    const float* __restrict__ m,             // (n_entry, 3) row-major
+    const int* __restrict__ comp, const int* __restrict__ cell,
+    const int* __restrict__ nxt_x, const int* __restrict__ nxt_y,
+    const int* __restrict__ nxt_z,
+    const int* __restrict__ prv_x, const int* __restrict__ prv_y,
+    const int* __restrict__ prv_z,
+    const float* __restrict__ mnxr_x, const float* __restrict__ mnxi_x,
+    const float* __restrict__ mnxr_y, const float* __restrict__ mnxi_y,
+    const float* __restrict__ mnxr_z, const float* __restrict__ mnxi_z,
+    const float* __restrict__ mpvr_x, const float* __restrict__ mpvi_x,
+    const float* __restrict__ mpvr_y, const float* __restrict__ mpvi_y,
+    const float* __restrict__ mpvr_z, const float* __restrict__ mpvi_z,
+    const int ny, const int nz, const int n_entry)
+{
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= n_entry) return;
+
+    const int a = comp[e];
+    const int id = cell[e];
+    const int at[3] = {id / (nz * ny), (id / nz) % ny, id % nz};
+    const int step[3] = {ny * nz, nz, 1};
+    const int* nxt[3] = {nxt_x, nxt_y, nxt_z};
+    const int* prv[3] = {prv_x, prv_y, prv_z};
+    const float* mnxr[3] = {mnxr_x, mnxr_y, mnxr_z};
+    const float* mnxi[3] = {mnxi_x, mnxi_y, mnxi_z};
+    const float* mpvr[3] = {mpvr_x, mpvr_y, mpvr_z};
+    const float* mpvi[3] = {mpvi_x, mpvi_y, mpvi_z};
+    const float* Fr[3] = {Fxr, Fyr, Fzr};
+    const float* Fi[3] = {Fxi, Fyi, Fzi};
+
+    float re = wbase * base_r[e] + m[e * 3 + a] * Fr[a][id];
+    float im = wbase * base_i[e] + m[e * 3 + a] * Fi[a][id];
+    // the neighbour along axis a: edge to center, {0, +1}
+    const int up = (nxt[a][at[a]] - at[a]) * step[a];
+    const float ur = mnxr[a][at[a]], ui = mnxi[a][at[a]];
+    for (int b = 0; b < 3; ++b) {
+        if (b == a) continue;
+        // the neighbour along axis b: center to edge, {-1, 0}
+        const int dn = (prv[b][at[b]] - at[b]) * step[b];
+        const float dr = mpvr[b][at[b]], di = mpvi[b][at[b]];
+        float sr = Fr[b][id], si = Fi[b][id];
+        add_c(sr, si, ur, ui, Fr[b][id + up], Fi[b][id + up]);
+        add_c(sr, si, dr, di, Fr[b][id + dn], Fi[b][id + dn]);
+        add_c(sr, si, ur * dr - ui * di, ur * di + ui * dr,
+              Fr[b][id + up + dn], Fi[b][id + up + dn]);
+        const float w = 0.25f * m[e * 3 + b];
+        re += w * sr;
+        im += w * si;
+    }
+    out_r[e] = re;
+    out_i[e] = im;
 }

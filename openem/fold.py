@@ -495,14 +495,14 @@ def _refuse_unsupported_fold(sc: Scene) -> None:
     """Anything folding v1 does not cover fails closed (the scope is in the module docstring)."""
     if not any(sc.symmetry):
         raise ValueError("the scene has no symmetry plane (symmetry is all zeros), nothing to fold")
-    for nm in ("modulation", "tensor", "conformal"):
+    for nm in ("modulation", "tensor", "conformal", "nonlinear"):
         if getattr(sc, nm) is not None:
             raise NotImplementedError(f"folding v1 does not support a non-empty {nm}")
     # projection_monitors are pure metadata (the surfaces are already expanded into
     # FieldMonitors and the projection happens in post-processing), so they ride along with the
     # clipping and expansion of field_monitors and need no separate handling.
     for nm in ("tfsf_sources", "permittivity_monitors",
-               "box_flux_monitors",
+               "box_flux_monitors", "mode_time_monitors", "carrier_time_monitors", "one_way",
                "pec_ex", "pec_ey", "pec_ez"):
         if getattr(sc, nm):
             raise NotImplementedError(f"folding v1 does not support a non-empty {nm}")

@@ -16,7 +16,7 @@ import numpy as np
 
 from openem.cpml import ETA_0
 from openem.grid import normal_axis
-from openem.scene.kinds import is_own
+from openem.scene.kinds import is_a, is_own
 from openem.units import C_UM
 
 
@@ -34,12 +34,13 @@ def _normal(src) -> int:
     return int(src.injection_axis) if hasattr(src, "injection_axis") else normal_axis(src.size)
 
 
-def travel(src) -> np.ndarray:
-    """Unit vector of the direction of travel."""
-    if not is_own(src):
+def travel(src, direction: str | None = None) -> np.ndarray:
+    """Unit vector of the direction of travel; ``direction`` stands in for that of the source, and
+    has to be given for a monitor, which has none."""
+    if not is_own(src) and direction is None:
         return np.asarray(src._dir_vector, dtype=np.float64)
     theta, phi = float(src.angle_theta), float(src.angle_phi)
-    sign = 1.0 if str(src.direction) == "+" else -1.0
+    sign = 1.0 if str(src.direction if direction is None else direction) == "+" else -1.0
     return sign * _along(_normal(src), math.sin(theta) * math.cos(phi),
                          math.sin(theta) * math.sin(phi), math.cos(theta))
 
@@ -73,3 +74,9 @@ def plane_wave_field(src, index: float, freq: float, x, y, z, pol_angle: float |
         phase = phase * np.exp(1j * k[axis] * (np.asarray(points, dtype=np.float64).ravel()
                                                - float(src.center[axis]))).reshape(shape)
     return {f"{f}{a}": v * phase for f, vec in (("E", e), ("H", h)) for a, v in zip("xyz", vec)}
+
+
+def keeps_angle(src) -> bool:
+    """Whether ``src`` is a plane wave at an angle that is to be the same at every frequency."""
+    return (is_a(src, "PlaneWave") and float(src.angle_theta) != 0.0
+            and is_a(getattr(src, "angular_spec", None), "FixedAngleSpec"))

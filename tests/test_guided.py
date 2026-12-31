@@ -179,13 +179,6 @@ def test_a_mode_solver_monitor_returns_the_profiles_in_their_places(axis):
     assert power == pytest.approx(1.0, abs=0.02)            # up to the half cell between E and H
 
 
-def test_a_source_at_an_angle_is_refused():
-    spec = em.ModeSpec(num_modes=1, target_neff=3.4, angle_theta=0.2)
-    sim = _strip(em, 0, spec=spec)
-    with pytest.raises(NotImplementedError, match="angle"):
-        modes.mode_source(sim, sim.sources[0], boundaries.build_grid(sim))
-
-
 def test_a_run_carries_the_mode_from_the_source_to_the_monitor(monkeypatch):
     """A straight strip on the numpy solver: 1 W sent in arrives, all of it in the mode sent, and
     the profile and the index are those that ModeSolver gives without a run."""
@@ -211,3 +204,110 @@ def test_a_run_carries_the_mode_from_the_source_to_the_monitor(monkeypatch):
     alone = em.ModeSolver(simulation=sim, plane=em.Box(center=(0.4, 0, 0), size=(0, 1.4, 1.2)),
                           mode_spec=plane["mode_spec"], freqs=[F0]).solve()
     np.testing.assert_allclose(alone.n_complex.values, data["amps"].n_complex.values, rtol=1e-10)
+
+
+# --- the order of the modes, fewer frequencies, and what a monitor keeps ---------------------------
+
+BAND = np.linspace(1.8e14, 2.1e14, 7)
+
+
+def _rib(lib, **spec):
+    """A strip with five modes of either polarization."""
+    return lib.Simulation(
+        size=(1.2, 2.4, 2.0), medium=lib.Medium(permittivity=1.444 ** 2), run_time=2e-13,
+        grid_spec=lib.GridSpec.uniform(dl=0.05),
+        boundary_spec=lib.BoundarySpec.all_sides(lib.PML(num_layers=6)),
+        structures=[lib.Structure(geometry=lib.Box(size=(lib.inf, 0.8, 0.3)),
+                                  medium=lib.Medium(permittivity=12.1))],
+        sources=[lib.PointDipole(polarization="Ey", source_time=lib.GaussianPulse(freq0=2e14, fwidth=2e13))],
+        monitors=[lib.ModeMonitor(size=(0, 2, 1.6), name="m", freqs=BAND,
+                                  mode_spec=lib.ModeSpec(num_modes=5, **spec))])
+
+
+def _alone(sim, **fields):
+    mon = sim.monitors[0]
+    return em.ModeSolver(simulation=sim, plane=em.Box(size=mon.size), mode_spec=mon.mode_spec,
+                         freqs=BAND, **fields).solve()
+
+
+def _theirs(sim, monkeypatch):
+    from openem.scene import subpixel
+    monkeypatch.setenv("OPENEM_SUBPIXEL", "native")
+    monkeypatch.setenv("OPENEM_MODE_CACHE", "0")
+    with subpixel.local_subpixel(True):
+        return modes.mode_solver_data(sim, sim.monitors[0])
+
+
+ORDERS = [dict(sort_key="TE_fraction"), dict(sort_key="mode_area"), dict(sort_order="ascending"),
+          dict(sort_reference=2.0), dict(sort_key="wg_TE_fraction"), dict(sort_key="wg_TM_fraction"),
+          dict(sort_key="TE_fraction", track_freq="lowest"), dict(sort_key="TE_fraction", track_freq=None),
+          dict(sort_key="fill_fraction_box", bounding_box=(1, 0.8, 0.3)), dict(keep_modes=2),
+          dict(filter_key="TE_fraction", filter_reference=0.5, filter_order="under"),
+          dict(filter_key="n_eff", filter_reference=1.6, keep_modes="filtered", sort_key="TE_fraction"),
+          dict(filter_key="n_eff", filter_reference=1.9, keep_modes="filtered", track_freq=None)]
+
+
+@pytest.mark.parametrize("order", ORDERS, ids=lambda o: " ".join(map(str, o.values())))
+def test_modes_come_in_the_order_asked_for(order, monkeypatch):
+    """The same modes in the same places as from Tidy3D's mode solver."""
+    td = pytest.importorskip("tidy3d")
+
+    def spec(lib):
+        box = {"bounding_box": lib.Box(size=order["bounding_box"])} if "bounding_box" in order else {}
+        return lib.ModeSortSpec(**{**order, **box})
+
+    ours, theirs = _alone(_rib(em, sort_spec=spec(em))), _theirs(_rib(td, sort_spec=spec(td)), monkeypatch)
+    np.testing.assert_allclose(ours.n_complex.values, theirs.n_complex.values, rtol=1e-8)
+
+
+@pytest.mark.parametrize("make, off", [
+    (lambda lib: lib.ModeInterpSpec.uniform(num_points=3), 1e-2),
+    (lambda lib: lib.ModeInterpSpec.cheb(num_points=5), 5e-4),
+    (lambda lib: lib.ModeInterpSpec.custom(freqs=[1.8e14, 1.9e14, 2.0e14, 2.1e14], method="cubic"), 1e-3)])
+def test_modes_solved_at_a_few_frequencies(make, off, monkeypatch):
+    td = pytest.importorskip("tidy3d")
+    solved, ours = _alone(_rib(em)), _alone(_rib(em, interp_spec=make(em)))
+    theirs = _theirs(_rib(td, interp_spec=make(td)), monkeypatch)
+    np.testing.assert_allclose(ours.n_complex.values, theirs.n_complex.values, rtol=1e-8)
+    np.testing.assert_allclose(ours.n_complex.values, solved.n_complex.values, atol=off)
+    np.testing.assert_allclose(ours.Ey.values, solved.Ey.values,
+                               atol=20 * off * np.abs(solved.Ey.values).max())
+    fewer = _alone(_rib(em, interp_spec=make(em).updated_copy(reduce_data=True)))
+    np.testing.assert_array_equal(fewer.Ey.f.values, make(em).sampling_points(BAND))
+
+
+def test_what_a_mode_specification_refuses():
+    with pytest.raises(ValueError, match="needs a bounding_box"):
+        em.ModeSortSpec(sort_key="fill_fraction_box")
+    with pytest.raises(ValueError, match="use sort_spec alone"):
+        em.ModeSpec(filter_pol="te", sort_spec=em.ModeSortSpec(sort_key="mode_area"))
+    with pytest.raises(ValueError, match="at least 4"):
+        em.ModeInterpSpec.uniform(num_points=3, method="cubic")
+    with pytest.raises(ValueError, match="track_freq"):
+        em.ModeSpec(interp_spec=em.ModeInterpSpec.cheb(num_points=3),
+                    sort_spec=em.ModeSortSpec(track_freq=None))
+    with pytest.raises(NotImplementedError, match="angle_rotation"):
+        _alone(_rib(em, angle_rotation=True))
+    with pytest.raises(ValueError, match="no mode passes"):
+        _alone(_rib(em, sort_spec=em.ModeSortSpec(filter_key="n_eff", filter_reference=4,
+                                                  keep_modes="filtered")))
+
+
+@pytest.mark.parametrize("loss", [0.0, 0.05])
+def test_a_monitor_keeps_the_fields_and_splits_modes_with_a_loss(loss):
+    """With a loss the modes are orthogonal in the products without the conjugate, so only those
+    give back exactly the amplitudes that were put in."""
+    spec = em.ModeSpec(num_modes=2, target_neff=3.4)
+    sim = _strip(em, 0, spec=spec, medium=em.Medium(permittivity=3.48 ** 2, conductivity=loss))
+    mon = sim.monitors[0].updated_copy(conjugated_dot_product=False, store_fields_direction="-",
+                                          colocate=False)
+    grid, cut, found = _modes_of(sim)
+    waves = [(found, 0, 0.8 + 0.1j), (found, 1, -0.3), ([m.reversed() for m in found], 0, 0.2j)]
+    raw, sampled = _recorded(cut, grid, mon.freqs, waves)
+    data = guided.monitor_data(sim, grid, mon, raw, sampled)
+    np.testing.assert_allclose(data.amps.sel(direction="+").values, [[0.8 + 0.1j, -0.3]] * 3, atol=1e-9)
+    np.testing.assert_allclose(data.amps.sel(direction="-").values, [[0.2j, 0]] * 3, atol=1e-9)
+    alone = em.ModeSolver(simulation=sim, plane=em.Box(center=mon.center, size=mon.size), mode_spec=spec,
+                          freqs=mon.freqs, direction="-", colocate=False).solve()
+    for name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"):
+        np.testing.assert_array_equal(getattr(data, name).values, getattr(alone, name).values)

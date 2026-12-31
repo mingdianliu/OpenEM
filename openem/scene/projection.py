@@ -21,9 +21,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from openem import colocate, knobs
+from openem import colocate, farfield, knobs
 from openem.scene import modes
-from openem.scene.kinds import is_a, library
+from openem.scene.kinds import is_a, is_own, library
 from openem.scene.normalize_td import normalization  # noqa: F401  re-export (global normalization convention)
 from openem.units import UM
 
@@ -60,6 +60,10 @@ COORD_EDGE_TOL = 1e-6
 #:
 #: **Far field only.** Folding it into :func:`normalization` makes flux come out 1e-12 too small.
 FAR_FIELD_SCALE = UM
+
+
+#: The components of a projected field
+COMPONENTS = ("Er", "Etheta", "Ephi", "Hr", "Htheta", "Hphi")
 
 
 def is_projection(mon) -> bool:
@@ -151,9 +155,9 @@ def surface_monitors(mon, sim: td.Simulation,
     # monitor and takes no part in the projection.
     excl = set(getattr(mon, "exclude_surfaces", None) or ())
     for ax_name, sign in FACES:
-        if f"{ax_name}{sign}" in excl:
-            continue
         ax = "xyz".index(ax_name)
+        if f"{ax_name}{sign}" in excl or (sim.size[ax] == 0 and np.isinf(mon.size[ax])):
+            continue                    # nothing leaves along an axis without a size
         center = list(mon.center)
         size = list(mon.size)
         # Take the surface position from the **monitor's own bounds**, not from center +- size/2:
@@ -264,8 +268,6 @@ def _wrap_periodic(full, ax: str, period: float, want: np.ndarray):
     Physically that is periodic continuation and introduces no new information. It only runs when
     ``want`` genuinely exceeds the current range, to avoid a pointless copy.
     """
-    from tidy3d.components.data.data_array import ScalarFieldDataArray
-
     co = np.asarray(full.coords[ax], dtype=np.float64)
     if co.size < 2:
         return full
@@ -290,7 +292,7 @@ def _wrap_periodic(full, ax: str, period: float, want: np.ndarray):
     merged = xr.concat(pieces, dim=ax)
     new_co = np.concatenate(coords)
     merged = merged.assign_coords({ax: new_co})
-    return ScalarFieldDataArray(merged.data, coords={
+    return type(full)(merged.data, dims=full.dims, coords={
         k: (new_co if k == ax else np.asarray(full.coords[k]))
         for k in full.dims})
 
@@ -381,8 +383,7 @@ def field_data(sim: td.Simulation, mon: td.FieldMonitor, spec, phasors: np.ndarr
     coordinates over to the next component. That is the historical behaviour;
     :func:`_clamp_target` only computes and this function writes back, which preserves it.
     """
-    from tidy3d.components.data.data_array import ScalarFieldDataArray
-
+    ScalarFieldDataArray = library(mon).ScalarFieldDataArray
     names = ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")
     freqs = np.asarray(mon.freqs, dtype=np.float64)
     tgt = colocation_points(sim, mon)
@@ -425,6 +426,8 @@ def field_data(sim: td.Simulation, mon: td.FieldMonitor, spec, phasors: np.ndarr
                 dedup[ax] = dd
         arr2 = _interp_component(full, tgt, flat, dedup)
         fields[nm] = ScalarFieldDataArray(arr2, coords=dict(**tgt, f=freqs))
+    if is_own(mon):
+        return library(mon).FieldData(monitor=mon, **fields)
     return library(mon).FieldData(monitor=mon, symmetry=(0, 0, 0), symmetry_center=(0, 0, 0),
                         grid_expanded=sim.discretize(mon), **fields)
 
@@ -468,6 +471,8 @@ def project(sim: td.Simulation, proj_mon, faces: list, datas: list):
         faces: the return value of :func:`surface_monitors`.
         datas: one ``td.FieldData`` per entry of ``faces``.
     """
+    if is_own(sim):
+        return _project_own(sim, proj_mon, faces, datas)
     from tidy3d.components.field_projection import FieldProjector
 
     sim_data = library(sim).SimulationData(simulation=sim.updated_copy(
@@ -479,7 +484,111 @@ def project(sim: td.Simulation, proj_mon, faces: list, datas: list):
         else None)
     # When windowing, work around tidy3d tapering the normal dimension too (see
     # _window_no_taper_on_zero)
-    if getattr(proj_mon, "window_size", (0, 0)) != (0, 0):
-        with _patched_window(type(proj_mon)):
-            return fp.project_fields(proj_mon, verbose=False)
-    return fp.project_fields(proj_mon, verbose=False)
+    windowed = getattr(proj_mon, "window_size", (0, 0)) != (0, 0)
+    with _patched_window(type(proj_mon)) if windowed else contextlib.nullcontext():
+        out = fp.project_fields(proj_mon, verbose=False)
+    if not is_a(proj_mon, "DirectivityMonitor"):
+        return out
+    # the client's projector leaves the power out
+    return library(sim).DirectivityData(
+        monitor=proj_mon, medium=out.medium, projection_surfaces=out.projection_surfaces,
+        flux=_flux_out(library(sim), proj_mon, faces, datas),
+        **{name: getattr(out, name) for name in COMPONENTS})
+
+
+def _records(faces: list, datas: list) -> list:
+    """The faces as :mod:`openem.farfield` takes them, with the lengths in um and the fields still
+    over the frequencies as the last axis."""
+    out = []
+    for (mon, sign, axis), data in zip(faces, datas):
+        a, (b, c) = "xyz"[axis], (("xyz"[k], k) for k in farfield.CYCLIC[axis])
+        u, v = (np.asarray(data.Ex.coords[name].values, dtype=np.float64) for name, _ in (b, c))
+        low, high = mon.bounds
+        out.append({
+            "axis": axis, "sign": 1 if sign == "+" else -1, "position": float(mon.center[axis]),
+            "u": u, "v": v, "bounds": tuple((low[k], high[k]) for _, k in (b, c)),
+            **{field.lower(): {key: np.asarray(
+                getattr(data, field + name).isel({a: 0}).transpose(b[0], c[0], "f").values)
+                for key, (name, _) in (("u", b), ("v", c))} for field in "EH"}})
+    return out
+
+
+def _at(record: dict, n: int, window_size) -> dict:
+    """A record of :func:`_records` at its frequency number ``n``, faded out towards its edges."""
+    from openem.em.monitor import window
+
+    b, c = farfield.CYCLIC[record["axis"]]
+    share = dict(zip(sorted((b, c)), window_size))
+    fade = np.multiply.outer(*(window(record[key], *record["bounds"][i], share[k])
+                               for i, (key, k) in enumerate((("u", b), ("v", c)))))
+    return {**record, **{field: {key: fade * record[field][key][..., n] for key in "uv"}
+                         for field in "eh"}}
+
+
+def _flux_out(lib, proj_mon, faces: list, datas: list):
+    """The power that leaves through the faces, W, over the frequencies."""
+    total = 0.0
+    for r in _records(faces, datas):
+        across = 0.5 * np.real(r["e"]["u"] * np.conj(r["h"]["v"])
+                               - r["e"]["v"] * np.conj(r["h"]["u"]))
+        weights = [farfield.trapezoid_weights(r[key], *r["bounds"][i])
+                   for i, key in enumerate("uv")]
+        total = total + r["sign"] * np.einsum("u,v,uvf->f", *weights, across)
+    return lib.FluxDataArray(total, coords={"f": np.asarray(proj_mon.freqs, dtype=np.float64)})
+
+
+def _project_own(sim, mon, faces: list, datas: list):
+    """The projection for a simulation made of OpenEM's own objects (:mod:`openem.farfield`)."""
+    from openem.em.radiation import wave
+    flat = [a for a in range(3) if sim.size[a] == 0]
+    if len(flat) > 1:
+        raise NotImplementedError(
+            f"projection monitor {mon.name}: a simulation without a size along two axes sends out "
+            "plane waves, whose field does not depend on the distance")
+    flat = flat[0] if flat else None
+    lib = library(sim)
+    medium = mon.medium if mon.medium is not None else sim.monitor_medium(faces[0][0])
+    freqs = np.asarray(mon.freqs, dtype=np.float64)
+    coords, r, theta, phi = mon.observation
+    goes = np.isfinite(theta)
+    parts = np.full((6, *r.shape, freqs.size), np.nan, dtype=np.complex128)
+    records = _records(faces, datas)
+    if flat is not None:
+        off = np.abs(np.stack([np.sin(theta) * np.cos(phi), np.sin(theta) * np.sin(phi),
+                               np.cos(theta)])[flat][goes])
+        if np.any(off > 1e-6):
+            raise ValueError(
+                f"projection monitor {mon.name}: the simulation has no size along {'xyz'[flat]}, so "
+                f"its waves travel across that axis; take directions with no part along it")
+        for record in records:
+            on = "uv"[farfield.CYCLIC[record["axis"]].index(flat)]
+            # one sample, and the field per um
+            record["bounds"] = tuple((-0.5, 0.5) if key == on else b
+                                     for key, b in zip("uv", record["bounds"]))
+            record[on] = np.zeros(1)
+            for field in "eh":
+                record[field] = {key: np.take(values, [0], axis="uv".index(on))
+                                 for key, values in record[field].items()}
+    for n, (k, eta) in enumerate(zip(*wave(medium, freqs))):
+        at = [_at(record, n, mon.window_size) for record in records]
+        if mon.far_field_approx:
+            spread = (1.0 / r[goes] if flat is None
+                      else np.exp(0.25j * np.pi) * np.sqrt(2.0 * np.pi / (k * r[goes])))
+            e_theta, e_phi = (v * np.exp(1j * k * r[goes]) * spread for v in farfield.far_field(
+                at, k, eta, theta[goes], phi[goes], mon.local_origin))
+            none = np.zeros_like(e_theta)
+            values = (none, e_theta, e_phi, none, -e_phi / eta, e_theta / eta)
+        else:
+            st, ct, sp, cp = (f(a[goes]) for a in (theta, phi) for f in (np.sin, np.cos))
+            basis = np.stack([[st * cp, st * sp, ct], [ct * cp, ct * sp, -st], [-sp, cp, 0 * sp]])
+            points = np.asarray(mon.local_origin) + (r[goes] * basis[0]).T
+            values = np.concatenate([np.einsum("nc,acn->an", field, basis)
+                                     for field in farfield.near_field(at, k, eta, points, flat)])
+        for part, value in zip(parts, values):
+            part[goes, n] = value
+    kind = type(mon).__name__.removesuffix("Monitor")
+    make = getattr(lib, ("FieldProjectionAngle" if kind == "Directivity" else kind) + "DataArray")
+    extra = {"flux": _flux_out(lib, mon, faces, datas)} if kind == "Directivity" else {}
+    return getattr(lib, kind + "Data")(
+        monitor=mon, medium=medium, **extra,
+        **{name: make(part, coords={**coords, "f": freqs}) for name, part in zip(COMPONENTS, parts)})

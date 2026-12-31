@@ -55,7 +55,9 @@ PEC_LIKE = ("PECMedium", "LossyMetalMedium")
 
 
 def is_pec_like(medium) -> bool:
-    return name_of(medium) in PEC_LIKE
+    """Whether a medium is a perfect conductor on the grid. A lossy metal that is ``penetrable``
+    is not: it is solved as the conductive medium it also is."""
+    return name_of(medium) in PEC_LIKE and not getattr(medium, "penetrable", False)
 
 
 #: Medium types that reduce to PoleResidue. ``_pole_residue_dict`` is an abstract method on
@@ -82,7 +84,8 @@ def sigma_from_eps(eps: np.ndarray, freq: float) -> np.ndarray:
 
 
 #: Spatially varying Custom dispersive media: per-cell residues at fixed pole positions.
-CUSTOM_DISPERSIVE = ("CustomLorentz", "CustomDrude", "CustomSellmeier", "CustomPoleResidue")
+CUSTOM_DISPERSIVE = ("CustomLorentz", "CustomDrude", "CustomSellmeier", "CustomDebye",
+                     "CustomPoleResidue")
 
 
 def _custom_scalar_pole(med):
@@ -114,13 +117,8 @@ def _custom_scalar_pole(med):
         cr = c[np.abs(c) == np.abs(c).max()].ravel()[0]
         ar = a.ravel()[np.argmax(np.abs(c))]
         return library(med).PoleResidue(eps_inf=eps_inf, poles=[(complex(ar), complex(cr))])
-    # For CustomDrude and CustomSellmeier, how to pick the scalar reference (which cell represents
-    # the medium) is undecided. The old ``med.pole_residue.to_medium.pole_residue`` route was never
-    # verified and no example reaches it, so raise loudly rather than silently take an unverified
-    # path.
-    raise NotImplementedError(
-        f"how to pick the scalar reference poles of a {type(med).__name__} is undecided; the "
-        "validation set contains only CustomLorentz and CustomPoleResidue")
+    raise TypeError(f"no single set of poles stands for a {type(med).__name__}: "
+                    "its cells have poles of their own (openem.scene.graded)")
 
 
 def pole_residue(med):
@@ -152,6 +150,7 @@ def any_dispersive(sim: td.Simulation) -> bool:
         if any(is_a(p, *DISPERSIVE) for p in parts):
             return True
     return False
+
 
 def split_dc_pole(pr, dt: float) -> tuple[list, float]:
     """``(non-DC poles, equivalent conductivity in S/m)``.
@@ -279,6 +278,15 @@ def stabilize_lossless(poles: list, dt: float | None = None) -> list:
                 q = complex(-g * abs(q), q.imag)
         out.append((q, r))
     return out
+
+def damped_lossless(q: np.ndarray, dt: float) -> np.ndarray:
+    """:func:`stabilize_lossless` for an array of pole positions."""
+    size = np.abs(q)
+    rel = np.where(size * dt < LOSSLESS_LOWFREQ_ADT_MAX,
+                   max(_lossless_damping_rel(), _lossless_lowfreq_damping_rel()),
+                   _lossless_damping_rel())
+    lossless = (np.abs(q.real) <= LOSSLESS_AXIS_RTOL * size) & (rel > 0.0)
+    return np.where(lossless, -rel * size + 1j * q.imag, q)
 
 def trap_coeffs(poles: list, dt: float) -> tuple[np.ndarray, np.ndarray]:
     """``(A-1, B)`` for a batch of poles, before any weight is applied.

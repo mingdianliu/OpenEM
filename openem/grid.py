@@ -28,6 +28,10 @@ GHOST_BY_BOUNDARY: dict[str, int] = {
     "Absorber": 1,
     "PECBoundary": 1,
     "PMCBoundary": 1,
+    # The E on such a side comes from its own equation (openem/oneway.py), and what the curls take
+    # for it is a conducting wall.
+    "ABCBoundary": 1,
+    "ModeABCBoundary": 1,
     "Periodic": 0,
     "BlochBoundary": 0,
     # Symmetry plane (the low end after fold.py has folded): the quantities on the plane are

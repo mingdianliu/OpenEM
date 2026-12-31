@@ -159,16 +159,6 @@ def test_pec_mask_is_yee_point_sampling():
                                       err_msg=f"the {comp} mask disagrees with the point-sampling convention")
 
 
-def test_pec_with_dispersive_medium_fails_closed():
-    sim = _slab_sim(pec=True)
-    lorentz = td.Lorentz(eps_inf=2.0, coeffs=[(1.0, 3e14, 1e13)])
-    sim = sim.updated_copy(structures=list(sim.structures) + [
-        td.Structure(geometry=td.Box(center=(0, 0, -1.7), size=(td.inf, td.inf, 0.1)),
-                     medium=lorentz)])
-    with pytest.raises(NotImplementedError, match="dispersive"):
-        scene_mod.from_simulation(sim)
-
-
 def test_pec_background_fails_closed():
     sim = _slab_sim(pec=False).updated_copy(medium=td.PECMedium())
     with pytest.raises(NotImplementedError, match="background"):

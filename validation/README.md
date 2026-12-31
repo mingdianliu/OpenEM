@@ -331,17 +331,17 @@ cells of 0.2 mm and 0.81 % with cells of 0.025 mm).
 | taken by the two port sheets beyond their voltage | 0.07 % | 0.30 % | 0.79 % | 1.28 % | 2.26 % |
 | left over | 0.01 % | 0.01 % | 0.04 % | 0.10 % | 0.17 % |
 | **Straight line between the same ports**, 12 × 6 cells: not returned to the ports | 0.07 % | 0.85 % | 4.05 % | 8.39 % | 14.53 % |
-| leaves through the box | 0.13 % | 0.64 % | 3.41 % | 7.24 % | 12.56 % |
+| leaves through the box | 0.13 % | 0.63 % | 3.35 % | 7.09 % | 12.31 % |
 | taken by the two port sheets beyond their voltage | 0.04 % | 0.22 % | 0.76 % | 1.41 % | 2.41 % |
-| left over | −0.09 % | −0.01 % | −0.12 % | −0.27 % | −0.44 % |
+| left over | −0.09 % | −0.01 % | −0.06 % | −0.11 % | −0.19 % |
 
-With the sheets counted, the balance closes within 0.08 to 0.44 % of the available power at
+With the sheets counted, the balance closes within 0.07 to 0.43 % of the available power at
 every whole GHz from 1 to 20, on all thirteen models of this section; without them it is off by
 1.7 to 2.7 %. The sheet voltages taken from the field agree with those of the S-parameters
 within 0.08 %.
 
 The second half of the table is a straight 50 Ω line of the same length between the same two
-ports (`line_balance`). It loses 3.4 % of the power through the box at 10 GHz and 12.6 % at
+ports (`line_balance`). It loses 3.3 % of the power through the box at 10 GHz and 12.3 % at
 20 GHz: each port is a current 0.8 mm high between the ground plane and the open end of a
 strip, and it radiates. About half of what leaves the model with the via at 20 GHz (25.8 %)
 leaves the straight line as well. A lumped port stands for a feed of that size, with its
@@ -1130,8 +1130,8 @@ to 0.20. Largest distances over the band:
 
 | Cells per wavelength | Cells | Back of s against on of p, order (0, 0) | On of s against back of p, order (0, 0) | Order (−1, 0), s against p | Order (−1, 0), one side against the other | All orders against the whole | Orders against the flux monitors |
 |---|---|---|---|---|---|---|---|
-| 20 | 9,522 | 0.0036 | 0.0019 | 0.0016 | 0.00024 | 0.00086 | 0.00054 |
-| 40 | 62,376 | 0.0023 | 0.0010 | 0.00057 | 0.00015 | 0.00055 | 0.00028 |
+| 20 | 9,522 | 0.0039 | 0.0018 | 0.0013 | 0.00011 | 0.00041 | 0.000062 |
+| 40 | 62,376 | 0.0021 | 0.0010 | 0.00059 | 0.00015 | 0.00030 | 0.000014 |
 
 **A cell of a phased array.** A patch of 10 by 8 mm, 2 mm over a ground plane and fed by a
 probe, in a cell of 16 mm, 8 to 12 GHz, with a phase between a cell and the next. Nothing in
@@ -1143,9 +1143,9 @@ phase of φ degrees along one axis, and the two axes add up like the sides of a 
 |---|---|---|---|---|
 | none | (0, 0) | 0.216 to 0.791 | 0.0018 | 9.2 × 10⁻⁷ |
 | 60° along x | (0, 0) | 0.237 to 0.793 | 0.0018 | 1.3 × 10⁻⁴ |
-| 120° along x | (0, 0) | 0.276 to 0.704 | 0.0046 | 0.011 |
+| 120° along x | (0, 0) | 0.276 to 0.704 | 0.0044 | 0.011 |
 | 60° along x, 90° along y | (0, 0) | 0.290 to 0.844 | 0.0020 | 4.7 × 10⁻⁴ |
-| 150° along x, cells of 24 mm | (−1, 0), (0, 0) | 0.247 to 0.787 | 0.0026 | 0.019 |
+| 150° along x, cells of 24 mm | (−1, 0), (0, 0) | 0.247 to 0.787 | 0.0018 | 0.019 |
 
 The angles agree with the formula to the six decimals that the page keeps: the beam of the cell
 with 60° goes from 22.98° at 8 GHz to 15.08° at 12 GHz, and order (−1, 0) of the wide cell from
@@ -1184,14 +1184,14 @@ the same grid, and which openEMS can be given as well. S11 goes from −5.21 dB 
 |---|---|
 | S11 with the phase against S11 between the walls | 3.2 × 10⁻⁹ |
 | S11 between the walls, OpenEM against openEMS on the same 83,752 cells | within 0.0025, 0.0020 rms |
-| the four orders together over 1 − \|S11\|² | 1.0008 to 1.0011 |
-| one order against another | 1.6 × 10⁻⁵ |
+| the four orders together over 1 − \|S11\|² | 1.0008 to 1.0010 |
+| one order against another | less than 10⁻⁶ |
 
 The four orders, (0, 0), (−1, 0), (0, −1) and (−1, −1), are mirror images of each other and
 each carries a quarter.
 
 **A port with width.** The port of that monopole is a single column of cells. With a port as
-wide as the strip, 2 mm and four columns, the orders carry only 0.9295 to 0.9602 of 1 − |S11|²
+wide as the strip, 2 mm and four columns, the orders carry only 0.9295 to 0.9601 of 1 − |S11|²
 (the run `walls_wide`). The rest is what the sheet of a port takes beyond its voltage, as in
 the section on the via: S11 comes from the voltage averaged over the columns of the port, and
 at the middle of the band the two columns at the edges of this strip have 1.23 times the

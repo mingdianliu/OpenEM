@@ -800,7 +800,20 @@ class Mix:
     sampled: int = 0
     volumetric: bool = False
 
-    def epsilon(self, values, volumetric: bool | None = None) -> np.ndarray:
+    def where(self, medium: int) -> tuple | None:
+        """The smallest block of cells, three slices, that holds all of a medium; None when no
+        cell has any of it."""
+        some = self.top == medium
+        some.reshape(-1)[self.cells[self.frac[:, medium] > 0]] = True
+        out = []
+        for d in range(3):
+            at = np.flatnonzero(some.any(axis=tuple(a for a in range(3) if a != d)))
+            if not at.size:
+                return None
+            out.append(slice(int(at[0]), int(at[-1]) + 1))
+        return tuple(out)
+
+    def epsilon(self, values, volumetric: bool | None = None, varying=()) -> np.ndarray:
         """The effective permittivity, ``(nx, ny, nz)`` complex.
 
         Args:
@@ -808,17 +821,37 @@ class Mix:
                 the background.
             volumetric: use the arithmetic mean everywhere (beta = 0); by default what the
                 ``volumetric`` attribute says.
+            varying: the media whose permittivity varies in space, as ``(medium, block,
+                permittivity in the block)`` with the block of :meth:`where`; a cell takes the
+                value at its own position, and the entry in ``values`` is not used.
         """
         values = np.asarray(values, dtype=np.complex128)
         out = values[self.top]
+        for medium, block, field in varying:
+            pure = self.top[block] == medium
+            out[block][pure] = field[pure]
         if self.cells.size:
-            arith = self.frac @ values
+            if varying:
+                values = self._cell_values(values, varying)
+                arith = np.sum(self.frac * values, axis=1)
+            else:
+                arith = self.frac @ values
             if self.volumetric if volumetric is None else volumetric:
                 mixed = arith
             else:
-                harm = 1.0 / (self.frac @ (1.0 / values))
+                harm = 1.0 / (np.sum(self.frac / values, axis=1) if varying
+                              else self.frac @ (1.0 / values))
                 mixed = (1.0 - self.beta) * arith + self.beta * harm
             out.reshape(-1)[self.cells] = mixed
+        return out
+
+    def _cell_values(self, values: np.ndarray, varying) -> np.ndarray:
+        """``(m, n_media)`` permittivity of every medium in the cells that hold more than one."""
+        out = np.tile(values, (self.cells.size, 1))
+        at = np.unravel_index(self.cells, self.top.shape)
+        for medium, block, field in varying:
+            some = np.flatnonzero(self.frac[:, medium] > 0)
+            out[some, medium] = field[tuple(i[some] - b.start for i, b in zip(at, block))]
         return out
 
 
@@ -890,7 +923,15 @@ def _visible_boxes(vol: Volumes, boxes: list[tuple[np.ndarray, np.ndarray]]) -> 
     return out
 
 
-def mix(lat: Lattice, layers: list[Layer], n_media: int | None = None, staircased=()) -> Mix:
+#: How a medium is averaged at its surface (the ``ways`` of :func:`mix`): with the harmonic mean
+#: across the surface and the arithmetic one along it; not at all; with the arithmetic mean only,
+#: for the components along the surface (at least 60 degrees from its normal) or for all of them. Where media of
+#: several kinds meet in a cell, the one that asks for less averaging decides.
+POLARIZED, STAIRCASED, ALONG, VOLUMETRIC = 0, 1, 2, 3
+
+
+def mix(lat: Lattice, layers: list[Layer], n_media: int | None = None, staircased=(),
+        ways=None) -> Mix:
     """Visible volume fractions and the weight of the harmonic mean for one field component.
 
     Args:
@@ -900,6 +941,7 @@ def mix(lat: Lattice, layers: list[Layer], n_media: int | None = None, staircase
             which one of them is visible next to anything else, or whose field component lies in
             a shape of one of them, takes the medium at the position of the field component: the
             last shape that holds that position, or the background.
+        ways: for every medium how it is averaged, in place of ``staircased``.
     """
     if n_media is None:
         n_media = 1 + max((layer.medium for layer in layers), default=0)
@@ -908,11 +950,20 @@ def mix(lat: Lattice, layers: list[Layer], n_media: int | None = None, staircase
         top, cells, frac, dirs, sampled = _mix_zone(lat, layers, n_media)
     else:
         top, cells, frac, dirs, sampled = _merge(lat, zones, layers, n_media)
-    flagged = np.zeros(n_media, dtype=bool)
-    flagged[[int(m) for m in staircased]] = True
-    if flagged.any():
+    if ways is None:
+        ways = np.full(n_media, POLARIZED)
+        ways[[int(m) for m in staircased]] = STAIRCASED
+    ways = np.asarray(ways)
+    flagged = ways == STAIRCASED
+    in_steps = frac[:, flagged].sum(axis=1) > TOL
+    if np.any(ways > STAIRCASED):
+        across = dirs[:, lat.axis] >= 0.25                    # the squared cosine to the normal
+        in_steps |= across & (frac[:, ways == ALONG].sum(axis=1) > TOL)
+        plain = frac[:, ways > STAIRCASED].sum(axis=1) > TOL
+        dirs = np.where(plain[:, None], 0.0, dirs)            # no harmonic part
+    if flagged.any() or in_steps.any():
         mask = np.zeros(lat.shape, dtype=bool)
-        mask.reshape(-1)[cells[frac[:, flagged].sum(axis=1) > TOL]] = True
+        mask.reshape(-1)[cells[in_steps]] = True
         blocks = []
         for zone in zones:
             index = tuple(slice(zone.start[d], zone.start[d] + zone.lat.shape[d])

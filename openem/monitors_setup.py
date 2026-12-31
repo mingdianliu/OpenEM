@@ -12,8 +12,7 @@ import cupy as cp
 import numpy as np
 
 from openem import apodization as apod_mod
-from openem import flux as flux_mod
-from openem import knobs
+from openem import knobs, plane_time
 from openem.device import grid_1d, grid_2d, grid_3d
 from openem.grid import transverse_axes
 from openem.model import Scene
@@ -32,43 +31,6 @@ _DFT_TMOD = 80   # rows of the phase ring = upper bound on the batch size; 80 di
 #: components, so only four are accumulated, saving a third of the device memory and a third of
 #: the DFT work.
 _N2F_TAN = {0: (1, 2, 4, 5), 1: (0, 2, 3, 5), 2: (0, 1, 3, 4)}
-
-
-def _flux_time_buffers(sc: Scene) -> list:
-    """Buffers and geometry of the FluxTimeMonitor.
-
-    Every step reduces the instantaneous Poynting vector over the colocated plane to a single
-    scalar on the GPU, so only a ``(num_slots,)`` sequence is stored. The geometry
-    (interpolation weights, signed trapezoidal area elements) all lives in
-    ``flux.flux_time_geometry``; sampling and the tests share ``flux.colocated_component``
-    (same expression under numpy and cupy). The time average of H keeps the two-shot structure
-    of tmons, and the second shot has to be paired with "the colocated E plane of the previous
-    step", so two small planes are kept.
-    """
-    ftmons = []
-    for m in sc.flux_time_monitors:
-        g = flux_mod.flux_time_geometry(sc.grid, m)
-        for key in ("wlo", "whi"):
-            g[key] = [cp.asarray(w) for w in g[key]]
-        for _p in (0, 1):                       # parity weights of the folded axis
-            if g["fold_lo"][_p]:
-                g["idx_lo"][_p] = cp.asarray(g["idx_lo"][_p])
-                g["wlo_c"][_p] = {k: cp.asarray(v)
-                                  for k, v in g["wlo_c"][_p].items()}
-        g["dS"] = cp.asarray(g["dS"])
-        ftmons.append({
-            "name": m.name,
-            "geom": g,
-            "beg": m.step_begin,
-            "end": m.step_end,
-            "iv": m.interval,
-            "slots": m.num_slots,
-            "buf": cp.zeros(m.num_slots, cp.float64),
-            "e1": None,
-            "e2": None,
-            "filled": 0,
-        })
-    return ftmons
 
 
 def _monitor_buffers(sc: Scene, d: Dims, n_total: int,
@@ -98,7 +60,7 @@ def _monitor_buffers(sc: Scene, d: Dims, n_total: int,
         _off += m.freqs.size
     tmons = [_tmon_entry(m) for m in sc.field_time_monitors]
 
-    return mons, fmons, tmons, _flux_time_buffers(sc), dftab
+    return mons, fmons, tmons, plane_time.buffers(sc, cp), dftab
 
 
 def _dft_table(sc: Scene, n_total: int) -> dict:

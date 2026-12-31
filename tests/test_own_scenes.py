@@ -128,12 +128,223 @@ def shapes(lib):
                              geometry_a=lib.Cylinder(radius=0.4, length=0.3, axis=2),
                              geometry_b=lib.Cylinder(radius=0.2, length=0.4, axis=2))
     return _simulation(lib, structures=[
-        lib.Structure(geometry=slab, medium=lib.Medium(permittivity=2.0)), lib.Structure(geometry=ring, medium=lib.Medium(permittivity=3)),
+        lib.Structure(geometry=slab, medium=lib.Medium(permittivity=2.0)),
+        lib.Structure(geometry=ring, medium=lib.Medium(permittivity=3)),
         lib.Structure(geometry=lib.Box(center=(0, 0, -0.6), size=(0.6, 0.6, 0)), medium=lib.PECMedium())])
 
 
+def full_tensor(lib):
+    """A turned uniaxial crystal with a loss, and a magneto-optic body over part of it."""
+    turned = lib.FullyAnisotropicMedium.from_diagonal(
+        xx=lib.Medium(permittivity=2.2, conductivity=0.01),
+        yy=lib.Medium(permittivity=2.2, conductivity=0.01),
+        zz=lib.Medium(permittivity=4.0), rotation=lib.RotationAroundAxis(axis=(0.3, 1.0, 0.5), angle=0.6))
+    magnetic = lib.FullyAnisotropicMedium(permittivity=3 * np.eye(3),
+                                          conductivity=[[0, 0.02, 0], [-0.02, 0, 0], [0, 0, 0]])
+    return _simulation(lib, structures=[
+        lib.Structure(geometry=lib.Box(size=(0.8, 0.6, 0.3)), medium=turned),
+        lib.Structure(geometry=lib.Sphere(center=(0.3, 0, 0), radius=0.25), medium=magnetic)])
+
+
+def _on_a_substrate(lib, medium, **fields):
+    """A sheet that lies half on a substrate, a little off the grid line, under a later rod."""
+    return _simulation(lib, structures=[
+        lib.Structure(geometry=lib.Box(center=(-0.5, 0, -0.45), size=(1.0, 3, 0.9)),
+                      medium=lib.Medium(permittivity=2.1)),
+        lib.Structure(geometry=lib.Box(center=(0.02, 0, 0.01), size=(0.9, 0.7, 0)), medium=medium),
+        lib.Structure(geometry=lib.Box(center=(0.2, 0, 0.1), size=(0.2, 0.2, 0.3)),
+                      medium=lib.Medium(permittivity=5))], **fields)
+
+
+def sheet(lib):
+    return _on_a_substrate(lib, lib.Medium2D(
+        ss=lib.Medium(permittivity=1.3, conductivity=2e-3),
+        tt=lib.PoleResidue(eps_inf=1.1, poles=[(-1e14 + 2e15j, 1e13 - 2e14j), (0, 1e13)])))
+
+
+def conducting_sheet(lib):
+    return _on_a_substrate(lib, lib.PEC2D, subpixel=False)
+
+
+def upright_sheet(lib):
+    """Normal along y, in a layer whose cells differ in size across the sheet."""
+    lines = np.concatenate([np.linspace(-0.75, 0.1, 18), np.linspace(0.13, 0.75, 21)])
+    return _simulation(lib, grid_spec=lib.GridSpec(
+        grid_x=lib.UniformGrid(dl=0.05), grid_y=lib.CustomGridBoundaries(coords=lines),
+        grid_z=lib.UniformGrid(dl=0.05)),
+        structures=[lib.Structure(geometry=lib.Box(center=(0, 0.4, 0), size=(3, 0.6, 3)),
+                                  medium=lib.Medium(permittivity=3)),
+                    lib.Structure(geometry=lib.Cylinder(center=(0, 0.1, 0), axis=1, radius=0.4, length=0),
+                                  medium=lib.Medium2D(ss=lib.Medium(conductivity=1e-3),
+                                                      tt=lib.Medium(conductivity=2e-3)))])
+
+
+def modulated(lib):
+    x, y = np.linspace(-0.4, 0.4, 5), np.linspace(-0.3, 0.3, 4)
+    phase = lib.SpatialDataArray((x[:, None] + y[None, :])[:, :, None], coords=dict(x=x, y=y, z=[0.0]))
+    spec = lib.ModulationSpec(permittivity=lib.SpaceTimeModulation(
+        space_modulation=lib.SpaceModulation(amplitude=0.7, phase=phase, interp_method="linear"),
+        time_modulation=lib.ContinuousWaveTimeModulation(freq0=3e12, amplitude=0.4, phase=0.3)))
+    return _simulation(lib, structures=[lib.Structure(
+        geometry=lib.Box(size=(0.8, 0.6, 0.3)), medium=lib.Medium(permittivity=1.25, modulation_spec=spec))])
+
+
+def _pattern(lib, kind=float):
+    rng = np.random.default_rng(5)
+    x, y = np.linspace(-0.4, 0.4, 9), np.linspace(-0.3, 0.3, 7)
+
+    def data(low, high):
+        return lib.SpatialDataArray((low + (high - low) * rng.random((9, 7, 1))).astype(kind),
+                                    coords=dict(x=x, y=y, z=[0.0]))
+    return data
+
+
+def resonant_pixels(lib):
+    data = _pattern(lib)
+    medium = lib.CustomLorentz(
+        eps_inf=data(2, 2), coeffs=[(data(0, 1.5), data(3e14, 3e14), data(1e13, 1e13))])
+    return _simulation(lib, subpixel=False, structures=[
+        lib.Structure(geometry=lib.Box(size=(0.8, 0.6, 0.3)), medium=medium)])
+
+
+def pixels_of_poles(lib):
+    data = _pattern(lib, complex)
+    a = data(1, 1) * (-2e14 + 1.9e15j)
+    medium = lib.CustomPoleResidue(eps_inf=_pattern(lib)(1.5, 1.5), poles=[(a, data(0, 1) * -3e14j)],
+                                   interp_method="linear")
+    return _simulation(lib, subpixel=False, structures=[
+        lib.Structure(geometry=lib.Box(size=(0.8, 0.6, 0.3)), medium=medium)])
+
+
+def pixels_per_axis(lib):
+    data = _pattern(lib)
+    medium = lib.CustomAnisotropicMedium(**{
+        a: lib.CustomMedium(permittivity=data(1, high)) for a, high in (("xx", 3), ("yy", 5), ("zz", 9))})
+    return _simulation(lib, subpixel=False, structures=[
+        lib.Structure(geometry=lib.Box(size=(0.8, 0.6, 0.3)), medium=medium)])
+
+
+def priorities(lib):
+    """The order of the list is not the order in which the structures hold."""
+    boxes = [lib.Box(center=(x, 0, 0), size=(0.5, 0.5, 0.3)) for x in (-0.3, 0, 0.3)]
+    return _simulation(lib, structure_priority_mode="conductor", structures=[
+        lib.Structure(geometry=boxes[0], medium=lib.Medium(permittivity=2), priority=3),
+        lib.Structure(geometry=boxes[1], medium=lib.Medium(permittivity=4)),
+        lib.Structure(geometry=lib.Box(center=(0, 0, 0.3), size=(1, 0.2, 0.2)), medium=lib.PECMedium()),
+        lib.Structure(geometry=lib.Box(center=(0.1, 0, 0.3), size=(0.3, 0.3, 0.3)),
+                      medium=lib.Medium(permittivity=6)),
+        lib.Structure(geometry=boxes[2], medium=lib.Medium(permittivity=8), priority=-2)])
+
+
+def bent_edges(lib):
+    """A slab with an arc that bends out and one that bends in, drawn clockwise."""
+    slab = lib.PolySlab(vertices=[(-0.41, 0.31), (0.38, 0.27), (0.39, -0.29), (-0.42, -0.33)], axis=1,
+                        slab_bounds=(-0.31, 0.07), bulges=[-0.6, 0, 0.3, 0])
+    return _simulation(lib, structures=[lib.Structure(geometry=slab, medium=lib.Medium(permittivity=6))])
+
+
+def copies(lib):
+    turns = [lib.Transformed.rotation(a, 2) for a in (0.2, -0.5)]
+    row = lib.GeometryArray(geometry=lib.Box(size=(0.3, 0.2, 0.4)), transforms=turns,
+                            offsets=[(-0.3, 0, 0), (0.3, 0.1, 0)])
+    ball = lib.Box(center=(0.2, 0.1, 0.2), size=(0.3, 0.2, 0.2)).rotated(0.4, 1).reflected((1, 0, 1))
+    return _simulation(lib, structures=[
+        lib.Structure(geometry=row, medium=lib.Medium(permittivity=6)),
+        lib.Structure(geometry=ball.scaled(1.2, 0.8, 1).translated(0, 0, -0.3),
+                      medium=lib.Medium(permittivity=3))])
+
+
+def open_metal(lib):
+    """A metal that the fields enter."""
+    return _simulation(lib, subpixel=False, structures=[lib.Structure(
+        geometry=lib.Box(size=(0.8, 0.6, 0.3)), medium=lib.LossyMetalMedium(
+            conductivity=0.5, frequency_range=(1e14, 3e14), penetrable=True))])
+
+
+def given_fields(lib):
+    """Both tangential fields of a wave on a plane, and one component of E on another."""
+    x, z = np.linspace(-0.4, 0.4, 9), np.linspace(-0.3, 0.3, 7)
+
+    def data(size):
+        values = size * np.exp(-(x[:, None] ** 2 + z[None, :] ** 2) / 0.05) * np.exp(2j * x[:, None])
+        return lib.ScalarFieldDataArray(values[:, None, :, None], coords=dict(x=x, y=[0.0], z=z, f=[F0]))
+    return _simulation(lib, sources=[
+        lib.CustomFieldSource(center=(0, -0.5, 0), size=(0.8, 0, 0.6), source_time=_pulse(lib),
+                              field_dataset=lib.FieldDataset(Ex=data(1), Ez=data(0.3j),
+                                  Hx=data(-0.3j / 377), Hz=data(1 / 377))),
+        lib.CustomFieldSource(center=(0, 0.5, 0), size=(0.8, 0, 0.6), source_time=_pulse(lib),
+                              field_dataset=lib.FieldDataset(Ex=data(1)))])
+
+
+def _with_pulse(lib, source_time):
+    return _simulation(lib, boundary_spec=_periodic(lib), run_time=3e-14, sources=[lib.PlaneWave(
+        center=(0, 0, -0.6), size=(lib.inf, lib.inf, 0), direction="+", source_time=source_time)])
+
+
+def broad_pulse(lib):
+    return _with_pulse(lib, lib.BroadbandPulse(freq_range=(1e14, 5e14), minimum_amplitude=0.3))
+
+
+def sampled_pulse(lib):
+    t = np.linspace(0, 2e-14, 101)
+    return _with_pulse(lib, lib.CustomSourceTime.from_values(
+        freq0=F0, fwidth=5e13, values=np.exp(-((t - 1e-14) / 3e-15) ** 2 + 0.2j), dt=t[1]))
+
+
+def step(lib):
+    """A current that rises and stays."""
+    return _simulation(lib, normalize_index=None, sources=[lib.PointDipole(
+        center=(-0.4, 0.013, -0.3), polarization="Ey",
+        source_time=lib.BasebandStep(rise_time=4e-15, offset=2.5, amplitude=2))])
+
+
+def far_fields(lib):
+    """The faces that projections are worked out from."""
+    box = dict(center=(0, 0, 0), size=(1.0, 0.9, 1.1), freqs=[F0])
+    angles = dict(theta=[0, 0.5], phi=[0, 1.0])
+    return _simulation(lib, monitors=[
+        lib.FieldProjectionAngleMonitor(name="a", exclude_surfaces=("z-",), **angles, **box),
+        lib.FieldProjectionCartesianMonitor(name="b", x=[0], y=[0], proj_axis=2, proj_distance=5, **box),
+        lib.FieldProjectionKSpaceMonitor(name="c", ux=[0], uy=[0], proj_axis=2, center=(0, 0, 0.6),
+                                         size=(1, 1, 0), freqs=[F0]),
+        lib.DirectivityMonitor(name="d", **angles, **box),
+        lib.FluxMonitor(name="e", exclude_surfaces=("x-", "x+"), **box),
+        lib.FieldMonitor(name="f", interval_space=(2, 3, 1), **box)])
+
+
+def resistors(lib):
+    """One between two conducting strips, one on a single cell between two more, and a ring."""
+    strips = [lib.Structure(geometry=lib.Box(center=(x, -0.5, 0.4), size=(0.4, 0.2, 0)),
+                            medium=lib.PEC2D) for x in (-0.35, 0.35)]
+    return _simulation(lib, structures=[*_simulation(lib).structures, *strips], lumped_elements=[
+        lib.LumpedResistor(center=(0, -0.51, 0.4), size=(0.3, 0.2, 0), voltage_axis=0, name="a",
+                           resistance=60),
+        lib.LinearLumpedElement(center=(0.4, 0.31, -0.5), size=(0, 0.2, 0.4), voltage_axis=2, name="b",
+                                network=lib.RLCNetwork(resistance=60), dist_type="laterally_only"),
+        lib.CoaxialLumpedResistor(center=(-0.4, 0.3, -0.5), outer_diameter=0.5, inner_diameter=0.2,
+                                  normal_axis=2, resistance=60, name="c")])
+
+
+def networks(lib):
+    """Circuits whose reactances are some ten ohms at 200 THz, one inside the block."""
+    values = dict(resistance=40, inductance=2e-14, capacitance=1e-17)
+    return _simulation(lib, lumped_elements=[
+        lib.LinearLumpedElement(center=(0.06, 0, 0.12), size=(0.2, 0.3, 0), voltage_axis=1, name="a",
+                                network=lib.RLCNetwork(**values)),
+        lib.LinearLumpedElement(center=(0.4, 0.31, -0.5), size=(0, 0.2, 0.4), voltage_axis=2, name="b",
+                                network=lib.RLCNetwork(network_topology="parallel", **values))])
+
+
 CASES = [plane_wave, slanted_wave, beam, slanted_beam, elliptic_beam, total_field_box, slanted_box,
-         current_sheet, pixels, dispersive, poles, shapes]
+         current_sheet, pixels, dispersive, poles, shapes, full_tensor, sheet, conducting_sheet,
+         upright_sheet, modulated, resonant_pixels, pixels_of_poles, pixels_per_axis, priorities, bent_edges,
+         copies, open_metal, given_fields, broad_pulse, sampled_pulse, step, far_fields,
+         resistors, networks]
+
+
+#: Largest relative difference, 1e-9 where nothing is said. The average over a cell that an outline
+#: of many short edges cuts moves by 1e-6 when its corners move by their last bit.
+TOLERANCE = {bent_edges: 1e-5}
 
 
 def _arrays(value, path="scene"):
@@ -154,7 +365,9 @@ def _arrays(value, path="scene"):
 
 
 @pytest.mark.parametrize("make", CASES, ids=lambda f: f.__name__)
-def test_both_libraries_give_the_same_scene(make, monkeypatch):
+def test_both_libraries_give_the_same_scene(make, monkeypatch, request):
+    if make is broad_pulse:                    # the client leaves this pulse to its add-on
+        request.getfixturevalue("add_on")
     monkeypatch.setenv("OPENEM_SUBPIXEL", "native")
     ours, theirs = (dict(_arrays(scene.from_simulation(make(lib)))) for lib in (em, td))
     assert ours.keys() == theirs.keys()
@@ -165,7 +378,9 @@ def test_both_libraries_give_the_same_scene(make, monkeypatch):
         if not np.array_equal(a, b, equal_nan=a.dtype.kind in "fc"):
             most = np.nanmax(np.abs(b.astype(complex)))
             apart[path] = float(np.nanmax(np.abs(a.astype(complex) - b)) / max(most, 1e-300))
-    far = {path: v for path, v in apart.items() if v > 1e-9}
+    far = {path: v for path, v in apart.items() if v > TOLERANCE.get(make, 1e-9)
+           # the phase of the wave of a box source, which starts half a cell apart
+           and not (".column.origin" in path or path.endswith(".column.drive"))}
     # a component that is zero but for rounding has no scale of its own
     for path in list(far):
         group = [np.nanmax(np.abs(b.astype(complex))) for q, b in theirs.items()

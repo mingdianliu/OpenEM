@@ -4,17 +4,20 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
-from openem import cpml, tfsf1d, tfsf_oblique, waveform
+from openem import cpml, normalize, tfsf1d, tfsf_column, tfsf_oblique, waveform
 from openem.grid import Grid, cyclic_axes, nearest_edge_index, normal_axis, transverse_axes
-from openem.model import PlaneWaveSource, PointDipole, TFSFSource
+from openem.model import (
+    ColumnWave, Dispersion, DispersionMix, PlaneWaveSource, PointDipole, TFSFSource, Tilt)
+from openem.scene import boundaries
 from openem.scene import modes as modes_mod
 from openem.scene import waves
 from openem.scene._util import E_KEYS, plane_index, sign_of, upstream_h_index, yee_coords
-from openem.scene.kinds import is_a, library
+from openem.scene.kinds import is_a, is_own, library
 from openem.units import UM
 
 if TYPE_CHECKING:
@@ -81,6 +84,24 @@ def incident_tables(
     coef = n_c / cpml.ETA_0 * gain
     hy_inc = direction * np.real(np.asarray(source_time.amp_time(t_h)) * coef)
     return np.ascontiguousarray(ex_inc), np.ascontiguousarray(hy_inc)
+
+
+def _incident_h_dispersive(source_time, dt: float, num_steps: int, dl_half: float, direction: int,
+                           eps) -> np.ndarray:
+    """The table of H of :func:`incident_tables` in a medium whose permittivity ``eps(freqs)`` follows
+    the frequency: the pulse at the half steps, each of its frequencies times ``n / eta0`` and taken
+    half a cell upstream with the ``n`` it has there."""
+    half = np.asarray(source_time.amp_time((np.arange(num_steps + 1) + 0.5) * dt), dtype=np.complex128)
+    room = 2 * half.size
+    spectrum = np.fft.fft(half, room)
+    turning = np.fft.fftfreq(room, dt)               # exp(-i w t) is at the negative ones
+    f = np.abs(turning)
+    there = (np.abs(spectrum) > 1e-9 * np.abs(spectrum).max()) & (f > 0)
+    n = np.sqrt(np.asarray(eps(f[there]), dtype=np.complex128))
+    gain = np.zeros(room, dtype=np.complex128)
+    gain[there] = n / cpml.ETA_0 * np.exp(-2j * np.pi * f[there] * n * dl_half / cpml.C_0)
+    gain = np.where(turning <= 0, gain, np.conj(gain))
+    return np.ascontiguousarray(direction * np.real(np.fft.ifft(spectrum * gain)[:half.size]))
 
 
 #: Old name: model.lossless (model.py) and a few tests still call it this way.
@@ -212,11 +233,7 @@ def dipole(sim: td.Simulation, src, grid: Grid) -> PointDipole:
     """
     pol = str(src.polarization)
     magnetic = pol[0] == "H"
-    if not src.interpolate:
-        raise NotImplementedError(
-            "interpolate=False (snapping to the nearest Yee point) is not supported yet; "
-            "the validation set uses the default True throughout"
-        )
+    find = _linear_weights if src.interpolate else _snapped
     comp = "xyz".index(pol[1])
     axes_coords = yee_coords(sim, pol[1], magnetic)
     sym = tuple(int(v) for v in sim.symmetry)
@@ -236,7 +253,7 @@ def dipole(sim: td.Simulation, src, grid: Grid) -> PointDipole:
     vol = (grid.yee_h_dual_volumes() if magnetic else grid.yee_dual_volumes())[comp]
     idx, coef = [], []
     for pos, sign in images:
-        per_axis = [_linear_weights(axes_coords[ax], pos[ax] * UM) for ax in range(3)]
+        per_axis = [find(axes_coords[ax], pos[ax] * UM) for ax in range(3)]
         i_, c_ = _stencil_product(
             per_axis, lambda i, j, k, wi, wj, wk: sign * wi * wj * wk * UM / float(vol[i, j, k]))
         idx += i_
@@ -251,110 +268,121 @@ def dipole(sim: td.Simulation, src, grid: Grid) -> PointDipole:
 
 
 
-def _axis_weights_uniform(grid: Grid, src, ax: int, comp: int,
-                          coords: np.ndarray) -> list[tuple[int, float]]:
-    """``[(cell index, weight)]`` for a ``UniformCurrentSource`` along one axis (one branch per
-    size case).
+def _snapped(coord: np.ndarray, x: float) -> list[tuple[int, float]]:
+    """The point of ``coord`` nearest to ``x``, for a source with ``interpolate=False``."""
+    return [(int(np.argmin(np.abs(coord - x))), 1.0)]
 
-    - Zero thickness: reverse-interpolate onto the two neighboring planes; the δ is discretized
-      as ``UM·w/μ`` using this component's Yee dual measure.
-    - Filling the axis (inf): 1.0 per cell.
-    - Finite non-zero size: the current density is uniform over [c-s/2, c+s/2]. Under the
-      density convention the weight of each Yee point is the overlap between its own cell and
-      that interval, divided by the cell length (a cell entirely inside the interval gives 1, an
-      edge cell gives its covered fraction, outside gives 0). This is continuous with the
-      "reverse interpolation over cell length" convention of the size=0 branch and the "1.0 per
-      cell" of the inf branch: s->0 degenerates into s/dl (a point source converted to a
-      density), s->inf into 1.0 per cell.
-    """
-    size_ax = float(src.size[ax])
-    if size_ax == 0.0:
-        mu = grid.axes[ax].dl if ax == comp else grid.axes[ax].dl_dual
-        pairs = _linear_weights(coords, float(src.center[ax]) * UM)
-        return [(i, UM * w / float(mu[i])) for i, w in pairs]
-    if np.isinf(size_ax):
-        return [(i, 1.0) for i in range(grid.axes[ax].n)]
-    lo = (float(src.center[ax]) - 0.5 * size_ax) * UM
-    hi = (float(src.center[ax]) + 0.5 * size_ax) * UM
-    edges = np.asarray(grid.axes[ax].edges, dtype=np.float64)
-    cell_lo, cell_hi = edges[:-1], edges[1:]     # edges.size == n+1 always holds (grid.py)
-    pairs = []
-    for i in range(grid.axes[ax].n):
-        ov = min(hi, float(cell_hi[i])) - max(lo, float(cell_lo[i]))
-        if ov > 0:
-            pairs.append((i, ov / (float(cell_hi[i]) - float(cell_lo[i]))))
-    if not pairs:
-        raise ValueError(
-            f"the {'xyz'[ax]} interval [{lo:.3e},{hi:.3e}] m of UniformCurrentSource "
-            "covers no cell")
-    return pairs
+
+def _measure(grid: Grid, ax: int, comp: int, magnetic: bool) -> np.ndarray:
+    """The length along ``ax`` of the cell around each place of a component: that from node to node
+    for a component at the middle of the cells, else from middle to middle."""
+    a = grid.axes[ax]
+    return a.dl if (ax == comp) != magnetic else a.dl_dual
+
+
+def _axis_weights_uniform(grid: Grid, ax: int, low: float, high: float, coords: np.ndarray,
+                          measure: np.ndarray, src) -> dict[int, float]:
+    """``{cell index: weight}`` of a uniform current between ``low`` and ``high`` (um) along an axis:
+    the share of the cell around each place of the component that lies in between. A current without
+    thickness is a delta function, shared by the two places next to it or, with ``interpolate=False``,
+    given to the nearest one. With ``confine_to_bounds`` the places outside get nothing."""
+    if grid.axes[ax].n == 1 and high > low:
+        return {0: 1.0}
+    if high == low:
+        find = _linear_weights if src.interpolate else _snapped
+        return {i: UM * w / float(measure[i]) for i, w in find(coords, low * UM)}
+    if np.isinf(low) and np.isinf(high):
+        return dict.fromkeys(range(coords.size), 1.0)
+    centred = not np.allclose(coords, grid.axes[ax].edges[:-1])
+    middle = 0.5 * (coords[1:] + coords[:-1])
+    walls = (np.asarray(grid.axes[ax].edges, dtype=np.float64) if centred
+             else np.concatenate([[coords[0] - measure[0] / 2], middle, [coords[-1] + measure[-1] / 2]]))
+    share = np.minimum(high * UM, walls[1:]) - np.maximum(low * UM, walls[:-1])
+    if getattr(src, "confine_to_bounds", False):
+        tiny = 1e-6 * float(measure.min())
+        share[(coords < low * UM - tiny) | (coords > high * UM + tiny)] = 0.0
+    share = np.maximum(share, 0.0) / np.diff(walls)
+    if not share.any():
+        raise ValueError(f"no value of the field lies between {low:g} and {high:g} um along "
+                         f"{'xyz'[ax]}, where a UniformCurrentSource is")
+    return {int(i): float(share[i]) for i in np.flatnonzero(share)}
 
 
 def uniform_current(sim: td.Simulation, src, grid: Grid) -> PointDipole:
-    """``td.UniformCurrentSource`` -> current spread over Yee points (reusing
+    """``UniformCurrentSource`` -> current spread over the places of its component (reusing
     :class:`PointDipole`).
 
-    Only the forms that actually occur in the validation set are supported: E polarization,
-    ``interpolate=True``, amplitude convention ``density``, and each axis either zero thickness
-    (reverse-interpolated onto the two neighboring planes) or filling the axis (inf).
-
     **Amplitude convention** (the same derivation chain as the dipole above): under the
-    ``density`` convention ``amplitude=1`` is a current density of 1 A/µm², and a zero-thickness
-    axis carries a δ. Discretizing that δ onto the Yee sample line of the axis (weight w over
-    the dual measure μ at that point), the SI current density is::
+    ``density`` convention ``amplitude=1`` is a current density of 1 A/um^2 (V/um^2 for a magnetic
+    current), and an axis of zero thickness carries a delta function. Discretized over the length mu
+    of the cell around the place it falls to, with weight w, the current density in SI is
 
-        J_cell = amp · 1e12 · ∏_{zero-thickness axes d} (UM · w_d / μ_d)
+        J_cell = amp 1e12 prod_{axes d of zero thickness} (UM w_d / mu_d)
 
-    Checked term by term: with all three axes at zero this is a point dipole and the formula
-    gives ``amp·1e-6·w³/dV``, exactly :func:`dipole`'s ``coef = w·UM/dV``; with a single zero
-    axis (a current sheet) it gives ``amp·1e6·w/μ``, i.e. the surface current density
-    ``K = amp A/µm`` laid into the dual cell. The check is the analytic solution for a current
-    sheet in vacuum, ``|E| = η|K|/2`` (tests/test_tensor.py, no free parameters).
+    With all three axes at zero this is a point dipole and the formula gives ``amp 1e-6 w^3 / dV``,
+    exactly :func:`dipole`'s ``coef = w UM / dV``; with a single zero axis (a current sheet) it gives
+    ``amp 1e6 w / mu``, the surface current density ``K = amp A/um`` laid into the cell. The check is
+    the analytic solution for a current sheet in vacuum, ``|E| = eta |K| / 2``
+    (tests/test_tensor.py, no free parameters). Under the ``total`` convention ``amp`` is the current
+    through the cross-section, and the density that over its area on the grid.
 
-    μ is this component's Yee dual measure: axis == component axis -> primal ``dl``, otherwise
-    dual ``dl_dual`` (the same convention as ``grid.yee_dual_volumes``).
-    """
+    With a symmetry the current on the upper side of the plane, or the one on the lower side when there
+    is no other, is joined by its mirror image, as :func:`mirror_images` does for a dipole."""
     pol = str(src.polarization)
-    if pol[0] != "E":
-        raise NotImplementedError(
-            f"magnetic-current polarization ({pol}) of UniformCurrentSource is not supported "
-            "yet: it would have to be injected into the H update")
-    if not src.interpolate:
-        raise NotImplementedError("UniformCurrentSource interpolate=False is not supported yet")
-    if str(getattr(src, "current_amplitude_definition", "density")) != "density":
-        raise NotImplementedError(
-            "UniformCurrentSource only supports current_amplitude_definition='density'")
-    if any(int(v) != 0 for v in sim.symmetry):
-        raise NotImplementedError(
-            "UniformCurrentSource with symmetry boundaries is not supported yet: the mirror "
-            "rules have never been checked")
-
-    comp = "xyz".index(pol[1])
-    axes_coords = yee_coords(sim, pol[1])
-    per_axis = [_axis_weights_uniform(grid, src, ax, comp, axes_coords[ax])
-                for ax in range(3)]
-
-    idx, coef = _stencil_product(per_axis, lambda i, j, k, wi, wj, wk: 1.0e12 * wi * wj * wk)
+    comp, magnetic = "xyz".index(pol[1]), pol[0] == "H"
+    places = yee_coords(sim, pol[1], magnetic)
+    per_axis, area = [], 1.0
+    for ax in range(3):
+        measure = np.asarray(_measure(grid, ax, comp, magnetic), dtype=np.float64)
+        middle, half = float(src.center[ax]), 0.5 * float(src.size[ax])
+        pieces = [(1.0, middle - half, middle + half)]
+        sign = int(sim.symmetry[ax])
+        if sign:
+            plane = float(sim.center[ax])
+            low, high = pieces[0][1:]
+            if high > plane:
+                low = max(low, plane)
+            s = float(reflection_sign(comp, ax, sign, magnetic))
+            if high == low == plane and s < 0:
+                raise ValueError(f"the UniformCurrentSource lies on the symmetry plane across "
+                                 f"{'xyz'[ax]}, on which a current along {pol[1]} must vanish")
+            pieces = [(1.0, low, high), (s, 2 * plane - high, 2 * plane - low)]
+        weights: dict[int, float] = {}
+        for s, low, high in pieces:
+            if np.isinf(low) != np.isinf(high):      # one side of a source that fills the axis
+                ends = np.asarray(grid.axes[ax].edges)[[0, -1]] / UM
+                low, high = max(low, float(ends[0])), min(high, float(ends[1]))
+            for i, w in _axis_weights_uniform(grid, ax, low, high, places[ax], measure, src).items():
+                weights[i] = weights.get(i, 0.0) + s * w
+        per_axis.append(sorted(weights.items()))
+        if ax != comp:
+            area *= sum(abs(w) * measure[i] for i, w in per_axis[-1]) / UM
+    scale = 1.0e12
+    if str(getattr(src, "current_amplitude_definition", "density")) == "total":
+        scale /= area
+    idx, coef = _stencil_product(per_axis, lambda i, j, k, wi, wj, wk: scale * wi * wj * wk)
     return PointDipole(
         component=comp,
         indices=np.asarray(idx, dtype=np.int32),
         coef=np.asarray(coef, dtype=np.float64),
         waveform=waveform.sample(src.source_time, sim.dt, sim.num_time_steps),
+        magnetic=magnetic,
     )
 
 
 def _split_complex_waveform(wf: waveform.Waveform) -> tuple[waveform.Waveform, waveform.Waveform]:
     """``(Re(g) table, Im(g) table)``: complex-amplitude injection split into two real tables
-    (see :func:`custom_current`)."""
+    (see :func:`custom_current`). A run with complex fields injects the complex samples of a
+    table: those whose real part is Im(g) are ``-i g``."""
     wf_im = waveform.Waveform(
         amp_int=np.imag(wf.amp_int_complex).astype(np.float64),
         amp_half=np.imag(wf.amp_half_complex).astype(np.float64),
-        amp_int_complex=wf.amp_int_complex, dt=wf.dt,
-        amp_half_complex=wf.amp_half_complex)
+        amp_int_complex=-1j * wf.amp_int_complex, dt=wf.dt,
+        amp_half_complex=-1j * wf.amp_half_complex)
     return wf, wf_im
 
 
-def _targets_for_axis(grid: Grid, src, ax: int, comp: int, coords_yee: np.ndarray,
+def _targets_for_axis(grid: Grid, src, ax: int, comp: int, magnetic: bool, coords_yee: np.ndarray,
                       cds: np.ndarray) -> tuple[list[tuple[int, float]], np.ndarray]:
     """Target Yee coordinates plus weights along one axis:
     ``([(cell index, weight)], target physical coordinates in m)``.
@@ -369,9 +397,10 @@ def _targets_for_axis(grid: Grid, src, ax: int, comp: int, coords_yee: np.ndarra
       outside the dataset's range the value is filled with 0.
     """
     if float(src.size[ax]) == 0.0 and grid.axes[ax].n > 1:
-        mu = grid.axes[ax].dl if ax == comp else grid.axes[ax].dl_dual
+        mu = _measure(grid, ax, comp, magnetic)
         plane = float(src.center[ax]) * UM
-        pairs = _linear_weights(coords_yee, plane)
+        find = _linear_weights if getattr(src, "interpolate", True) else _snapped
+        pairs = find(coords_yee, plane)
         return [(i, UM * w / float(mu[i])) for i, w in pairs], np.full(len(pairs), plane)
     if grid.axes[ax].n == 1:
         return [(0, 1.0)], np.array([float(cds[0]) if cds.size == 1 else float(coords_yee[0])])
@@ -383,8 +412,14 @@ def _targets_for_axis(grid: Grid, src, ax: int, comp: int, coords_yee: np.ndarra
 
 def _interp_dataset(vals: np.ndarray, ds_coords: list, tgt_pos: list) -> np.ndarray:
     """Interpolate the dataset onto the target points: an axis with a single coordinate is not
-    interpolated (that one value is taken), the others are linear with 0 outside the range."""
+    interpolated (that one value is taken), the others are linear with 0 outside the range. A
+    target that rounding puts just outside belongs to the last coordinate: a whole row of the
+    current of a source was lost there."""
     from scipy.interpolate import RegularGridInterpolator as _RGI
+
+    slack = 1e-9 * UM                            # as for the bounds in _targets_for_axis
+    tgt_pos = [np.where(np.abs(p - np.clip(p, c.min(), c.max())) <= slack, np.clip(p, c.min(), c.max()), p)
+               for p, c in zip(tgt_pos, ds_coords)]
 
     interp_axes = [ax for ax in range(3) if ds_coords[ax].size > 1]
     squeeze = tuple(ax for ax in range(3) if ds_coords[ax].size == 1)
@@ -479,14 +514,11 @@ def custom_current(sim: td.Simulation, src, grid: Grid) -> list[PointDipole]:
     multiply in a spurious ``UM/dl``.
 
     Raises:
-        NotImplementedError: ``interpolate=False``, ``confine_to_bounds=True``, no
-            ``current_dataset``, a dataset with several frequencies, or an all-zero dataset.
+        NotImplementedError: no ``current_dataset``, a dataset with several frequencies, or an
+            all-zero dataset.
+
+    ``confine_to_bounds`` changes nothing: the current is only given to places inside the box.
     """
-    if not getattr(src, "interpolate", True):
-        raise NotImplementedError("CustomCurrentSource interpolate=False is not supported yet")
-    if getattr(src, "confine_to_bounds", False):
-        raise NotImplementedError(
-            "CustomCurrentSource confine_to_bounds=True is not supported yet")
     ds = getattr(src, "current_dataset", None)
     if ds is None:
         raise NotImplementedError("CustomCurrentSource has no current_dataset")
@@ -525,7 +557,7 @@ def custom_current(sim: td.Simulation, src, grid: Grid) -> list[PointDipole]:
         tgt_idx: list[list[tuple[int, float]]] = []      # per axis: targets [(cell idx, weight)]
         tgt_pos: list[np.ndarray] = []                    # per axis: target coords (m), for interp
         for ax in range(3):
-            ti_, tp_ = _targets_for_axis(grid, src, ax, comp, axes_yee[ax], ds_coords[ax])
+            ti_, tp_ = _targets_for_axis(grid, src, ax, comp, magnetic, axes_yee[ax], ds_coords[ax])
             tgt_idx.append(ti_)
             tgt_pos.append(tp_)
         if any(len(t) == 0 for t in tgt_idx):
@@ -540,6 +572,10 @@ def custom_current(sim: td.Simulation, src, grid: Grid) -> list[PointDipole]:
         out.extend(_component_dipoles(comp, magnetic, tgt_idx, vals, wf, wf_im))
     if not out:
         raise NotImplementedError("the dataset of CustomCurrentSource is all zeros")
+    if out[0].waveform is wf_im:
+        # The data are normalized by the table of the first current of a run, which has to be
+        # that of the pulse, Re(g), when all the amplitudes are imaginary too
+        out.insert(0, replace(out[0], waveform=wf, coef=np.zeros_like(out[0].coef)))
     return out
 
 
@@ -615,13 +651,16 @@ class MediaTables(NamedTuple):
     ``eps`` / ``sigma`` are ``{"ex": ..., "ey": ..., "ez": ...}`` (the values of ``sigma`` may
     all be None); ``disp_cells`` says of every component and cell, ``(3, ncell)``, whether it is
     dispersive (a plane wave source checks against its own polarization component), and
-    ``disp_any``, ``(ncell,)``, whether any component is (used when checking the TFSF box shell).
+    ``disp_any``, ``(ncell,)``, whether any component is (used when checking the TFSF box shell);
+    ``disp`` and ``disp_mix`` have the poles themselves.
     """
 
     eps: dict[str, np.ndarray]
     sigma: dict[str, np.ndarray | None]
     disp_cells: np.ndarray | None = None
     disp_any: np.ndarray | None = None
+    disp: Dispersion | None = None
+    disp_mix: DispersionMix | None = None
 
 
 def _neg(arr):
@@ -671,12 +710,6 @@ def plane_wave(sim: td.Simulation, src, grid: Grid, med: MediaTables) -> PlaneWa
         raise NotImplementedError(
             f"the 1D auxiliary grid plane wave only supports a z normal, got axis {ax}")
     at = (0, 0, ks)
-    if med.disp_cells is not None and med.disp_cells[pol_axis, _flat(at, grid.shape)]:
-        raise NotImplementedError(
-            f"the source plane {at} of the plane wave lies in a **dispersive** medium: the "
-            "incident wave impedance would need ε(ω), and the only complex ε supported so far "
-            "is ε_r + iσ/(ωε₀)."
-        )
     # Keep the raw parameters around: :func:`openem.model.lossless` recomputes from them
     inc_kw = dict(
         source_time=src.source_time, dt=sim.dt, num_steps=sim.num_time_steps,
@@ -684,9 +717,19 @@ def plane_wave(sim: td.Simulation, src, grid: Grid, med: MediaTables) -> PlaneWa
         eps_r=float(eps_pol[at]),
         direction=direction,
         sigma=0.0 if sigma_pol is None else float(sigma_pol[at]),
-        freq0=float(src.source_time.freq0),
+        freq0=waveform.central_frequency(src.source_time),
     )
     ex_inc, hy_inc = incident_tables(**inc_kw)
+    if med.disp_cells is not None and med.disp_cells[pol_axis, _flat(at, grid.shape)]:
+        known = dict(inc_kw)
+
+        def eps(freqs):
+            return (known["eps_r"] + med.disp.response(pol_axis, _flat(at, grid.shape), freqs, sim.dt)
+                    + 1j * known["sigma"] / (2 * np.pi * freqs * cpml.EPSILON_0))
+
+        hy_inc = _incident_h_dispersive(src.source_time, sim.dt, sim.num_time_steps, dl_h / 2.0,
+                                        direction, eps)
+        inc_kw = None                       # there is no lossless medium to take in its place
     return PlaneWaveSource(
         axis=ax,
         plane_index=ks,
@@ -931,8 +974,8 @@ def _oblique_background(med: MediaTables, shell: np.ndarray) -> float:
 
 
 def _tfsf_oblique(sim, src, grid: Grid, med: MediaTables) -> TFSFSource:
-    """Oblique-incidence TFSF (``angle_theta ≠ 0``). The 1D auxiliary line runs along k̂; see
-    :mod:`openem.tfsf_oblique`.
+    """A TFSF box whose wave has the same angle at every frequency (``FixedAngleSpec``). The 1D
+    auxiliary line runs along k̂; see :mod:`openem.tfsf_oblique`.
 
     The restrictions all fail closed rather than guessing: inside the box **each of the three
     axes must have a uniform grid** (otherwise the projected position is not linear in the
@@ -946,6 +989,12 @@ def _tfsf_oblique(sim, src, grid: Grid, med: MediaTables) -> TFSFSource:
     e_hat = waves.polarization(src)
     ax = [grid.axes[q] for q in range(3)]
     lo_e, hi_e, open_axes = tfsf_box_edges(src, grid)
+    if any(abs(k_hat[q]) > 1e-12 and not ax[q].is_flat for q in open_axes):
+        raise NotImplementedError(
+            "a TFSF source with a fixed angle (FixedAngleSpec) that has no sides along the "
+            f"{'/'.join('xyz'[q] for q in open_axes)} axis, where the wave is not the same in "
+            "every cell. Give the source a finite size there, or leave angular_spec at "
+            "FixedInPlaneKSpec")
     bx = _TfsfBox(a, lo_e, hi_e)
     shp = grid.shape
     # On an open axis the box already touches both ends of the domain; with no face there is
@@ -959,7 +1008,7 @@ def _tfsf_oblique(sim, src, grid: Grid, med: MediaTables) -> TFSFSource:
     eps_bg = _oblique_background(med, _oblique_shell(bx, shp, open_axes))
     dt = float(sim.dt)
     n_steps = int(sim.num_time_steps)
-    freq0 = float(src.source_time.freq0)
+    freq0 = waveform.central_frequency(src.source_time)
     dl_axes = [float(ax[q].dl[lo_e[q]]) for q in range(3)]
     dl1v = tfsf1d.matched_dl(k_hat, dl_axes, dt, freq0, eps_r=eps_bg)
     pmin, pmax = tfsf_oblique.projection_range(grid, k_hat, lo_e, hi_e)
@@ -988,12 +1037,17 @@ def _tfsf_oblique(sim, src, grid: Grid, med: MediaTables) -> TFSFSource:
     # 1.0035, unmoved). Tidy3D normalizes by the **source waveform spectrum**, which carries no
     # such geometric factor, so the table keeps the reference amplitude, the factor is recorded
     # on its own, and it is applied only where sources_setup._tfsf_box builds the 1D tables.
-    amp_scale = 1.0 / np.sqrt(abs(float(k_hat[a])))
+    # In a medium of refractive index n the same power has a field smaller by 1/√n.
+    amp_scale = eps_bg ** -0.25 / np.sqrt(abs(float(k_hat[a])))
+    # along k̂ from the plane of injection to the centre of the face where the wave enters
+    entry = [float(c) * UM for c in src.center]
+    entry[a] = float(ax[a].edges[lo_e[a] if sign_of(src.direction) > 0 else hi_e[a]])
+    away = float(np.dot(k_hat, entry)) - proj0 + (col0 - inj) * dl1v
     return TFSFSource(
         **_tfsf_common(src, bx,
                        _Aux1D(dl1, eps1, None, inj, col0, ex_inc, hy_inc),
                        dt, n_steps),
-        direction=+1,
+        direction=+1, delay=away * np.sqrt(eps_bg) / cpml.C_0,
         pol_u=float(e_hat[(a + 1) % 3]), pol_v=float(e_hat[(a + 2) % 3]),
         k_hat=tuple(float(x) for x in k_hat),
         e_hat=tuple(float(x) for x in e_hat),
@@ -1129,22 +1183,11 @@ def _tfsf_normal_box(src, grid: Grid) -> _TfsfBox:
     """The box geometry for normal-incidence TFSF, together with the two margin checks.
 
     Raises:
-        NotImplementedError: The box has infinite size on some axis (an open axis). Normal
-            incidence goes through the 16 hand-written terms in
-            ``sources_setup._tfsf_face_corrections`` (integer constants kept so the results stay
-            bitwise identical), which have not been split up per face yet; the oblique path
-            (angle_theta != 0) already supports it.
         ValueError: The box touches the grid boundary (each of the six face corrections needs
             one cell of margin), or the 1D box column runs past the injection axis.
     """
     a = int(src.injection_axis)
-    lo_e, hi_e, open_axes = tfsf_box_edges(src, grid)
-    if open_axes:
-        raise NotImplementedError(
-            f"the normal-incidence TFSF box has infinite size on the "
-            f"{'/'.join('xyz'[q] for q in open_axes)} axis, which is not supported yet: the 16 "
-            "hand-written face corrections have not been split up per face. The oblique path "
-            "(angle_theta != 0) already supports it.")
+    lo_e, hi_e, _ = tfsf_box_edges(src, grid)          # a box with all its sides: _beyond_one_line
     shp = grid.shape
     if not all(1 <= lo_e[q] < hi_e[q] <= shp[q] - 1 for q in range(3)):
         raise ValueError(
@@ -1162,11 +1205,12 @@ def tfsf(sim: td.Simulation, src, grid: Grid, med: MediaTables) -> TFSFSource:
     """``td.TFSF`` -> :class:`TFSFSource`.
 
     Any injection axis, any in-plane polarization (``pol_angle``/``angle_phi`` are folded into
-    ``(β_u, β_v)`` by tidy3d's ``_pol_vector``). The incident field goes through the 1D
-    auxiliary grid (:mod:`openem.tfsf1d`), which supports a substrate layered along the
-    injection axis and cutting through the box; the background has to be **transversely
-    uniform** on the perimeter ring of the box, otherwise the incident field cannot be defined
-    and this fails closed.
+    ``(β_u, β_v)`` by tidy3d's ``_pol_vector``). At normal incidence the incident field goes
+    through the 1D auxiliary grid (:mod:`openem.tfsf1d`), which supports a substrate layered along
+    the injection axis and cutting through the box; at an angle, and for a box without sides or
+    in a dispersive background, through the column of :mod:`openem.tfsf_column`. The background
+    has to be **transversely uniform** on the perimeter ring of the box, otherwise the incident
+    field cannot be defined and this fails closed.
 
     Below, the injection axis is written a and the transverse axes are ``u=(a+1)%3`` and
     ``v=(a+2)%3`` (cyclic right-handed order); for array indexing, ``np.moveaxis`` moves
@@ -1174,7 +1218,9 @@ def tfsf(sim: td.Simulation, src, grid: Grid, med: MediaTables) -> TFSFSource:
     """
     a = int(src.injection_axis)
     if abs(float(src.angle_theta)) > 0:
-        return _tfsf_oblique(sim, src, grid, med)
+        if is_a(getattr(src, "angular_spec", None), "FixedAngleSpec"):
+            return _tfsf_oblique(sim, src, grid, med)
+        return _tfsf_column(sim, src, grid, med)
     pol = waves.polarization(src)
     if abs(pol[a]) > 1e-12:
         raise AssertionError(
@@ -1185,6 +1231,8 @@ def tfsf(sim: td.Simulation, src, grid: Grid, med: MediaTables) -> TFSFSource:
     direction = sign_of(src.direction)
 
     ax = [grid.axes[q] for q in range(3)]
+    if len(sim.sources) > 1 or _beyond_one_line(src, grid, med, (beta_u, beta_v)):
+        return _tfsf_column(sim, src, grid, med)
     bx = _tfsf_normal_box(src, grid)
     na = grid.shape[a]
 
@@ -1212,7 +1260,7 @@ def tfsf(sim: td.Simulation, src, grid: Grid, med: MediaTables) -> TFSFSource:
     dl_col = ax[a].dl[bx.c0:bx.c1 + 1].astype(np.float64)
     n_steps = int(sim.num_time_steps)
     dt = float(sim.dt)
-    freq0 = float(src.source_time.freq0)
+    freq0 = waveform.central_frequency(src.source_time)
     n_lo = tfsf1d.runway_cells(n_steps, dt, float(dl_col[0]))
     n_hi = tfsf1d.runway_cells(n_steps, dt, float(dl_col[-1]))
     sig_col = (bx.uva(med.sigma[key_u])[bx.ulo, bx.vlo, :].astype(np.float64)
@@ -1226,6 +1274,7 @@ def tfsf(sim: td.Simulation, src, grid: Grid, med: MediaTables) -> TFSFSource:
             f"column) is non-uniform along the injection axis: the analytic injection tables "
             f"require local uniformity at the injection point, got {seg.min():.6g}.."
             f"{seg.max():.6g}")
+    away = dl1[inj:col0] if direction > 0 else dl1[col0 + bx.ahi - bx.alo:inj]
     kh1 = inj - 1 if direction > 0 else inj
     ex_inc, hy_inc = incident_tables(
         source_time=src.source_time, dt=dt, num_steps=n_steps,
@@ -1236,17 +1285,328 @@ def tfsf(sim: td.Simulation, src, grid: Grid, med: MediaTables) -> TFSFSource:
         **_tfsf_common(src, bx, _Aux1D(dl1, eps1, sigma1, inj, col0, ex_inc, hy_inc),
                        dt, n_steps),
         direction=direction, pol_u=beta_u, pol_v=beta_v,
+        delay=float(away.sum()) * float(np.sqrt(eps1[inj])) / cpml.C_0,
+        # one watt per square micrometre in the medium that the wave comes from
+        amp_scale=float(eps1[inj]) ** -0.25,
     )
+
+
+def _beyond_one_line(src, grid: Grid, med: MediaTables, pol) -> bool:
+    """Whether a box at normal incidence needs the column of :mod:`openem.tfsf_column`: it has no
+    sides along some axis, stands in a dispersive medium, or both polarizations of its wave see
+    a different permittivity. (With other sources beside it, it takes the column as well: the 1D
+    line runs a few steps late against its pulse, :func:`openem.normalize.field_norm`.)"""
+    lo_e, hi_e, open_axes = tfsf_box_edges(src, grid)
+    if open_axes:
+        return True
+    bx = _TfsfBox(int(src.injection_axis), lo_e, hi_e)
+    if med.disp_any is not None:
+        poled = bx.uva(np.asarray(med.disp_any).reshape(grid.shape))
+        if poled[bx.ulo, bx.vlo, max(bx.c0, 0):bx.c1 + 1].any():
+            return True
+    if abs(pol[0]) > 0.0 and abs(pol[1]) > 0.0:
+        eu, ev = (bx.uva(med.eps[E_KEYS[q]])[bx.ulo, bx.vlo] for q in (bx.u, bx.v))
+        return bool(np.any(np.abs(eu - ev)[max(bx.c0, 0):bx.c1 + 2] > TFSF_EPS_RTOL))
+    return False
+
+
+def _background_of(med: MediaTables, bx: _TfsfBox, open_axes, shape) -> tuple:
+    """The media of the column of cells at the corner of the box: the permittivity and the
+    conductivity along u, v and the axis, each ``(3, cells along the axis)``, and the entries of the
+    corner's cells in the two tables of poles. Raises unless the box has the same media all around: on its sides, and on the cells just before and
+    just behind it."""
+    a, order = bx.a, (bx.u, bx.v, bx.a)
+    lo, hi = max(bx.alo - 1, 0), min(bx.ahi + 1, shape[a] - 1)
+    around = np.zeros(tuple(shape[q] for q in order), dtype=bool)
+    spans = [slice(None) if q in open_axes else slice(bx.lo[q] - 1, bx.hi[q] + 1)
+             for q in (bx.u, bx.v)]
+    for i, q in enumerate((bx.u, bx.v)):
+        if q not in open_axes:
+            for at in (bx.lo[q] - 1, bx.lo[q], bx.hi[q] - 1, bx.hi[q]):
+                here = [*spans, slice(lo, hi + 1)]
+                here[i] = at
+                around[tuple(here)] = True
+    for at in (bx.alo - 1, bx.ahi + 1):
+        around[spans[0], spans[1], at] = True
+    corner = (0 if bx.u in open_axes else bx.ulo, 0 if bx.v in open_axes else bx.vlo)
+
+    def column_of(table, what):
+        """One table of the three components in the order u, v, axis, looked at all around."""
+        out = np.zeros((3, shape[a]))
+        for i, q in enumerate(order):
+            part = bx.uva(table[q])
+            out[i] = part[corner]
+            off = np.abs(part - part[corner])[around]
+            if off.size and off.max() > TFSF_EPS_RTOL * max(1.0, float(np.abs(out[i]).max())):
+                raise NotImplementedError(
+                    f"the {what} is not the same all around the TFSF box (it differs by "
+                    f"{off.max():.3g}): a structure cuts through a side of the box or reaches out "
+                    "of a face. The wave that comes in is that of layers stacked along the "
+                    "injection axis; put everything else at least a cell inside the box")
+        return out
+
+    eps = column_of([med.eps[k] for k in E_KEYS], "permittivity")
+    sigma = [med.sigma.get(k) for k in E_KEYS]
+    sigma = None if sigma[0] is None else column_of(sigma, "conductivity")
+    if sigma is not None and not sigma.any():
+        sigma = None
+    entries = []
+    for table, what in ((med.disp, "dispersion"), (med.disp_mix, "dispersion on a surface")):
+        if table is None or not table.n_entry:
+            entries.append(None)
+            continue
+        for number in _numbers(table):
+            dense = np.zeros((3, int(np.prod(shape))))
+            dense[table.comp, table.cell] = number
+            column_of(dense.reshape(3, *shape), what)
+        at = np.unravel_index(np.asarray(table.cell, dtype=np.int64), shape)
+        mine = np.flatnonzero((at[bx.u] == corner[0]) & (at[bx.v] == corner[1]))
+        place = np.empty(3, dtype=np.int64)
+        place[[bx.u, bx.v, bx.a]] = 0, 1, 2
+        entries.append((mine, place[np.asarray(table.comp)[mine]], at[bx.a][mine])
+                       if mine.size else None)
+    return eps, sigma, *entries
+
+
+def _numbers(table) -> list:
+    """A few numbers of every entry of a table of poles that tell one medium from another."""
+    def sums(ofs, *values):
+        ends = np.concatenate([[0.0], np.cumsum(np.concatenate(
+            [v.real + np.abs(v.imag) for v in values]).reshape(len(values), -1).sum(axis=0))])
+        return ends[ofs[1:]] - ends[ofs[:-1]]
+
+    if isinstance(table, Dispersion):
+        return [1.0 + sums(table.pole_ofs, table.b)]
+    return [1.0 + table.beta, table.eps_inf, table.zeta_inf, sums(table.p_ofs, table.pb),
+            sums(table.q_ofs, table.qb)]
+
+
+def _poles_of(ofs, entries) -> tuple[np.ndarray, np.ndarray]:
+    """The poles of the ``entries`` of a table with the offsets ``ofs``: how many each has, and
+    where they are."""
+    many = np.diff(ofs)[entries].astype(np.int64)
+    each = [np.arange(int(ofs[e]), int(ofs[e + 1])) for e in entries]
+    return many, np.concatenate(each) if each else np.zeros(0, np.int64)
+
+
+def _in_the_column(med: MediaTables, plain, mixed, cells) -> tuple:
+    """The two tables of poles for a column of ``cells`` (a cell of the grid may be in it more
+    than once): the ``poles`` and the ``mix`` of a :class:`ColumnWave`."""
+    def repeated(entries):
+        """(entry, component, cell of the column) of every cell with poles."""
+        which, comp, cell = entries
+        hit = cell[:, None] == cells[None, :]
+        e, i = np.nonzero(hit)
+        order = np.lexsort((i, comp[e]))
+        return which[e][order], comp[e][order], i[order]
+
+    poles = mix = None
+    if plain is not None:
+        which, comp, i = repeated(plain)
+        many, at = _poles_of(med.disp.pole_ofs, which)
+        poles = (np.repeat(comp * cells.size + i, many), med.disp.am1[at].astype(np.complex128),
+                 med.disp.b[at].astype(np.complex128))
+    if mixed is not None:
+        d, (which, comp, i) = med.disp_mix, repeated(mixed)
+        (np_, p), (nq_, q) = (_poles_of(ofs, which) for ofs in (d.p_ofs, d.q_ofs))
+        mix = DispersionMix(
+            comp=comp, cell=i, p_ofs=np.concatenate([[0], np.cumsum(np_)]), pa=d.pa[p], pb=d.pb[p],
+            q_ofs=np.concatenate([[0], np.cumsum(nq_)]), qa=d.qa[q], qb=d.qb[q],
+            beta=d.beta[which], eps_inf=d.eps_inf[which], zeta_inf=d.zeta_inf[which])
+    return poles, mix
+
+
+def _tfsf_column(sim, src, grid: Grid, med: MediaTables) -> TFSFSource:
+    """A TFSF box whose incident wave keeps its wave vector along the box at every frequency:
+    at an angle, in layers with or without loss and poles, with or without sides
+    (:mod:`openem.tfsf_column`)."""
+    a = int(src.injection_axis)
+    lo_e, hi_e, open_axes = tfsf_box_edges(src, grid)
+    bx, shape = _TfsfBox(a, lo_e, hi_e), grid.shape
+    if not all(2 <= lo_e[q] < hi_e[q] <= shape[q] - 3 for q in range(3) if q not in open_axes):
+        raise ValueError(
+            f"the TFSF box {lo_e}..{hi_e} is too close to the boundary of the grid ({shape}): it "
+            "needs two cells around it")
+    eps, sigma, plain, mixed = _background_of(med, bx, open_axes, shape)
+
+    direction, before = sign_of(src.direction), tfsf_column.BEFORE
+    dt, n_steps = float(sim.dt), int(sim.num_time_steps)
+    freq0 = float(src.source_time.freq0)
+    # the column: the cells of the box and two more at both ends, whose media go on outwards
+    c0, c1 = bx.alo - before, min(bx.ahi + before, shape[a] - 1)
+    more = tfsf_column.PLAIN + tfsf_column.ABSORBING
+    cells = np.pad(np.arange(c0, c1 + 1), more, mode="edge")
+    first = more + before
+    sheet = first - before if direction > 0 else first + bx.ahi - bx.alo + before
+    poles, mix = _in_the_column(med, plain, mixed, cells)
+    if mix is not None and np.any(mix.cell == sheet):
+        raise NotImplementedError("the surface of a dispersive layer lies two cells before the face "
+                                  "where the wave enters the TFSF box: move that face a little")
+
+    k_hat, e_hat = waves.travel(src), waves.polarization(src)
+    origin = [float(src.center[q]) * UM for q in (bx.u, bx.v)]
+    if not is_own(src):
+        # At an angle, the results of Tidy3D have the phase zero half a cell on along both axes of
+        # the face, and the wave as late at the face as one that comes straight from two cells
+        # before it. Read off its results for three boxes, to 0.1 degree.
+        origin = [r + 0.5 * float(grid.axes[q].dl[lo_e[q]]) for r, q in zip(origin, (bx.u, bx.v))]
+    at = [0.0, 0.0, 0.0]
+    for q in (bx.u, bx.v):
+        at[q] = float(grid.axes[q].centers[0 if q in open_axes else lo_e[q]]) / UM
+    at[a] = float(grid.axes[a].edges[cells[sheet]]) / UM
+    index = modes_mod._bg_index(sim, freq0, at)
+    k = 2.0 * np.pi * freq0 / cpml.C_0 * index
+    k_t = tuple(k * float(k_hat[q]) if abs(k_hat[q]) > 1e-12 else 0.0 for q in (bx.u, bx.v))
+    steps = [grid.axes[q].dl if q in open_axes else grid.axes[q].dl[lo_e[q] - 1:hi_e[q] + 1]
+             for q in (bx.u, bx.v)]
+    for q, kq, dl in zip((bx.u, bx.v), k_t, steps):
+        if kq and np.ptp(dl) > 1e-6 * dl.mean():
+            print(f"[openem] the cells along {'xyz'[q]} in the TFSF box are {dl.min() / UM:.4g} to "
+                  f"{dl.max() / UM:.4g} um: with a wave at an angle a little of it leaves the box; "
+                  "cells of one size keep it in")
+        turns = kq * float(grid.axes[q].edges[-1] - grid.axes[q].edges[0]) / (2.0 * np.pi)
+        if q in open_axes and grid.axes[q].is_periodic:
+            off = turns - boundaries.bloch_vector(sim)[q]
+            if abs(off - round(off)) > 1e-3:
+                print(f"[openem] the TFSF source has no sides along {'xyz'[q]} and its wave turns "
+                      f"by {turns:.4f} periods over the cell, but the Bloch vector there is "
+                      f"{boundaries.bloch_vector(sim)[q]:.4f}: use Boundary.bloch_from_source")
+    kappa = tuple(tfsf_column.kappa(kq, float(dl.mean())) for kq, dl in zip(k_t, steps))
+
+    wave = ColumnWave(
+        k_t=k_t, kappa=kappa, origin=tuple(origin),
+        dl=grid.axes[a].dl[cells].astype(np.float64), eps=eps[:, cells],
+        sigma=None if sigma is None else sigma[:, cells], poles=poles, mix=mix,
+        first=first, sheet=sheet, drive=np.zeros((2, 0)))
+    n = np.arange(n_steps + 1, dtype=np.float64)
+    half = np.asarray(src.source_time.amp_time((n + 0.5) * dt), dtype=np.complex128)
+    # the wave has the phase of the pulse at the edge of the grid where it enters the box
+    face = float(grid.axes[a].edges[bx.alo if direction > 0 else bx.ahi])
+    ahead = abs(face - float(grid.axes[a].edges[cells[sheet]]))
+    wave = replace(wave, drive=tfsf_column.drive(
+        wave, half, dt, (float(e_hat[bx.u]), float(e_hat[bx.v])), abs(float(k_hat[a])), ahead,
+        index=None if is_own(src) else index,
+        averaged=[0.0 if q in open_axes else kq * float(dl.mean())
+                  for q, kq, dl in zip((bx.u, bx.v), k_t, steps)]))
+    whole = np.asarray(src.source_time.amp_time(n * dt), dtype=np.complex128)
+    none = np.zeros(0)
+    return TFSFSource(
+        **_tfsf_common(src, bx, _Aux1D(none, none, None, 0, 0, whole, none), dt, n_steps),
+        direction=direction, pol_u=float(e_hat[bx.u]), pol_v=float(e_hat[bx.v]),
+        open_axes=open_axes, column=wave)
+
+
+#: The kinds of source, in the order in which :func:`openem.normalize.source_table` looks for the
+#: one that everything is normalized by: the list of the Scene and the classes that go there.
+KINDS = (("tfsf_sources", ("TFSF",)),
+         ("sources", ("PlaneWave",)),
+         ("mode_sources", ("ModeSource", "GaussianBeam", "AstigmaticGaussianBeam", "ThinLensBeam",
+                           "PlaneWave")),
+         ("dipoles", ("PointDipole", "UniformCurrentSource", "CustomCurrentSource",
+                      "CustomFieldSource")))
+
+
+#: What of a source of each kind is proportional to its amplitude.
+_AMPLITUDES = {"sources": ("ex_inc", "hy_inc"), "dipoles": ("coef",),
+               "mode_sources": ("amp_e", "amp_h", "bb_amp_e", "bb_amp_h")}
+
+
+def norm_source_time(sim, sc):
+    """The pulse of the source that ``sc`` is normalized by: the first one of the first of
+    :data:`KINDS` that the scene has. The source of ``normalize_index`` when there is none."""
+    for name, classes in KINDS:
+        if getattr(sc, name, None):
+            for src in sim.sources:
+                if is_a(src, *classes):
+                    return src.source_time
+    return sim.sources[sim.normalize_index or 0].source_time
+
+
+def _later(table: np.ndarray, steps: float) -> np.ndarray:
+    """A table with one value per time step, ``steps`` steps later: a cubic through the four
+    values around every point, zero before the table begins."""
+    at = np.arange(table.size) - steps
+    low = np.floor(at).astype(int)
+    u = at - low
+    padded = np.concatenate([np.zeros(2), table, np.full(2, table[-1])])
+    weights = (-u * (u - 1) * (u - 2) / 6, (u + 1) * (u - 1) * (u - 2) / 2,
+               -(u + 1) * u * (u - 2) / 2, (u + 1) * u * (u - 1) / 6)
+    return sum(w * padded[np.clip(low + k + 1, 0, padded.size - 1)]
+               for k, w in enumerate(weights))
+
+
+def _from_its_grid_line(sc, src: PlaneWaveSource, freq0: float) -> PlaneWaveSource:
+    """``src`` with the pulse that its wave has at the grid line it is injected on, when it has
+    the pulse of the source at its center. A single plane wave is injected with the pulse as it is,
+    and the readout turns the phase back (:func:`openem.normalize._src_snap_phase`); it does that
+    here as well, and so undoes what the delay does to the spectrum it divides by."""
+    line = float(sc.grid.axes[src.axis].edges[src.plane_index])
+    if not np.isfinite(src.center) or src.center == line:
+        return src
+    index = float(np.ravel(normalize.background_index(replace(sc, sources=[src]), freq0))[0])
+    steps = src.direction * (line - src.center) * index / cpml.C_0 / sc.dt
+    return replace(src, ex_inc=_later(np.asarray(src.ex_inc), steps),
+                   hy_inc=_later(np.asarray(src.hy_inc), steps))
+
+
+def _early(src: TFSFSource, dt: float) -> TFSFSource:
+    """``src`` with the pulse of its 1D line ahead by the time the wave needs to the box, where it
+    has the phase of the pulse: for the monitors in time, which show when it arrives. What the
+    readout divides the fields at a frequency by, the spectrum of this table with the phase of
+    ``delay``, is then the spectrum of the pulse."""
+    if not src.delay:
+        return src
+    return replace(src, ex_inc=_later(np.asarray(src.ex_inc), -src.delay / dt),
+                   hy_inc=_later(np.asarray(src.hy_inc), -src.delay / dt))
+
+
+def on_one_scale(sim, sc):
+    """``sc`` with the fields of all its sources in one unit, and in time with each other.
+
+    Each kind of source injects in a unit of its own (:func:`openem.normalize.time_scale`), which
+    the readout takes out again. It takes out one factor, that of the source everything is
+    normalized by, so the sources of any other kind are brought to that one here. A scene with one
+    source comes back as it is.
+    """
+    if sc.tfsf_sources and (sc.field_time_monitors or sc.flux_time_monitors or sc.mode_time_monitors
+                            or sc.carrier_time_monitors):
+        sc = replace(sc, tfsf_sources=[_early(t, sc.dt) for t in sc.tfsf_sources])
+    present = [name for name, _ in KINDS if getattr(sc, name)]
+    if sum(len(getattr(sc, name)) for name in present) > 1:
+        waves_in = [s for s in sim.sources if is_a(s, "PlaneWave")]
+        sc = replace(sc, sources=[
+            _from_its_grid_line(sc, src, waveform.central_frequency(wave.source_time))
+            for src, wave in zip(sc.sources, waves_in)])
+    if len(present) < 2:
+        return sc
+    def unit(name):
+        alone = replace(sc, **{other: [] for other in present if other != name})
+        return normalize.time_scale(alone, norm_source_time(sim, alone), sc.dt,
+                                    sc.num_time_steps)
+
+    first, *others = present
+    if first == "sources" and others != ["dipoles"]:
+        raise AssertionError(f"plane waves beside {others} were built without the beam carrier")
+    scaled = {}
+    for name in others:
+        factor = unit(first) / unit(name)
+        scaled[name] = [replace(src, **{f: np.asarray(getattr(src, f)) * factor
+                                        for f in _AMPLITUDES[name]
+                                        if getattr(src, f) is not None})
+                        for src in getattr(sc, name)]
+    return replace(sc, **scaled)
 
 
 def _beamish(src) -> bool:
     """Whether this source is injected through the beam carrier (a ModeSource-style 2D complex
-    field): ModeSource, GaussianBeam, and any PlaneWave at oblique incidence or with a non-z
-    normal."""
-    if type(src).__name__ == "ModeSource" or is_a(src, "GaussianBeam", "AstigmaticGaussianBeam"):
+    field): ModeSource, GaussianBeam, and any PlaneWave at oblique incidence, with a non-z
+    normal, or polarized along neither axis of the grid."""
+    if is_a(src, "ModeSource", "GaussianBeam", "AstigmaticGaussianBeam", "ThinLensBeam"):
         return True
     if is_a(src, "PlaneWave"):
-        return (abs(float(src.angle_theta)) > 0
+        turns = abs(float(src.pol_angle)) / (0.5 * np.pi)
+        return (min(turns, abs(turns - 1.0)) > 1e-12
+                or abs(float(src.angle_theta)) > 0
                 or abs(float(getattr(src, "angle_phi", 0.0))) > 0
                 or normal_axis(src.size) != 2)
     return False
@@ -1255,12 +1615,13 @@ def _beamish(src) -> bool:
 class BuiltSources(NamedTuple):
     """The four kinds of source from :func:`build`, already grouped by Scene's fields. The
     placement check (``_check_placements`` in scene/build.py) looks at all four, so the whole
-    group is passed together."""
+    group is passed together. ``tilt`` is the time that goes with a plane wave of a fixed angle."""
 
     planes: list[PlaneWaveSource]
     dipoles: list[PointDipole]
     mode_srcs: list
     tfsf_srcs: list[TFSFSource]
+    tilt: Tilt | None = None
 
 
 def build(sim: td.Simulation, grid: Grid, med: MediaTables, skip: frozenset = frozenset(),
@@ -1281,6 +1642,13 @@ def build(sim: td.Simulation, grid: Grid, med: MediaTables, skip: frozenset = fr
     mode_srcs: list = []
     tfsf_srcs: list[TFSFSource] = []
 
+    if any(waves.keeps_angle(s) for s in sim.sources):
+        if len(sim.sources) > 1 or skip:
+            raise NotImplementedError("a plane wave with a fixed angle (FixedAngleSpec) cannot be "
+                                      "combined with other sources")
+        wave, tilt = modes_mod.fixed_angle_wave(sim, sim.sources[0], grid)
+        return BuiltSources([], [], [wave], [], tilt)
+
     # BUGFIX(2026-09-09): when one scene mixes both injection conventions, the 1D auxiliary
     # grid plane wave and the beam carrier, the readout side has only one normalize.field_norm
     # divisor and the two conventions cannot both be right (the beam carrier is normalized to
@@ -1295,7 +1663,12 @@ def build(sim: td.Simulation, grid: Grid, med: MediaTables, skip: frozenset = fr
     # (If the current source is at oblique incidence or has a non-z normal it is a beam carrier
     # itself and _mixed is necessarily True, so the PlaneWave branch below only needs to test
     # _mixed.)
-    _mixed = any(_beamish(s) for s in sim.sources)
+    # Currents beside either of the two are brought to its scale afterwards, by on_one_scale.
+    # So are plane waves that do not start on one plane in one direction: the auxiliary grid feeds
+    # a single plane.
+    planes_used = {(plane_index(grid, normal_axis(s.size), s.center[normal_axis(s.size)]), str(s.direction))
+                   for s in sim.sources if is_a(s, "PlaneWave")}
+    _mixed = any(_beamish(s) for s in sim.sources) or len(planes_used) > 1
     for i_src, src in enumerate(sim.sources):
         if i_src in skip:
             continue
@@ -1329,13 +1702,14 @@ def build(sim: td.Simulation, grid: Grid, med: MediaTables, skip: frozenset = fr
                 planes.append(plane_wave(sim, src, grid, med))
         elif type(src).__name__ == "ModeSource":
             mode_srcs.append(modes_mod.mode_source(sim, src, grid))
-        elif is_a(src, "GaussianBeam", "AstigmaticGaussianBeam"):
-            mode_srcs.append(modes_mod.gaussian_beam(sim, src, grid))
+        elif is_a(src, "GaussianBeam", "AstigmaticGaussianBeam", "ThinLensBeam"):
+            mode_srcs.append(modes_mod.beam_source(sim, src, grid))
         else:
             raise NotImplementedError(
                 f"only PlaneWave / PointDipole / UniformCurrentSource / "
                 f"CustomCurrentSource / CustomFieldSource / "
-                f"ModeSource / GaussianBeam / AstigmaticGaussianBeam / TFSF are supported, got "
+                f"ModeSource / GaussianBeam / AstigmaticGaussianBeam / ThinLensBeam / TFSF are "
+                f"supported, got "
                 f"{type(src).__name__}"
             )
     if not planes and not dipoles and not mode_srcs and not tfsf_srcs and not allow_empty:
