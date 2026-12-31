@@ -691,6 +691,13 @@ def pec_free_sim(sim: td.Simulation) -> td.Simulation:
     return sim2
 
 
+def as_solved(sim: td.Simulation) -> td.Simulation:
+    """The simulation whose permittivity the solver runs with: without its conductors, if it has any.
+    Whoever asks for the permittivity a second time, to make D from E for instance, asks this one: next
+    to a conductor the map of ``sim`` itself is another, since no cell that touches one is averaged."""
+    return pec_free_sim(sim) if has_pec(sim) else sim
+
+
 def _assert_same_grid(a: td.Simulation, b: td.Simulation, what: str) -> None:
     for axn in "xyz":
         if not np.array_equal(np.asarray(getattr(a.grid.boundaries, axn)),
@@ -1106,7 +1113,7 @@ def epsilon_and_sigma(
     """
     freq, freq2 = reference_freq_pair(sim)
     pec_here = has_pec(sim)
-    sim_eps = pec_free_sim(sim) if pec_here else sim
+    sim_eps = as_solved(sim)
     eps: dict[str, np.ndarray] = {}
     sigma: dict[str, np.ndarray | None] = {}
     for i, key in enumerate(E_KEYS):

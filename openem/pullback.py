@@ -339,20 +339,21 @@ def of_modes(sim, grid, item, slope: np.ndarray) -> list[Slope]:
 
     this = guided.cut(sim, grid, item.monitor)
     s, freqs = this.section, frequencies(item.monitor)
-    modes = guided.over_frequencies(this, item.monitor.mode_spec, freqs)
+    spec, conjugate = item.monitor.mode_spec, item.monitor.conjugated_dot_product
+    modes = guided.over_frequencies(this, spec, freqs)
+    backward = guided.backward(this, spec, freqs, modes)
     shape = modes[0].E.shape[1:3]
     e = np.zeros((2, *shape, freqs.size), dtype=np.complex128)
     h = np.zeros_like(e)
-    for f, (freq, here) in enumerate(zip(freqs, modes)):
+    for f, (freq, here, there) in enumerate(zip(freqs, modes, backward)):
         parts = guided.through_plane(this, here, float(freq))
         for m in np.flatnonzero(np.any(slope[:, f] != 0.0, axis=0)):
-            one = guided._picked(here, [m])
-            conjugate = item.monitor.conjugated_dot_product
-            power = waveguide.overlap(one, one.E, one.H, conjugate)[0, 0]
-            area = waveguide._areas(one)
-            for d, (mode, part) in enumerate(((one, parts[m]), (one.reversed(), parts[m].conj()))):
+            for d, (all_of, part) in enumerate(((here, parts[m]), (there, parts[m].conj()))):
                 if slope[d, f, m] == 0.0:
                     continue
+                mode = guided._picked(all_of, [m])
+                power = waveguide.overlap(mode, mode.E, mode.H, conjugate)[0, 0]
+                area = waveguide._areas(mode)
                 em, hm = mode.E[..., 0], mode.H[..., 0]           # the conjugate of the weights
                 if conjugate:
                     share = 0.25 if d == 0 else -0.25

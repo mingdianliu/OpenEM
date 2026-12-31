@@ -59,8 +59,14 @@ them. The mode comes from ``OPENEM_SHAPEGRAD``:
   cost is a number of extra subpixel eps queries per body: about 18 per step in one case and about
   170 in another. A body beside a plane of symmetry counts together with its image, since both move:
   that is the slope of what is returned, and twice what ``mirror`` and the reference give for it
-  (four times with two planes).
+  (four times with two planes). For what a monitor beside the plane sees, ``mirror`` gives the slope
+  itself: there the source of the run backwards has an image too (:mod:`openem.scene.images`), and
+  here the two have half their strength, since the image of the body is counted already.
 - ``0``: install nothing.
+
+Derivatives by the tables of a ``CustomFieldSource`` or ``CustomCurrentSource`` stay the client's in
+every mode, and so do those of what comes before such a source. Their scale goes with the pulse:
+0.10 ``freq0 / fwidth`` times the finite difference (measured: 2.09, 1.04 and 0.50 at 20, 10 and 5).
 
 ``OPENEM_SHAPEGRAD_H`` overrides the eps perturbation step, in um; the default is a twentieth of the
 smallest cell with OpenEM's own averaging, and a quarter of it with that of tidy3d-extras.
@@ -356,7 +362,8 @@ def _delta_eps(sims, box, comps, eps_freqs, h) -> dict:
 
     ``sims`` is the pair of perturbed Simulations, ``(sim_p, sim_m)``. The maps come from whoever
     averages the eps the solver is fed (``media.epsilon_in_box``): tidy3d-extras, or OpenEM's own
-    averaging where that is the one in use.
+    averaging where that is the one in use. The solver's is without the conductors
+    (``media.as_solved``), so the callers pass the pair without them.
     """
     from openem.scene import media as _media
 
@@ -476,7 +483,8 @@ def _numerical_medium_vjp(structure, info) -> dict:
         mon = _MonCtx(coords, weights, info.E_der_map, freqs, freqs[:1] if flat else freqs, flat,
                       planes)
         with _subpixel.local_subpixel(bool(sim.subpixel)):
-            deps = _delta_eps((changed(name, step), changed(name, -below) if below else sim), box,
+            pair = changed(name, step), changed(name, -below) if below else sim
+            deps = _delta_eps([_media.as_solved(one) for one in pair], box,
                               ("Ex", "Ey", "Ez"), mon.eps_freqs, 0.5 * (step + below))
         total = np.zeros(np.shape(value))
         for _, _, at, part in _node_contributions((lo, hi), deps, mon):
@@ -513,6 +521,7 @@ def _numerical_geometry_vjp(structure, info) -> dict:
     # Medium, so PEC, CustomMedium and non-dispersive anisotropic media all went through multi-
     # frequency sampling: the same eps values, merely slower.
     from openem.scene import media as _media
+    from openem.scene.poles import is_pec_like
     flat = _media.is_freq_independent(sim)
     eps_freqs = freqs[:1] if flat else freqs
 
@@ -574,6 +583,8 @@ def _numerical_geometry_vjp(structure, info) -> dict:
             if _DEBUG:
                 print(f"[shapegrad] batch of {len(b)} tasks, box {np.round(lo, 4)}..{np.round(hi, 4)}, "
                       f"freqs={eps_freqs.tolist()}", flush=True)
+            if not is_pec_like(structure.medium):        # a conductor that moves has to stay in
+                sim_p, sim_m = _media.as_solved(sim_p), _media.as_solved(sim_m)
             deps = _delta_eps((sim_p, sim_m), box, ("Ex", "Ey", "Ez"), eps_freqs, h)
             for ti in b:
                 path, elem = tasks[ti][0], tasks[ti][1]

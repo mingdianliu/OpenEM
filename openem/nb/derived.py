@@ -152,7 +152,8 @@ def _at_points(sim, sc, ours, mon, at, names, denorm) -> dict[str, np.ndarray]:
     freqs = np.atleast_1d(np.asarray(mon.freqs, dtype=np.float64))
     scale = divisor(sim, sc, freqs, denorm)
     out = {n: np.zeros((len(at), freqs.size), dtype=np.complex128) for n in names}
-    eps = {n: np.stack([media.epsilon_complex(sim, "E" + n[1], float(f)) for f in freqs])
+    held = media.as_solved(sim)
+    eps = {n: np.stack([media.epsilon_complex(held, "E" + n[1], float(f)) for f in freqs])
            for n in names if n[0] == "D"}
     for name, which, _, _ in derived.boxes(sim, mon.name, at):
         fields = Fields(sim, sc, ours, name, scale)
@@ -177,12 +178,12 @@ def point_cloud_permittivity(sim, sc, mon):
     lib, at = library(sim), derived.points(mon)
     freqs = np.atleast_1d(np.asarray(mon.freqs, dtype=np.float64))
     coords = dict(index=np.arange(len(at)), f=freqs)
-    out = {}
+    out, held = {}, media.as_solved(sim)
     for a in "xyz":
         places = colocate.sample_coords(sc.grid, (0, 0, 0), sc.grid.shape, "E" + a)
         cells = tuple(np.argmin(np.abs(x[None, :] - p[:, None] * UM), axis=1)
                       for x, p in zip(places, at.T))
-        values = np.stack([media.epsilon_complex(sim, "E" + a, float(f))[cells] for f in freqs], 1)
+        values = np.stack([media.epsilon_complex(held, "E" + a, float(f))[cells] for f in freqs], 1)
         pec = getattr(sc, f"pec_e{a}")
         if pec is not None:
             values[np.isin(np.ravel_multi_index(cells, sc.grid.shape), pec)] = -1.0e8

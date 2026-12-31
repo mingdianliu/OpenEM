@@ -228,20 +228,28 @@ def _cacb_lut(ca, cb, mod):
     lut = [cp.zeros(1, cp.float32)] * 6
     if mod is not None or knobs.env("CACB_LUT") == "0":
         return idx, lut, np.int32(0)
+    # The sort below takes up to nine numbers of eight bytes per cell. When they do not fit, the library
+    # ends the whole process instead of raising an error, so look first and stay with the dense arrays.
+    pool, need = cp.get_default_memory_pool(), 72 * ca[0].size
+    if cp.cuda.runtime.memGetInfo()[0] < need:
+        pool.free_all_blocks()
+        if cp.cuda.runtime.memGetInfo()[0] < need:
+            return idx, lut, np.int32(0)
     _idx3, _lut6 = [], []
     for _c in range(3):
-        _a32 = ca[_c].ravel().view(cp.uint32).astype(cp.uint64)
-        _b32 = cb[_c].ravel().view(cp.uint32).astype(cp.uint64)
+        _pair = ca[_c].ravel().view(cp.uint32).astype(cp.uint64)
+        _pair <<= cp.uint64(32)
+        _pair |= cb[_c].ravel().view(cp.uint32)
         try:
-            _uniq, _inv = cp.unique((_a32 << 32) | _b32, return_inverse=True)
+            _uniq, _inv = cp.unique(_pair, return_inverse=True)
         except Exception:
             # On a very large domain the temporary buffer of cub's radix sort may fail to
             # allocate (cudaErrorInvalidValue measured on the 243-million-cell PEC case);
             # fall back to dense ca/cb.
-            del _a32, _b32
+            del _pair
             cp.get_default_memory_pool().free_all_blocks()
             return idx, lut, np.int32(0)
-        del _a32, _b32
+        del _pair
         if _uniq.size > 65535:
             return idx, lut, np.int32(0)
         _idx3.append(cp.ascontiguousarray(_inv.astype(cp.uint16)))

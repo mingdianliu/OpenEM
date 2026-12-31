@@ -131,6 +131,41 @@ def test_the_modes_of_a_plane_without_a_depth(flat, conjugated, polarization):
         data["out"].amps.values) ** 2 * [[[1.0]], [[30.0]]])), near=3e-3)
 
 
+@pytest.mark.parametrize("way", "+-")
+def test_the_modes_of_a_guide_at_an_angle(way):
+    """What passes a block beside a guide that crosses the planes at an angle, and what comes back:
+    the modes of the two directions have profiles of their own there."""
+    angle = 0.3
+    layer, slope = em.Boundary.pml(num_layers=10), np.tan(angle)
+    spec = em.ModeSpec(num_modes=1, angle_theta=angle, angle_phi=np.pi / 2)
+    corners = [(-3.0, -3.0 * slope - 0.2), (3.0, 3.0 * slope - 0.2), (3.0, 3.0 * slope + 0.2),
+               (-3.0, -3.0 * slope + 0.2)]
+
+    def plane(x):
+        return dict(center=(x, 0, x * slope), size=(0, em.inf, 1.3))
+
+    def design(p):
+        guide = em.Structure(geometry=em.PolySlab(vertices=corners, axis=1, slab_bounds=(-1, 1)),
+                             medium=em.Medium(permittivity=6.0))
+        block = em.Structure(geometry=em.Box(center=(0.2, 0, p[1]), size=(0.3, em.inf, p[0])),
+                             medium=em.Medium(permittivity=p[2]))
+        return em.Simulation(
+            size=(2.8, 0, 2.4), run_time=3e-13, shutoff=1e-8, structures=[guide, block],
+            grid_spec=em.GridSpec.uniform(dl=0.05),
+            boundary_spec=em.BoundarySpec(x=layer, y=em.Boundary.periodic(), z=layer),
+            sources=[em.ModeSource(direction="+", mode_index=0, mode_spec=spec, **plane(-1.0),
+                                   source_time=em.GaussianPulse(freq0=F0, fwidth=3e13))],
+            monitors=[em.ModeMonitor(freqs=[F0], mode_spec=spec, name=name, **plane(x))
+                      for name, x in (("back", -0.5), ("out", 0.9))])
+
+    def objective(data):
+        out, back = (np.abs(data[name].amps.sel(direction=sign).values) ** 2
+                     for name, sign in (("out", "+"), ("back", "-")))
+        return float(np.sum(out) if way == "+" else 1e3 * np.sum(back))
+
+    _against_differences(design, [0.23, 0.53, 6.0], objective, near=3e-3)
+
+
 def test_every_value_of_a_medium_that_varies_in_space():
     """The derivative with respect to the permittivity at each position of the data, held against
     runs with a random change of all of them."""

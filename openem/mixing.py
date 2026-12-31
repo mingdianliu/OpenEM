@@ -938,9 +938,9 @@ def mix(lat: Lattice, layers: list[Layer], n_media: int | None = None, staircase
         layers: the shapes, the later covering the earlier.
         n_media: number of media, the background included; by default the largest index plus one.
         staircased: indices of the media that are not averaged (0 is the background). A cell in
-            which one of them is visible next to anything else, or whose field component lies in
-            a shape of one of them, takes the medium at the position of the field component: the
-            last shape that holds that position, or the background.
+            which one of them is visible next to anything else, or visible at the position of the
+            field component, takes the medium at that position: the last shape that holds it, or
+            the background.
         ways: for every medium how it is averaged, in place of ``staircased``.
     """
     if n_media is None:
@@ -969,8 +969,9 @@ def mix(lat: Lattice, layers: list[Layer], n_media: int | None = None, staircase
             index = tuple(slice(zone.start[d], zone.start[d] + zone.lat.shape[d])
                           for d in range(3))
             stack = zone.layers(layers)
-            # a staircased shape also takes the positions that lie in it (a sheet has no volume);
-            # a cell that holds nothing but a staircased medium is right as it is
+            # a staircased shape also takes the positions at which it is the visible one (a sheet has
+            # no volume); a cell that holds nothing but a staircased medium is right as it is
+            held = np.zeros(zone.lat.shape, dtype=bool)
             for layer in stack:
                 win = zone.lat.window(layer.shape.lo, layer.shape.hi)
                 if not flagged[layer.medium] or any(w.stop <= w.start for w in win):
@@ -978,7 +979,11 @@ def mix(lat: Lattice, layers: list[Layer], n_media: int | None = None, staircase
                 x, y, z = _grid_arrays(zone.lat.node, win)
                 inside = np.broadcast_to(layer.shape.inside(x, y, z),
                                          tuple(w.stop - w.start for w in win))
-                mask[index][win] |= inside & ~flagged[top[index][win]]
+                held[win] |= inside & ~flagged[top[index][win]]
+            if held.any():
+                there = top[index].copy()
+                _node_media(zone.lat, stack, held, there)
+                mask[index] |= held & flagged[there]
             blocks.append((zone, index, stack))
         for zone, index, stack in blocks:
             # a volume on a seam is held by two zones: the one with its upper half sets it

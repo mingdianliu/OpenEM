@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
-from openem import cpml, knobs
+from openem import cpml, knobs, waveform
 from openem.grid import ABSORBING, Axis, Grid, unravel_cells
 from openem.model import AbsorberSlab, TensorEps
 from openem.scene._util import E_KEYS
@@ -169,6 +169,20 @@ refuse_unsupported = refuse_unsupported_topology
 
 
 
+def _joined(sim: td.Simulation, bnd) -> list[bool]:
+    """The axes whose two PMLs are joined behind the layers (:attr:`openem.grid.Axis.joined`): those
+    along which a plane wave is the same everywhere, because it travels across them. A PML does not act
+    on such a wave at all. An absorber of growing loss does, so it ends on a conductor as it always did."""
+    out = [False] * 3
+    for src in sim.sources:
+        if type(src).__name__ != "PlaneWave" or float(src.angle_theta) != 0.0:
+            continue
+        normal = [i for i, s in enumerate(src.size) if s == 0][0]
+        for ax in range(3):
+            out[ax] |= ax != normal and all(b in ("PML", "StablePML") for b in bnd[ax])
+    return out
+
+
 def build_grid(sim: td.Simulation) -> Grid:
     """``sim.grid.boundaries`` -> :class:`~openem.grid.Grid`, converting units to metres on the way.
 
@@ -179,10 +193,11 @@ def build_grid(sim: td.Simulation) -> Grid:
     b = sim.grid.boundaries
     bnd = boundary_types(sim)
     flat = [float(s) == 0.0 for s in sim.size]      # in Tidy3D only size=0 marks a flat 2D axis
+    joined = _joined(sim, bnd)
     grid = Grid(
-        x=Axis(np.asarray(b.x, dtype=np.float64) * UM, *bnd[0], flat=flat[0]),
-        y=Axis(np.asarray(b.y, dtype=np.float64) * UM, *bnd[1], flat=flat[1]),
-        z=Axis(np.asarray(b.z, dtype=np.float64) * UM, *bnd[2], flat=flat[2]),
+        x=Axis(np.asarray(b.x, dtype=np.float64) * UM, *bnd[0], flat=flat[0], joined=joined[0]),
+        y=Axis(np.asarray(b.y, dtype=np.float64) * UM, *bnd[1], flat=flat[1], joined=joined[1]),
+        z=Axis(np.asarray(b.z, dtype=np.float64) * UM, *bnd[2], flat=flat[2], joined=joined[2]),
     )
     refuse_unsupported_topology(grid)
     if tuple(grid.shape) != tuple(sim.grid.num_cells):
@@ -407,35 +422,25 @@ def build_pml(
     return pml
 
 
-#: Depth-graded artificial damping gamma_max applied to ADE poles inside a psi-PML band.
-#: Dimensionless, relative to |q|: zero at the interface and growing outward as step cubed, the
-#: same order as the sigma profile.
+#: How far the poles of dispersive media are moved to the left inside a psi-PML band, at the outer
+#: end of the layer, in units of the angular frequency of the source. It grows from the interface
+#: outwards as step cubed, like the sigma profile.
 #:
-#: **Why it was added**: the CFS alpha injection cured the scheme-level family of alpha=0 CPML
-#: against ADE (about 6.7e-4 per step) on the whole-domain CPU replay, but GPU probes showed a
-#: faster residual mode of the same family still present on the complete solve path: one
-#: configuration went NaN at about 36k steps and two others at about 13.5k, implying growth rates
-#: of 3e-3 to 1e-2 per step. That residual mode is not reproducible on CPU, even though the replay
-#: was aligned term by term with yee.cu and yee_ade.cu, including the PEC closure, the P43 fusion,
-#: the LUT and the source injection timing, and stayed entirely stable. But it is sensitive to
-#: alpha (one configuration was cured by alpha alone), so it belongs to the same psi-by-pole
-#: coupling inside the band. At alpha=0.05 the psi-side damping mid-layer is about 1e-2 per step,
-#: the same order as the residual growth rate, which leaves no margin. This mechanism adds a second
-#: line from the **pole side**: gamma_d(layer) = gamma_max * step^3 lowers the pole spectral radius
-#: deep in the layer by gamma_d*|q|*dt of about 0.034 per step (gamma_max=0.3, the dominant silicon
-#: pole at omega*dt about 0.9, step=0.5), an order of magnitude above the implied growth rate.
-#: Controlled experiments had already shown this mechanism alone cures the CPU-reproducible family;
-#: it is now productized and stacked with alpha.
+#: **Why it is there**: without it a wave guided along the layer grows slowly in a long run, with
+#: the CFS alpha as well. Guides of silicon, silicon nitride and amorphous silicon in oxide gain
+#: about a factor of ten every 6,000 steps.
 #:
-#: **Cost**: only the pole coefficients of cells inside a psi-PML band change, and the interior of
-#: a PML is not a physical region. At the interface layer gamma_d = gamma_max/1728, about 1.7e-4,
-#: perturbing in-band reflection far less than the discretization error of the sigma profile
-#: itself. Absorber faces do not count as a band; they have their own decaying-frame consistency
-#: mechanism (see kernels/absorber.cu).
+#: **Why every pole is moved by the same amount**: the medium of the layer is then the medium
+#: outside it at a slightly complex frequency, eps(j omega + shift), so the two differ by the shift
+#: times the slope of eps and next to nothing is reflected. Moving each pole by a share of its own
+#: frequency instead takes apart fits whose poles nearly cancel: one of them reflected 1.7e-3 of
+#: the power.
 #:
 #: **Gating**: no dispersion, no psi-PML face, poles outside the band, or the environment variable
-#: set to 0, all leave everything bitwise unchanged. ``OPENEM_PML_POLE_DAMP`` overrides it.
-PML_POLE_DAMP = 0.3
+#: set to 0, all leave everything bitwise unchanged. Absorber faces do not count as a band; they
+#: have their own decaying-frame consistency mechanism (see kernels/absorber.cu).
+#: ``OPENEM_PML_POLE_DAMP`` overrides it.
+PML_POLE_DAMP = 0.1
 
 
 def _pml_pole_damp() -> float:
@@ -463,49 +468,49 @@ def _pml_depth_profiles(sim: td.Simulation, grid: Grid) -> list[np.ndarray] | No
 
 
 class PoleDamping(NamedTuple):
-    """How strongly the poles of every cell are damped (:data:`PML_POLE_DAMP`).
+    """How far the poles of every cell are moved (:data:`PML_POLE_DAMP`).
 
     ``level`` is ``(ncell,)``, a small integer by flat cell index, 0 outside every psi-PML band;
-    ``gamma`` holds the damping of each level relative to |q|, with ``gamma[0] == 0``. There are
-    few levels, so the damped coefficients are worked out once per level and pole.
+    ``shift`` holds the distance of each level in rad/s, with ``shift[0] == 0``. There are few
+    levels, so the damped coefficients are worked out once per level and pole.
     """
 
     level: np.ndarray
-    gamma: np.ndarray
+    shift: np.ndarray
 
 
 def pole_damping(sim: td.Simulation, grid: Grid) -> PoleDamping | None:
-    """The depth-graded damping of the poles inside a psi-PML band; None when it is switched off or
-    no face is a psi-PML."""
-    gmax = _pml_pole_damp()
-    prof = _pml_depth_profiles(sim, grid) if gmax != 0.0 else None
+    """The depth-graded damping of the poles inside a psi-PML band; None when it is switched off, no
+    face is a psi-PML or there is no source. With several sources the lowest frequency counts."""
+    rel = _pml_pole_damp()
+    prof = _pml_depth_profiles(sim, grid) if rel != 0.0 and sim.sources else None
     if prof is None:
         return None
+    omega = 2.0 * np.pi * min(waveform.central_frequency(s.source_time) for s in sim.sources)
     # A cell is as deep as on the axis where it is deepest; the ranks of the depths compare alike
     depths = np.unique(np.concatenate([[0.0], *prof]))
     x, y, z = (np.searchsorted(depths, p).astype(np.uint16) for p in prof)
     level = np.maximum(np.maximum(x[:, None, None], y[None, :, None]), z[None, None, :])
-    return PoleDamping(level.ravel(), gmax * depths ** 3)
+    return PoleDamping(level.ravel(), rel * omega * depths ** 3)
 
 
-def damped_poles(am1: np.ndarray, gamma: np.ndarray, dt: float) -> tuple[np.ndarray, ...]:
-    """Poles whose real part is lowered by ``gamma*|q|``: the new ``A-1``, and ``u`` and ``v`` with
-    which ``B`` becomes ``B*u/v``. The arguments broadcast; gamma=0 leaves a pole as it is.
+def damped_poles(am1: np.ndarray, shift: np.ndarray, dt: float) -> tuple[np.ndarray, ...]:
+    """Poles whose real part is lowered by ``shift``, rad/s: the new ``A-1``, and ``u`` and ``v`` with
+    which ``B`` becomes ``B*u/v``. The arguments broadcast; a shift of 0 leaves a pole as it is.
 
-    ``(A-1, B)`` is modified directly in the discrete domain, by the same formula as the controlled
-    experiment:
-      q = (2/dt) * am1/(am1+2), the inverse of the trapezoidal map; q' = q - gamma*|q|;
+    ``(A-1, B)`` is modified directly in the discrete domain:
+      q = (2/dt) * am1/(am1+2), the inverse of the trapezoidal map; q' = q - shift;
       am1' = (1 + q'*dt/2)/(1 - q'*dt/2) - 1; b' = b * (1 - q*dt/2)/(1 - q'*dt/2).
     """
     with np.errstate(divide="ignore", invalid="ignore"):
         q = (2.0 / dt) * am1 / (am1 + 2.0)
-        q2 = q - gamma * np.abs(q)
+        q2 = q - shift
         u = 1.0 - q * dt / 2.0
         v = 1.0 - q2 * dt / 2.0
         new = (1.0 + q2 * dt / 2.0) / v - 1.0
     # The inverse map is ill-conditioned when A is near -1 (omega*dt approaching pi), so that pole
     # is left untouched, failing closed to the old behaviour rather than writing an untrustworthy
     # coefficient
-    ok = (gamma > 0.0) & np.isfinite(new) & np.isfinite(u) & np.isfinite(v)
+    ok = (shift > 0.0) & np.isfinite(new) & np.isfinite(u) & np.isfinite(v)
     return np.where(ok, new, am1), np.where(ok, u, 1.0), np.where(ok, v, 1.0)
 

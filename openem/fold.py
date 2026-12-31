@@ -284,6 +284,7 @@ def _fold_axis(ax: Axis, fa: FoldAxis) -> Axis:
         edges=np.ascontiguousarray(e_new),
         boundary_lo=_sym,
         boundary_hi=_sym if fa.wrap else ax.boundary_hi,
+        joined=ax.joined,
     )
 
 

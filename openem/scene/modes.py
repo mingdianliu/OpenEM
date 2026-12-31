@@ -630,8 +630,8 @@ def _eps_of(med, freq0: float) -> complex:
         return complex(getattr(med, "permittivity", 1.0))
 
 
-def _eps_at(sim: td.Simulation, point: tuple, freq0: float) -> complex:
-    """ε(freq0) at ``point``: a later structure overrides an earlier one, and if none of them
+def _medium_at(sim: td.Simulation, point: tuple):
+    """The medium at ``point``: a later structure overrides an earlier one, and if none of them
     contains the point, sim.medium is used. (SourceNormalization and Fresnel-style examples put
     the source inside an n=3.5 slab while sim.medium is air; computing k_t and the impedance
     from sim.medium then makes every oblique-incidence reflection wrong, measured at R 0.43
@@ -640,10 +640,15 @@ def _eps_at(sim: td.Simulation, point: tuple, freq0: float) -> complex:
     for st in reversed(list(sim.scene.sorted_structures)):
         try:
             if bool(np.asarray(st.geometry.inside(x, y, z)).ravel()[0]):
-                return _eps_of(st.medium, freq0)
+                return st.medium
         except Exception:
             continue
-    return _eps_of(sim.medium, freq0)
+    return sim.medium
+
+
+def _eps_at(sim: td.Simulation, point: tuple, freq0: float) -> complex:
+    """ε(freq0) at ``point``, that of :func:`_medium_at`."""
+    return _eps_of(_medium_at(sim, point), freq0)
 
 
 #: The four tangential components used for injection,
@@ -1004,18 +1009,67 @@ def beam_source(sim: td.Simulation, src, grid, pol_angle=None) -> ModeSource:
 def plane_wave_beam(sim: td.Simulation, src, grid) -> ModeSource:
     """An oblique-incidence ``td.PlaneWave`` -> a ModeSource carrier.
 
-    A normal-incidence plane wave goes through :func:`scene.sources.plane_wave` (the 1D
-    auxiliary grid, which is cheaper); this only takes oblique incidence (angle_theta>0), whose
-    profile carries a transverse phase and therefore has to take the complex Bloch path.
+    A normal-incidence plane wave along z goes through :func:`scene.sources.plane_wave` (the 1D
+    auxiliary grid, which is cheaper); this takes oblique incidence (angle_theta>0), whose
+    profile carries a transverse phase and therefore has to take the complex Bloch path, and
+    normal incidence along the other axes (:func:`_along_its_axis`).
     """
     from openem.scene import boundaries as _bnd
 
     base = beam_source(sim, src, grid)
+    if abs(np.sin(float(src.angle_theta))) < 1e-12 and not any(k != 0.0 for k in _bnd.bloch_vector(sim)):
+        return _along_its_axis(sim, src, grid, base)
     band = _plane_wave_band(sim)
     if band is None and not (int(src.num_freqs or 1) > 1 and abs(np.sin(float(src.angle_theta))) > 1e-12
                              and any(k != 0.0 for k in _bnd.bloch_vector(sim))):
         return base
     return _over_band(sim, src, grid, base, band)
+
+
+def _along_its_axis(sim: td.Simulation, src, grid, base: ModeSource) -> ModeSource:
+    """``base``, the carrier of a plane wave across its plane with the profile of ``freq0``, made the
+    plane wave of every frequency of its pulse.
+
+    What the profile of ``freq0`` has as a phase is a time: the wave is at the plane of E, and at that
+    of H beside it, by the distance to the centre of the source over ``c / n`` later. So the profiles
+    become real and the pulse is taken at those times. In a medium that changes with the frequency
+    every frequency has its own ``n`` between the two planes, for the time and for the ratio of H to E;
+    that it carries one watt at each of them is left to :func:`openem.normalize.field_norm`.
+    """
+    import dataclasses
+    f0, index = waveform.central_frequency(src.source_time), complex(base.n_eff).real
+    direction, axis = base.direction, grid.axes[base.axis]
+    centre = tuple(float(c) for c in src.center)
+    medium = _medium_at(sim, centre)
+    low, high = src.source_time.frequency_range(num_fwidth=4.0)
+    eps = [_eps_of(medium, float(f)) for f in (f0, max(low, 0.01 * f0), high)]
+    plain = all(abs(e - eps[0]) <= 1e-9 * abs(eps[0]) and abs(e.imag) <= 1e-9 * abs(e) for e in eps)
+    dt = float(sim.dt)
+    whole = np.arange(sim.num_time_steps + 1, dtype=np.float64) * dt
+
+    def pulse(times) -> np.ndarray:
+        return 2.0 * np.asarray(src.source_time.amp_time(times), dtype=np.complex128)
+
+    def of_h(on, upstream) -> np.ndarray:
+        """The pulse that H has at its plane, ``on`` metres along the wave and ``upstream`` of that of E,
+        for the profile that has H for ``index``."""
+        if plain:
+            return pulse(whole + 0.5 * dt - index * on / C_0)
+
+        def gain(f):
+            n = np.sqrt(np.asarray(medium.eps_model(f), dtype=np.complex128))
+            return n / index * np.exp(-2j * np.pi * f * n * upstream / C_0)
+        return waveform.filtered(pulse(whole + 0.5 * dt - index * (on + upstream) / C_0), dt, gain)
+
+    way = [direction * (float(at) - centre[base.axis] * UM) for at in
+           (axis.edges[base.plane_index], axis.centers[upstream_h_index(base.plane_index, direction)])]
+    back = [np.exp(-2j * np.pi * f0 * index * on / C_0) for on in way]
+    return dataclasses.replace(
+        base, pulse=np.ascontiguousarray(pulse(whole)), freq0=float(f0),
+        ey_inc=(base.ey_inc * back[0]).real + 0j, ez_inc=(base.ez_inc * back[0]).real + 0j,
+        hy_inc=(base.hy_inc * back[1]).real + 0j, hz_inc=(base.hz_inc * back[1]).real + 0j,
+        amp_e=np.ascontiguousarray(pulse(whole - index * way[0] / C_0)),
+        amp_h=np.ascontiguousarray(of_h(way[1], way[0] - way[1])))
 
 
 def delay(sim: td.Simulation, src) -> tuple[float, float, float]:

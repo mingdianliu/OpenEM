@@ -80,3 +80,23 @@ def spectrum(source_time, dt: float, num_steps: int, freqs: np.ndarray) -> np.nd
     """
     times = np.arange(num_steps + 1, dtype=np.float64) * dt
     return np.atleast_1d(np.asarray(source_time.spectrum(times, np.asarray(freqs), dt)))
+
+
+def filtered(samples: np.ndarray, dt: float, gain) -> np.ndarray:
+    """The complex ``samples`` of a pulse, one every ``dt``, with each of its frequencies ``f`` times
+    ``gain(f)``. Of the real pulse, the real part of the result is what the filter makes.
+
+    Left out are the frequencies whose gain is ten times that at the peak of the pulse: they are on a
+    resonance of a medium, far out on the slope of the pulse, where half a cell of the way back
+    towards the source multiplies the wave by many powers of ten."""
+    room = 2 * samples.size
+    spectrum = np.fft.fft(samples, room)
+    turning = np.fft.fftfreq(room, dt)               # exp(-i w t) is at the negative ones
+    f = np.abs(turning)
+    there = (np.abs(spectrum) > 1e-9 * np.abs(spectrum).max()) & (f > 0)
+    factor = np.zeros(room, dtype=np.complex128)
+    gains = np.asarray(gain(f[there]))
+    usual = np.abs(gains[np.argmax(np.abs(spectrum[there]))])
+    factor[there] = np.where(np.abs(gains) > 10.0 * usual, 0.0, gains)
+    factor = np.where(turning <= 0, factor, np.conj(factor))
+    return np.fft.ifft(spectrum * factor)[:samples.size]

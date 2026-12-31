@@ -15,6 +15,7 @@ pytest.importorskip("autograd")
 
 F0 = 2.0e14
 PULSE = dict(freq0=F0, fwidth=2e13)
+RISE = 0.3
 BAND = [0.96 * F0, F0, 1.01 * F0, 1.04 * F0]
 
 #: (variable, objective): the largest deviation, relative to the largest derivative
@@ -22,7 +23,9 @@ CASES = {
     ("hole", "mode"): 0.02, ("block", "flux"): 0.02, ("slanted", "plane"): 0.02, ("bounds", "mode"): 0.02,
     ("permittivity", "both"): 0.02, ("pixels", "volume"): 0.02, ("across", "mode"): 0.02,
     ("across", "plane"): 0.02, ("hole", "orders"): 0.02, ("hole", "period"): 0.02,
-    ("half", "mode"): 0.02, ("halves", "mode"): 0.02, ("across", "modes"): 0.005, ("several", "runs"): 0.02}
+    ("half", "mode"): 0.02, ("halves", "mode"): 0.02, ("across", "modes"): 0.005, ("several", "runs"): 0.02,
+    ("leaning", "out"): 0.02, ("leaning", "back"): 0.02, ("covered", "mode"): 0.02,
+    ("halves", "side"): 0.02, ("half", "beside"): 0.02}
 
 
 def _structures(kind, p):
@@ -31,7 +34,7 @@ def _structures(kind, p):
 
     glass, air = td.Medium(permittivity=6.0, conductivity=0.005), td.Medium()
     strip = td.Structure(geometry=td.Box(size=(td.inf, 0.5, 0.3)), medium=glass)
-    if kind == "hole":                      # radius and place
+    if kind in ("hole", "covered"):         # radius and place; "covered": metal inside the strip
         start = [0.17, 0.04, 0.03]
         made = p is not None and td.Structure(
             geometry=td.Cylinder(center=(p[1], p[2], 0), radius=p[0], length=0.3, axis=2), medium=air)
@@ -67,13 +70,41 @@ def _structures(kind, p):
             geometries=[g for s in sides for g in (
                 td.Cylinder(center=(0.3, s * p[1], 0), radius=p[0], length=0.3, axis=2),
                 td.Box(center=(-0.15, s * 0.4, 0), size=(p[2], 0.3, 0.3)))]))
+    elif kind == "leaning":                 # beside a guide that rises along x (see _leaning)
+        start = [0.23, 0.53, 6.0]
+        strip = td.Structure(medium=td.Medium(permittivity=6.0), geometry=td.PolySlab(
+            vertices=[(x, x * RISE + up) for x, up in ((-3, -0.2), (3, -0.2), (3, 0.2), (-3, 0.2))],
+            axis=1, slab_bounds=(-0.25, 0.25)))
+        made = p is not None and td.Structure(
+            medium=td.Medium(permittivity=p[2]),
+            geometry=td.Box(center=(0.2, 0, p[1]), size=(0.3, 0.5, p[0])))
     else:                                   # "across": a block through the plane of symmetry
         start = [0.52, 0.81]
         made = p is not None and td.Structure(geometry=td.Box(size=(p[0], p[1], 0.3)), medium=glass)
-    return start if p is None else [strip, made]
+    metal = td.Structure(geometry=td.Box(size=(0.7, 0.4, 0.2)), medium=td.PECMedium())
+    return start if p is None else [metal] * (kind == "covered") + [strip, made]
+
+
+def _leaning(objective, p):
+    """A guide that crosses the planes of its modes at an angle, where the modes of the two directions
+    have profiles of their own; what passes the block, or what comes back from it."""
+    spec = td.ModeSpec(num_modes=1, angle_theta=float(np.arctan(RISE)), angle_phi=np.pi / 2)
+
+    def plane(x):
+        return dict(center=(x, 0, x * RISE), size=(0, 1.1, 1.3), mode_spec=spec)
+
+    return td.Simulation(
+        size=(2.8, 1.2, 2.4), run_time=3e-13, shutoff=1e-8, grid_spec=td.GridSpec.uniform(dl=0.05),
+        structures=_structures("leaning", p), symmetry=(0, -1, 0),
+        boundary_spec=td.BoundarySpec.all_sides(td.PML(num_layers=10)),
+        sources=[td.ModeSource(direction="+", mode_index=0, source_time=td.GaussianPulse(**PULSE),
+                               **plane(-1.0))],
+        monitors=[td.ModeMonitor(freqs=[F0], name="mode", **plane(0.9 if objective == "out" else -0.5))])
 
 
 def _simulation(kind, objective, p):
+    if kind == "leaning":
+        return _leaning(objective, p)
     side = dict(center=(0.8, 0, 0), size=(0, 1.6, 1.4), freqs=[F0])
     if objective in ("orders", "period"):
         plane = dict(center=(0, 0, 0.8), size=(td.inf, td.inf, 0), freqs=[F0])
@@ -90,6 +121,9 @@ def _simulation(kind, objective, p):
         mode=td.ModeMonitor(mode_spec=td.ModeSpec(num_modes=1), name="mode", **side),
         modes=td.ModeMonitor(mode_spec=td.ModeSpec(num_modes=1), name="mode", **{**side, "freqs": BAND}),
         flux=td.FluxMonitor(name="flux", enable_adjoint=True, **side),
+        side=td.ModeMonitor(mode_spec=td.ModeSpec(num_modes=1), name="mode",       # beside the plane
+                            **{**side, "center": (0.8, 0.45, 0), "size": (0, 0.9, 1.4)}),
+        beside=td.FieldMonitor(center=(0.8, 0.4, 0), size=(0, 0.4, 0.4), freqs=[F0], name="field"),
         plane=td.FieldMonitor(center=(0.8, 0, 0), size=(0, 0.6, 0.4), freqs=[F0], name="field"),
         volume=td.FieldMonitor(center=(0.7, 0.1, 0.0), size=(0.2, 0.33, 0.21), freqs=[F0], name="field",
                                colocate=False))
@@ -107,14 +141,17 @@ def _value(objective, data):
     import autograd.numpy as anp
 
     out = 0.0
-    if objective in ("mode", "both"):
+    if objective in ("mode", "side", "both"):
         out = out + anp.sum(anp.abs(data["mode"].amps.sel(direction="+").values) ** 2)
+    if objective in ("out", "back"):
+        way = "+" if objective == "out" else "-"
+        out = out + anp.sum(anp.abs(data["mode"].amps.sel(direction=way).values) ** 2)
     if objective == "modes":
         amps = data["mode"].amps.sel(direction="+", mode_index=0).values
         out = out + anp.sum(anp.abs(amps) ** 2 * np.array([1.0, -0.5, 0.3, 0.8]))
     if objective == "flux":
         out = out + anp.sum(data["flux"].flux.values)
-    if objective in ("plane", "volume", "both"):
+    if objective in ("plane", "volume", "beside", "both"):
         for name, scale in (("Ey", 1e-3), ("Hz", 1e2)):
             out = out + scale * anp.sum(anp.abs(getattr(data["field"], name).values) ** 2)
     if objective == "period":                # against a constant field, so that the sum does change
@@ -144,7 +181,8 @@ def _measure():
                 "permittivity", "mode", 8.0 * p[:1])}, verbose=False)
             return _value("mode", data["a"]) + 0.5 * _value("mode", data["b"])
 
-        p, step = np.array(_structures("block" if kind == "several" else kind, None)), 2e-3
+        p = np.array(_structures("block" if kind == "several" else kind, None))
+        step = 1e-3 if kind == "leaning" else 2e-3
         gradient = autograd.grad(f)(p)
         which = range(p.size) if p.size < 4 else (0, 3, 5)
         differences = [(float(f(p + step * e)) - float(f(p - step * e))) / (2 * step)
@@ -175,6 +213,29 @@ def test_a_structure_drawn_on_one_side_of_a_plane_of_symmetry(measured):
     """It moves its image with it, as when both are drawn."""
     half, whole = (np.array(measured[f"{kind} mode"][0]) for kind in ("half", "halves"))
     assert half == pytest.approx(whole, rel=1e-3)
+
+
+def test_metal_under_another_body(monkeypatch):
+    """It is not there for the solver, nor for the permittivity that the gradient is made with; at the
+    surface of a body it would otherwise keep the cells from being averaged."""
+    import openem
+    from openem import scene
+    from openem.scene import media
+
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setenv("OPENEM_SUBPIXEL", "native")
+    box = dict(size=(1.2, 1.2, 0.6), freqs=[F0])
+    seen = {}
+    for kind in ("hole", "covered"):
+        simulation = _simulation(kind, "mode", np.array(_structures(kind, None))).updated_copy(
+            run_time=1e-14, monitors=[td.PermittivityMonitor(name="eps", **box)])
+        seen[kind] = openem.run(simulation)["eps"]
+    for name in ("eps_xx", "eps_yy", "eps_zz"):
+        hole, covered = (getattr(seen[kind], name).values for kind in ("hole", "covered"))
+        assert np.array_equal(hole, covered) and len(np.unique(hole)) > 10
+    assert media.as_solved(simulation).structures == simulation.structures[1:]
+    held = scene.from_simulation(simulation).pec_ex
+    assert held is None or not len(held)
 
 
 @pytest.mark.parametrize("symmetric", [False, True])

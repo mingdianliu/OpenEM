@@ -301,5 +301,5 @@ def test_numbers_that_follow_from_a_projection():
             *(getattr(theirs, name) for name in projection.COMPONENTS),
             medium=em.Medium(permittivity=INDEX**2),
         )
-        assert float(ours.flux) > 0
-        assert float(ours.flux) == pytest.approx(sign * float(np.squeeze(theirs.flux.values)), rel=1e-9)
+        assert ours.flux.item() > 0
+        assert ours.flux.item() == pytest.approx(sign * theirs.flux.item(), rel=1e-9)

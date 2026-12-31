@@ -31,6 +31,8 @@ Timing of one step (standard leapfrog; it matches the launch order in ``_step_bo
 
 from __future__ import annotations
 
+import functools
+import re
 import time
 from types import SimpleNamespace
 
@@ -437,6 +439,24 @@ class StepPlan(SimpleNamespace):
         self.__dict__.update(table)
 
 
+def _tells_memory(solve):
+    """``solve``, which says how much memory a run that does not fit on the GPU needs at least."""
+    @functools.wraps(solve)
+    def with_message(sc, *args, **kwargs):
+        try:
+            return solve(sc, *args, **kwargs)
+        except cp.cuda.memory.OutOfMemoryError as error:
+            sizes = re.findall(r"([\d,]+) bytes", str(error))          # asked for now, taken so far
+            need = sum(int(n.replace(",", "")) for n in sizes[:2]) / 1e9
+            cells, have = " x ".join(map(str, sc.grid.shape)), cp.cuda.Device().mem_info[1] / 1e9
+            raise MemoryError(
+                f"this run does not fit on the GPU: its grid of {cells} cells and its monitors need more "
+                f"than {need:.1f} GB, and the GPU has {have:.1f} GB. Take a coarser grid, a smaller domain, "
+                "fewer or smaller monitors, or a GPU with more memory") from error
+    return with_message
+
+
+@_tells_memory
 def run(
     sc: Scene,
     num_steps: int | None = None,

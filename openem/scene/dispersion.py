@@ -44,27 +44,27 @@ ROWS = 1 << 14
 
 def _write_poles(am1_out: np.ndarray, b_out: np.ndarray, am1: np.ndarray, b: np.ndarray,
                  strength: np.ndarray, which: np.ndarray, level: np.ndarray | None,
-                 gamma: np.ndarray | None, dt: float) -> None:
+                 shift: np.ndarray | None, dt: float) -> None:
     """Write the ``(n, npole)`` pole coefficients of ``n`` cells that hold the same media.
 
     ``am1`` and ``b`` are the ``(npole,)`` coefficients of those media, one medium after the other,
     or ``(n, npole)`` where they differ from cell to cell, and ``which`` says whose each is. In a cell the ``B`` of a medium is multiplied by its
-    ``strength``, ``(n_media, n)``. ``level`` and ``gamma`` are the damping of the cells inside the
+    ``strength``, ``(n_media, n)``. ``level`` and ``shift`` are the damping of the cells inside the
     absorbing layers (:class:`openem.scene.boundaries.PoleDamping`), None where there is none.
     """
     if am1.ndim == 2:
         am1_out[:], b_out[:] = am1, b * strength.T[:, which]
-        if gamma is not None:
+        if shift is not None:
             deep = np.flatnonzero(level)
-            am1_out[deep], up, down = boundaries.damped_poles(am1[deep], gamma[level[deep], None], dt)
+            am1_out[deep], up, down = boundaries.damped_poles(am1[deep], shift[level[deep], None], dt)
             b_out[deep] *= up / down
         return
-    if gamma is not None:
-        am1_at, up, down = boundaries.damped_poles(am1, gamma[:, None], dt)     # (levels, npole)
+    if shift is not None:
+        am1_at, up, down = boundaries.damped_poles(am1, shift[:, None], dt)     # (levels, npole)
     for lo in range(0, am1_out.shape[0], ROWS):
         part = slice(lo, lo + ROWS)
         b_part = b * strength[:, part].T[:, which]
-        if gamma is None:
+        if shift is None:
             am1_out[part] = am1
         else:
             at = level[part]
@@ -161,7 +161,7 @@ def _table(groups: list[_Cells], damping, dt: float) -> Dispersion:
         _write_poles(am1[slots].reshape(m, k), b_rows,
                      _side_by_side([a for a, _ in gr.media], m), _side_by_side([r for _, r in gr.media], m),
                      gr.strength, np.repeat(np.arange(len(gr.media)), [a.shape[-1] for a, _ in gr.media]),
-                     level, damping.gamma if damping is not None else None, dt)
+                     level, damping.shift if damping is not None else None, dt)
         # g = 2 sum Re(B): linear in the strengths, but where the poles were damped the sum itself
         if any(r.ndim == 2 for _, r in gr.media):
             g[rows] = 2.0 * np.sum(b_rows.real, axis=1)
@@ -262,7 +262,7 @@ def _mix_entries(comp: int, mixp: dict, kept: list, sigma_of: np.ndarray,
             _write_poles(am1, b, np.concatenate([terms[m][0] for m in members]),
                          np.concatenate([terms[m][1] for m in members]),
                          frac[np.ix_(rows, members)].T, np.repeat(np.arange(len(members)), sizes),
-                         level, damping.gamma if damping is not None else None, dt)
+                         level, damping.shift if damping is not None else None, dt)
             poles[a_key].append(am1.ravel())
             poles[b_key].append(b.ravel())
     order = np.concatenate(order)

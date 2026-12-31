@@ -26,7 +26,7 @@ import numpy as np
 from openem import flux as _flux
 from openem import waveform as _waveform
 from openem.cpml import EPSILON_0
-from openem.grid import transverse_axes
+from openem.grid import cyclic_axes, transverse_axes
 
 #: V/m → V/µm
 UNIT_E = 1.0e6
@@ -85,6 +85,20 @@ def _tilted_half_cell_cos(sc, freqs) -> np.ndarray:
     return np.cos(k * dz / 2.0)
 
 
+def _flux_to_freq0(sc, freqs) -> np.ndarray:
+    """The flux of a plane wave along x or y of the same field at every frequency, over that at the
+    ``freq0`` for which its profile has one watt: the index times the factor of
+    :func:`_src_half_cell_cos`."""
+    src = sc.mode_sources[0]
+    kh = int(src.plane_index) - 1 if int(src.direction) > 0 else int(src.plane_index)
+    dz = float(sc.grid.axes[int(src.axis)].dl[kh])
+    main = cyclic_axes(int(src.axis))[int(np.abs(src.ez_inc).max() > np.abs(src.ey_inc).max())]
+    f = np.append(np.atleast_1d(np.asarray(freqs, dtype=np.float64)), src.freq0)
+    n = np.broadcast_to(background_index(sc, f, src, main), f.shape)
+    flux = n * np.cos(np.pi * f / C_0 * n * dz)
+    return flux[:-1] / flux[-1]
+
+
 def _src_snap_phase(sc, freqs) -> np.ndarray:
     """Snapping phase of the 1D plane wave source plane (2026-09-05): Tidy3D refers the plane
     wave phase to **the source center the user gave**, z_c, while we inject on the snapped grid
@@ -133,7 +147,9 @@ def source_table(sc) -> np.ndarray:
     if getattr(sc, "mode_sources", None):
         # The ½ convention of mode injection: the amp_e table is twice the source time series
         # (calibration measured exactly 2.000000)
-        return np.asarray(sc.mode_sources[0].amp_e, dtype=np.complex128) / 2.0
+        source = sc.mode_sources[0]
+        table = source.amp_e if source.pulse is None else source.pulse
+        return np.asarray(table, dtype=np.complex128) / 2.0
     if getattr(sc, "dipoles", None):
         table = sc.dipoles[0].waveform
         if _by_complex_samples(sc):
@@ -144,12 +160,21 @@ def source_table(sc) -> np.ndarray:
 
 def norm_spectrum(sc, freqs) -> np.ndarray:
     """Naive DFT of the injection table (same convention as the monitor DFT: E is taken at
-    t=(n+1)·dt, without a dt factor)."""
+    t=(n+1)·dt, without a dt factor).
+
+    Real fields take the real part of the complex table of a mode source. Besides the spectrum
+    ``S(f)`` of the table, that has the image ``conj(S(-f))``: nothing for a narrow pulse, but
+    ``exp(-2 f f0 / fwidth^2)`` of it for a Gaussian one, 8 % at ``f0`` for ``fwidth = 0.9 f0``. Below
+    1e-5 it is left out."""
     freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
     s = source_table(sc)
     n = np.arange(s.size, dtype=np.float64)
     t = n * sc.dt          # calibration: δ ≡ 0 for every source type
-    return np.array([np.sum(s * np.exp(2j * np.pi * f * t)) for f in freqs])
+    spectrum = np.array([np.sum(s * np.exp(2j * np.pi * f * t)) for f in freqs])
+    if np.iscomplexobj(s) and not getattr(sc, "any_bloch", False):
+        image = np.array([np.sum(np.conj(s) * np.exp(2j * np.pi * f * t)) for f in freqs])
+        spectrum = spectrum + np.where(np.abs(image) > 1e-5 * np.abs(spectrum), image, 0.0)
+    return spectrum
 
 
 #: √(2η₀): the TFSF incident amplitude convention difference (fitted 27.43-27.45 vs √753.5=27.45)
@@ -187,6 +212,8 @@ def field_norm(sc, freqs) -> np.ndarray:
         # which was off by exactly π/2 and flipped the sign of the whole gradient).
         if getattr(sc, "tilt", None) is not None:
             return D * np.sqrt(_tilted_half_cell_cos(sc, freqs))
+        if sc.mode_sources[0].pulse is not None:      # one watt at freq0: at the others as well
+            return D * np.sqrt(_flux_to_freq0(sc, freqs))
         return D
     if getattr(sc, "sources", None):
         # Plane wave field divisor = D·1e6·√(n_bg·A/(2η₀)).
@@ -300,12 +327,14 @@ def td_denorm_from_archive(sim_json, dt, freqs):
     return td_source_spectrum(st, freqs, dt, n)
 
 
-def background_index(sc, freqs):
+def background_index(sc, freqs, src=None, pol_axis=None):
     """Background index: the square root of the median eps **on the upstream side of the source
     plane** (3 cells back against the propagation direction), so the sample is taken in the
     medium the source sits in and stays clear of the structure layer (the AllDielectric
-    lesson). In a dispersive medium it is the real part of the index at each of ``freqs``."""
-    src = sc.sources[0]
+    lesson). In a dispersive medium it is the real part of the index at each of ``freqs``. ``src``
+    with the axis ``pol_axis`` of its field stands in for the first plane wave."""
+    src = src or sc.sources[0]
+    pol_axis = int(src.pol_axis if pol_axis is None else pol_axis)
     e = sc.eps_ex
     k = int(src.plane_index) - 3 * int(src.direction)
     k = max(0, min(e.shape[src.axis] - 1, k))
@@ -316,9 +345,9 @@ def background_index(sc, freqs):
         at = [0, 0, 0]
         at[src.axis] = k
         cell = int(np.ravel_multi_index(at, sc.shape))
-        poles = sc.dispersion.response(int(src.pol_axis), cell, freqs, sc.dt)
+        poles = sc.dispersion.response(pol_axis, cell, freqs, sc.dt)
         if np.any(poles):
-            sigma = getattr(sc, "sigma_e" + "xyz"[int(src.pol_axis)])
+            sigma = getattr(sc, "sigma_e" + "xyz"[pol_axis])
             loss = 0.0 if sigma is None else float(sigma[tuple(at)])
             f = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
             return np.sqrt(eps + poles + 1j * loss / (2 * np.pi * f * EPSILON_0)).real

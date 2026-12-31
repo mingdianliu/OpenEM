@@ -1743,6 +1743,7 @@ def _perm_data(sim, sc, mon):
                "eps_yy": ("Ey", sc.eps_ey, sc.pec_ey),
                "eps_zz": ("Ez", sc.eps_ez, sc.pec_ez)}
     _flat_eps = _eps_is_freq_independent(sim)
+    held = _media.as_solved(sim)
     out = {}
     for key, (comp, epsarr, pecarr) in comp_of.items():
         xc, yc, zc = _apply_interval_space(mon, *_comp_coords(grid, comp))          # µm
@@ -1771,7 +1772,7 @@ def _perm_data(sim, sc, mon):
         _fs_calc = fs[:1] if _flat_eps else fs
         per_f = []
         for _f in _fs_calc:
-            e_w = _media.epsilon_complex(sim, comp, float(_f))
+            e_w = _media.epsilon_complex(held, comp, float(_f))
             if e_w.shape != epsarr.shape:
                 raise RuntimeError(
                     f"{comp}: eps(omega) has shape {e_w.shape}, which does not match eps_inf {epsarr.shape}")

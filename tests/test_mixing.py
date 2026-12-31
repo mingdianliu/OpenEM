@@ -470,6 +470,20 @@ def test_a_staircased_medium_on_a_seam_follows_the_component_position():
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2])
+def test_a_covered_metal_keeps_no_cell_from_being_averaged(axis):
+    """A metal box under a larger body: the surface of a ball in that body is averaged as without it."""
+    metal, cover, ball = Box([-0.5] * 3, [0.5] * 3), Box([-0.7] * 3, [0.7] * 3), Sphere([0.0, 0.1, 0.0], 0.33)
+    lat = Lattice(EDGES16, axis)
+    covered = mix(lat, [Layer(metal, 1), Layer(cover, 2), Layer(ball, 3)], staircased=[1])
+    without = mix(lat, [Layer(cover, 2), Layer(ball, 3)], n_media=4)
+    np.testing.assert_array_equal(covered.cells, without.cells)
+    np.testing.assert_allclose(covered.frac, without.frac, atol=1e-12)
+    np.testing.assert_allclose(covered.epsilon([1.0, -20 + 1j, 2.0, 9.0]),
+                               without.epsilon([1.0, 1.0, 2.0, 9.0]))
+    assert (covered.frac[:, 3] > 0).sum() > 100
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
 def test_a_polygon_with_straight_walls_is_as_exact_as_a_box(axis):
     """A rectangle drawn as a polygon. Where one wall or one end cuts a volume the numbers are
     those of the box; along its edges the quadrature shows, and at its corners the two weigh the

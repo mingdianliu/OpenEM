@@ -109,6 +109,29 @@ def case_iso_pml():
         boundary_spec=td.BoundarySpec(x=per, y=per, z=td.Boundary(plus=td.PML(), minus=td.PML())))
 
 
+def case_plane_x():
+    """Dielectric box under a plane wave along x whose field lies between y and z: the carrier of the
+    mode sources, not the one-dimensional line that a plane wave along z uses.
+    """
+    td = _td()
+    f0 = C0 / 1.0e-6
+    st = td.GaussianPulse(freq0=f0, fwidth=0.15 * f0)
+    per = td.Boundary(plus=td.Periodic(), minus=td.Periodic())
+    return td.Simulation(
+        size=(2.0, 0.6, 0.6), grid_spec=td.GridSpec.uniform(dl=0.025),
+        structures=[td.Structure(geometry=td.Box(center=(0, 0, 0), size=(0.3, 0.35, 0.2)),
+                                 medium=td.Medium(permittivity=4.0))],
+        sources=[td.PlaneWave(center=(-0.7, 0, 0), size=(0, td.inf, td.inf), direction="+", pol_angle=0.5,
+                              source_time=st)],
+        monitors=[
+            td.FluxMonitor(center=(0.7, 0, 0), size=(0, td.inf, td.inf), freqs=[0.9 * f0, f0, 1.1 * f0], name="T"),
+            td.FluxMonitor(center=(-0.85, 0, 0), size=(0, td.inf, td.inf), freqs=[f0], name="R"),
+            td.FieldMonitor(center=(0, 0, 0), size=(td.inf, 0, td.inf), freqs=[f0], name="fxz"),
+        ],
+        run_time=2.0e-13, shutoff=0.0,
+        boundary_spec=td.BoundarySpec(x=td.Boundary(plus=td.PML(), minus=td.PML()), y=per, z=per))
+
+
 def case_shutoff_fires():
     """Lossy dielectric box, PML on all sides, plane wave with periodic transverse boundaries.
     shutoff=1e-5 with a long run_time, so early termination should fire.
@@ -683,6 +706,7 @@ def case_grad_flux():
 #: ``{"arrays", "meta"}`` dict carrying its own way of running, as the adjoint cases do.
 CASES = [
     ("iso_pml", case_iso_pml, None, None),
+    ("plane_x", case_plane_x, None, None),
     ("shutoff_fires", case_shutoff_fires, None, None),
     ("disp_dipole", case_disp_dipole, None, None),
     ("absorber_mode", case_absorber_mode, None, None),

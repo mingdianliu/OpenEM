@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     import tidy3d as td
 
 #: Bump when the averaging changes, so that mode profiles kept on disk are not reused.
-VERSION = "native-7"
+VERSION = "native-8"
 
 _LOCK = threading.Lock()
 _MEDIA: OrderedDict = OrderedDict()          # key -> (media, medium index of every structure)

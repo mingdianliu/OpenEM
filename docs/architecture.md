@@ -53,6 +53,7 @@ openem/
 │   ├── nonlinear.py       非线性介质（nonlinear_spec）：三阶极化率、Kerr、双光子吸收和它产生的自由载流子
 │   ├── magnetic.py        理想磁导体（PMCMedium）：里面的 H 保持为零
 │   ├── mirror.py          有对称面时，把只画在上半边的结构补成两边都有
+│   ├── images.py          有对称面时，给只放在一边的源补上另一边的镜像
 │   ├── balls.py           由上千个球组成的一组结构：用最近的球心判断一个点在不在里面
 │   ├── unread.py          求解器不会理会的设置：改变物理的报错，只影响精细程度的打印一次说明
 │   ├── modulation.py      时变介质（modulation_spec）的提取与 fail closed

@@ -106,19 +106,23 @@ def transposed(adjoint, run):
     (:func:`record`) where the read-out takes its samples. A source that belongs to none stays."""
     import tidy3d as td
 
+    from openem.scene import media
+
     monitors = [m for m in run.simulation.monitors if type(m).__name__ in ("FieldMonitor", "ModeMonitor")]
     if not monitors or run.tilt is not None:
         return adjoint
     fields = [m for m in monitors if type(m).__name__ == "FieldMonitor"]
     modes = [m for m in monitors if type(m).__name__ == "ModeMonitor"]
     sources, more = [], []
-    for source in adjoint.sources:
-        if type(source).__name__ == "ModeSource":
-            source, *others = _of_a_mode(source, modes, run, adjoint, td)
-            more += others
-        else:
-            source = _exact(source, fields, run, td)
-        sources.append(source)
+    # the modes of the read-out, which were solved with the permittivity averaged as in the run
+    with media.cloud_emulation(), media.local_subpixel(bool(run.simulation.subpixel)):
+        for source in adjoint.sources:
+            if type(source).__name__ == "ModeSource":
+                source, *others = _of_a_mode(source, modes, run, adjoint, td)
+                more += others
+            else:
+                source = _exact(source, fields, run, td)
+            sources.append(source)
     return adjoint.updated_copy(sources=[*sources, *more])       # the data count per pulse of the first
 
 
@@ -127,16 +131,18 @@ def _overlap(run, monitor, way: int, mode: int, freq: float):
     ``{component: weights}`` over the points of the plane, and these points. The areas are those of
     the cells around the points, as far as they lie inside the monitor; the two factors of the
     overlap integral (E of the mode with H of the field, and the other way round) are measured with
-    fields drawn at random, and checked with others. None when this is not how it is made."""
+    two fields drawn at random, and checked with a third. None when this is not how it is made."""
     from openem.scene import modes
     from openem.scene.kinds import library
 
     md = modes.mode_solver_data(run.simulation, monitor)
+    back = modes.backward_modes(run.simulation, monitor)
+    ours = md if way == 1 or back is None else back
     lib, plane = library(monitor), modes.plane_monitor(monitor)
     normal = [float(v) == 0.0 for v in monitor.size].index(True)
     t1, t2 = (normal + 1) % 3, (normal + 2) % 3
     f = int(np.argmin(np.abs(np.asarray(md.Ex.f.values, float) - freq)))
-    profile = {c: np.conj(getattr(md, c).isel(mode_index=mode, f=f).transpose("x", "y", "z").values)
+    profile = {c: np.conj(getattr(ours, c).isel(mode_index=mode, f=f).transpose("x", "y", "z").values)
                for c in (letter + "xyz"[t] for letter in "EH" for t in (t1, t2))}
     points = [np.asarray(md.Ex.coords[a].values, float) for a in "xyz"]
     area = np.ones((1, 1, 1))
@@ -153,7 +159,7 @@ def _overlap(run, monitor, way: int, mode: int, freq: float):
     rng = np.random.default_rng(0)
     freqs = md.Ex.f.values
     both, given = [], []
-    for _ in range(2):
+    for _ in range(3):
         fields = {c: rng.normal(size=(*(p.size for p in points), freqs.size))
                   + 1j * rng.normal(size=(*(p.size for p in points), freqs.size))
                   for c in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")}
@@ -162,16 +168,43 @@ def _overlap(run, monitor, way: int, mode: int, freq: float):
             grid_expanded=md.grid_expanded,
             **{c: lib.ScalarFieldDataArray(v, coords=dict(zip("xyzf", (*points, freqs))))
                for c, v in fields.items()})
-        amps = modes.amplitudes(md, data)
-        up, down = (complex(amps[d][mode, f]) for d in "+-")
-        given.append((0.5 * (up - down), 0.5 * (up + down)))       # E of the mode; H of the mode
+        given.append(complex(modes.amplitudes(md, data, back=back)["+" if way == 1 else "-"][mode, f]))
         both.append([sum(np.sum(w * fields[c][..., f]) for c, w in part.items()) for part in parts])
-    factors = [given[0][k] / both[0][k] for k in range(2)]
-    if any(abs(given[1][k] - factors[k] * both[1][k]) > 1e-6 * abs(given[1][k]) for k in range(2)):
+    factors = np.linalg.solve(both[:2], given[:2])
+    if abs(given[2] - factors @ both[2]) > 1e-6 * abs(given[2]):
         return None
-    weights = {c: way * factors[0] * w for c, w in parts[0].items()}
-    weights.update({c: factors[1] * w for c, w in parts[1].items()})
-    return weights, points
+    return {c: factor * w for factor, part in zip(factors, parts) for c, w in part.items()}, points
+
+
+def _own_overlap(run, monitor, way: int, mode: int, freq: float):
+    """The same where OpenEM's own solver makes the modes (:func:`openem.scene.modes.by_our_solver`):
+    the weights of the samples of the grid, and the first cell of the block for every component."""
+    from openem import pullback
+
+    asked = np.zeros((2, 1, int(monitor.mode_spec.num_modes)))
+    asked[0 if way == 1 else 1, 0, mode] = 1.0
+    found = pullback.of_modes(run.simulation, run.grid,
+                              SimpleNamespace(monitor=monitor.updated_copy(freqs=[freq])), asked)
+    return {s.name: np.conj(s.values[..., 0]) for s in found}, {s.name: s.start for s in found}
+
+
+def _on_samples(run, component: str, start, moments: np.ndarray) -> tuple:
+    """The current density that has the given ``moments`` at a block of samples: ``(positions in um,
+    density)``, with a row of zeros on either side (see :func:`_spread`)."""
+    from openem import colocate
+
+    where, density = [], moments
+    for ax, axis in enumerate(run.grid.axes):
+        centred = colocate.AT_CENTER[component][ax]
+        lo, hi = start[ax], start[ax] + moments.shape[ax]
+        rows = (int(lo > 0), int(hi < axis.n))
+        density = np.pad(density, [rows if d == ax else (0, 0) for d in range(3)])
+        there = slice(lo - rows[0], hi + rows[1])
+        if axis.n > 1:
+            cell = (axis.dl if centred else axis.dl_dual)[there] / UM
+            density = density / cell.reshape([-1 if d == ax else 1 for d in range(3)])
+        where.append((axis.centers if centred else axis.edges[:-1])[there] / UM)
+    return where, density
 
 
 def _shared(source_time, freqs: np.ndarray, times: np.ndarray) -> tuple[list, np.ndarray]:
@@ -204,18 +237,22 @@ def _of_a_mode(source, monitors, run, adjoint, td) -> list:
     freqs = np.intersect1d(np.asarray(monitor.freqs, float), np.concatenate([*asked, []]))
     if not freqs.size:
         freqs = np.array([float(source.source_time.freq0)])
-    found = [_overlap(run, monitor, -way, int(source.mode_index), float(f)) for f in freqs]
-    if any(one is None for one in found):
-        return [source]
     from openem.scene import modes
 
+    ours = modes.by_our_solver(run.simulation, monitor.mode_spec)
+    overlap = _own_overlap if ours else _overlap
+    found = [overlap(run, monitor, -way, int(source.mode_index), float(f)) for f in freqs]
+    if any(one is None for one in found):
+        return [source]
     plane, out = modes.plane_monitor(monitor), []
     pulses, share = _shared(source.source_time, freqs, np.asarray(adjoint.tmesh, float))
     for pulse, parts in zip(pulses, share):
         arrays = {}
         for name in found[0][0]:
             weight = sum(part * weights[name] for part, (weights, _) in zip(parts, found))
-            arrays[name] = _spread(run, plane, name, found[0][1], (-4.0 if name[0] == "E" else 4.0) * weight)
+            moments = (-4.0 if name[0] == "E" else 4.0) * weight
+            arrays[name] = (_on_samples(run, name, found[0][1][name], moments) if ours
+                            else _spread(run, plane, name, found[0][1], moments))
             if arrays[name] is None:
                 return [source]
         out.append(_currents(source.updated_copy(source_time=pulse), arrays, [float(pulse.freq0)], td))

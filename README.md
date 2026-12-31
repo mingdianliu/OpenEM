@@ -190,7 +190,7 @@ quietly substituting something else.
   gradient still line up). The per-notebook table, with the actual numbers, is in
   [`docs/validation.md`](docs/validation.md); 11 further notebooks are held back and the reasons are
   listed there too.
-- **22 golden simulations** (`tools/golden.py`) compared **bit for bit** against the baseline. Only the
+- **23 golden simulations** (`tools/golden.py`) compared **bit for bit** against the baseline. Only the
   flux-objective gradient carries a tolerance, for the reason under Limitations.
 - The test suite covers the solver piece by piece (`pytest tests`); the CUDA tests skip on a machine
   without a GPU.
@@ -393,7 +393,7 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   default, which on coarse grids is far from the slope of what the grid returns (features of a few
   cells: 0.6 to 1.5 times the central difference, and more for small entries).
   `OPENEM_SHAPEGRAD=eps` differentiates the averaged permittivity instead and came within 1 % of
-  the largest derivative in all 13 test cases. With planes of symmetry it also counts the mirror
+  the largest derivative in all 16 test cases. With planes of symmetry it also counts the mirror
   image of a structure that is drawn on one side, which moves with it; the surface integral does
   not, and gives half of the slope for each such plane.
 - **For a `td.Simulation`, the grid comes from the Tidy3D client**, as described at the top, and so do

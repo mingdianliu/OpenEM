@@ -130,6 +130,8 @@ def _save_grid(d: dict, sc: Scene) -> None:
         d[f"edges_{name}"] = ax.edges
         if getattr(ax, "flat", None) is not None:      # flat-axis flag in 2D (2026-09-05)
             d[f"flat_{name}"] = np.array(bool(ax.flat))
+        if ax.joined:
+            d[f"joined_{name}"] = np.array(True)
         d[f"bnd_{name}"] = np.array([ax.boundary_lo, ax.boundary_hi])
 
 
@@ -138,7 +140,8 @@ def _load_grid(z) -> Grid:
     for name in "xyz":
         lo, hi = (str(v) for v in z[f"bnd_{name}"])
         axes.append(Axis(z[f"edges_{name}"], lo, hi,
-                         flat=(bool(z[f"flat_{name}"]) if f"flat_{name}" in z else None)))
+                         flat=(bool(z[f"flat_{name}"]) if f"flat_{name}" in z else None),
+                         joined=f"joined_{name}" in z))
     return Grid(*axes)
 
 
@@ -281,6 +284,8 @@ def _save_mode_sources(d: dict, sc: Scene) -> None:
                 d[f"msrc{i}_{f}"] = v
         if m.bb_complex:
             d[f"msrc{i}_bb_complex"] = np.array(True)
+        if m.pulse is not None:
+            d[f"msrc{i}_pulse"], d[f"msrc{i}_freq0"] = m.pulse, np.array(m.freq0)
 
 
 def _load_mode_sources(z) -> list:
@@ -296,6 +301,8 @@ def _load_mode_sources(z) -> list:
             hy_inc=z[f"msrc{i}_hy_inc"], hz_inc=z[f"msrc{i}_hz_inc"],
             amp_e=z[f"msrc{i}_amp_e"], amp_h=z[f"msrc{i}_amp_h"],
             bb_complex=f"msrc{i}_bb_complex" in z,
+            pulse=z[f"msrc{i}_pulse"] if f"msrc{i}_pulse" in z else None,
+            freq0=float(z[f"msrc{i}_freq0"]) if f"msrc{i}_freq0" in z else 0.0,
             **{f: z[f"msrc{i}_{f}"] for f in _MSRC_BB_FIELDS
                if f"msrc{i}_{f}" in z}))
     return mode_sources

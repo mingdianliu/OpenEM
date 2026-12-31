@@ -13,7 +13,7 @@ from openem import cpml, normalize, tfsf1d, tfsf_column, tfsf_oblique, waveform
 from openem.grid import Grid, cyclic_axes, nearest_edge_index, normal_axis, transverse_axes
 from openem.model import (
     ColumnWave, Dispersion, DispersionMix, PlaneWaveSource, PointDipole, TFSFSource, Tilt)
-from openem.scene import boundaries
+from openem.scene import boundaries, images
 from openem.scene import modes as modes_mod
 from openem.scene import waves
 from openem.scene._util import E_KEYS, plane_index, sign_of, upstream_h_index, yee_coords
@@ -92,16 +92,12 @@ def _incident_h_dispersive(source_time, dt: float, num_steps: int, dl_half: floa
     the frequency: the pulse at the half steps, each of its frequencies times ``n / eta0`` and taken
     half a cell upstream with the ``n`` it has there."""
     half = np.asarray(source_time.amp_time((np.arange(num_steps + 1) + 0.5) * dt), dtype=np.complex128)
-    room = 2 * half.size
-    spectrum = np.fft.fft(half, room)
-    turning = np.fft.fftfreq(room, dt)               # exp(-i w t) is at the negative ones
-    f = np.abs(turning)
-    there = (np.abs(spectrum) > 1e-9 * np.abs(spectrum).max()) & (f > 0)
-    n = np.sqrt(np.asarray(eps(f[there]), dtype=np.complex128))
-    gain = np.zeros(room, dtype=np.complex128)
-    gain[there] = n / cpml.ETA_0 * np.exp(-2j * np.pi * f[there] * n * dl_half / cpml.C_0)
-    gain = np.where(turning <= 0, gain, np.conj(gain))
-    return np.ascontiguousarray(direction * np.real(np.fft.ifft(spectrum * gain)[:half.size]))
+
+    def gain(f):
+        n = np.sqrt(np.asarray(eps(f), dtype=np.complex128))
+        return n / cpml.ETA_0 * np.exp(-2j * np.pi * f * n * dl_half / cpml.C_0)
+
+    return np.ascontiguousarray(direction * np.real(waveform.filtered(half, dt, gain)))
 
 
 #: Old name: model.lossless (model.py) and a few tests still call it this way.
@@ -1508,7 +1504,7 @@ KINDS = (("tfsf_sources", ("TFSF",)),
 
 #: What of a source of each kind is proportional to its amplitude.
 _AMPLITUDES = {"sources": ("ex_inc", "hy_inc"), "dipoles": ("coef",),
-               "mode_sources": ("amp_e", "amp_h", "bb_amp_e", "bb_amp_h")}
+               "mode_sources": ("amp_e", "amp_h", "pulse", "bb_amp_e", "bb_amp_h")}
 
 
 def norm_source_time(sim, sc):
@@ -1680,11 +1676,11 @@ def build(sim: td.Simulation, grid: Grid, med: MediaTables, skip: frozenset = fr
             dipoles.append(uniform_current(sim, src, grid))
         elif type(src).__name__ == "CustomCurrentSource":
             # this is tidy3d's adjoint source (built by web/api/autograd)
-            dipoles.extend(custom_current(sim, src, grid))
+            dipoles.extend(images.with_images(sim, src, grid, custom_current(sim, src, grid)))
         elif type(src).__name__ == "CustomFieldSource":
             # tangential E/H on a plane -> equivalent currents (J = n̂ × H, M = -n̂ × E),
             # reusing custom_current
-            dipoles.extend(custom_field(sim, src, grid))
+            dipoles.extend(images.with_images(sim, src, grid, custom_field(sim, src, grid)))
         elif is_a(src, "PlaneWave"):
             # The kernel of the TF/SF 1D auxiliary grid path only supports propagation along z
             # (the src.axis != 2 guard in sources_setup._plane_source). Plane waves with an x/y
@@ -1701,9 +1697,9 @@ def build(sim: td.Simulation, grid: Grid, med: MediaTables, skip: frozenset = fr
             else:
                 planes.append(plane_wave(sim, src, grid, med))
         elif type(src).__name__ == "ModeSource":
-            mode_srcs.append(modes_mod.mode_source(sim, src, grid))
+            mode_srcs += images.with_images(sim, src, grid, [modes_mod.mode_source(sim, src, grid)])
         elif is_a(src, "GaussianBeam", "AstigmaticGaussianBeam", "ThinLensBeam"):
-            mode_srcs.append(modes_mod.beam_source(sim, src, grid))
+            mode_srcs += images.with_images(sim, src, grid, [modes_mod.beam_source(sim, src, grid)])
         else:
             raise NotImplementedError(
                 f"only PlaneWave / PointDipole / UniformCurrentSource / "

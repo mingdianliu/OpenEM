@@ -130,8 +130,9 @@ KNOBS: dict[str, tuple[str | None, str, str]] = {
     "PML_DISP_ALPHA": ("0.05", "policy", ("CFS α injected on faces that have pole cells inside the "
                                           "ψ-PML band while the user set α_max=0 "
                                           "(= boundaries.PML_DISP_ALPHA), 0 = old behavior")),
-    "PML_POLE_DAMP": ("0.3", "policy", ("depth-graded damping of poles inside the ψ-PML band "
-                                        "(= boundaries.PML_POLE_DAMP)")),
+    "PML_POLE_DAMP": ("0.1", "policy", ("depth-graded shift of the poles inside the ψ-PML band, in "
+                                        "units of the source's angular frequency "
+                                        "(= boundaries.PML_POLE_DAMP), 0 = off")),
     "LOSSLESS_DAMPING_REL": ("1e-6", "policy", ("relative artificial loss injected into lossless poles "
                                                 "(= poles.LOSSLESS_DAMPING_REL), 0 = old behavior")),
     "LOSSLESS_LOWFREQ_DAMPING_REL": ("0.0", "policy", ("extra damping for low-frequency lossless poles "

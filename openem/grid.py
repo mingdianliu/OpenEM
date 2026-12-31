@@ -158,6 +158,11 @@ class Axis:
     #: here). An axis with size!=0 that happens to have exactly one cell (y=0.01 µm in
     #: GratingEfficiency) is **genuinely 3D**, and its area has to use the actual dl.
     flat: bool | None = None
+    #: The two PMLs of the axis are joined behind their layers instead of each ending on a conductor. A
+    #: plane wave that runs along the layers is not weakened by them: it is the same everywhere across
+    #: them, and a conductor behind them would cut it off and send the diffraction of that edge inside
+    #: (scene/boundaries.build_grid sets it).
+    joined: bool = False
 
     def __post_init__(self) -> None:
         if self.edges.ndim != 1 or self.edges.size < 2:
@@ -199,6 +204,11 @@ class Axis:
         return self.boundary_lo in ("Periodic", "BlochBoundary")
 
     @property
+    def _closed(self) -> bool:
+        """Joined at both ends (a folded axis has a plane of symmetry at its low end)."""
+        return self.joined and not self.boundary_lo.startswith("Symmetry")
+
+    @property
     def dl_dual(self) -> np.ndarray:
         """Dual spacing ``(n,)``, used when updating E.
 
@@ -212,7 +222,7 @@ class Axis:
         # Symmetry plane at the low end: the mirrored cell spacing is dl[0] (fold.py has already
         # verified that the grid is symmetric about the plane), the same value as the absorbing
         # end's "extend one cell outwards", so no branch is needed here.
-        prev[0] = dl[-1] if self.is_periodic else dl[0]
+        prev[0] = dl[-1] if self.is_periodic or self._closed else dl[0]
         return 0.5 * (dl + prev)
 
     @property
@@ -247,7 +257,7 @@ class Axis:
         """
         n = self.n
         i = np.arange(n)
-        if self.is_periodic:
+        if self.is_periodic or (self._closed and bloch_k == 0.0):
             mnx = np.ones(n)
             mpv = np.ones(n)
             if bloch_k != 0.0:
@@ -285,9 +295,11 @@ class Axis:
             pec[0] = 0.0            # absorbing end: the PML is backed by PEC
         nxt = np.minimum(i + 1, n - 1).astype(np.int32)
         mnx = (i + 1 < n).astype(np.float64)
-        if self.boundary_hi == "PMCBoundary":
+        if self.boundary_hi == "PMCBoundary" or (self.joined and self.boundary_lo == "SymmetryPMC"):
+            # PMC high wall: tangential E even (∂E_t/∂n=0). The middle of joined layers is the image of
+            # the plane of symmetry, a wall of the same kind.
             nxt[n - 1] = n - 1
-            mnx[n - 1] = 1.0     # PMC high wall: tangential E even (∂E_t/∂n=0)
+            mnx[n - 1] = 1.0
         elif self.boundary_hi in ("SymmetryPEC", "SymmetryPMC"):
             # High end of the double mirror wall (fold.py). The last row is the wrap-around cell
             # (identical to full-domain row 0), and its forward neighbour is full-domain row 1 =

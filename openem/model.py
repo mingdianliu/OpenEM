@@ -241,6 +241,11 @@ class ModeSource:
     #: angle over a band are (scene/modes.py), those of a guided mode were only ever checked on
     #: real fields.
     bb_complex: bool = False
+    #: ``(N+1,)`` samples at whole steps of the pulse that everything is normalized by, where
+    #: ``amp_e`` is not that pulse but the one that arrives at the plane; None where it is. With it
+    #: comes the frequency (Hz) of the profiles.
+    pulse: np.ndarray | None = None
+    freq0: float = 0.0
 
     @property
     def real_fields_only(self) -> bool:

@@ -41,7 +41,7 @@ from openem import scene as scene_mod
 from openem import solver
 from openem.device import Kernels
 from openem.nb import field_adjoint
-from openem.scene import mode_ahead
+from openem.scene import images, mode_ahead
 
 #: One record per solve, ``(label, cells, steps, seconds)``, for diagnostics.
 CALLS: list[tuple] = []
@@ -240,6 +240,8 @@ def _run_many(simulations, **kw):
         read = _FWD_READ.get(forward.group(1)) if forward else None
         if read is not None and knobs.env("FIELD_ADJOINT") != "client":
             s = field_adjoint.transposed(s, read)
+        if forward is not None and knobs.env("SHAPEGRAD").strip().lower() == "eps":
+            s = images.halved(s)      # that way counts the images of the structures as well
         solves = len(CALLS)
         out[k] = _solve(s, f"batch:{k}", steps=_adjoint_steps(k))
         if forward is None and len(CALLS) > solves:  # a forward solve of web.run_async

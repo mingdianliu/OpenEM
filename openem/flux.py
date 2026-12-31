@@ -214,6 +214,21 @@ def _colocate_2d(a: np.ndarray, g: dict, comp: str) -> np.ndarray:
     return _center_to_edge(a[sl[0], sl[1]], g, comp, t_ax)
 
 
+def _without_ends(ax, i0: int, i1: int, w: np.ndarray, keep_first: bool = False) -> tuple:
+    """The samples ``i0..i1`` and their weights without those on the two outermost lines of an axis
+    that ends in absorbing layers. A plane wave between joined PMLs is as strong there as beside
+    them (:attr:`openem.grid.Axis.joined`), so there the weight goes to the next sample.
+    ``keep_first``: the first line is a plane of symmetry."""
+    lo, hi = 0 if keep_first else max(1 - i0, 0), max(i1 - (ax.n - 1), 0)
+    left, right = w[:lo].sum(), w[w.size - hi:].sum()
+    w = w[lo:w.size - hi]
+    if ax.joined and w.size and (lo or hi):
+        w = w.copy()
+        w[0] += left
+        w[-1] += right
+    return i0 + lo, i1 - hi, w
+
+
 def _flat_geometry(grid: Grid, mon, u: int, u_first: bool) -> tuple:
     """For :func:`_flux_colocated_flat`: the range ``i0..i1`` of the samples along ``u``, their
     trapezoidal weights, and the weights of the cells below and above each of them in the
@@ -226,12 +241,7 @@ def _flat_geometry(grid: Grid, mon, u: int, u_first: bool) -> tuple:
             raise ValueError(
                 f"monitor {mon.name}: the samples along {'xyz'[u]} sit right at the grid edge, "
                 f"and the {end} end is not an absorbing boundary")
-    if i0 < 1:
-        w = w[1 - i0:]
-        i0 = 1
-    if i1 > axu.n - 1:
-        w = w[:axu.n - 1 - i1]
-        i1 = axu.n - 1
+    i0, i1, w = _without_ends(axu, i0, i1, w)
     eg, cen = axu.edges[i0:i1 + 1], axu.centers
     wlo = (cen[i0:i1 + 1] - eg) / (cen[i0:i1 + 1] - cen[i0 - 1:i1])
     return i0, i1, w, wlo, 1.0 - wlo
@@ -541,12 +551,8 @@ def _tangential_axis(axt, mon, p: int, tax: tuple, shift: float | None = None) -
         whole[i0:i1 + 1] = w
         whole[0] += whole[-1]
         i0, i1, w = 0, axt.n - 1, whole[:-1]
-    if i0 < 1 and not fold_lo and not wrap_lo:
-        w = w[1 - i0:]
-        i0 = 1
-    if i1 > axt.n - 1:
-        w = w[:axt.n - 1 - i1]
-        i1 = axt.n - 1
+    if not wrap_lo:
+        i0, i1, w = _without_ends(axt, i0, i1, w, keep_first=fold_lo)
     eg, cen = axt.edges[i0:i1 + 1], axt.centers
     if fold_lo:
         # The coordinate of the low-side cell centre of sample 0 is the mirror 2·x_m - cen[0]

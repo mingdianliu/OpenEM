@@ -52,11 +52,12 @@ def _monitor_buffers(sc: Scene, d: Dims, n_total: int,
     # ---- monitors ----
     mons, fmons = [], []
     _off = 0
+    ring_mb = _ring_share(len(sc.flux_monitors) + len(sc.field_monitors))
     for m in sc.flux_monitors:
-        mons.append(_flux_mon_entry(m, d, t_eh, _off, batch_cap))
+        mons.append(_flux_mon_entry(m, d, t_eh, _off, batch_cap, ring_mb))
         _off += m.freqs.size
     for m in sc.field_monitors:
-        fmons.append(_field_mon_entry(m, t_eh, _off, batch_cap))
+        fmons.append(_field_mon_entry(m, t_eh, _off, batch_cap, ring_mb))
         _off += m.freqs.size
     tmons = [_tmon_entry(m) for m in sc.field_time_monitors]
 
@@ -88,7 +89,14 @@ def _dft_table(sc: Scene, n_total: int) -> dict:
     }
 
 
-def _pick_T(points: int, nf: int, batch_cap: int) -> int:
+def _ring_share(monitors: int) -> float:
+    """What the snapshots of one monitor may take, in MB: ``DFT_RING_MB``, and no more than its share
+    of half the memory that is free, so that many large monitors fit together."""
+    free = cp.cuda.Device().mem_info[0] + cp.get_default_memory_pool().free_bytes()
+    return min(float(knobs.env("DFT_RING_MB")), 0.5e-6 * free / max(monitors, 1))
+
+
+def _pick_T(points: int, nf: int, batch_cap: int, ring_mb: float) -> int:
     """Pick the batch depth. On DFT-heavy cases the 128 B the fp64 accumulator reads and writes
     per (point, frequency) per step is the big item (90.6% of the step time on Multipole), so
     the raw f32 fields are snapshotted for T steps instead and settled every T steps in step
@@ -96,11 +104,10 @@ def _pick_T(points: int, nf: int, batch_cap: int) -> int:
     small monitors the launch overhead outweighs the gain and the original path is taken."""
     _batch_on = knobs.env("DFT_BATCH") != "0"
     _batch_min = int(knobs.env("DFT_BATCH_MIN"))
-    _ring_mb = float(knobs.env("DFT_RING_MB"))
     if not _batch_on or batch_cap < 2 or points * nf < _batch_min:
         return 0
     T = min(batch_cap, 32)          # smem limit (tile>=64 needs T<=32)
-    while T >= 2 and T * 6 * 4 * points > _ring_mb * 1e6:
+    while T >= 2 and T * 6 * 4 * points > ring_mb * 1e6:
         T //= 2
     return T if T >= 2 else 0
 
@@ -121,7 +128,7 @@ def _use_sm(points: int, nf: int) -> bool:
             and points >= int(knobs.env("DFT_SM_PTS")))
 
 
-def _flux_mon_entry(m, d: Dims, t_eh, f0: int, batch_cap: int) -> dict:
+def _flux_mon_entry(m, d: Dims, t_eh, f0: int, batch_cap: int, ring_mb: float) -> dict:
     """Buffer entry of one FluxMonitor (planar DFT, ``(4, nf, n1, n2)``).
     ``t_eh`` is ``(t_e_all, t_h_all)``, the two sampling-instant tables with E at ``(n+1)·dt``
     and H at ``(n+0.5)·dt``, each apodized at its own instants."""
@@ -141,7 +148,7 @@ def _flux_mon_entry(m, d: Dims, t_eh, f0: int, batch_cap: int) -> dict:
     # so the values are bitwise identical)
     we = apod_mod.window(t_e_all, m.apodization)
     wh = apod_mod.window(t_h_all, m.apodization)
-    T = _pick_T(n1 * n2, nf, batch_cap)
+    T = _pick_T(n1 * n2, nf, batch_cap, ring_mb)
     return {
         "name": m.name,
         "km": m.plane_index,
@@ -170,7 +177,7 @@ def _flux_mon_entry(m, d: Dims, t_eh, f0: int, batch_cap: int) -> dict:
     }
 
 
-def _field_mon_entry(m, t_eh, f0: int, batch_cap: int) -> dict:
+def _field_mon_entry(m, t_eh, f0: int, batch_cap: int, ring_mb: float) -> dict:
     """Buffer entry of one FieldMonitor (box DFT, ``(ncomp, nf, ni, nj, nk)``; an n2f surface
     accumulates only the four tangential components, see :func:`_n2f_cmap`). ``t_eh`` is as in
     :func:`_flux_mon_entry`."""
@@ -185,7 +192,7 @@ def _field_mon_entry(m, t_eh, f0: int, batch_cap: int) -> dict:
     _nthr = 256
     _gjk = (int(nj) * int(nk) + _nthr - 1) // _nthr
     cells = int(ni) * int(nj) * int(nk)
-    T = _pick_T(cells, nf, batch_cap)
+    T = _pick_T(cells, nf, batch_cap, ring_mb)
     cmap = _n2f_cmap(m.name, bool(T))
     we = apod_mod.window(t_e_all, m.apodization)
     wh = apod_mod.window(t_h_all, m.apodization)
