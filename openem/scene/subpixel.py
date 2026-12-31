@@ -12,10 +12,29 @@ from __future__ import annotations
 import contextlib as _contextlib
 import contextvars as _contextvars
 import functools as _functools
-
-from tidy3d import config
+import sys as _sys
 
 from openem import knobs
+from openem.scene.kinds import is_own
+
+
+class _NoSwitch:
+    """Stands in for Tidy3D's settings where Tidy3D is not loaded: there is nothing to switch."""
+
+    use_local_subpixel = None
+
+
+def _settings():
+    """The settings object that carries Tidy3D's local-subpixel switch. Tidy3D is not imported for
+    it: as long as nobody has, no simulation of its kind exists."""
+    module = _sys.modules.get("tidy3d")
+    return _NoSwitch() if module is None else module.config.simulation
+
+
+def local_subpixel_switch(sim) -> bool | None:
+    """Where the switch stands for ``sim``; None for a simulation made of OpenEM's own objects,
+    which it does not concern."""
+    return None if is_own(sim) else _settings().use_local_subpixel
 
 
 @_functools.lru_cache(maxsize=1)
@@ -87,11 +106,11 @@ def set_local_subpixel(enable: bool) -> list[str] | None:
         None.
     """
     if not enable:
-        config.simulation.use_local_subpixel = False
+        _settings().use_local_subpixel = False
         return None
     if averaging() == "native":
         _note_own_averaging()
-        config.simulation.use_local_subpixel = False
+        _settings().use_local_subpixel = False
         return None
     return require_local_subpixel()
 
@@ -103,12 +122,12 @@ def local_subpixel(enable: bool):
 
     This is the shared "save, change, restore in try/finally" spelling.
     """
-    prev = config.simulation.use_local_subpixel
+    prev = _settings().use_local_subpixel
     set_local_subpixel(enable)
     try:
         yield
     finally:
-        config.simulation.use_local_subpixel = prev
+        _settings().use_local_subpixel = prev
 
 
 #: Marks the scope in which OpenEM stands in for the hosted solver: the web.run replacement, scene
@@ -127,13 +146,13 @@ def cloud_emulation():
 
     Also usable as a decorator: ``@cloud_emulation``.
     """
-    prev = config.simulation.use_local_subpixel
+    prev = _settings().use_local_subpixel
     tok = _CLOUD_EMU.set(True)
     try:
         yield
     finally:
         _CLOUD_EMU.reset(tok)
-        config.simulation.use_local_subpixel = prev
+        _settings().use_local_subpixel = prev
 
 
 def install_notebook_staircase() -> list[str]:
@@ -203,5 +222,5 @@ def require_local_subpixel() -> list[str]:
         raise NotImplementedError(
             f"tidy3d-extras is installed, but the licence does not include 'local_subpixel'; it has {feats}"
         )
-    config.simulation.use_local_subpixel = True
+    _settings().use_local_subpixel = True
     return feats

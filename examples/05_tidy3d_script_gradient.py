@@ -4,7 +4,7 @@
 """Adjoint gradient against a central difference: the derivative of a downstream mode amplitude
 with respect to the length of a loading block.
 
-    python3 examples/04_autograd_gradient.py
+    python3 examples/05_tidy3d_script_gradient.py
 
 Scene: a silicon strip waveguide of eps=12.1, 0.5 um wide and 0.22 um thick, with a loading block
 of the same material suspended 0.1 um above it (length t, width 0.4 um, thickness 0.2 um) and PML

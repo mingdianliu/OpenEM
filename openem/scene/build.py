@@ -8,10 +8,9 @@ physics live in their own modules.
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
-import tidy3d as td
 
 from openem.grid import unravel_cells
 from openem.model import Scene
@@ -19,7 +18,11 @@ from openem.scene import (
     boundaries, conformal, dispersion, media, modulation, monitors, ports, sources, surface,
     wideband,
 )
+from openem.scene.kinds import is_own
 from openem.scene.poles import any_dispersive
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 
 def _inside_tfsf_box(ii, jj, kk, t) -> np.ndarray:
@@ -244,7 +247,8 @@ def from_simulation(sim: td.Simulation) -> Scene:
     # None makes tidy3d follow "use extras if it is there" and go through the C++ engine, which
     # changes the readout convention of a subpixel=False simulation (2026-09-10 review). The
     # cloud_emulation scope restores it for everyone when it ends.
-    media.set_local_subpixel(bool(sim.subpixel))
+    if not is_own(sim):
+        media.set_local_subpixel(bool(sim.subpixel))
     return _build(sim)
 
 
@@ -342,4 +346,6 @@ def from_file(path: str) -> Scene:
         A job containing ``CustomMedium`` or ``TriangleMesh`` **must not** use JSON, because JSON
         drops that data silently; those need ``simulation.hdf5.gz``.
     """
+    import tidy3d as td
+
     return from_simulation(td.Simulation.from_file(path))

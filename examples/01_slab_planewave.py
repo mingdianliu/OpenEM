@@ -16,9 +16,9 @@ conserved), and T agrees with the analytic single-layer transmittance to about 1
 center frequency, lambda = 1 um, T is about 0.84.
 """
 import numpy as np
-import tidy3d as td
 
 import openem
+from openem import em
 
 C0 = 2.99792458e8          # speed of light in vacuum, m/s
 LAM0 = 1.0                 # center wavelength, um
@@ -38,33 +38,31 @@ def analytic_transmission(freqs_hz):
 
 
 def main():
-    openem.install()                       # from here on, td.web.run lands on the local GPU
-
     f0 = C0 / (LAM0 * 1e-6)
     freqs = np.linspace(0.85 * f0, 1.15 * f0, 11)
-    periodic = td.Boundary(plus=td.Periodic(), minus=td.Periodic())
+    periodic = em.Boundary(plus=em.Periodic(), minus=em.Periodic())
 
-    sim = td.Simulation(
+    sim = em.Simulation(
         size=(0.6, 0.6, 3.0),
-        grid_spec=td.GridSpec.uniform(dl=0.02),
-        structures=[td.Structure(
-            geometry=td.Box(center=(0, 0, 0), size=(td.inf, td.inf, D_SLAB)),
-            medium=td.Medium(permittivity=N_SLAB ** 2))],
-        sources=[td.PlaneWave(
-            center=(0, 0, -1.0), size=(td.inf, td.inf, 0), direction="+",
-            source_time=td.GaussianPulse(freq0=f0, fwidth=0.2 * f0))],
+        grid_spec=em.GridSpec.uniform(dl=0.02),
+        structures=[em.Structure(
+            geometry=em.Box(center=(0, 0, 0), size=(em.inf, em.inf, D_SLAB)),
+            medium=em.Medium(permittivity=N_SLAB ** 2))],
+        sources=[em.PlaneWave(
+            center=(0, 0, -1.0), size=(em.inf, em.inf, 0), direction="+",
+            source_time=em.GaussianPulse(freq0=f0, fwidth=0.2 * f0))],
         monitors=[
-            td.FluxMonitor(center=(0, 0, 1.0), size=(td.inf, td.inf, 0),
+            em.FluxMonitor(center=(0, 0, 1.0), size=(em.inf, em.inf, 0),
                            freqs=list(freqs), name="T"),
-            td.FluxMonitor(center=(0, 0, -1.2), size=(td.inf, td.inf, 0),
+            em.FluxMonitor(center=(0, 0, -1.2), size=(em.inf, em.inf, 0),
                            freqs=list(freqs), name="R"),
-            td.FieldMonitor(center=(0, 0, 0), size=(td.inf, 0, td.inf),
+            em.FieldMonitor(center=(0, 0, 0), size=(em.inf, 0, em.inf),
                             freqs=[f0], name="fxz"),
         ],
         run_time=4e-13,
-        boundary_spec=td.BoundarySpec(x=periodic, y=periodic, z=td.Boundary.pml()))
+        boundary_spec=em.BoundarySpec(x=periodic, y=periodic, z=em.Boundary.pml()))
 
-    sim_data = td.web.run(sim, task_name="slab_planewave")
+    sim_data = openem.run(sim, task_name="slab_planewave")
 
     T = np.asarray(sim_data["T"].flux.values, dtype=float)
     R = -np.asarray(sim_data["R"].flux.values, dtype=float)   # reflected wave travels -z, so its flux is negative

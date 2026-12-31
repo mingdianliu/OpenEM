@@ -36,8 +36,9 @@ media, with one entry per cell and component that has such a loss. Left as they 
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
-import tidy3d as td
 
 from openem import cpml, wideband
 from openem.grid import Grid
@@ -45,8 +46,12 @@ from openem.model import Dispersion
 from openem.ports import ATTRS_KEY
 from openem.scene import media
 from openem.scene._util import COORD_KEYS, E_KEYS
+from openem.scene.kinds import name_of
 from openem.scene.poles import trap_coeffs
 from openem.wideband import BAND, TANGENT
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 #: An imaginary part of the permittivity below this is no loss worth a term.
 FLOOR = 1e-9
@@ -69,7 +74,7 @@ def marked(medium) -> bool:
 
 
 def _plain(medium) -> bool:
-    return type(medium) is td.Medium and float(medium.conductivity) == 0.0
+    return name_of(medium) == "Medium" and float(medium.conductivity) == 0.0
 
 
 def _tangent_conductivity(sim: td.Simulation, sigma: dict) -> dict | None:

@@ -3,6 +3,7 @@
 """The evaluation arm in which the model writes a script: what a script may hold, how it is
 built in a process of its own, and an episode with a scripted model and a stand-in solver."""
 
+import importlib.util
 import os
 import pathlib
 import subprocess
@@ -15,6 +16,10 @@ from evaluation import script, summarize
 from evaluation.episode import Recorder
 
 ROOT = str(pathlib.Path(script.__file__).resolve().parents[1])
+
+#: In this arm the model writes its script for Tidy3D.
+needs_tidy3d = pytest.mark.skipif(importlib.util.find_spec("tidy3d") is None,
+                                  reason="the scripts of this arm are written for Tidy3D")
 
 #: A microstrip line between a conducting wall and one or two ports. ``{ports}`` is the list of
 #: (name, y) of its ports and ``{far}`` the frequencies of the far field.
@@ -92,6 +97,7 @@ def test_the_process_of_a_script_has_no_network_and_writes_into_no_file(tmp_path
     assert (tmp_path / "out.txt").read_text() == ""
 
 
+@needs_tidy3d
 def test_a_script_is_built_in_a_process_of_its_own():
     pytest.importorskip("tidy3d")
     seen = script.apart(TWO)
@@ -131,6 +137,7 @@ def build():
 '''
 
 
+@needs_tidy3d
 def test_a_script_may_ask_for_the_far_field_of_a_source():
     """A simulation that a source drives has no ports and no band of S-parameters; its far
     field is taken all the same, on a box around the structures and the source."""
@@ -149,6 +156,7 @@ def test_a_script_may_ask_for_the_far_field_of_a_source():
                                           'the band of "frequencies".'}
 
 
+@needs_tidy3d
 def test_what_goes_wrong_in_a_script_comes_back_in_words():
     pytest.importorskip("tidy3d")
     seen = script.apart(ONE.replace("h / 2), size=(w, 0, h)", "height / 2), size=(w, 0, h)"))
@@ -203,6 +211,7 @@ def _block(code):
     return "Here it is.\n```python\n" + code + "```\n"
 
 
+@needs_tidy3d
 def test_an_episode_with_scripts(tmp_path):
     pytest.importorskip("tidy3d")
     runs = []

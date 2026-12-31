@@ -54,7 +54,7 @@ def render(name: str, params: dict, tail: bool = False) -> str:
 
 
 def build(name: str, params: dict):
-    """Execute the rendered template and return its ``td.Simulation``."""
+    """Execute the rendered template and return its :class:`openem.em.Simulation`."""
     ns: dict = {}
     exec(compile(render(name, params), f"<openem template {name}>", "exec"), ns)  # noqa: S102
     return ns["sim"]

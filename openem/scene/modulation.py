@@ -30,13 +30,18 @@ closed):
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
-import tidy3d as td
 
 from openem.grid import Grid, ravel_cells, unravel_cells
 from openem.model import TimeModulation
 from openem.scene import media, poles as _poles
 from openem.scene._util import yee_coords
+from openem.scene.kinds import name_of
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 
 def _spec(medium) -> td.ModulationSpec | None:
@@ -66,7 +71,7 @@ def refuse_unsupported_spec(name: str, medium) -> None:
     Called from :func:`media.refuse_unsupported`; returns immediately when there is no
     modulation_spec.
     """
-    if type(medium) in _poles.ANISOTROPIC:
+    if name_of(medium) in _poles.ANISOTROPIC:
         for ax, p in zip(("xx", "yy", "zz"), _poles.medium_parts(medium)):
             if _spec(p) is not None:
                 raise NotImplementedError(
@@ -80,11 +85,11 @@ def refuse_unsupported_spec(name: str, medium) -> None:
         raise NotImplementedError(
             "a modulation_spec on the background medium is not supported yet; the validation set "
             "only modulates structures")
-    if type(medium) is not td.Medium and type(medium) not in _poles.DISPERSIVE:
+    if name_of(medium) != "Medium" and name_of(medium) not in _poles.DISPERSIVE:
         raise NotImplementedError(
             f"{name} is a {type(medium).__name__} carrying a modulation_spec; time modulation "
             "supports non-dispersive td.Medium plus dispersive media that reduce to PoleResidue "
-            f"({', '.join(t.__name__ for t in _poles.DISPERSIVE)})")
+            f"({', '.join(_poles.DISPERSIVE)})")
     # Dispersive media (Sellmeier, Lorentz and so on) have no .conductivity field; their loss lives
     # in the poles and does not go through this sigma path
     if float(getattr(medium, "conductivity", 0.0)) != 0.0:
@@ -95,12 +100,12 @@ def refuse_unsupported_spec(name: str, medium) -> None:
         raise NotImplementedError(
             f"{name} modulates conductivity; only modulating permittivity is supported")
     stm = ms.permittivity
-    if type(stm.time_modulation) is not td.ContinuousWaveTimeModulation:
+    if name_of(stm.time_modulation) != "ContinuousWaveTimeModulation":
         raise NotImplementedError(
             f"the time modulation of {name} is {type(stm.time_modulation).__name__}; only "
             "ContinuousWaveTimeModulation is supported")
     sm = stm.space_modulation
-    if type(sm) is not td.SpaceModulation:
+    if name_of(sm) != "SpaceModulation":
         raise NotImplementedError(
             f"the space modulation of {name} is {type(sm).__name__}; only SpaceModulation is supported")
     for f in ("amplitude", "phase"):

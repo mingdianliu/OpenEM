@@ -13,18 +13,18 @@ slanted interface cells, the weighted sum of an arithmetic and a harmonic branch
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
 from openem import cpml, knobs
-import tidy3d as td
 
 from openem.grid import Grid
 from openem.model import Dispersion, DispersionMix
 from openem.scene import boundaries
 from openem.scene import media as _media
 from openem.scene._util import COORD_KEYS, E_KEYS
+from openem.scene.kinds import is_a, library
 from openem.scene.poles import (
     DISPERSIVE, pole_residue, sigma_si, split_dc_pole,
     stabilize_lossless, trap_coeffs, trap_from_poles, zeta_poles, check_split,
@@ -32,6 +32,9 @@ from openem.scene.poles import (
 from openem.scene.weights import (
     WEIGHT_FLOOR, column_groups, decompose_full, fit_frequencies, media_columns,
     scalar_pole_residue, widen_if_ill_conditioned)
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 
 #: Cells whose poles are written at a time: few enough for the arrays in between to stay in the
@@ -314,7 +317,7 @@ def _material_tables(sim: td.Simulation, mediums: list, freqs: np.ndarray) -> di
     for m, pr in zip(mediums, prs):
         if pr is not None and hasattr(getattr(pr, "eps_inf", None), "values"):
             ei, pl = scalar_pole_residue(pr)
-            pr = td.PoleResidue(eps_inf=ei, poles=pl)
+            pr = library(pr).PoleResidue(eps_inf=ei, poles=pl)
             m = pr
         scal.append((m, pr))
     mediums = [x[0] for x in scal]
@@ -385,7 +388,7 @@ def build(
     axes: list[dict | None] = []
     for c in range(3):
         mediums = media_columns(sim, axis=c)
-        if not any(isinstance(m, DISPERSIVE) for m in mediums):
+        if not any(is_a(m, *DISPERSIVE) for m in mediums):
             axes.append(None)              # static axis: use the static extraction
             continue
         # Group the collinear columns first: the number of sample frequencies must follow the

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Mingdian Liu
-"""OpenEM's own grid for a Tidy3D simulation.
+"""OpenEM's own grid for a simulation.
 
     from openem.scene import meshing
 
@@ -10,7 +10,8 @@
 
 :func:`auto_grid` collects one mesh region per structure, lets :mod:`openem.mesh` place the grid
 lines, and returns a copy of the simulation that carries those lines as an explicit grid. The
-absorber cells outside the domain are still added by Tidy3D, with the size of the outermost cell.
+absorber cells outside the domain are still added by the simulation object, with the size of the
+outermost cell.
 
 What a structure asks of the grid:
 
@@ -37,16 +38,21 @@ What a structure asks of the grid:
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
-import tidy3d as td
 
 from openem import mesh
+from openem.scene.kinds import is_a, library
 from openem.scene.poles import is_pec_like
+from openem.units import C_UM
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 __all__ = ["auto_grid", "crowded_edges_of", "describe", "domain_lines", "gaps_of",
            "regions_of"]
 
-C_UM = float(td.C_0)                     # speed of light in um/s, the units of a simulation
 #: Cell across the gap between two conducting sheets that a port bridges (the feed gap of a
 #: dipole, a gap in a line with an element across it), as a part of the gap: three equal cells
 #: from a third of a cell inside one sheet to a third of a cell inside the other.
@@ -245,7 +251,7 @@ def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float 
                          f"simulation has {sorted(known)}")
     index = [_index(st.medium, freq_max) for st in sim.structures]
     boxes = [tuple(np.asarray(b, dtype=np.float64) for b in st.geometry.bounds)
-             if n is None and isinstance(st.geometry, td.Box) else None
+             if n is None and is_a(st.geometry, "Box") else None
              for st, n in zip(sim.structures, index)]
     out, sheets = [], {}
     for k, (st, n) in enumerate(zip(sim.structures, index)):
@@ -351,7 +357,7 @@ def gaps_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float = 2
     """
     index = [_index(st.medium, freq_max) for st in sim.structures]
     boxes = [tuple(np.asarray(b, dtype=np.float64) for b in st.geometry.bounds)
-             if n is None and isinstance(st.geometry, td.Box) else None
+             if n is None and is_a(st.geometry, "Box") else None
              for st, n in zip(sim.structures, index)]
     sheets = {k: faces for k, st in enumerate(sim.structures)
               if boxes[k] is not None and is_pec_like(st.medium)
@@ -431,8 +437,9 @@ def auto_grid(sim: td.Simulation, cells_per_wavelength: float = 20.0,
         edge_correction, gap_cells)
     lines = mesh.grid_lines(lo, hi, regions, max_step, grading=grading, min_step=min_step,
                             symmetric=symmetric, max_cells=max_cells)
-    spec = td.GridSpec(**{f"grid_{name}": td.CustomGridBoundaries(coords=x)
-                          for name, x in zip("xyz", lines)})
+    lib = library(sim)
+    spec = lib.GridSpec(**{f"grid_{name}": lib.CustomGridBoundaries(coords=x)
+                           for name, x in zip("xyz", lines)})
     return sim.updated_copy(grid_spec=spec)
 
 

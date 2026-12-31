@@ -11,14 +11,14 @@ from __future__ import annotations
 import hashlib
 import itertools
 import pathlib
+from typing import TYPE_CHECKING
 
 import numpy as np
-import tidy3d as td
-from tidy3d import config
 
 from openem import knobs
 from openem.scene import poles as _poles
 from openem.scene._util import COORD_KEYS, E_KEYS, yee_coords
+from openem.scene.kinds import is_a, is_own, library, name_of
 from openem.scene.cache import atomic_write, cache_root, hash_data_arrays
 # ANISOTROPIC / PEC_LIKE / is_pec_like / medium_parts are definitions that depend only on the
 # material; they are implemented in poles.py and re-exported here under their old names.
@@ -29,8 +29,11 @@ from openem.scene.poles import (  # noqa: F401
 # startup hook .ipython_openem/startup/00-openem.py calls media.install_notebook_staircase).
 from openem.scene.subpixel import (  # noqa: F401
     averaging, cloud_emulation, install_notebook_staircase, local_subpixel,
-    require_local_subpixel, set_local_subpixel,
+    local_subpixel_switch, require_local_subpixel, set_local_subpixel,
 )
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 #: On-disk cache directory for the ε that Tidy3D or its add-on returns (OpenEM's own averaging
 #: needs none). Override it with ``OPENEM_EPS_CACHE``; set it to an empty string to turn the cache
@@ -62,7 +65,7 @@ def _eps_cache_key(sim: td.Simulation, coord_key: str, freq: float | None) -> st
     monitor that carries apodization).
     """
     h = hashlib.sha256()
-    h.update(td.__version__.encode())
+    h.update(library(sim).__version__.encode())
     h.update(repr(coord_key).encode())
     h.update(repr(freq).encode())
     h.update(str(bool(sim.subpixel)).encode())
@@ -71,7 +74,7 @@ def _eps_cache_key(sim: td.Simulation, coord_key: str, freq: float | None) -> st
     # point sampling). Leaving it out of the key lets the two contaminate each other.
     # None must not be folded into False: tidy3d reads None as "use extras if it is there", a
     # different convention from the staircasing of an explicit False.
-    h.update(repr(config.simulation.use_local_subpixel).encode())
+    h.update(repr(local_subpixel_switch(sim)).encode())
     h.update(sim.subpixel.json().encode() if hasattr(sim.subpixel, "json") else b"-")
     h.update(sim.medium.json().encode())
     hash_data_arrays(sim.medium, h)
@@ -94,8 +97,9 @@ def mix_key(sim: td.Simulation) -> str:
 
 def own_averaging(sim: td.Simulation, coord_key: str) -> bool:
     """Whether this query is answered by OpenEM's own subpixel averaging."""
-    return (bool(sim.subpixel) and coord_key in COORD_KEYS
-            and config.simulation.use_local_subpixel is False and averaging() == "native")
+    if not sim.subpixel or coord_key not in COORD_KEYS:
+        return False
+    return is_own(sim) or (local_subpixel_switch(sim) is False and averaging() == "native")
 
 
 #: tidy3d expresses conductivity in S/µm, SI in S/m. The scalar path inverts it through
@@ -106,9 +110,9 @@ SIGMA_T3D_TO_SI = 1.0e6
 
 def has_tensor(sim: td.Simulation) -> bool:
     """Whether the scene holds a ``FullyAnisotropicMedium`` (on a structure or as background)."""
-    if type(sim.medium) is td.FullyAnisotropicMedium:
+    if name_of(sim.medium) == "FullyAnisotropicMedium":
         return True
-    return any(type(st.medium) is td.FullyAnisotropicMedium
+    return any(name_of(st.medium) == "FullyAnisotropicMedium"
                for st in media_structures(sim))
 
 
@@ -131,15 +135,16 @@ def tensor_free_sim(sim: td.Simulation) -> td.Simulation:
       in the domain is a true tensor entry (``bg=0`` in :func:`tensor_entries`), and the diagonal
       copy here only feeds the PML/shutoff/TFSF checks, never the physics.
     """
-    kw: dict = {"grid_spec": td.GridSpec.from_grid(sim.grid)}
-    if type(sim.medium) is td.FullyAnisotropicMedium:
+    lib = library(sim)
+    kw: dict = {"grid_spec": lib.GridSpec.from_grid(sim.grid)}
+    if name_of(sim.medium) == "FullyAnisotropicMedium":
         e = np.asarray(sim.medium.permittivity, dtype=np.float64)
-        kw["medium"] = td.AnisotropicMedium(
-            xx=td.Medium(permittivity=float(e[0, 0])),
-            yy=td.Medium(permittivity=float(e[1, 1])),
-            zz=td.Medium(permittivity=float(e[2, 2])))
+        kw["medium"] = lib.AnisotropicMedium(
+            xx=lib.Medium(permittivity=float(e[0, 0])),
+            yy=lib.Medium(permittivity=float(e[1, 1])),
+            zz=lib.Medium(permittivity=float(e[2, 2])))
     keep = [s for s in sim.structures
-            if type(s.medium) is not td.FullyAnisotropicMedium]
+            if name_of(s.medium) != "FullyAnisotropicMedium"]
     if len(keep) != len(sim.structures):
         kw["structures"] = keep
     sim2 = sim.updated_copy(**kw)
@@ -171,13 +176,13 @@ def _tensor_media_index(sim: td.Simulation, structs: list) -> tuple[list, int, l
     (-2 = not a tensor), and the tensor medium index of each structure (-2 = not a tensor)."""
     tensor_media: list = []
     struct_idx: list[int] = []          # tensor medium index per structure, -2 = not a tensor
-    if type(sim.medium) is td.FullyAnisotropicMedium:
+    if name_of(sim.medium) == "FullyAnisotropicMedium":
         tensor_media.append(sim.medium)
         bg = 0
     else:
         bg = -2
     for st in structs:
-        if type(st.medium) is td.FullyAnisotropicMedium:
+        if name_of(st.medium) == "FullyAnisotropicMedium":
             tensor_media.append(st.medium)
             struct_idx.append(len(tensor_media) - 1)
         else:
@@ -308,13 +313,13 @@ SIGMA_FREQ_RTOL = 1e-6   # loosened from 1e-9: the C++ read-back path of subpixe
 #: conventions (subpixel on and off), that is the **only** negative value that shows up, it cannot
 #: be confused with any physical ε, and there is no "averaged intermediate negative value". Half of
 #: it is used as the threshold.
-PEC_EPS_THRESHOLD = 0.5 * float(td.constants.pec_val)
+PEC_EPS_THRESHOLD = 0.5 * -1e8
 
 
 def is_lossy_metal(medium) -> bool:
     """A medium that is a perfect conductor on the grid without being a ``PECMedium``
     (``LossyMetalMedium``): its loss is on its faces (:mod:`openem.scene.surface`)."""
-    return type(medium) is not td.PECMedium and is_pec_like(medium)
+    return name_of(medium) != "PECMedium" and is_pec_like(medium)
 
 
 def has_pec(sim: td.Simulation) -> bool:
@@ -346,17 +351,17 @@ def with_thickness(geometry, margins):
     without a size, a cylinder or a polygon slab without a length, and the same in the parts of a
     group. The points that :func:`conducting` asks lie beside the plane of a sheet, and with this
     they lie in the sheet. Any other geometry is returned as it is."""
-    kind = type(geometry)
-    if kind is td.Box and not all(geometry.size):
+    kind = name_of(geometry)
+    if kind == "Box" and not all(geometry.size):
         return geometry.updated_copy(
             size=tuple(s if s else 4 * m for s, m in zip(geometry.size, margins)))
-    if kind is td.Cylinder and not geometry.length:
+    if kind == "Cylinder" and not geometry.length:
         return geometry.updated_copy(length=4 * margins[geometry.axis])
-    if kind is td.PolySlab and geometry.slab_bounds[1] <= geometry.slab_bounds[0]:
+    if kind == "PolySlab" and geometry.slab_bounds[1] <= geometry.slab_bounds[0]:
         lo, hi = geometry.slab_bounds
         m = margins[geometry.axis]
         return geometry.updated_copy(slab_bounds=(lo - 2 * m, hi + 2 * m))
-    if kind is td.GeometryGroup:
+    if kind == "GeometryGroup":
         parts = tuple(with_thickness(g, margins) for g in geometry.geometries)
         if any(new is not old for new, old in zip(parts, geometry.geometries)):
             return geometry.updated_copy(geometries=parts)
@@ -375,13 +380,13 @@ def with_round_surface_out(geometry, margins):
     the opening once its radius is two margins larger, so the point is free whichever way the
     last bit falls. A later round shape that only touches a conductor from outside takes the
     line or the point of contact in the same way, where that lies on the grid."""
-    kind = type(geometry)
-    if kind is td.Cylinder:
+    kind = name_of(geometry)
+    if kind == "Cylinder":
         across = max(m for axis, m in enumerate(margins) if axis != geometry.axis)
         return geometry.updated_copy(radius=geometry.radius + 2 * across)
-    if kind is td.Sphere:
+    if kind == "Sphere":
         return geometry.updated_copy(radius=geometry.radius + 2 * max(margins))
-    if kind is td.GeometryGroup:
+    if kind == "GeometryGroup":
         parts = tuple(with_round_surface_out(g, margins) for g in geometry.geometries)
         if any(new is not old for new, old in zip(parts, geometry.geometries)):
             return geometry.updated_copy(geometries=parts)
@@ -415,24 +420,25 @@ def pec_point_sample_sim(sim: td.Simulation, marked: bool = False) -> td.Simulat
     # LossyMetal → PECMedium: only point sampling returns pec_val, which is what enters the mask.
     # Changing a structure makes AutoGrid move the grid, so pin it to the original grid.
     margins = surface_margins(sim)
+    lib = library(sim)
 
     def for_sampling(place, st):
-        if isinstance(st.medium, td.Medium2D):       # tidy3d gives these a thickness itself
+        if is_a(st.medium, "Medium2D"):       # tidy3d gives these a thickness itself
             return st
         geometry, medium = with_thickness(st.geometry, margins), st.medium
         if not is_pec_like(medium):
             geometry = with_round_surface_out(geometry, margins)
         elif marked:
-            medium = td.Medium(permittivity=CONDUCTOR_MARK + place)
+            medium = lib.Medium(permittivity=CONDUCTOR_MARK + place)
         elif is_lossy_metal(medium):
-            medium = td.PECMedium()
+            medium = lib.PECMedium()
         if geometry is st.geometry and medium is st.medium:
             return st
         return st.updated_copy(geometry=geometry, medium=medium)
 
     sts = [for_sampling(place, st) for place, st in enumerate(sim.structures)]
     sim2 = sim.updated_copy(subpixel=False, structures=sts,
-                            grid_spec=td.GridSpec.from_grid(sim.grid))
+                            grid_spec=lib.GridSpec.from_grid(sim.grid))
     _assert_same_grid(sim, sim2, "turning subpixel off + LossyMetal→PEC + sheets + from_grid")
     return sim2
 
@@ -471,12 +477,13 @@ def _beside(copy: td.Simulation, coord_key: str, freq: float | None, cells: list
     margins = surface_margins(copy)
     part = [v[lo:hi + 1] for v, (lo, hi) in zip(lines, cells)]
     shape = tuple(hi - lo for lo, hi in cells)
+    lib = library(copy)
     for signs in itertools.product((-1.0, 1.0), repeat=3):
-        moved = td.Grid(boundaries=td.Coords(
+        moved = lib.Grid(boundaries=lib.Coords(
             **{a: v + sign * m for a, v, sign, m in zip("xyz", part, signs, margins)}))
         with local_subpixel(False):
             eps = copy.epsilon_on_grid(grid=moved, coord_key=coord_key, freq=freq)
-        yield np.real(np.asarray(eps.values)).reshape(shape)
+        yield np.real(np.asarray(eps)).reshape(shape)
 
 
 def conducting(sim_mask: td.Simulation, coord_key: str, freq: float | None = None) -> np.ndarray:
@@ -552,7 +559,7 @@ def pec_free_sim(sim: td.Simulation) -> td.Simulation:
     """
     keep = [s for s in sim.structures if not is_pec_like(s.medium)]
     sim2 = sim.updated_copy(structures=keep,
-                            grid_spec=td.GridSpec.from_grid(sim.grid))
+                            grid_spec=library(sim).GridSpec.from_grid(sim.grid))
     _assert_same_grid(sim, sim2, "deleting PEC structures + from_grid")
     return sim2
 
@@ -607,6 +614,10 @@ def epsilon_in_box(sim: td.Simulation, box, coord_key: str, freq: float | None =
                       for a in "xyz"]
             return full[np.ix_(*index)], coords
     arr = sim.epsilon(box, coord_key=coord_key, freq=freq)
+    if is_own(sim):
+        at = sim.discretize(box)[coord_key]
+        return (np.asarray(arr, dtype=np.complex128),
+                [np.atleast_1d(np.asarray(getattr(at, a), float)) for a in "xyz"])
     return (np.asarray(arr.values, dtype=np.complex128),
             [np.asarray(arr.coords[a].values, float) for a in "xyz"])
 
@@ -641,9 +652,9 @@ def epsilon_complex(
         with np.load(path) as z:
             return z["eps"]
 
-    box = td.Box(center=(0, 0, 0), size=(td.inf, td.inf, td.inf))
-    arr = sim.epsilon(box, coord_key=coord_key, freq=freq)
-    out = np.asarray(arr.values, dtype=np.complex128)
+    lib = library(sim)
+    box = lib.Box(center=(0, 0, 0), size=(lib.inf, lib.inf, lib.inf))
+    out = np.asarray(sim.epsilon(box, coord_key=coord_key, freq=freq), dtype=np.complex128)
 
     if EPS_CACHE_DIR is not None:
         # Store compressed: ε has large runs of the same value, measured at about 1/40 the size.
@@ -739,10 +750,6 @@ def is_freq_independent(sim: td.Simulation) -> bool:
     copy only recognized ``Medium``, so PEC, CustomMedium and non-dispersive anisotropic media went
     through multi-frequency sampling); they are now merged into this one.
     """
-    try:
-        from tidy3d.components.medium import DispersiveMedium
-    except Exception:
-        return False
     OK = ("Medium", "PECMedium", "CustomMedium", "AnisotropicMedium",
           "CustomAnisotropicMedium")
     try:
@@ -753,7 +760,7 @@ def is_freq_independent(sim: td.Simulation) -> bool:
             # an anisotropic medium has to be checked component by component
             subs = list((getattr(m, "components", None) or {}).values()) or [m]
             for s in subs:
-                if isinstance(s, DispersiveMedium):
+                if is_a(s, "DispersiveMedium"):
                     return False
                 if type(s).__name__ not in OK:
                     return False
@@ -902,8 +909,7 @@ def _refuse_nonlinear_and_modulation(labels: list) -> None:
 #: own ``.conductivity``, so duck typing would let it through, while it stands for a surface
 #: impedance boundary (Leontovich) rather than a volumetric σ. It never gets here:
 #: :func:`media_structures` leaves it out, and it is handled with the perfect conductors.
-ALLOWED_SCALAR = (td.Medium, *_poles.DISPERSIVE, *_poles.CUSTOM_DISPERSIVE,
-                  *(getattr(td, n) for n in ("CustomMedium",) if hasattr(td, n)))
+ALLOWED_SCALAR = ("Medium", *_poles.DISPERSIVE, *_poles.CUSTOM_DISPERSIVE, "CustomMedium")
 
 
 def _refuse_exotic_types(labels: list) -> None:
@@ -912,23 +918,23 @@ def _refuse_exotic_types(labels: list) -> None:
     identically 0 over the whole domain, leaving nothing to solve."""
     exotic = []
     for name, m in labels:
-        if type(m) in ANISOTROPIC:
+        if name_of(m) in ANISOTROPIC:
             for ax, part in zip(("xx", "yy", "zz"), medium_parts(m)):
-                if type(part) not in ALLOWED_SCALAR:
+                if name_of(part) not in ALLOWED_SCALAR:
                     exotic.append(
                         f"{name} is an AnisotropicMedium whose {ax} component is "
                         f"{type(part).__name__}")
-        elif type(m) is td.FullyAnisotropicMedium:
+        elif name_of(m) == "FullyAnisotropicMedium":
             continue  # full tensor: staircased entries (tensor_entries), structure or background
         elif is_pec_like(m) and name != "background medium":
             continue  # PEC on a structure: staircased mask
-        elif type(m) not in ALLOWED_SCALAR:
+        elif name_of(m) not in ALLOWED_SCALAR:
             exotic.append(f"{name} is a {type(m).__name__}")
     if exotic:
         raise NotImplementedError(
             "only td.Medium (optionally with conductivity), td.PECMedium on a structure, "
             "dispersive media that reduce to PoleResidue "
-            f"({', '.join(t.__name__ for t in _poles.DISPERSIVE)}), "
+            f"({', '.join(_poles.DISPERSIVE)}), "
             "td.FullyAnisotropicMedium (full tensor, staircased), and td.AnisotropicMedium whose "
             "diagonal components are of those types are supported: "
             + "; ".join(exotic[:3])

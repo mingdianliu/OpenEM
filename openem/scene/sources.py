@@ -4,17 +4,21 @@
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
-import tidy3d as td
 
 from openem import cpml, tfsf1d, tfsf_oblique, waveform
 from openem.grid import Grid, cyclic_axes, nearest_edge_index, normal_axis, transverse_axes
 from openem.model import PlaneWaveSource, PointDipole, TFSFSource
 from openem.scene import modes as modes_mod
+from openem.scene import waves
 from openem.scene._util import E_KEYS, plane_index, sign_of, upstream_h_index, yee_coords
+from openem.scene.kinds import is_a, library
 from openem.units import UM
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 def incident_tables(
     source_time, dt: float, num_steps: int, dl_half: float, eps_r: float,
@@ -595,8 +599,9 @@ def custom_field(sim: td.Simulation, src, grid: Grid) -> list[PointDipole]:
     if not comps:
         raise NotImplementedError("the field_dataset of CustomFieldSource has no tangential "
                                   "component")
-    cur_ds = td.FieldDataset(**comps)
-    equiv = td.CustomCurrentSource(
+    lib = library(src)
+    cur_ds = lib.FieldDataset(**comps)
+    equiv = lib.CustomCurrentSource(
         center=src.center, size=src.size, source_time=src.source_time,
         current_dataset=cur_ds,
         interpolate=getattr(src, "interpolate", True))
@@ -937,8 +942,8 @@ def _tfsf_oblique(sim, src, grid: Grid, med: MediaTables) -> TFSFSource:
     shell.
     """
     a = int(src.injection_axis)
-    k_hat = np.asarray(src._dir_vector, dtype=np.float64)
-    e_hat = np.asarray(src._pol_vector, dtype=np.float64)
+    k_hat = waves.travel(src)
+    e_hat = waves.polarization(src)
     ax = [grid.axes[q] for q in range(3)]
     lo_e, hi_e, open_axes = tfsf_box_edges(src, grid)
     bx = _TfsfBox(a, lo_e, hi_e)
@@ -1170,7 +1175,7 @@ def tfsf(sim: td.Simulation, src, grid: Grid, med: MediaTables) -> TFSFSource:
     a = int(src.injection_axis)
     if abs(float(src.angle_theta)) > 0:
         return _tfsf_oblique(sim, src, grid, med)
-    pol = np.asarray(src._pol_vector, dtype=np.float64)
+    pol = waves.polarization(src)
     if abs(pol[a]) > 1e-12:
         raise AssertionError(
             f"at normal incidence the polarization vector has an injection-axis component: "
@@ -1238,9 +1243,9 @@ def _beamish(src) -> bool:
     """Whether this source is injected through the beam carrier (a ModeSource-style 2D complex
     field): ModeSource, GaussianBeam, and any PlaneWave at oblique incidence or with a non-z
     normal."""
-    if type(src).__name__ == "ModeSource" or isinstance(src, td.GaussianBeam):
+    if type(src).__name__ == "ModeSource" or is_a(src, "GaussianBeam", "AstigmaticGaussianBeam"):
         return True
-    if isinstance(src, td.PlaneWave):
+    if is_a(src, "PlaneWave"):
         return (abs(float(src.angle_theta)) > 0
                 or abs(float(getattr(src, "angle_phi", 0.0))) > 0
                 or normal_axis(src.size) != 2)
@@ -1294,11 +1299,11 @@ def build(sim: td.Simulation, grid: Grid, med: MediaTables, skip: frozenset = fr
     for i_src, src in enumerate(sim.sources):
         if i_src in skip:
             continue
-        if isinstance(src, td.TFSF):
+        if is_a(src, "TFSF"):
             tfsf_srcs.append(tfsf(sim, src, grid, med))
-        elif isinstance(src, td.PointDipole):
+        elif is_a(src, "PointDipole"):
             dipoles.append(dipole(sim, src, grid))
-        elif isinstance(src, td.UniformCurrentSource):
+        elif is_a(src, "UniformCurrentSource"):
             dipoles.append(uniform_current(sim, src, grid))
         elif type(src).__name__ == "CustomCurrentSource":
             # this is tidy3d's adjoint source (built by web/api/autograd)
@@ -1307,7 +1312,7 @@ def build(sim: td.Simulation, grid: Grid, med: MediaTables, skip: frozenset = fr
             # tangential E/H on a plane -> equivalent currents (J = n̂ × H, M = -n̂ × E),
             # reusing custom_current
             dipoles.extend(custom_field(sim, src, grid))
-        elif isinstance(src, td.PlaneWave):
+        elif is_a(src, "PlaneWave"):
             # The kernel of the TF/SF 1D auxiliary grid path only supports propagation along z
             # (the src.axis != 2 guard in sources_setup._plane_source). Plane waves with an x/y
             # normal, which is exactly what the adjoint source of a diffraction objective looks
@@ -1324,13 +1329,14 @@ def build(sim: td.Simulation, grid: Grid, med: MediaTables, skip: frozenset = fr
                 planes.append(plane_wave(sim, src, grid, med))
         elif type(src).__name__ == "ModeSource":
             mode_srcs.append(modes_mod.mode_source(sim, src, grid))
-        elif isinstance(src, td.GaussianBeam):
+        elif is_a(src, "GaussianBeam", "AstigmaticGaussianBeam"):
             mode_srcs.append(modes_mod.gaussian_beam(sim, src, grid))
         else:
             raise NotImplementedError(
                 f"only PlaneWave / PointDipole / UniformCurrentSource / "
                 f"CustomCurrentSource / CustomFieldSource / "
-                f"ModeSource / GaussianBeam / TFSF are supported, got {type(src).__name__}"
+                f"ModeSource / GaussianBeam / AstigmaticGaussianBeam / TFSF are supported, got "
+                f"{type(src).__name__}"
             )
     if not planes and not dipoles and not mode_srcs and not tfsf_srcs and not allow_empty:
         raise ValueError("the scene contains no sources")

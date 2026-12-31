@@ -1,17 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Mingdian Liu
-"""``td.Simulation`` -> :class:`~openem.model.Scene`.
+"""Simulation -> :class:`~openem.model.Scene`: from geometry and materials to arrays on the grid.
 
-**This package and ``nb/`` (the notebook-side hooks) are the only two places that import tidy3d**;
-``tests/test_no_tidy3d_leak.py`` locks that boundary. Below this layer there is only numpy, which
-keeps the kernel-side interface narrow and means the tests do not need tidy3d.
+It reads the objects of :mod:`openem.em` and those of Tidy3D, which it tells apart by the names of
+their classes (:mod:`~openem.scene.kinds`); importing it does not import tidy3d
+(``tests/test_no_tidy3d_leak.py``). Below this layer there is only numpy.
 
-By default, grid generation, geometry rasterization and material painting are not done here: the
-Tidy3D client has already done them, consistently with its own solver, and the results are taken as
-they are. Two pieces of our own stand beside that. :mod:`~openem.scene.geometry` averages the
-permittivity at interfaces when the client's averaging (a licensed add-on) is not available, or
-when ``OPENEM_SUBPIXEL=native`` asks for it. :mod:`~openem.scene.meshing` lays out the grid lines
-of a simulation that comes without a grid, which is the route of :mod:`openem.spec`.
+For a ``td.Simulation``, grid generation, geometry rasterization and material painting are not done
+here by default: the Tidy3D client has already done them, consistently with its own solver, and the
+results are taken as they are. :mod:`~openem.scene.geometry` averages the permittivity at interfaces
+for our own objects, and for Tidy3D's when the client's averaging (a licensed add-on) is not
+available or when ``OPENEM_SUBPIXEL=native`` asks for it. :mod:`~openem.scene.meshing` lays out the
+grid lines of a simulation that comes without a grid, which is the route of :mod:`openem.spec`.
 
 Split by physics, with each piece responsible for failing closed on its own:
 
@@ -26,7 +26,10 @@ Split by physics, with each piece responsible for failing closed on its own:
 - :mod:`~openem.scene.boundaries`   boundary types, CPML coefficients, topology, Absorber
 - :mod:`~openem.scene.sources`      one-way plane wave injection, TFSF boxes, point dipoles,
                                     mirroring across a symmetry plane
+- :mod:`~openem.scene.waves`        the plane wave of a source: direction, polarization, field
 - :mod:`~openem.scene.modes`        mode sources and mode monitors, the ModeSolver route
+- :mod:`~openem.scene.guided`       the modes of our own simulation objects, solved by
+                                    :mod:`openem.waveguide` and brought to the monitor's power
 - :mod:`~openem.scene.mode_ahead`   the modes of the monitors, solved by processes of their own
                                     during the run
 - :mod:`~openem.scene.monitors`     flux, frequency-domain field, time-domain field and
@@ -39,8 +42,8 @@ Split by physics, with each piece responsible for failing closed on its own:
 - :mod:`~openem.scene.meshing`      our own grid lines for a simulation
 - :mod:`~openem.scene.ports`        lumped ports: the resistor and the source on the port cells
 
-Plus three shared pieces that carry no physics: :mod:`~openem.scene._util` (Yee coordinates,
-component keys, indices), :mod:`~openem.scene.cache` (hashing and atomic writes for the disk
+Plus four shared pieces that carry no physics: :mod:`~openem.scene.kinds` (which class an object
+is of), :mod:`~openem.scene._util` (Yee coordinates, component keys, indices), :mod:`~openem.scene.cache` (hashing and atomic writes for the disk
 cache), and :mod:`~openem.scene.normalize_td` (the normalization convention on the readout side).
 
 :mod:`~openem.scene.build` does nothing but assemble them.

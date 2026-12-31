@@ -11,9 +11,9 @@
     data = rf.solve(sim, [port], freqs=np.linspace(4e9, 12e9, 161))
     s11 = data.s[:, 0, 0]              # reflection coefficient at the feed
     z_in = data.z_in("feed")           # input impedance in ohms
-    fields = data.sim_data["feed"]     # the ordinary td.SimulationData of that run
+    fields = data.sim_data["feed"]     # the SimulationData of that run
 
-``sim`` is an ordinary ``td.Simulation`` without sources: the geometry, the boundaries and
+``sim`` is a simulation without sources: the geometry, the boundaries and
 whatever monitors are wanted (far-field projection, fields). The ports supply the excitation.
 :func:`solve` runs the simulation once per driven port, with every other port terminated in its
 own impedance. :func:`solve_together` runs it once with several ports driven at the same time,
@@ -21,7 +21,7 @@ each after a delay of its own if wanted: the elements of an antenna array, steer
 a port sends back in such a run is its active reflection coefficient (:class:`ActiveData`).
 
 How a port is put on the grid, and how voltage and current follow from the field on its cells,
-is described in :mod:`openem.ports`. This module only builds the Tidy3D-side objects and turns
+is described in :mod:`openem.ports`. This module only adds the objects of the ports and turns
 the recorded voltages into S-parameters.
 
 **Normalization.** Frequency-domain monitor data of a port run are normalized to a source of
@@ -31,7 +31,7 @@ of the ports, that is 1 V.
 
 **Convention.** S-parameters and impedances follow the engineering convention
 ``exp(+j 2 pi f t)`` (an inductor is ``+j w L``), the convention of Touchstone files. Field data
-in the returned ``td.SimulationData`` keep Tidy3D's ``exp(-i w t)``.
+in the returned ``SimulationData`` keep Tidy3D's ``exp(-i w t)``.
 """
 
 from __future__ import annotations
@@ -42,16 +42,20 @@ import numpy as np
 
 from openem import ports as _core
 from openem.ports import LumpedPort  # noqa: F401  (part of this module's interface)
+from openem.scene.kinds import library, name_of
 from openem.units import UM
 
 __all__ = ["ActiveData", "LumpedPort", "PortData", "attach", "collect", "collect_together",
            "default_source_time", "resonances", "solve", "solve_together"]
 
 
-def default_source_time(freqs):
+def default_source_time(freqs, lib=None):
     """A Gaussian pulse that covers ``freqs``: centred on the band, with the band edges at one
-    standard deviation of its spectrum."""
-    import tidy3d as td
+    standard deviation of its spectrum. ``lib`` is the module whose ``GaussianPulse`` is made, by
+    default :mod:`openem.em`. The functions of this module take either kind of pulse; a source of
+    Tidy3D made by hand takes only its own: ``default_source_time(freqs, td)``."""
+    if lib is None:
+        from openem import em as lib
 
     f = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
     lo, hi = float(f.min()), float(f.max())
@@ -59,7 +63,7 @@ def default_source_time(freqs):
         raise ValueError("frequencies must be positive")
     f0 = 0.5 * (lo + hi)
     fwidth = max(0.5 * (hi - lo), 0.1 * f0)
-    return td.GaussianPulse(freq0=f0, fwidth=fwidth)
+    return lib.GaussianPulse(freq0=f0, fwidth=fwidth)
 
 
 #: When the port voltages are recorded every few steps (:func:`record_interval`), the samples have
@@ -116,6 +120,17 @@ def record_interval(sim, names, source_time) -> int:
     return step if step <= most else 1
 
 
+def _pulse_of(lib, source_time):
+    """``source_time`` as a pulse of ``lib``, :mod:`openem.em` or ``tidy3d``."""
+    if source_time is None or library(source_time) is lib:
+        return source_time
+    if name_of(source_time) != "GaussianPulse":
+        raise ValueError(f"a simulation made with {lib.__name__} needs a source_time made with it; "
+                         "only a Gaussian pulse is taken over from the other library")
+    return lib.GaussianPulse(**{key: getattr(source_time, key) for key in (
+        "amplitude", "phase", "freq0", "fwidth", "offset", "remove_dc_component")})
+
+
 def _delayed(source_time, delay: float):
     """``source_time`` starting ``delay`` seconds later."""
     if not delay:
@@ -124,7 +139,7 @@ def _delayed(source_time, delay: float):
     if delay < 0 or any(v is None for v in have):
         raise ValueError("a delay has to be positive, and it needs a Gaussian pulse")
     offset, fwidth, freq0, phase = (float(v) for v in have)
-    # A Tidy3D pulse is an envelope, whose offset counts in units of 1 / (2 pi fwidth), times a
+    # A Gaussian pulse is an envelope, whose offset counts in units of 1 / (2 pi fwidth), times a
     # carrier exp(-i (w0 t - phase)) that does not move with the envelope: move both.
     return source_time.updated_copy(offset=offset + 2.0 * np.pi * fwidth * delay,
                                     phase=phase + 2.0 * np.pi * freq0 * delay)
@@ -142,16 +157,17 @@ def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None)
       every few steps when the record of every step would be too large (:func:`record_interval`).
 
     Args:
-        sim: A ``td.Simulation``. It must not contain sources of its own.
+        sim: A simulation of :mod:`openem.em` or of Tidy3D, without sources of its own.
         ports: The :class:`LumpedPort` objects, driven or not.
         drive: Name of the port to excite, or the names of the ports to excite in the same run;
             None terminates every port and adds no source.
-        source_time: The Tidy3D source time of the excitation. Required when ``drive`` is given.
+        source_time: The pulse of the excitation. Required when ``drive`` is given.
         delays: ``{port name: seconds}`` by which the pulse of a driven port starts later than
             ``source_time``; the ports that are not named start with it.
     """
-    import tidy3d as td
 
+    lib = library(sim)
+    source_time = _pulse_of(lib, source_time)
     ports = list(ports)
     names = [p.name for p in ports]
     if len(set(names)) != len(names):
@@ -184,18 +200,18 @@ def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None)
         p = ports[names.index(name)]
         # The source only names the pulse; the port sets its own amplitude on the grid. Newer
         # Tidy3D versions ask for the amplitude convention to be named: keep the present one.
-        fields = getattr(td.UniformCurrentSource, "model_fields", None) or \
-            getattr(td.UniformCurrentSource, "__fields__", {})
+        fields = getattr(lib.UniformCurrentSource, "model_fields", None) or \
+            getattr(lib.UniformCurrentSource, "__fields__", {})
         extra = ({"current_amplitude_definition": "density"}
                  if "current_amplitude_definition" in fields else {})
-        sources.append(td.UniformCurrentSource(
+        sources.append(lib.UniformCurrentSource(
             center=tuple(float(v) for v in p.center), size=tuple(float(v) for v in p.size),
             polarization="E" + "xyz"[p.voltage_axis],
             source_time=_delayed(source_time, float(delays.get(name, 0.0))),
             name=_core.source_name(p.name), interpolate=True, **extra))
     monitors = list(sim.monitors)
     for p in ports:
-        monitors.append(td.FieldTimeMonitor(
+        monitors.append(lib.FieldTimeMonitor(
             center=tuple(float(v) for v in p.center), size=tuple(float(v) for v in p.size),
             fields=["E" + "xyz"[p.voltage_axis]], interval=1, colocate=False,
             name=_core.monitor_name(p.name)))
@@ -303,7 +319,7 @@ class PortData:
         decayed: ``{driven port: bool}`` True when the run stopped early because the field had
             decayed to the simulation's ``shutoff`` level, False when it ran to ``run_time``. It
             tells which of the two to change when ``truncation`` is too large.
-        sim_data: ``{driven port: td.SimulationData}`` of each run.
+        sim_data: ``{driven port: SimulationData}`` of each run.
     """
 
     ports: list
@@ -446,7 +462,7 @@ class ActiveData:
             whole run.
         decayed: True when the run stopped early because the field had decayed to the
             simulation's ``shutoff`` level.
-        sim_data: The ``td.SimulationData`` of the run.
+        sim_data: The ``SimulationData`` of the run.
     """
 
     ports: list
@@ -635,7 +651,7 @@ def _tail(v: np.ndarray) -> float:
 
 
 def collect(ports, freqs, sim_data: dict) -> PortData:
-    """Turn the ``{driven port: td.SimulationData}`` of port runs into a :class:`PortData`."""
+    """Turn the ``{driven port: SimulationData}`` of port runs into a :class:`PortData`."""
     ports = list(ports)
     names = [p.name for p in ports]
     freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
@@ -665,7 +681,7 @@ def solve(sim, ports, freqs, drive=None, source_time=None, task_name: str = "por
     """Run ``sim`` once per driven port and return the S-parameters.
 
     Args:
-        sim: A ``td.Simulation`` without sources.
+        sim: A simulation without sources, of :mod:`openem.em` or of Tidy3D.
         ports: The :class:`LumpedPort` objects.
         freqs: Frequencies of the S-parameters, in Hz.
         drive: Names of the ports to drive (a name or a list); by default all of them.
@@ -682,7 +698,7 @@ def solve(sim, ports, freqs, drive=None, source_time=None, task_name: str = "por
             raise ValueError(f"the driven port '{name}' is not among the ports {names}")
     freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
     if source_time is None:
-        source_time = default_source_time(freqs)
+        source_time = default_source_time(freqs, library(sim))
     if run is None:
         from openem.nb import backend
         run = backend.run
@@ -706,7 +722,7 @@ def solve(sim, ports, freqs, drive=None, source_time=None, task_name: str = "por
 
 
 def collect_together(ports, freqs, data) -> ActiveData:
-    """Turn the ``td.SimulationData`` of a run with several driven ports into an
+    """Turn the ``SimulationData`` of a run with several driven ports into an
     :class:`ActiveData`."""
     ports = list(ports)
     names = [p.name for p in ports]
@@ -743,7 +759,7 @@ def solve_together(sim, ports, freqs, drive=None, delays: dict | None = None, so
     per port is what makes a large array affordable.
 
     Args:
-        sim: A ``td.Simulation`` without sources.
+        sim: A simulation without sources, of :mod:`openem.em` or of Tidy3D.
         ports: The :class:`LumpedPort` objects.
         freqs: Frequencies of the port quantities, in Hz.
         drive: Names of the ports to drive; by default all of them. The others are terminated.
@@ -760,7 +776,7 @@ def solve_together(sim, ports, freqs, drive=None, delays: dict | None = None, so
     todo = names if drive is None else ([drive] if isinstance(drive, str) else list(drive))
     freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
     if source_time is None:
-        source_time = default_source_time(freqs)
+        source_time = default_source_time(freqs, library(sim))
     if run is None:
         from openem.nb import backend
         run = backend.run

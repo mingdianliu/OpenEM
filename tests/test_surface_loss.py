@@ -143,7 +143,6 @@ def _wave(num_steps: int, dt: float, f0: float, fwidth: float) -> Waveform:
 # ------------------------------------------------------------ 1. the table
 
 def test_a_sheet_gives_its_loss_to_the_h_around_each_of_its_edges():
-    pytest.importorskip("tidy3d")
     from openem.scene import surface
     shape = (7, 6, 5)
     grid = _grid([_uneven(n, s) for n, s in zip(shape, (1, 2, 3))])
@@ -164,7 +163,6 @@ def test_a_sheet_gives_its_loss_to_the_h_around_each_of_its_edges():
 
 
 def test_a_perfect_conductor_beside_a_lossy_one_has_no_loss():
-    pytest.importorskip("tidy3d")
     from openem.scene import surface
     shape = (9, 6, 5)
     grid = _grid([_uneven(n, s) for n, s in zip(shape, (4, 5, 6))])
@@ -179,7 +177,6 @@ def test_a_perfect_conductor_beside_a_lossy_one_has_no_loss():
 
 
 def test_a_block_loses_on_its_outside_only():
-    pytest.importorskip("tidy3d")
     from openem.scene import surface
     shape = (8, 8, 8)
     grid = _grid([np.arange(n + 1) * 1e-3 for n in shape])
@@ -203,7 +200,6 @@ def test_a_block_loses_on_its_outside_only():
 
 
 def test_a_conducting_wall_of_the_domain_counts_as_a_conductor():
-    pytest.importorskip("tidy3d")
     from openem.scene import surface
     shape = (6, 6, 6)
     grid = _grid([np.arange(n + 1) * 1e-3 for n in shape], ("PECBoundary",) * 3)
@@ -237,7 +233,6 @@ def test_a_conducting_wall_of_the_domain_counts_as_a_conductor():
 
 
 def test_a_sheet_across_periodic_axes_has_no_rim_and_a_wire_loses_too():
-    pytest.importorskip("tidy3d")
     from openem.scene import surface
     shape = (6, 5, 8)
     edges = [np.arange(n + 1) * 1e-3 for n in shape]
@@ -264,7 +259,6 @@ def test_a_pair_of_conducting_edges_is_a_gap_or_the_inside_of_the_conductor():
     """Two conducting edges a cell apart are the walls of a gap while the other two edges of
     the H component are free. Beside a conducting edge of the other pair they are the inside
     of a conductor that the masks draw in steps, and count for nothing."""
-    pytest.importorskip("tidy3d")
     from openem.scene import surface
     shape = (8, 9, 8)
     grid = _grid([_uneven(n, s) for n, s in zip(shape, (7, 8, 9))])
@@ -398,7 +392,6 @@ def _stepped_wall(a: int, b: int, depth: int = 400) -> float:
 
 
 def test_what_the_steps_of_a_straight_wall_lose():
-    pytest.importorskip("tidy3d")
     from openem.scene import surface
     assert surface.steps_loss(1, 0) == 1.0
     assert surface.steps_loss(1, 1) == pytest.approx(1 / math.sqrt(2), rel=1e-12)
@@ -421,7 +414,6 @@ def test_the_steps_of_a_round_wall_lose_what_the_wall_does():
     """The TM010 mode of a round cavity, whose H runs around the axis: with the walls of the
     cylinder known the table gives the Q of the closed form; without them the steps lose 17 %
     too little, which the two ends of the cavity dilute to 8 % of the Q."""
-    pytest.importorskip("tidy3d")
     from openem.scene import surface
     radius, height, value = 12e-3, 10e-3, 0.6
     closed = ETA0 * P01 / (2 * value * (1 + radius / height))
@@ -562,7 +554,6 @@ def test_a_wave_between_two_lossy_plates_decays_as_the_closed_form_says():
     """A wave between parallel plates with the surface resistance Rs loses ``Rs |H|^2 / 2`` per
     unit area on each plate and carries ``eta0 |H|^2 d / 2`` per unit width, so its power falls
     as ``exp(-2 alpha x)`` with ``alpha = Rs / (eta0 d)``, whatever the frequency."""
-    pytest.importorskip("tidy3d")
     rs = 2.0
     sc = _plates(rs)
     lossy = _through(sc, cpu_solver.run(sc, use_shutoff=False, verbose=False))
@@ -601,7 +592,6 @@ def _film_decay(rs: float) -> np.ndarray:
 def test_plates_of_a_film_decay_as_the_closed_form_says(monkeypatch):
     """Faces stiff enough to be stepped after the curl: plates of 60 ohm per square, where the
     power falls to a hundredth between the planes, and plates of 20 ohm per square both ways."""
-    pytest.importorskip("tidy3d")
     from openem import model
     film = _plates(60.0)
     assert film.surface_loss.after_curl(film.dt)
@@ -627,7 +617,6 @@ def test_plates_of_a_film_decay_as_the_closed_form_says(monkeypatch):
 def test_same_answer_as_the_gpu_solver():
     """Both solvers on the plates with uneven cells: the fields at the end of the run and the
     power through the two planes."""
-    pytest.importorskip("tidy3d")
     pytest.importorskip("cupy")
     from openem import solver
     from openem.device import Kernels
@@ -665,7 +654,6 @@ def test_same_answer_as_the_gpu_solver():
 
 
 def test_the_table_survives_the_scene_file(tmp_path):
-    pytest.importorskip("tidy3d")
     sc = _plates(2.0, steps=10)
     back = serialize.load(serialize.save(sc, tmp_path / "scene.npz"))
     assert back.any_surface_loss
@@ -778,7 +766,7 @@ def test_the_round_walls_of_a_simulation_and_a_round_cavity_from_a_description(m
 
 
 def test_a_description_with_a_real_metal():
-    td = pytest.importorskip("tidy3d")
+    from openem import em
     from openem import spec as sp
 
     def line(metal, band=(4, 6)):
@@ -803,7 +791,7 @@ def test_a_description_with_a_real_metal():
 
     built = sp.build(line({"conductivity": 5.8e7}))
     media_of = {s.name: s.medium for s in built.sim.structures}
-    assert type(media_of["strip"]) is td.LossyMetalMedium
+    assert type(media_of["strip"]) is em.LossyMetalMedium
     assert media_of["strip"].conductivity == pytest.approx(58.0)
     assert tuple(media_of["strip"].frequency_range) == pytest.approx((4e9, 6e9))
     told = [t for t in built.notes if "surface resistance" in t]
@@ -825,11 +813,11 @@ def test_a_description_with_a_real_metal():
     assert "24.8 milliohm at 9 GHz" in warned[0]
 
     ideal = sp.build(line("pec"))
-    assert all(type(s.medium) is not td.LossyMetalMedium for s in ideal.sim.structures)
+    assert all(type(s.medium) is not em.LossyMetalMedium for s in ideal.sim.structures)
     assert not [t for t in ideal.notes + ideal.warnings if "surface resistance" in t]
     block = {"unit": "mm", "frequency": {"min": 4, "max": 6, "unit": "GHz"},
              "objects": [{"name": "block", "shape": "box", "center": [0, 0, 1], "size": [10, 10, 2],
                           "material": {"permittivity": 1.0, "conductivity": 5.0}}],
              "sources": [{"type": "dipole", "center": [0, 0, 6], "polarization": "z"}]}
     poor = sp.build(block)
-    assert type(poor.sim.structures[0].medium) is td.Medium            # below a metal: a volume
+    assert type(poor.sim.structures[0].medium) is em.Medium            # below a metal: a volume

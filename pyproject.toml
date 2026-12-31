@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "openem"
 version = "0.1.0"
-description = "A CUDA FDTD solver that runs Tidy3D Simulation objects locally, built for differential validation against the reference solver."
+description = "An open-source FDTD solver written in CUDA for electromagnetic simulations on one local GPU."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
 authors = [{ name = "Mingdian Liu" }]
-keywords = ["FDTD", "electromagnetics", "photonics", "CUDA", "tidy3d", "inverse-design"]
+keywords = ["FDTD", "electromagnetics", "photonics", "antennas", "CUDA", "GPU", "tidy3d", "inverse-design"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Topic :: Scientific/Engineering :: Physics",
@@ -20,10 +20,8 @@ classifiers = [
 dependencies = [
   "numpy>=1.24",
   "scipy>=1.10",
-  # Every validated number was measured with tidy3d 2.12.0, the version the tests pass with.
-  # With 2.13.0 the tests of the direction of flux monitors and of plane waves fail; 2.12.1
-  # and 2.12.2 have not been tried. Widen this once another version has passed the tests.
-  "tidy3d==2.12.0",
+  # The results of a run are labelled arrays.
+  "xarray>=2023.6",
   # Mode solves run with one BLAS thread: with one per core they take up to 20 times the
   # processor time (openem/scene/modes.py).
   "threadpoolctl>=3",
@@ -31,11 +29,17 @@ dependencies = [
 
 [project.optional-dependencies]
 gpu = ["cupy-cuda12x>=13"]
+# Only for running a script or a notebook that is written for Tidy3D.
+# Every validated number was measured with tidy3d 2.12.0, the version the tests pass with.
+# With 2.13.0 the tests of the direction of flux monitors and of plane waves fail; 2.12.1
+# and 2.12.2 have not been tried. Widen this once another version has passed the tests.
+tidy3d = ["tidy3d==2.12.0"]
 # tidy3d-extras is Flexcompute's add-on; it supplies the subpixel-averaged epsilon tensor.
 # The solver works without it: OpenEM then averages the permittivity itself (openem.mixing).
 # Test cases that need it skip themselves.
-subpixel = ["tidy3d-extras"]
-dev = ["pytest>=8", "ruff>=0.5"]
+subpixel = ["tidy3d==2.12.0", "tidy3d-extras"]
+# The tests of the shapes hold areas of polygons against the ones matplotlib finds.
+dev = ["pytest>=8", "ruff>=0.5", "matplotlib>=3.7"]
 
 [project.scripts]
 openem = "openem.cli:main"

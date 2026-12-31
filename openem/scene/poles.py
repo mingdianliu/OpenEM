@@ -15,18 +15,21 @@ are all recorded alongside the ADE kernel.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
-import tidy3d as td
-from tidy3d.components.medium import AnisotropicMediumFromMedium2D
 
 from openem import cpml, knobs
+from openem.scene.kinds import is_a, library, name_of
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 
 #: Diagonally anisotropic media admitted by exact type. ``AnisotropicMediumFromMedium2D`` is the
 #: equivalent volumetric type (a subclass) that ``sim.volumetric_structures`` produces from a
 #: ``Medium2D``. The whitelist matches on exact type, so it has to be listed explicitly.
-ANISOTROPIC = (td.AnisotropicMedium, AnisotropicMediumFromMedium2D,
-               *(getattr(td, n) for n in ("CustomAnisotropicMedium",) if hasattr(td, n)))
+ANISOTROPIC = ("AnisotropicMedium", "AnisotropicMediumFromMedium2D", "CustomAnisotropicMedium")
 
 
 def medium_parts(m) -> list:
@@ -38,7 +41,7 @@ def medium_parts(m) -> list:
     likewise for Ey and Ez; both subpixel conventions were confirmed by measurement. So component
     by component it behaves as three ordinary media.
     """
-    if type(m) in ANISOTROPIC:
+    if name_of(m) in ANISOTROPIC:
         return [m.xx, m.yy, m.zz]
     return [m]
 
@@ -48,18 +51,17 @@ def medium_parts(m) -> list:
 #: in the microwave examples), is one of them: at GHz the skin depth of copper is of order um, far
 #: below the grid step of more than 100 um. Its ohmic loss is put on its faces, with the surface
 #: resistance at the middle of its frequency range (:mod:`openem.scene.surface`).
-PEC_LIKE = (td.PECMedium,
-            *(getattr(td, n) for n in ("LossyMetalMedium",) if hasattr(td, n)))
+PEC_LIKE = ("PECMedium", "LossyMetalMedium")
 
 
 def is_pec_like(medium) -> bool:
-    return type(medium) in PEC_LIKE
+    return name_of(medium) in PEC_LIKE
 
 
 #: Medium types that reduce to PoleResidue. ``_pole_residue_dict`` is an abstract method on
 #: ``DispersiveMedium`` that every subclass must implement, so this list amounts to "every
 #: dispersive medium".
-DISPERSIVE = (td.PoleResidue, td.Lorentz, td.Drude, td.Sellmeier, td.Debye)
+DISPERSIVE = ("PoleResidue", "Lorentz", "Drude", "Sellmeier", "Debye")
 
 #: A pole counts as DC when ``|a|`` is below this factor times the reciprocal of one time step. A
 #: Drude DC pole is **exactly** 0, so this threshold only guards against floating-point noise and
@@ -80,9 +82,7 @@ def sigma_from_eps(eps: np.ndarray, freq: float) -> np.ndarray:
 
 
 #: Spatially varying Custom dispersive media: per-cell residues at fixed pole positions.
-CUSTOM_DISPERSIVE = tuple(
-    getattr(td, n) for n in ("CustomLorentz", "CustomDrude", "CustomSellmeier",
-                             "CustomPoleResidue") if hasattr(td, n))
+CUSTOM_DISPERSIVE = ("CustomLorentz", "CustomDrude", "CustomSellmeier", "CustomPoleResidue")
 
 
 def _custom_scalar_pole(med):
@@ -106,14 +106,14 @@ def _custom_scalar_pole(med):
             f0s = float(np.asarray(f0.values).ravel()[0])
             gs = float(np.asarray(g.values).ravel()[0])
             coeffs.append((dr, f0s, gs))
-        return td.Lorentz(eps_inf=eps_inf, coeffs=tuple(coeffs)).pole_residue
+        return library(med).Lorentz(eps_inf=eps_inf, coeffs=tuple(coeffs)).pole_residue
     if type(med).__name__ == "CustomPoleResidue":
         a = np.asarray(med.poles[0][0].values)
         c = np.asarray(med.poles[0][1].values)
         eps_inf = float(np.asarray(med.eps_inf.values).ravel()[0])
         cr = c[np.abs(c) == np.abs(c).max()].ravel()[0]
         ar = a.ravel()[np.argmax(np.abs(c))]
-        return td.PoleResidue(eps_inf=eps_inf, poles=[(complex(ar), complex(cr))])
+        return library(med).PoleResidue(eps_inf=eps_inf, poles=[(complex(ar), complex(cr))])
     # For CustomDrude and CustomSellmeier, how to pick the scalar reference (which cell represents
     # the medium) is undecided. The old ``med.pole_residue.to_medium.pole_residue`` route was never
     # verified and no example reaches it, so raise loudly rather than silently take an unverified
@@ -125,13 +125,13 @@ def _custom_scalar_pole(med):
 
 def pole_residue(med):
     """Any dispersive medium reduced to a ``PoleResidue``; returns ``None`` if non-dispersive."""
-    if isinstance(med, td.PoleResidue):
+    if is_a(med, "PoleResidue"):
         return med
     if type(med).__name__ == "CustomMedium":
         return None                    # spatially static: eps comes from sim.epsilon, no poles
-    if CUSTOM_DISPERSIVE and isinstance(med, CUSTOM_DISPERSIVE):
+    if is_a(med, *CUSTOM_DISPERSIVE):
         return _custom_scalar_pole(med)
-    if isinstance(med, DISPERSIVE):
+    if is_a(med, *DISPERSIVE):
         return med.pole_residue
     return None
 
@@ -148,8 +148,8 @@ def any_dispersive(sim: td.Simulation) -> bool:
         # CustomAnisotropicMediumInternal is a subclass of AnisotropicMedium but is not in
         # ANISOTROPIC, and the other spelling would miss its components.
         parts = ([med.xx, med.yy, med.zz]
-                 if isinstance(med, td.AnisotropicMedium) else [med])
-        if any(isinstance(p, DISPERSIVE) for p in parts):
+                 if is_a(med, "AnisotropicMedium") else [med])
+        if any(is_a(p, *DISPERSIVE) for p in parts):
             return True
     return False
 

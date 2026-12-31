@@ -37,7 +37,6 @@ def test_every_periodic_case_is_known_and_named_once():
     "wave_empty_z_80p", "wave_wall_40s_20", "wave_slab_60s_40", "strips_30s_40",
     "array_150x_wide", "row_6", "row_cell_60", "walls_phase", "walls_wide"])
 def test_the_descriptions_give_the_grids_of_the_stored_results(label):
-    pytest.importorskip("tidy3d")
     built = sp.build(run.describe(*_plan(label)[:1], **_plan(label)[1]))
     stored = json.loads((STORED / label / "result.json").read_text())
     assert run._grid(built)["cells"] == stored["cells"]
@@ -46,7 +45,6 @@ def test_the_descriptions_give_the_grids_of_the_stored_results(label):
 def test_the_builder_warns_of_the_orders_that_start_to_travel_next_to_a_band():
     """Five cells of the plan have such a frequency within reach of their pulse, and are the
     ones whose records ring longest; no other case has anything to be warned of."""
-    pytest.importorskip("tidy3d")
     warned = {}
     for label, case, options in periodic.PLAN:
         if "_40" in label and case == "periodic_wave":
@@ -65,7 +63,6 @@ def test_the_builder_warns_of_the_orders_that_start_to_travel_next_to_a_band():
 def test_a_row_of_cells_has_the_grid_and_the_step_of_the_single_cell():
     """What the comparison of the cell with the row rests on: the same cells six times over
     and the same time step, so that the two runs do the same arithmetic."""
-    pytest.importorskip("tidy3d")
     row = sp.build(run.describe(*_plan(f"row_{periodic.ROW}")[:1],
                                 **_plan(f"row_{periodic.ROW}")[1]))
     cell = sp.build(run.describe("periodic_row", phase_x=60.0))

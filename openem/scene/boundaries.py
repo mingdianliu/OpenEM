@@ -6,15 +6,17 @@ topology.
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
-import tidy3d as td
 
 from openem import cpml, knobs
 from openem.grid import ABSORBING, Axis, Grid
 from openem.scene._util import E_KEYS
 from openem.units import UM
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 def boundary_types(sim: td.Simulation) -> list[tuple[str, str]]:
     """The boundary type names of each axis, as (low end, high end).

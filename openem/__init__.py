@@ -1,18 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Mingdian Liu
-"""OpenEM: a CUDA FDTD solver that takes its input from Tidy3D.
+"""OpenEM: a CUDA FDTD solver for simulations made with its own objects or with Tidy3D's.
 
 The module boundaries are deliberately narrow:
 
-- ``scene/`` is the package that imports tidy3d (``td.Simulation`` -> Scene) and the one place
-  where lengths change from um to metres. ``td_readout`` has to run inside a job container that
-  has no ``scene/``, so it carries its own copy of the same ``_UM`` constant.
-  ``nb/`` holds the notebook-side hooks (autograd_hook, shapegrad) and is the other place allowed
-  to import tidy3d. The old paths ``openem.autograd_hook`` and ``openem.shapegrad`` are forwarding
-  shims pointing at the very same module objects under ``nb/`` (tests/test_nb_shim.py).
-  No other module may import tidy3d **at top level**; tests/test_no_tidy3d_leak.py locks the solver
-  chain. The one deferred import inside a function lives in ``normalize.py`` and is reached only by
-  the handful of cases where the reference implementation did not normalize the source.
+- **No module imports tidy3d at top level** apart from ``nb/autograd_hook`` and ``nb/shapegrad``,
+  so nothing here needs it to be installed; tests/test_no_tidy3d_leak.py locks that for the solver
+  and for the whole way from a description to its results.
+- ``em/`` holds the objects a simulation is made of (:mod:`openem.em`). They carry the names, the
+  fields and the units of Tidy3D's, so ``scene/`` reads both kinds by the names of their classes
+  (:mod:`openem.scene.kinds`). It is also the one place where lengths change from um to metres.
+  ``td_readout`` has to run inside a job container that has no ``scene/``, so it carries its own
+  copy of the same ``_UM`` constant.
+- ``nb/`` runs a simulation and assembles its results, and holds the hooks that let a script
+  written for Tidy3D run here (autograd_hook, shapegrad). The old paths ``openem.autograd_hook``
+  and ``openem.shapegrad`` are forwarding shims pointing at the very same module objects under
+  ``nb/`` (tests/test_nb_shim.py).
 - The solver chain, ``solver`` / ``device_tables`` / ``sources_setup`` / ``monitors_setup`` /
   ``dispersion_setup`` / ``pitch`` / ``coeffs`` / ``fusion`` / ``readout`` / ``device``, imports
   cupy at top level (``setup_tables`` is only a re-export shim over those). ``tfsf1d`` imports it
@@ -54,10 +57,10 @@ def install(steps: int | None = None, max_cells: int | None = 80_000_000,
 
 
 def run(sim, task_name: str = "openem", verbose: bool = True, **kw):
-    """Solve a ``td.Simulation`` on the local GPU directly, without installing the hook.
+    """Solve a simulation made with :mod:`openem.em` or with Tidy3D on the local GPU.
 
-    Also accepts a list of simulations, or a ``{name: sim}`` dict. Returns a
-    ``td.SimulationData``, or the matching list or dict.
+    Also accepts a list of simulations, or a ``{name: sim}`` dict. Returns the
+    ``SimulationData`` of the library the simulation was made with, or the matching list or dict.
     """
     from openem.nb import backend
     return backend.run(sim, task_name=task_name, verbose=verbose, **kw)

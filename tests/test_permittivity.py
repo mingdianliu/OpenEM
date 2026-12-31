@@ -4,11 +4,12 @@
 import os
 import json
 
-import h5py
 import numpy as np
 import pytest
 
 td = pytest.importorskip("tidy3d")
+
+import h5py                    # comes with tidy3d
 
 from openem import colocate
 from openem import scene as scene_mod

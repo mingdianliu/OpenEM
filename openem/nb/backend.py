@@ -25,18 +25,21 @@ Environment variables, all optional:
 """
 from __future__ import annotations
 
-import pathlib
 import os
+import pathlib
 import re
+import sys
 import time
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-
-import tidy3d as td
+if TYPE_CHECKING:
+    import tidy3d as td
 
 #: Root of the per-solve working directory, by default openem_runs/ under the current directory.
-#: The simulation (simulation.hdf5) and what the solver recorded (ours.npz) land here.
+#: The simulation (simulation.hdf5, or simulation.txt for one made of openem.em objects) and what
+#: the solver recorded (ours.npz) land here.
 WORK_DIR = pathlib.Path(os.environ.get("OPENEM_WORK_DIR", "openem_runs"))
 #: Optional directory of reusable results: for a regression comparison, look up an
 #: already-computed simdata.hdf5 by content hash. Unset means no lookup.
@@ -53,6 +56,8 @@ from openem.grid import YEE_ON_EDGE
 from openem.model import COMPONENTS
 from openem import scene as scene_mod
 from openem.scene import mode_ahead
+from openem.scene.kinds import is_a, is_own, library
+from openem.units import C_UM
 
 _LAST_QUEUE: dict = {}
 
@@ -216,6 +221,7 @@ def _shim_web_batch() -> None:
         def from_file(cls, path, *a, **k):
             import json as _json
             d = _json.load(open(path))
+            import tidy3d as td
             sims = {nm: td.Simulation.from_file(p) for nm, p in d.get("sims", {}).items()}
             return cls(simulations=sims)
 
@@ -340,6 +346,8 @@ def _traced_run(sim, task_name, verbose):
     reach ``_run_tidy3d``, so they carry no tracer when they come back here and there is no
     recursion.
     """
+    if is_own(sim):
+        return None
     if isinstance(sim, dict):
         sims = list(sim.values())
     elif isinstance(sim, (list, tuple)):
@@ -376,6 +384,16 @@ def _traced_run(sim, task_name, verbose):
 
 
 
+def _work_dir(task_name: str) -> pathlib.Path:
+    """The working directory of a run. It carries an optional notebook tag (OPENEM_NB_TAG): when
+    several run in parallel their task names are often all sim_0."""
+    tag = re.sub(r"[^a-z0-9-]", "-", os.environ.get("OPENEM_NB_TAG", "").lower())[:14]
+    label = "openem-nb-" + (tag + "-" if tag else "") + re.sub(r"[^a-z0-9-]", "-", task_name.lower())[:24]
+    work = WORK_DIR / label
+    work.mkdir(parents=True, exist_ok=True)
+    return work
+
+
 def _openem_run_inner(sim: "td.Simulation" = None, task_name: str = "openem",
                       verbose: bool = True, **kw):
     """OpenEM's stand-in for ``web.run``, solving on the local GPU.
@@ -406,6 +424,8 @@ def _openem_run_inner(sim: "td.Simulation" = None, task_name: str = "openem",
             @property
             def task_paths(self): return {k: "" for k in self}
         return _BD(out)
+    if is_own(sim):
+        return _run_fdtd(sim, _work_dir(task_name), verbose)
     # Match on the **suffix** of the name: the waveguide plugin passes a wrapper or subclass, and an
     # exact match would miss it.
     if type(sim).__name__.endswith("EMESimulation"):
@@ -427,23 +447,26 @@ def _openem_run_inner(sim: "td.Simulation" = None, task_name: str = "openem",
     cached = _cached_simdata(sim, task_name, verbose)
     if cached is not None:
         return cached
-    # The working directory carries an optional notebook tag (OPENEM_NB_TAG): when several run in
-    # parallel their task names are often all sim_0.
-    _tag = re.sub(r"[^a-z0-9-]", "-", os.environ.get("OPENEM_NB_TAG", "").lower())[:14]
-    label = "openem-nb-" + (_tag + "-" if _tag else "") + re.sub(r"[^a-z0-9-]", "-", task_name.lower())[:24]
-    work = WORK_DIR / label
-    work.mkdir(parents=True, exist_ok=True)
-    # Build the tables from the in-memory sim rather than round-tripping through a file: tidy3d's
-    # JSON serialization silently drops the spatial data of CustomMedium and TriangleMesh. The hdf5
-    # written to disk is only a record.
-    sim.to_file(str(work / "simulation.hdf5"))
+    work = _work_dir(task_name)
     # Other processes solve the modes of the mode monitors in the meantime
     with mode_ahead.solving(sim):
         return _run_fdtd(sim, work, verbose)
 
 
+def _record(sim, work: pathlib.Path) -> None:
+    """Keep the simulation next to its results."""
+    if is_own(sim):
+        (work / "simulation.txt").write_text(f"{sim!r}\n")
+    else:
+        sim.to_file(str(work / "simulation.hdf5"))
+
+
 def _run_fdtd(sim: "td.Simulation", work: pathlib.Path, verbose: bool):
     """One simulation in its working directory: build the scene, solve, assemble the data."""
+    # Build the tables from the in-memory sim rather than round-tripping through a file: tidy3d's
+    # JSON serialization silently drops the spatial data of CustomMedium and TriangleMesh. What is
+    # written to disk is only a record.
+    _record(sim, work)
     try:
         sc = scene_mod.from_simulation(sim)
     except NotImplementedError as exc:
@@ -454,7 +477,7 @@ def _run_fdtd(sim: "td.Simulation", work: pathlib.Path, verbose: bool):
                   f"({str(exc)[:40]}...); rebuilding with subpixel=False, which is physically "
                   f"equivalent against a uniform background")
         sim = sim.updated_copy(subpixel=False)
-        sim.to_file(str(work / "simulation.hdf5"))
+        _record(sim, work)
         sc = scene_mod.from_simulation(sim)
     if verbose:
         print(f"[openem] scene {sc.shape} = {sc.grid.num_cells:,} cells, nominal steps "
@@ -487,6 +510,7 @@ def run(sim: "td.Simulation" = None, task_name: str = "openem",
     """The web.run stand-in entry point: goes through _openem_run_inner, and when the notebook passes
     path=, writes the SimulationData to disk, since some notebooks read that file back later.
     """
+    shim_notebooks()                       # Tidy3D may have been imported after this module
     path = kw.pop("path", None)
     traced = _traced_run(sim if sim is not None else kw.get("simulation"), task_name, verbose)
     if traced is not None:
@@ -511,9 +535,23 @@ def run(sim: "td.Simulation" = None, task_name: str = "openem",
 #: Former name, kept for the ``openem_run(...)`` spelling in earlier notebooks.
 openem_run = run
 
-_shim_web_billing()
-_shim_design_batch()
-_shim_web_batch()
+
+_SHIMMED = False
+
+
+def shim_notebooks() -> None:
+    """Replace the parts of Tidy3D that a notebook reaches without going through ``web.run``.
+    Once is enough; a session without Tidy3D has nothing to replace."""
+    global _SHIMMED
+    if _SHIMMED or "tidy3d" not in sys.modules:
+        return
+    _SHIMMED = True
+    _shim_web_billing()
+    _shim_design_batch()
+    _shim_web_batch()
+
+
+shim_notebooks()
 def _mode_simulation_data(msim, verbose):
     """A ``td.ModeSimulation``, which some notebooks submit as a remote mode solve through
     ``web.run(simulation=td.ModeSimulation.from_simulation(...))``.
@@ -696,6 +734,8 @@ def _load_simdata(path: pathlib.Path):
     """Read the simdata.hdf5 a job wrote back, retrying with backoff since a network filesystem may
     expose it before the write completes.
     """
+    import tidy3d as td
+
     for _try in range(8):
         try:
             return td.SimulationData.from_file(str(path))
@@ -706,9 +746,7 @@ def _load_simdata(path: pathlib.Path):
 
 
 # ---- Native SimulationData assembler, structurally identical to Tidy3D data.hdf5 ----
-from tidy3d.components.data.data_array import (
-    ScalarFieldDataArray, FluxDataArray, FluxTimeDataArray,
-    ModeAmpsDataArray, ModeIndexDataArray)
+# The data objects come from the library the simulation was made with (openem.scene.kinds.library).
 
 # Both the component order and the Yee staggering table come from their single source on the solver
 # side: model.COMPONENTS and grid.YEE_ON_EDGE (True means that axis lands on a primal boundary,
@@ -751,6 +789,7 @@ def _field_data_td(sim, mon, ours, nm, freqs):
     A scene where the reference solver did no source normalization has to have its source spectrum
     multiplied back; see :func:`_denorm_spectrum`.
     """
+    lib = library(sim)
     grid = sim.discretize_monitor(mon)
     s = _denorm_spectrum(sim, freqs)
     comps = {}
@@ -760,9 +799,9 @@ def _field_data_td(sim, mon, ours, nm, freqs):
             continue
         co = {ax: ours[f"tdc:{nm}|{comp}:{ax}"] for ax in "xyz"}
         vals = ours[k] if s is None else ours[k] * s
-        comps[comp] = ScalarFieldDataArray(
+        comps[comp] = lib.ScalarFieldDataArray(
             vals, coords=dict(x=co["x"], y=co["y"], z=co["z"], f=freqs))
-    return td.FieldData(monitor=mon, grid_expanded=grid, **comps)
+    return lib.FieldData(monitor=mon, grid_expanded=grid, **comps)
 
 
 def _snap_thin_axis_target(t_m, srcax, edges_m):
@@ -793,6 +832,7 @@ def _snap_thin_axis_target(t_m, srcax, edges_m):
 
 def _field_data(sim, sc, mon, raw, freqs, norm):
     """FieldData: raw (6, nf, ni, nj, nk) turned into six ScalarFieldDataArray."""
+    lib = library(sim)
     grid = sim.discretize_monitor(mon)
     from openem import colocate
     comps = {}
@@ -818,9 +858,9 @@ def _field_data(sim, sc, mon, raw, freqs, norm):
             tgt.append(_snap_thin_axis_target(t_m, srcax, sc.grid.axes[ai].edges) if _colo else t_m)
         vals = colocate.interp_to(raw[ci], src, tgt)
         vals = (vals / norm[:, None, None, None]).transpose(1, 2, 3, 0)
-        comps[comp] = ScalarFieldDataArray(
+        comps[comp] = lib.ScalarFieldDataArray(
             vals, coords=dict(x=xc, y=yc, z=zc, f=freqs))
-    return td.FieldData(monitor=mon, grid_expanded=grid, **comps)
+    return lib.FieldData(monitor=mon, grid_expanded=grid, **comps)
 
 
 def _adjoint_coefficient(sim) -> complex | None:
@@ -909,8 +949,9 @@ def _box_flux_data(sim, sc, mon, ours, box, faces):
     s = _denorm_spectrum(sim, fs)
     if s is not None:
         vals = vals * np.abs(s) ** 2
-    return td.FluxData(monitor=mon,
-                       flux=FluxDataArray(vals, coords=dict(f=fs)))
+    lib = library(sim)
+    return lib.FluxData(monitor=mon,
+                        flux=lib.FluxDataArray(vals, coords=dict(f=fs)))
 
 
 #: The (monitor name, order) pairs already warned about; each is reported once per process
@@ -963,7 +1004,7 @@ def _rayleigh_check(sim, sc, spec, tol=0.02):
         eps = 1.0
     n = float(np.sqrt(max(eps, 1e-12)))
     for f in np.atleast_1d(np.asarray(spec.freqs, float)):
-        k0 = 2 * np.pi * n * f / td.C_0 * 1e6       # 1/m, since grid.edges is in metres
+        k0 = 2 * np.pi * n * f / C_UM * 1e6       # 1/m, since grid.edges is in metres
         M = [int(k0 * L / (2 * np.pi)) + 1 for L in Ls]
         worst, wm = None, 1e9
         for m1 in range(-M[0], M[0] + 1):
@@ -980,7 +1021,7 @@ def _rayleigh_check(sim, sc, spec, tol=0.02):
             _RAYLEIGH_WARNED.add(key)
             print(f"[openem] monitor {spec.name} covers a whole periodic face, and diffraction order "
                   f"{worst} sits on a Rayleigh cutoff (|kx^2|/k0^2 = {wm:.2e} <= {tol}, "
-                  f"period {Ls[0]*1e6*f/td.C_0:.4f} x {Ls[1]*1e6*f/td.C_0:.4f} wavelengths). "
+                  f"period {Ls[0]*1e6*f/C_UM:.4f} x {Ls[1]*1e6*f/C_UM:.4f} wavelengths). "
                   "That order carries power proportional to 1/kx, the continuous solution diverges "
                   "there, and **the total flux through the whole face does not converge with the "
                   "grid**; the same is true of the reference solver. For a convergent quantity, use "
@@ -1013,8 +1054,9 @@ def _plane_flux_data(sim, sc, mon, ours, spec):
     s = _denorm_spectrum(sim, fs)
     if s is not None:
         vals = vals * np.abs(s) ** 2
-    return td.FluxData(monitor=mon,
-                       flux=FluxDataArray(vals, coords=dict(f=fs)))
+    lib = library(sim)
+    return lib.FluxData(monitor=mon,
+                        flux=lib.FluxDataArray(vals, coords=dict(f=fs)))
 
 
 def _norm_source_time(sim, sc):
@@ -1024,16 +1066,17 @@ def _norm_source_time(sim, sc):
     """
     order = []
     if getattr(sc, "tfsf_sources", None):
-        order.append((td.TFSF,))
+        order.append(("TFSF",))
     if getattr(sc, "sources", None):
-        order.append((td.PlaneWave,))
+        order.append(("PlaneWave",))
     if getattr(sc, "mode_sources", None):
-        order.append((td.ModeSource, td.GaussianBeam, td.PlaneWave))
+        order.append(("ModeSource", "GaussianBeam", "AstigmaticGaussianBeam", "PlaneWave"))
     if getattr(sc, "dipoles", None):
-        order.append((td.PointDipole, td.UniformCurrentSource, td.CustomCurrentSource, td.CustomFieldSource))
-    for types in order:
+        order.append(("PointDipole", "UniformCurrentSource", "CustomCurrentSource",
+                      "CustomFieldSource"))
+    for names in order:
         for src in sim.sources:
-            if isinstance(src, types):
+            if is_a(src, *names):
                 return src.source_time
     return sim.sources[sim.normalize_index or 0].source_time
 
@@ -1061,8 +1104,9 @@ def _flux_time_data(sim, sc, mon, ours):
     lam = _time_scale(sim, sc)
     arr = np.asarray(ours[f"ftm:{mon.name}"], float) / (lam * lam * _UM * _UM)
     ts = (spec.step_begin + np.arange(arr.size) * spec.interval) * sc.dt
-    return td.FluxTimeData(monitor=mon,
-                           flux=FluxTimeDataArray(arr, coords=dict(t=ts)))
+    lib = library(sim)
+    return lib.FluxTimeData(monitor=mon,
+                            flux=lib.FluxTimeDataArray(arr, coords=dict(t=ts)))
 
 
 def _refuse_nonfinite_ours(ours) -> None:
@@ -1238,7 +1282,7 @@ def build(sim, sc, ours, provenance=None):
     _log = ("[openem] SimulationData assembled from local OpenEM solve\n"
             "Field projection time (s):    0.0\n"
             "Solver time (s):    0.0\n")
-    sd = td.SimulationData(simulation=sim, data=tuple(data), log=_log)
+    sd = library(sim).SimulationData(simulation=sim, data=tuple(data), log=_log)
     try:
         _check_divergence(sd)
     except DivergenceError as _e:
@@ -1475,6 +1519,13 @@ def _mode_data(sim, sc, mon, ours):
     _s = _denorm_spectrum(sim, fs)
     if _s is not None:
         _n = _n / _s
+    if is_own(sim):
+        from openem import colocate
+        from openem.scene import guided
+        plane, raw = modes.plane_monitor(mon), ours[f"fld:{mspec.plane_name}"]
+        return guided.monitor_data(
+            sim, sc.grid, mon, raw / _n[None, :, None, None, None],
+            lambda name: colocate.sample_coords(sc.grid, mon_origin(sc, plane), mon_box(sc, plane), name))
     # A mode plane builds its FieldData through **the same** path as an ordinary FieldMonitor.
     # It used to go through projection.field_data, whose colocation points are "primal boundaries
     # within the monitor bounds, inset by COORD_ATOL at each end, with the normal snapped to the
@@ -1501,7 +1552,8 @@ def _mode_data(sim, sc, mon, ours):
     # Remember that when reading its values: slicing directly by (mode, f) slices the frequency axis.
     nmode = amp["+"].shape[0]
     arr = np.stack([amp["+"], amp["-"]], axis=0)
-    amps = ModeAmpsDataArray(
+    lib = library(sim)
+    amps = lib.ModeAmpsDataArray(
         arr, coords=dict(direction=["+", "-"],
                          mode_index=np.arange(nmode), f=fs))
     # **The effective index has to be the real one.** This used to be hardcoded to 1.0, which the
@@ -1516,9 +1568,9 @@ def _mode_data(sim, sc, mon, ours):
         raise RuntimeError(
             f"{mon.name}: n_complex has shape {n_cx.shape}, which does not match "
             f"({nmode} modes, {len(fs)} frequency points)")
-    n_complex = ModeIndexDataArray(
+    n_complex = lib.ModeIndexDataArray(
         n_cx, coords=dict(mode_index=np.arange(nmode), f=fs))
-    return td.ModeData(monitor=mon, amps=amps, n_complex=n_complex)
+    return lib.ModeData(monitor=mon, amps=amps, n_complex=n_complex)
 
 
 def _eps_is_freq_independent(sim) -> bool:
@@ -1532,13 +1584,15 @@ def _eps_is_freq_independent(sim) -> bool:
 
 
 def _mode_solver_monitor_data(sim, mon):
-    """ModeSolverMonitor to ModeSolverData: solve the modes on the monitor plane with tidy3d's own
-    local mode solver.
-
-    OpenEM does not do mode solving; this only connects a notebook's incidental mode-solve need to
-    Tidy3D's solver.
+    """ModeSolverMonitor to ModeSolverData: the modes on the monitor plane, from the mode solver of
+    the library the simulation is made with. A failure for a Tidy3D simulation is reported and
+    leaves the monitor without data.
     """
+    if is_own(sim):
+        from openem.scene import boundaries, guided
+        return guided.solver_data(sim, boundaries.build_grid(sim), mon)
     try:
+        import tidy3d as td
         from tidy3d.plugins.mode import ModeSolver
         ms = ModeSolver(simulation=sim, plane=td.Box(center=mon.center, size=mon.size), mode_spec=mon.mode_spec,
                         freqs=list(np.atleast_1d(np.asarray(mon.freqs, dtype=float))), direction=mon.direction,
@@ -1572,7 +1626,7 @@ def _perm_data(sim, sc, mon):
     scale, but Adam's eps defaults to 1e-8 and our gradient was only of order 1e-7, which breaks
     that invariance.
     """
-    from tidy3d.components.data.data_array import ScalarFieldDataArray
+    lib = library(sim)
     from openem.scene import media as _media
     grid = sim.discretize_monitor(mon)
     fs = np.atleast_1d(np.asarray(mon.freqs, float))
@@ -1625,9 +1679,9 @@ def _perm_data(sim, sc, mon):
             mask3.ravel()[np.asarray(pecarr, dtype=np.int64)] = True
             sub = np.where(mask3[np.ix_(idx[0], idx[1], idx[2])][..., None],
                            -1.0e8, sub)
-        out[key] = ScalarFieldDataArray(
+        out[key] = lib.ScalarFieldDataArray(
             sub.astype(complex), coords=dict(x=xc, y=yc, z=zc, f=fs))
-    return td.PermittivityData(monitor=mon, grid_expanded=grid, **out)
+    return lib.PermittivityData(monitor=mon, grid_expanded=grid, **out)
 
 
 def _diffraction_data(sim, sc, mon, ours, pinc):
@@ -1651,7 +1705,7 @@ def _diffraction_data(sim, sc, mon, ours, pinc):
     if key not in ours or float(pinc.max()) <= 0:
         return None
     try:
-        from tidy3d.components.data.data_array import DiffractionDataArray
+        lib = library(sim)
         ph = np.asarray(ours[key])                      # (4, nf, n1, n2) raw phasors
         _dbg(f"{mon.name} diffraction phasor shape {ph.shape} (4, nf, n_t1, n_t2)")
         # **Phase convention**: the raw phasors carry one extra arg(field_norm) relative to Tidy3D's
@@ -1833,13 +1887,13 @@ def _diffraction_data(sim, sc, mon, ours, pinc):
                     Et[ii,jj,fi] = et*s; Ep[ii,jj,fi] = ep*s
                     Ht[ii,jj,fi] = ht*s; Hp[ii,jj,fi] = hp*s
         coords = dict(orders_x=ox, orders_y=oy, f=fs)
-        da = lambda v: DiffractionDataArray(v, coords=coords)
+        da = lambda v: lib.DiffractionDataArray(v, coords=coords)
         z0 = np.zeros((nox, noy, nf), complex)
-        return td.DiffractionData(
+        return lib.DiffractionData(
             monitor=mon, Etheta=da(Et), Ephi=da(Ep), Er=da(z0),
             Htheta=da(Ht), Hphi=da(Hp), Hr=da(z0),
             sim_size=(Lt1/UM_, Lt2/UM_), bloch_vecs=(_bv(t1), _bv(t2)),
-            medium=td.Medium(permittivity=n_mon ** 2))
+            medium=lib.Medium(permittivity=n_mon ** 2))
     except Exception as e:
         print(f"[openem] assembling the diffraction data of {mon.name} failed: {type(e).__name__}: {str(e)[:80]}")
         return None
@@ -2003,7 +2057,7 @@ def _fieldtime_data(sim, sc, mon, ours):
     """FieldTimeData: ``tim:<name>`` of shape (nc, nslots, ni, nj, nk) turned into a time-domain
     array per component.
     """
-    from tidy3d.components.data.data_array import ScalarFieldTimeDataArray
+    lib = library(sim)
     spec = {m.name: m for m in sc.field_time_monitors}.get(mon.name)
     if spec is None:
         return None
@@ -2038,12 +2092,12 @@ def _fieldtime_data(sim, sc, mon, ours):
         v = colocate.interp_to(v, src, tgt)               # (nslots, x, y, z)
         v = np.moveaxis(v, 0, -1)                          # (x, y, z, t)
         # a run with a phase shift between the cells of a periodic axis records complex fields
-        comps[comp] = ScalarFieldTimeDataArray(
+        comps[comp] = lib.ScalarFieldTimeDataArray(
             v.astype(complex) if np.iscomplexobj(v) else v.astype(float),
             coords=dict(x=xc, y=yc, z=zc, t=ts))
     if not comps:
         return None
-    return td.FieldTimeData(monitor=mon, grid_expanded=grid, **comps)
+    return lib.FieldTimeData(monitor=mon, grid_expanded=grid, **comps)
 
 
 

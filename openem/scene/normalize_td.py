@@ -9,8 +9,12 @@ Shared by :func:`projection.field_data`, the docstring of ``modes.amplitudes`` a
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
-import tidy3d as td
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 
 def normalization(sim: td.Simulation, freqs: np.ndarray) -> np.ndarray:

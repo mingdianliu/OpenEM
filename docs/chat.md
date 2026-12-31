@@ -264,7 +264,7 @@ from openem import antennas, spec, rf
 made = antennas.patch_antenna(2.45e9, permittivity=4.4, thickness=1.6e-3, loss_tangent=0.02)
 description = made["description"]                  # 或者自己写的一份：json.load(open("my_antenna.json"))
 
-built = spec.build(description)                    # 检查、生成网格，得到 td.Simulation 和端口
+built = spec.build(description)                    # 检查、生成网格，得到 em.Simulation 和端口
 print(built.notes, built.warnings)                 # 程序替你定了什么（留多少空气、仿真多久），以及要注意的地方
 
 data = rf.solve(built.sim, built.ports, built.freqs, drive=built.drive)
@@ -275,15 +275,15 @@ for dip in rf.resonances(data.freqs, s11):         # 反射系数的每个谷和
 data.to_touchstone("patch.s1p")
 ```
 
-已经有一个 `td.Simulation` 的话，不需要仿真描述，端口可以直接加：
+已经有一个 `em.Simulation`（或者 Tidy3D 的 `td.Simulation`）的话，不需要仿真描述，端口可以直接加：
 
 ```python
 import numpy as np
 
 port = rf.LumpedPort(name="feed", center=(0, -4000, -397), size=(2460, 0, 794),
-                     voltage_axis=2, impedance=50)                 # 长度单位跟着 Tidy3D，是 µm
+                     voltage_axis=2, impedance=50)                 # 长度单位和仿真里一样，是 µm
 data = rf.solve(sim, [port], freqs=np.linspace(4e9, 12e9, 161))
-fields = data.sim_data["feed"]                     # 激励这个端口那次运行的 td.SimulationData
+fields = data.sim_data["feed"]                     # 激励这个端口那次运行的 SimulationData
 ```
 
 `sim` 里不放激励源，由端口提供激励。`rf.solve` 对每个被激励的端口各跑一次，其余端口接它自己的阻抗。
@@ -294,7 +294,7 @@ fields = data.sim_data["feed"]                     # 激励这个端口那次运
 ```python
 data = rf.solve_together(built.sim, built.ports, built.freqs, delays={"1_1": 0.0, "2_1": 23e-12})
 gamma = data.active_reflection("2_1")              # 有源反射系数：别的阵元也在辐射时，这个端口看到的反射
-fields = data.sim_data                             # 这一次运行的 td.SimulationData，远场从这里算
+fields = data.sim_data                             # 这一次运行的 SimulationData，远场从这里算
 ```
 
 延时和阵元的位置成正比，波束就偏向那个方向，而且各个频率一起偏。场是线性的，这一次运行等于每个端口
@@ -526,8 +526,8 @@ OpenEM 改成每隔几步记一次，间隔取所有端口的记录刚好能一�
 平均**），界面可以落在格子中间的任意位置，同样的网格下误差小得多。教程里的硅波导是个例子：芯层厚
 0.22 µm，在 0.05 µm 的网格上只有 4.4 格，阶梯化把基模的有效折射率从 2.39 算成 2.58。
 
-Tidy3D 的 subpixel 平均在本地由附加包 `tidy3d-extras` 完成，它需要 Flexcompute 的许可。没装或者没有
-许可时，OpenEM 用自己的实现：
+用 `openem.em` 写的仿真和仿真描述，平均都由 OpenEM 自己算。传进来的是 `td.Simulation` 时，可以由附加包
+`tidy3d-extras` 完成（需要 Flexcompute 的许可）；没装或者没有许可，也用 OpenEM 自己的实现：
 
 - **平均的范围。** Yee 网格上每个电场分量在一条棱上。它的介电常数在围绕这条棱的双棱锥里平均：两个顶点
   是棱的两端，底面是共用这条棱的四个格子的中心连成的矩形。所有棱的双棱锥正好不重叠地填满空间。
@@ -545,7 +545,7 @@ Tidy3D 的 subpixel 平均在本地由附加包 `tidy3d-extras` 完成，它需�
 - **边界处。** 周期方向上，第一条网格线上的平均范围接到区域的另一头。朝着 PML 的方向，物体在进入吸收层
   之前两格的截面被一直延伸进去，让吸收层里的介质沿法向不变（和 Tidy3D 的做法一致）。
 - **金属不平均。** 介电常数实部小于 1 的材料和理想导体都按阶梯化处理。对前一类，这也是 Tidy3D 的默认做法；
-  理想导体 Tidy3D 默认做共形处理，并为此把时间步长缩小 30%。OpenEM 不做共形处理，所以按描述格式搭出来的
+  理想导体 Tidy3D 默认做共形处理，并为此把时间步长缩小 30%。OpenEM 默认不做共形处理，所以按描述格式搭出来的
   仿真把理想导体明确设成阶梯化，不留这 30%（直接传进来的 Tidy3D 仿真，时间步长按它自己的设置）。具体规则是：
   一个格子里只要有金属和别的材料同时出现，整格就取场分量所在位置的那种材料，不做任何混合（介电常数
   实部为负时，上面两种平均都没有物理意义）。金属只挨着一种介质的格子，这样取出来的值和附加包相同；
@@ -738,7 +738,7 @@ POST /api/nodes/tasks/<id>/done       {"info": {"cells", "time_steps", "seconds"
 - **贴片天线的设计公式** [3] 给的是起点，谐振频率一般准到百分之几，仿真之后按结果再调尺寸。自带的模板是探针
   馈电；微带线馈电的贴片有一个自带示例（Sheen 等人 1990 年的那个 [2]），但没有做成可调的模板。
 - **仿真描述里的材料**只有不随频率变化的介电常数、损耗角正切和电导率。色散材料、各向异性材料要用
-  `td.Simulation`。
+  `openem.em` 写成 Python 脚本。
 - **损耗角正切只在频段中点成立。** 损耗是折算成一个不随频率变化的电导率来算的，取的是让损耗角正切在频段
   中点正好等于给定值的那个电导率。偏离中点，等效的损耗角正切按「中点频率 ÷ 该频率」变化：1–10 GHz 的
   频段里写 0.02，在 1 GHz 相当于 0.11，在 10 GHz 相当于 0.011。频段的最高频率超过最低频率的两倍时，

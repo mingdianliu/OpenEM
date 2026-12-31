@@ -15,9 +15,10 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-import tidy3d as td
 
 from openem.nb import backend as cnb
+
+td = pytest.importorskip("tidy3d")
 
 
 def _sim(medium):

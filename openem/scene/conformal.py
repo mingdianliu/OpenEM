@@ -51,9 +51,9 @@ Inside the absorbing layers the staircase stays.
 from __future__ import annotations
 
 import itertools
+from typing import TYPE_CHECKING
 
 import numpy as np
-import tidy3d as td
 
 from openem import knobs
 from openem.model import Conformal
@@ -61,7 +61,11 @@ from openem.ports import ATTRS_KEY, CONFORMAL
 from openem.scene import geometry as _geometry
 from openem.scene import media
 from openem.scene._util import E_KEYS
+from openem.scene.kinds import is_a, name_of
 from openem.scene.poles import is_pec_like
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 #: What a point is in: nothing that conducts, a conductor that stays a staircase, or a perfect
 #: conductor with a volume.
@@ -83,6 +87,12 @@ C_0 = 299792458.0
 LO, HI = slice(0, -1), slice(1, None)
 
 
+def _treats_conductors(subpixel) -> bool:
+    """Whether the averaging of a simulation (True, False or a ``SubpixelSpec``) covers perfect
+    conductors; True stands for the default of a ``SubpixelSpec``, which does."""
+    return type(subpixel.pec).__name__ == "PECConformal" if hasattr(subpixel, "pec") else bool(subpixel)
+
+
 def wanted(sim: td.Simulation) -> bool:
     """Whether ``sim`` is to have the conformal treatment: its perfect conductors are set to
     ``PECConformal`` (which is what gives it the time step), and it asks for it
@@ -90,7 +100,7 @@ def wanted(sim: td.Simulation) -> bool:
     ``OPENEM_PEC=conformal`` gives it to every simulation set to ``PECConformal``, Tidy3D's
     default; ``OPENEM_PEC=staircase`` to none."""
     mode = knobs.env("PEC")
-    if mode == "staircase" or type(sim._subpixel.pec).__name__ != "PECConformal":
+    if mode == "staircase" or not _treats_conductors(sim.subpixel):
         return False
     if mode == "conformal":
         return True
@@ -119,13 +129,13 @@ def _parts(sim: td.Simulation, margins) -> list:
     sheets with a thickness, round shapes that are no conductors a little larger."""
     out = []
     for st in sim.scene.sorted_structures:
-        if isinstance(st.medium, td.Medium2D):
+        if is_a(st.medium, "Medium2D"):
             continue
         shape = media.with_thickness(st.geometry, margins)
         sheet = shape is not st.geometry
         if not is_pec_like(st.medium):
             shape, kind = media.with_round_surface_out(shape, margins), FREE
-        elif type(st.medium) is td.PECMedium and not sheet:
+        elif name_of(st.medium) == "PECMedium" and not sheet:
             kind = PERFECT
         else:
             kind = OTHER

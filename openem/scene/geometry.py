@@ -38,14 +38,16 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
+from typing import TYPE_CHECKING
 
 import numpy as np
-import tidy3d as td
-from tidy3d.components import boundary as _td_boundary
-from tidy3d.components.medium import AnisotropicMediumFromMedium2D
 
 from openem import mixing
+from openem.scene.kinds import is_a, is_own, name_of
 from openem.scene.poles import is_pec_like
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 #: Bump when the averaging changes, so that mode profiles kept on disk are not reused.
 VERSION = "native-6"
@@ -58,19 +60,19 @@ _CACHE_SIZE = 3
 
 def shapes_of(geometry) -> list:
     """The :mod:`openem.mixing` shapes a Tidy3D geometry is made of, in Tidy3D's length unit."""
-    kind = type(geometry)
-    if kind is td.GeometryGroup:
+    kind = name_of(geometry)
+    if kind == "GeometryGroup":
         return [s for g in geometry.geometries for s in shapes_of(g)]
-    if kind is td.Box:
+    if kind == "Box":
         lo, hi = geometry.bounds
         return [mixing.Box(lo, hi)]
-    if kind is td.Sphere:
+    if kind == "Sphere":
         return [mixing.Sphere(geometry.center, geometry.radius)]
-    if kind is td.Cylinder and geometry.sidewall_angle == 0:
+    if kind == "Cylinder" and geometry.sidewall_angle == 0:
         c, half = geometry.center[geometry.axis], 0.5 * geometry.length
         return [mixing.Cylinder(geometry.center, geometry.radius, geometry.axis, c - half,
                                 c + half)]
-    if kind is td.PolySlab:
+    if kind == "PolySlab":
         return [_prism(geometry)]
     lo, hi = geometry.bounds
     return [mixing.Sampled(_inside(geometry), lo, hi)]
@@ -81,9 +83,15 @@ def _prism(slab) -> mixing.Prism | mixing.SlantedPrism:
     lo_w, hi_w = slab.slab_bounds
     if slab.sidewall_angle == 0 or lo_w == hi_w:
         # the outline with its arcs, if it has any, drawn as short edges
-        return mixing.Prism(np.asarray(slab._discretized_reference_polygon), slab.axis, lo_w, hi_w)
+        outline = slab.reference_polygon if is_own(slab) else slab._discretized_reference_polygon
+        return mixing.Prism(np.asarray(outline), slab.axis, lo_w, hi_w)
     return mixing.SlantedPrism(np.asarray(slab.base_polygon), np.asarray(slab.top_polygon),
                                slab.axis, lo_w, hi_w)
+
+
+#: What the operations of a ``ClipOperation`` make of being inside either shape.
+_COMBINE = {"union": np.logical_or, "intersection": np.logical_and,
+            "difference": lambda a, b: a & ~b, "symmetric_difference": np.logical_xor}
 
 
 def _inside(geometry):
@@ -93,22 +101,22 @@ def _inside(geometry):
     which it handles for a mesh of points only. A geometry made of others is therefore taken
     apart here, so that such a slab in it is looked at by :class:`openem.mixing.SlantedPrism`.
     """
-    kind = type(geometry)
-    if kind is td.PolySlab and geometry.sidewall_angle != 0:
+    kind = name_of(geometry)
+    if kind == "PolySlab" and geometry.sidewall_angle != 0:
         return _prism(geometry).inside
-    if kind is td.ClipOperation:
+    if kind == "ClipOperation":
         first, second = _inside(geometry.geometry_a), _inside(geometry.geometry_b)
-        return lambda x, y, z: geometry._bit_operation(first(x, y, z), second(x, y, z))
-    if kind is td.Transformed:
+        return lambda x, y, z: _COMBINE[geometry.operation](first(x, y, z), second(x, y, z))
+    if kind == "Transformed":
         base, back = _inside(geometry.geometry), np.asarray(geometry.inverse)
 
         def moved(x, y, z):
             pts = back @ np.stack([np.ravel(x), np.ravel(y), np.ravel(z), np.ones(np.size(x))])
             return base(*pts[:3]).reshape(np.shape(x))
         return moved
-    if kind is td.GeometryArray:
+    if kind == "GeometryArray":
         return _inside(geometry._geometry_group)
-    if kind is td.GeometryGroup:
+    if kind == "GeometryGroup":
         parts = [_inside(g) for g in geometry.geometries]
         return lambda x, y, z: np.any([part(x, y, z) for part in parts], axis=0)
     return geometry.inside
@@ -142,7 +150,7 @@ def _is_sheet(medium) -> bool:
     """Whether ``medium`` is the volume medium Tidy3D puts in place of a 2D material. Its
     structure has no thickness, so averaging over volumes would drop it without a word; it is
     staircased instead, which gives it to the field components that lie on the sheet."""
-    return isinstance(medium, AnisotropicMediumFromMedium2D)
+    return is_a(medium, "AnisotropicMediumFromMedium2D")
 
 
 def _media(sim: td.Simulation) -> tuple[list, list[int]]:
@@ -174,6 +182,11 @@ def _media(sim: td.Simulation) -> tuple[list, list[int]]:
     return media, index
 
 
+#: How many cells inside an absorbing layer that extrudes the structures their cross-section is
+#: taken.
+CLIPPING_MARGIN = 2
+
+
 def clip_lines(sim: td.Simulation) -> tuple:
     """Per axis ``(lo, hi)``: the grid lines beyond which structures are extruded into an
     absorbing layer, or None.
@@ -181,7 +194,6 @@ def clip_lines(sim: td.Simulation) -> tuple:
     A layer that has ``extrude_structures`` set gives every structure within two cells of it the
     cross-section it has two cells inside, all the way through the layer.
     """
-    margin = getattr(_td_boundary, "CLIPPING_MARGIN", 2)
     out = []
     for a, name in enumerate("xyz"):
         n_lines = np.asarray(getattr(sim.grid.boundaries, name)).size
@@ -190,7 +202,7 @@ def clip_lines(sim: td.Simulation) -> tuple:
         for side, bnd in enumerate((edge.minus, edge.plus)):
             n = int(sim.num_pml_layers[a][side])
             if n > 0 and getattr(bnd, "extrude_structures", False):
-                pair.append(n + margin if side == 0 else n_lines - 1 - n - margin)
+                pair.append(n + CLIPPING_MARGIN if side == 0 else n_lines - 1 - n - CLIPPING_MARGIN)
             else:
                 pair.append(None)
         out.append(tuple(pair))

@@ -1,13 +1,15 @@
 # 代码结构
 
-一句话：`scene/` 把 Tidy3D 的 `Simulation` 翻译成一份纯 numpy 的场景数据，`solver.py` 带着
-`kernels/*.cu` 把它在 GPU 上推完，`nb/` 负责接住 notebook 的调用并把结果组装回 `td.SimulationData`。
+一句话：`scene/` 把一个 `Simulation`（OpenEM 自己的 `openem.em`，或者 Tidy3D 的）翻译成一份纯 numpy 的
+场景数据，`solver.py` 带着 `kernels/*.cu` 把它在 GPU 上推完，`nb/` 组装出 `SimulationData`，并接住为 Tidy3D
+写的脚本和 notebook 的调用。
 
 一次求解的数据流：
 
 ```
-td.Simulation
-   │  scene.from_simulation()          取用客户端算好的网格 / 光栅化 / 材料（没装附加包时材料由 OpenEM 自己平均），单位 µm → 米
+em.Simulation 或 td.Simulation
+   │  scene.from_simulation()          网格、光栅化、材料：em 对象由 OpenEM 自己算；td 对象取用客户端算好的
+   │                                   （没装附加包时材料由 OpenEM 自己平均）。单位 µm → 米
    ▼
  Scene（纯 numpy 的数据模型，model.py）
    │                                   在内存里直接交给求解器；只有 OPENEM_SUBPROCESS=1 时先存成 scene.npz
@@ -18,7 +20,7 @@ td.Simulation
  原始相量 / 时域序列
    │  normalize + td_readout           零拟合换算到 Tidy3D 的口径
    ▼
- td.SimulationData                     nb/backend.py 组装，下游 API 原样可用
+ SimulationData                        nb/backend.py 组装；输入是哪个库的对象，结果就用哪个库的
 ```
 
 ## 目录树
@@ -27,7 +29,12 @@ td.Simulation
 openem/
 ├── __init__.py            包入口：install() 装钩子，run() 直接解一个 Simulation；模块边界写在它的 docstring 里
 │
-├── scene/                 td.Simulation → Scene。允许 import tidy3d 的两处之一，也是单位换算的地方
+├── em/                    OpenEM 自己的仿真对象和结果对象，类名、字段和单位与 Tidy3D 的一样
+├── scene/                 Simulation → Scene，也是单位换算的地方
+│   ├── kinds.py           按类名认对象，所以两种库的对象走同一套代码，不用 import tidy3d
+│   ├── waves.py           平面波源的方向、偏振和场
+│   ├── beams.py           高斯光束源的场
+│   ├── guided.py          仿真里一个截面上的导波模式：取出截面交给 waveguide.py，换算单位并按功率归一化
 │   ├── build.py           把 media / boundaries / sources / monitors 拼成一个 Scene
 │   ├── media.py           ε 与电导率，以及材料类型的 fail closed
 │   ├── poles.py           材料 → 极点表（只和材料有关，不涉及网格）
@@ -41,7 +48,7 @@ openem/
 │   ├── projection.py      远场投影监视器拆成六个面的近场监视器，变换本身交给客户端
 │   ├── modulation.py      时变介质（modulation_spec）的提取与 fail closed
 │   ├── subpixel.py        local subpixel 的全局开关，以及 subpixel 平均由谁来算（附加包还是 OpenEM 自己）
-│   ├── geometry.py        OpenEM 自己的 subpixel 平均：把 Tidy3D 的结构交给 mixing.py，得到每个分量的 ε
+│   ├── geometry.py        OpenEM 自己的 subpixel 平均：把仿真里的结构交给 mixing.py，得到每个分量的 ε
 │   ├── meshing.py         OpenEM 自己的网格：从结构里收集要求交给 mesh.py，网格线再写回 Simulation
 │   ├── ports.py           集总端口：从 sim.attrs 读出来，落到网格上
 │   ├── surface.py         真实金属的表面损耗：金属仍是理想导体，表面电阻（或整个频段上的表面阻抗）加在贴着表面的 H 上
@@ -52,8 +59,8 @@ openem/
 │   ├── cache.py           磁盘缓存的公共件：数组哈希、缓存目录、原子写
 │   └── _util.py           Yee 坐标、分量键、符号、平面索引这些小工具
 │
-├── nb/                    notebook 接入层。允许 import tidy3d 的另一处
-│   ├── backend.py         接住 web.run：建场景 → 求解 → 归一化 → 组装 td.SimulationData
+├── nb/                    运行、组装结果，以及 Tidy3D 脚本和 notebook 的接入
+│   ├── backend.py         openem.run 和被接管的 web.run：建场景 → 求解 → 归一化 → 组装 SimulationData
 │   ├── solve_worker.py    解一个场景（内存里的，或者 scene.npz），结果存成 ours.npz，也可当子进程用
 │   ├── autograd_hook.py   钩子本体：接管 tidy3d 的正向 / 伴随入口，以及 Job / Batch 壳
 │   └── shapegrad.py       几何参数的伴随梯度，改走 ε 图扰动的离散链式法则
@@ -85,7 +92,7 @@ openem/
 ├── tfsf1d.py              TFSF 盒的 1D 辅助网格
 ├── tfsf_oblique.py        斜入射 TFSF：辅助线沿 k̂，盒壳按投影位置插值
 ├── oblique.py             周期单元里斜入射的平面波：每个频率的角度、一次运行能覆盖的频段、源随频率的修正（只见 numpy）
-├── waveform.py            源的时间波形与频谱，转调 Tidy3D 不自己实现
+├── waveform.py            源的时间波形与频谱：调用仿真里脉冲对象自己的函数，逐步采样成表
 ├── serialize.py           Scene 的 npz 存取
 ├── results.py             求解结果的数据类
 ├── knobs.py               60 个 OPENEM_* 环境变量的总表：默认值、类别、用途
@@ -96,6 +103,8 @@ openem/
 ├── mesh.py                渐变直角网格生成：界面上的固定线、每段的最大步长、相邻格的尺寸比（只见 numpy）
 ├── raster.py              各种形状在一个平均体积里占多少体积（只见 numpy）
 ├── mixing.py              subpixel 平均：按体积分数和界面法向混合出每格的 ε（只见 numpy）
+├── waveguide.py           波导模式：在 Yee 网格的一个截面上解特征值问题，直波导、弯曲波导、斜穿过截面的波导（只用 numpy 和 scipy）
+├── gradient.py            em.Simulation 的梯度：再跑一次把模式（或点源）从监视器发回去的仿真，两份场相乘
 ├── spec.py                用纯数据写的仿真描述：检查、补默认值、建成 Simulation（用 OpenEM 自己的网格）
 ├── wideband.py            在一个频段上拟合弛豫项：虚部不随频率变的介电常数、(jω)^(-1/2)（只见 numpy）
 ├── farfield.py            远场：包住结构的长方体表面上的场 → 方向图、方向性系数、辐射功率（只见 numpy）
@@ -151,11 +160,12 @@ openem/
 
 这两条不是风格偏好，是测试锁着的硬约束，改动时不要绕过：
 
-- **只有 `scene/` 与 `nb/` 能 import tidy3d**（`tests/test_no_tidy3d_leak.py` 锁住求解链路）。
-  例外都是函数内的延迟 import：`normalize.py` 里有一处，只有「云端没做源归一化」那几例会走到；
-  `rf.py`、`spec.py` 和 `ui/` 是面向用户的入口，要用到 Tidy3D 的对象时才在函数里 import，
-  所以检查一份仿真描述、设计贴片天线、读写项目文件夹这些事，在没装 tidy3d 的机器上也能做。
-  这样求解器本身不依赖 tidy3d 的版本，`td_readout` 之类也能在没有 `scene/` 的环境里单独跑。
+- **除了 `nb/autograd_hook.py` 和 `nb/shapegrad.py`，没有模块在顶层 import tidy3d**
+  （`tests/test_no_tidy3d_leak.py` 锁住求解链路，以及从仿真描述到结果的整条链路）。
+  其余都是函数内的延迟 import，只有输入是 Tidy3D 的对象时才会走到。`scene/` 按类名认对象
+  （`scene/kinds.py`），不用 `isinstance(x, td.X)`。所以没装 tidy3d 的机器上，对话页面、仿真描述和
+  `openem.em` 写的脚本都能用；求解器本身也不依赖 tidy3d 的版本，`td_readout` 之类还能在没有
+  `scene/` 的环境里单独跑。
 - **只有求解链路的少数模块能 import cupy**：`solver`、`device`、`device_tables`、`sources_setup`、
   `monitors_setup`、`dispersion_setup`、`pitch`、`coeffs`、`fusion`、`readout`
   （`setup_tables` 只是它们的再导出 shim），`tfsf1d` 只在可选的 GPU 路径里局部 import。

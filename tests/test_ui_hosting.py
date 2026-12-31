@@ -366,7 +366,6 @@ def small_patch():
 
 
 def test_a_small_antenna_from_end_to_end_on_the_numpy_solver(tmp_path, monkeypatch):
-    pytest.importorskip("tidy3d")
     from openem.nb import backend, solve_worker
 
     monkeypatch.setenv("OPENEM_ENGINE", "cpu")

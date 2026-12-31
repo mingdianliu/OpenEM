@@ -93,7 +93,6 @@ def _wave(num_steps: int, dt: float, f0: float, fwidth: float) -> Waveform:
 # ------------------------------------------------------------ 1. the field at a rim
 
 def test_the_field_at_a_rim_on_a_square_lattice():
-    pytest.importorskip("tidy3d")
     from openem.scene import rim
     assert rim.STOP == pytest.approx(290.8, rel=1e-4)
     field = rim.rim_field(ONE, ONE, ONE, ONE)
@@ -135,7 +134,6 @@ def test_a_strip_loses_what_the_closed_form_of_a_thin_foil_says(cells):
     rims, its two faces lose ``(2 / a) ln((2 a - s) / s)`` times Rs: with ``s = t / 290.8`` that
     is the resistance ``Rs ln(290.8 w / t) / (pi^2 w)`` of a foil of the width w, per length and
     for the whole current. The strip here is ``cells`` wide on a square lattice."""
-    pytest.importorskip("tidy3d")
     from openem.scene import rim
     field = rim.rim_field(ONE, ONE, ONE, ONE)
     half, far = cells // 2, 80
@@ -198,7 +196,6 @@ def _rim_by_hand(grid: Grid, line: int, level: int, across: int, normal: int, ou
 
 
 def test_the_rims_of_a_sheet_with_a_thickness():
-    pytest.importorskip("tidy3d")
     from openem.scene import surface
     shape = (14, 13, 9)
     grid = _grid([_uneven(n, s) for n, s in zip(shape, (1, 2, 3))])
@@ -258,7 +255,6 @@ def test_the_rims_of_a_sheet_with_a_thickness():
 
 
 def test_what_is_not_a_rim():
-    pytest.importorskip("tidy3d")
     from openem.scene import surface
     shape = (14, 13, 9)
     edges = [np.arange(n + 1) * 1e-3 for n in shape]
@@ -388,7 +384,6 @@ def test_a_wave_along_a_strip_decays_as_its_static_field_says():
     """The strip of 10 um foil on cells of 0.5 mm loses most of its power at its two rims: two
     and a half times what its faces show on the grid. The wave in the solver decays at the rate
     that the static field of the same cross section gives with the terms of the rims in it."""
-    pytest.importorskip("tidy3d")
     rs, foil = 0.5, 10e-6
     want, faces_alone = _static_decay(rs, foil)
     assert want > 2.4 * faces_alone
@@ -419,7 +414,6 @@ def test_a_rim_that_hardly_conducts_does_not_run_away(monkeypatch):
     share the update runs away, so such an edge charges its permittivity too: the run stays
     finite and the strip loses between 4 and 10 % of its power on the way, of the size of
     what the foil loses."""
-    pytest.importorskip("tidy3d")
     from openem import model
 
     sc = _strip_line(0.5, 10e-6, steps=1200)
@@ -448,7 +442,6 @@ def test_a_strip_of_a_film_does_not_run_away(monkeypatch):
     before the curl stands for a permeability four times lower beside the rims, too fast for
     the time step; stepped after the curl, with the curl taking its share, the run stays
     finite."""
-    pytest.importorskip("tidy3d")
     from openem import model
 
     sc = _strip_line(2000.0, 10e-6, steps=1200)
@@ -467,7 +460,6 @@ def test_a_strip_of_a_film_does_not_run_away(monkeypatch):
 
 
 def test_the_rim_gives_the_same_answer_on_the_gpu_solver():
-    pytest.importorskip("tidy3d")
     pytest.importorskip("cupy")
     from openem import solver
     from openem.device import Kernels
@@ -514,7 +506,6 @@ def test_the_rim_gives_the_same_answer_on_the_gpu_solver():
 
 
 def test_the_edges_survive_the_scene_file_and_must_be_conducting(tmp_path):
-    pytest.importorskip("tidy3d")
     sc = _strip_line(0.5, 10e-6, steps=10)
     back = serialize.load(serialize.save(sc, tmp_path / "scene.npz"))
     for name in ("comp", "cell", "sigma", "edge_comp", "edge_cell", "edge_ohm"):
@@ -588,7 +579,7 @@ def test_the_thickness_of_a_lossy_metal(monkeypatch):
 
 
 def test_a_description_with_the_thickness_of_a_foil():
-    td = pytest.importorskip("tidy3d")
+    from openem import em
     from openem import spec as sp
 
     def line(metal, strip=3.0, band=(4, 6)):
@@ -608,7 +599,7 @@ def test_a_description_with_the_thickness_of_a_foil():
 
     built = sp.build(line({"conductivity": 5.8e7, "thickness": 0.035}))
     strip = {s.name: s.medium for s in built.sim.structures}["strip"]
-    assert type(strip) is td.LossyMetalMedium and strip.thickness == pytest.approx(35.0)
+    assert type(strip) is em.LossyMetalMedium and strip.thickness == pytest.approx(35.0)
     told = [t for t in built.notes if "surface resistance" in t]
     assert len(told) == 1 and "foil 0.035 mm thick" in told[0]
     assert not [t for t in built.warnings if "copper" in t]
@@ -652,7 +643,6 @@ def test_a_description_with_the_thickness_of_a_foil():
 def test_a_foil_drawn_with_its_thickness():
     """A box of metal as thick as a foil gets no rim and no edge correction: the builder says
     what that costs and how to write a sheet with a thickness in its place."""
-    pytest.importorskip("tidy3d")
     from openem import spec as sp
 
     def line(metal, foil=0.035, **mesh):

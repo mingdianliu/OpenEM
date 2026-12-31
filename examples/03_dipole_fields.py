@@ -10,7 +10,7 @@ Scene: a uniform medium of n=1.5 with no structures at all, an Ez-polarized poin
 origin, PML on all six faces. Two concentric box flux monitors (0.4 and 0.8 um on a side) enclose
 the dipole, and one frequency-domain field monitor sits on the z=0 plane.
 
-Why this is a real check: Tidy3D's PointDipole is a fixed current-density source, so amplitude=1
+Why this is a real check: a PointDipole is a fixed current-density source, so amplitude=1
 means a current moment of 1 A.um. Monitor data is normalized by the source spectrum by default,
 so the box flux reads out as "radiated power per unit squared current moment", which is exactly the
 Hertzian dipole result P = n.mu0.omega^2.(1 A.um)^2 / (12.pi.c). There is no free parameter here.
@@ -23,9 +23,9 @@ and |Ez| on the z=0 plane is exactly symmetric under swapping x and y, since the
 identical along the two axes.
 """
 import numpy as np
-import tidy3d as td
 
 import openem
+from openem import em
 
 C0 = 2.99792458e8            # speed of light in vacuum, m/s
 MU0 = 4.0e-7 * np.pi         # vacuum permeability, H/m
@@ -45,24 +45,22 @@ def row(values):
 
 
 def main():
-    openem.install()                       # from here on, td.web.run lands on the local GPU
-
-    sim = td.Simulation(
+    sim = em.Simulation(
         size=(2.0, 2.0, 2.0),
-        grid_spec=td.GridSpec.uniform(dl=0.02),
-        medium=td.Medium(permittivity=N_BG ** 2),
-        sources=[td.PointDipole(
+        grid_spec=em.GridSpec.uniform(dl=0.02),
+        medium=em.Medium(permittivity=N_BG ** 2),
+        sources=[em.PointDipole(
             center=(0, 0, 0), polarization="Ez",
-            source_time=td.GaussianPulse(freq0=FREQS[1], fwidth=0.25 * FREQS[1]))],
+            source_time=em.GaussianPulse(freq0=FREQS[1], fwidth=0.25 * FREQS[1]))],
         monitors=[
-            td.FluxMonitor(center=(0, 0, 0), size=(0.4, 0.4, 0.4), freqs=FREQS, name="inner"),
-            td.FluxMonitor(center=(0, 0, 0), size=(0.8, 0.8, 0.8), freqs=FREQS, name="outer"),
-            td.FieldMonitor(center=(0, 0, 0), size=(1.0, 1.0, 0), freqs=[FREQS[1]], name="fxy"),
+            em.FluxMonitor(center=(0, 0, 0), size=(0.4, 0.4, 0.4), freqs=FREQS, name="inner"),
+            em.FluxMonitor(center=(0, 0, 0), size=(0.8, 0.8, 0.8), freqs=FREQS, name="outer"),
+            em.FieldMonitor(center=(0, 0, 0), size=(1.0, 1.0, 0), freqs=[FREQS[1]], name="fxy"),
         ],
         run_time=2e-13,
-        boundary_spec=td.BoundarySpec.all_sides(td.PML()))
+        boundary_spec=em.BoundarySpec.all_sides(em.PML()))
 
-    sim_data = td.web.run(sim, task_name="dipole_fields")
+    sim_data = openem.run(sim, task_name="dipole_fields")
 
     p_ref = analytic_power(FREQS)
     p_in = np.asarray(sim_data["inner"].flux.values, dtype=float)

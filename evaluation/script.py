@@ -412,7 +412,8 @@ def built(parts: dict):
                  for a, pair in zip("xyz", boundaries.boundary_types(sim))}
         try:
             record, faces = sp.far_field_box("far_field", np.asarray(parts["far_field"]),
-                                             {"boundaries": kinds}, lo, hi, d_lo, d_hi, 1.0)
+                                             {"boundaries": kinds}, lo, hi, d_lo, d_hi, 1.0,
+                                             lib=td)
         except sp.SpecError as exc:
             raise ScriptError(str(exc)) from None
         sim = sim.updated_copy(monitors=list(sim.monitors) + faces)
@@ -447,11 +448,14 @@ def _confine() -> None:
 def _child(path: str) -> None:
     """What the process of :func:`apart` does: build the simulation of the script in a file
     and print it, with what was found, as one line of JSON."""
-    import tidy3d  # noqa: F401  (everything is imported before the process is confined)
+    import tidy3d                    # everything is imported before the process is confined
 
     from openem import antennas, mesh, rf, spec  # noqa: F401
     from openem.scene import boundaries, meshing  # noqa: F401
 
+    # the scripts are written with Tidy3D's classes, and the pulse they ask for goes into them
+    made = rf.default_source_time
+    rf.default_source_time = lambda freqs, lib=tidy3d: made(freqs, lib)
     code = pathlib.Path(path).read_text()
     _confine()
     try:

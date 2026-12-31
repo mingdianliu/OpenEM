@@ -536,13 +536,13 @@ def test_a_field_map_comes_with_the_structure(tmp_path):
     assert shown["patch"]["lo"] == [-6.225, -4.0, 0.794] and shown["patch"]["hi"] == [6.225, 12.0, 0.794]
 
 
-def _tank(td, f0: float, q_loaded: float, grows: float = 0.0):
+def _tank(f0: float, q_loaded: float, grows: float = 0.0):
     """A stand-in for the solver that returns monitor data assembled the way the real one
     assembles them. The port voltage is that of a lossy tank resonant at ``f0``, cut off long
     before run_time, as a run that stops at its shutoff level is; with ``grows`` it gains that
     many times ``e`` over the record on top, as the field of a run that diverges does."""
+    from openem import em, scene
     from openem import ports as pc
-    from openem import scene
     from openem.nb import backend
 
     def solver(sim, task_name="", verbose=False):
@@ -568,7 +568,7 @@ def _tank(td, f0: float, q_loaded: float, grows: float = 0.0):
         raw = np.zeros((1, n) + tuple(spec.box))                       # V/m, as the solver gives
         raw[0] = (volts * per_volt)[:, None, None, None]
         data = backend._fieldtime_data(sim, sc, mon, {f"tim:{name}": raw})
-        return td.SimulationData(simulation=sim, data=[data])
+        return em.SimulationData(simulation=sim, data=[data])
 
     return solver
 
@@ -577,10 +577,9 @@ def test_a_run_writes_everything_with_a_stand_in_for_the_solver(tmp_path, monkey
     """studio.run with the solver replaced by a stand-in (:func:`_tank`). Everything after the
     solver is the real thing: the S-parameters from the record, the files, and what the page and
     the language model are told."""
-    td = pytest.importorskip("tidy3d")
     from openem.nb import backend
     f0, q_loaded = 7.5e9, 20.0
-    solver = _tank(td, f0, q_loaded)
+    solver = _tank(f0, q_loaded)
 
     from openem.nb import solve_worker
 
@@ -623,7 +622,6 @@ def test_a_run_whose_field_grows_is_an_error(tmp_path, monkeypatch):
     """A run ends with an error and without results when the solver finds that it diverged, and
     when a port voltage ends larger than it was while the source was on. With periodic sides
     the error says where that comes from."""
-    td = pytest.importorskip("tidy3d")
     from openem.nb import backend
 
     def diverging(sim, task_name="", verbose=False):
@@ -650,7 +648,7 @@ def test_a_run_whose_field_grows_is_an_error(tmp_path, monkeypatch):
 
     # a gain of e to the 16 over the record, against the e to the 10 that the tank loses in
     # it: the voltage ends far above what the source put there
-    monkeypatch.setattr(backend, "run", _tank(td, 7.5e9, 20.0, grows=16.0))
+    monkeypatch.setattr(backend, "run", _tank(7.5e9, 20.0, grows=16.0))
     with pytest.raises(RuntimeError, match="the run diverged"):
         studio.run(patch(), tmp_path)
     assert not (tmp_path / "ports.npz").exists()
@@ -818,7 +816,6 @@ def test_an_answer_that_takes_long_is_fetched_by_asking_again(tmp_path):
 
 
 def test_from_a_sentence_to_results(tmp_path):
-    pytest.importorskip("tidy3d")
     app = Studio(tmp_path, model=fake_llm.reply, runner=write_results)
     pid = app.handle("POST", "/api/projects", {})[1]["project"]["id"]
 
@@ -969,7 +966,6 @@ def test_from_a_sentence_to_results(tmp_path):
 def test_the_setup_chat_reads_the_results_of_a_run(tmp_path):
     """For tuning and mesh checks the assistant of the set-up chat reads what the last run gave,
     with the description that run had."""
-    pytest.importorskip("tidy3d")
     seen = []
 
     def model(messages, tools):
@@ -1024,7 +1020,6 @@ def test_the_setup_chat_reads_the_results_of_a_run(tmp_path):
 
 
 def test_over_http(tmp_path):
-    pytest.importorskip("tidy3d")
     from openem.ui import server
 
     site = tmp_path / "site"

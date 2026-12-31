@@ -167,10 +167,7 @@
 
   <section>
     <h2 data-i18n="learn.fit.h">Where OpenEM fits</h2>
-    <p data-i18n-html="learn.fit.p">OpenEM takes a Tidy3D <code>Simulation</code> as it is. The Tidy3D client builds the grid, rasterizes
-      the geometry and computes the material arrays; OpenEM does the time stepping, the boundaries, the sources and the monitor
-      readout on your GPU, and hands back a real <code>SimulationData</code>. After <code>openem.install()</code>, an existing
-      script or notebook runs unchanged. The <a href="build.html">builder</a> writes such a script for you.</p>
+    <p data-i18n-html="learn.fit.p">In OpenEM a simulation is a Python script made of the objects in <code>openem.em</code>, or a description you give to the chat page. OpenEM builds the grid, averages the materials at interfaces, solves the waveguide modes, and does the time stepping and the monitor readout on your GPU. A Tidy3D <code>Simulation</code> works as well: after <code>openem.install()</code>, an existing script or notebook runs unchanged. The <a href="build.html">builder</a> writes a script for you.</p>
   </section>
 </main>
 <script src="assets/common.js"></script>

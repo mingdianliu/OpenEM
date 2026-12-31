@@ -53,7 +53,6 @@ def test_the_patch_description_is_a_valid_one():
 
 
 def test_the_patch_is_built():
-    pytest.importorskip("tidy3d")
     from openem.scene import meshing
 
     built = sp.build(antennas.patch_antenna(2.45e9, 4.4, 1.6e-3)["description"])

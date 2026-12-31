@@ -9,11 +9,12 @@ always left bitwise untouched.
 """
 import numpy as np
 import pytest
-import tidy3d as td
 
 from openem.scene.poles import (
     LOSSLESS_AXIS_RTOL, LOSSLESS_LOWFREQ_ADT_MAX, pole_residue,
     split_dc_pole, stabilize_lossless, trap_coeffs)
+
+td = pytest.importorskip("tidy3d")
 
 DT = 4.8366e-17     # dt of the probe grid
 

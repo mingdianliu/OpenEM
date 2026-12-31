@@ -78,9 +78,9 @@ import dataclasses
 import functools
 import math
 from fractions import Fraction
+from typing import TYPE_CHECKING
 
 import numpy as np
-import tidy3d as td
 
 from openem import wideband
 from openem.grid import ABSORBING, unravel_cells
@@ -88,7 +88,11 @@ from openem.model import SurfaceLoss
 from openem.scene import media, rim
 from openem.scene import wideband as scene_wideband
 from openem.scene._util import E_KEYS
+from openem.scene.kinds import is_a, name_of
 from openem.units import UM
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 __all__ = ["build", "edge_resistance", "edge_thickness", "foil_thickness",
            "magnetic_conductivity", "round_walls", "steps_loss", "surface_resistance"]
@@ -136,7 +140,7 @@ def _owners(sim: td.Simulation, pec: dict | None) -> tuple[list, dict | None]:
             kinds.append(st.medium)
     if not kinds:
         return kinds, None
-    perfect = any(type(st.medium) is td.PECMedium for st in sim.structures)
+    perfect = any(name_of(st.medium) == "PECMedium" for st in sim.structures)
     if len(kinds) == 1 and not perfect:
         return kinds, {key: np.zeros(pec[key].size, dtype=np.int64) for key in E_KEYS}
     # The metal of the structure at every place; the last entry, read by -1, is for none.
@@ -197,13 +201,13 @@ def round_walls(sim: td.Simulation) -> list[tuple]:
     found: list[tuple] = []
 
     def add(geometry) -> None:
-        if isinstance(geometry, td.GeometryGroup):
+        if is_a(geometry, "GeometryGroup"):
             for member in geometry.geometries:
                 add(member)
-        elif isinstance(geometry, td.ClipOperation):
+        elif is_a(geometry, "ClipOperation"):
             add(geometry.geometry_a)
             add(geometry.geometry_b)
-        elif type(geometry) is td.Cylinder and not geometry.sidewall_angle:
+        elif name_of(geometry) == "Cylinder" and not geometry.sidewall_angle:
             axis, centre = int(geometry.axis), np.asarray(geometry.center, dtype=np.float64) * UM
             half = 0.5 * float(geometry.length) * UM
             found.append((axis, centre, float(geometry.radius) * UM,

@@ -72,7 +72,6 @@ def test_the_tolerances_leave_room_for_the_default_grid():
 
 def test_every_reference_builds_on_a_mesh_that_needs_no_advice():
     sp = pytest.importorskip("openem.spec")
-    pytest.importorskip("tidy3d")
     for task in tk.TASKS:
         built = sp.build(task["reference"]())
         assert not [w for w in built.warnings if w.startswith("mesh:")], task["id"]

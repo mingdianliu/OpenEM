@@ -108,7 +108,7 @@ def test_lossy_metal_medium_is_told_apart_by_exact_type():
     assert media.is_lossy_metal(lossy) and media.is_pec_like(lossy)
     assert not media.is_lossy_metal(td.PECMedium())
     assert not media.is_pec_like(td.Medium(conductivity=10.0))
-    assert type(lossy) not in media.ALLOWED_SCALAR
+    assert type(lossy).__name__ not in media.ALLOWED_SCALAR
 
 
 def test_dispersive_medium_gets_poles_not_a_constant_eps():

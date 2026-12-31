@@ -12,16 +12,18 @@ the cells of every driven one. The grid arithmetic lives in :mod:`openem.ports`.
 from __future__ import annotations
 
 import dataclasses
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
-import tidy3d as td
 
 from openem import ports as ports_core
 from openem import waveform
 from openem.grid import Grid, ravel_cells
 from openem.model import PointDipole
 from openem.scene._util import E_KEYS
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 
 class PortPlan(NamedTuple):

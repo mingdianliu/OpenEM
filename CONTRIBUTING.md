@@ -3,14 +3,13 @@
 ## 先跑通测试
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev,tidy3d]"      # 不装 tidy3d 也能跑，和它对照的那些用例会跳过
 pytest tests -q -p no:randomly
 ```
 
-没有 GPU 的机器上，依赖 CUDA 的用例会自动跳过 —— 纯 CPU 跑下来是 554 项里 423 通过、131 跳过，
-**一条都不该失败**。跳过这么多是正常的：求解器主体要 CUDA，另有一批用例要读外部的参考数据
-（`OPENEM_TABLEA`），还有一条要拿 tidy3d-extras（Flexcompute 的附加包）做对照。没装 tidy3d-extras 时，
-subpixel 平均由 OpenEM 自己来算，相关的用例照常运行。带 GPU 时，要 CUDA 的那些也会运行。
+**一条都不该失败**，跳过一两百项是正常的：没有 GPU 时，要 CUDA 的用例会跳过；没装 tidy3d 时，和它的对象对照的用例会跳过；
+另有一批用例要读外部的参考数据（`OPENEM_TABLEA`），还有一条要拿 tidy3d-extras（Flexcompute 的附加包）做对照。
+GitHub 上的检查在两种环境里各跑一遍：装了 tidy3d 的，和没装的。
 
 ## 改动求解器代码的规矩
 
@@ -39,7 +38,7 @@ subpixel 平均由 OpenEM 自己来算，相关的用例照常运行。带 GPU �
 
 - Python ≥ 3.10，`ruff check openem tools --select F,E9` 必须干净。
 - 代码里的注释和 docstring 一律用英文；README 中英双语，`docs/` 目前是中文。
-- 模块边界见 `openem/__init__.py` 的 docstring：`scene/` 与 `nb/` 是唯一允许 import tidy3d 的地方，`device.py` 及少数几个模块才能 import cupy——`tests/test_no_tidy3d_leak.py` 与 `tests/test_no_cupy_leak.py` 锁着这两条。
+- 模块边界见 `openem/__init__.py` 的 docstring：tidy3d 只在 `scene/` 与 `nb/` 里、输入是 Tidy3D 的对象时才 import（`normalize.py` 有一处例外），`device.py` 及少数几个模块才能 import cupy——`tests/test_no_tidy3d_leak.py` 与 `tests/test_no_cupy_leak.py` 锁着这两条。
 
 ## 提交
 

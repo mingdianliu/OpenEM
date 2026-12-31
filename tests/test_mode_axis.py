@@ -11,11 +11,13 @@ from __future__ import annotations
 import dataclasses
 
 import numpy as np
-import tidy3d as td
+import pytest
 
 from openem import scene as scene_mod
 from openem import serialize
 from openem.model import ModeSource
+
+td = pytest.importorskip("tidy3d")
 
 FREQ0 = 2e14
 

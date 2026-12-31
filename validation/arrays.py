@@ -206,7 +206,7 @@ def _run_meta(work: pathlib.Path) -> dict:
     with np.load(files[-1]) as z:
         meta = json.loads(z["__meta"].item())
     start, end = (files[-1].with_name(name).stat().st_mtime
-                  for name in ("simulation.hdf5", "ours.npz"))
+                  for name in ("simulation.txt", "ours.npz"))
     return {**meta, "scene": meta["began"] - start, "solve": end - meta["began"]}
 
 

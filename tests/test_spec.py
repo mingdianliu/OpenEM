@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from openem import spec as sp
+from openem.scene import waves
 
 
 def patch():
@@ -195,7 +196,7 @@ def test_normalize_leaves_its_input_alone():
 # ---------------------------------------------------------------------------------------------
 
 def test_the_patch_antenna_is_built_on_its_own_grid():
-    td = pytest.importorskip("tidy3d")
+    from openem import em
     from openem.scene import meshing
 
     b = sp.build(patch())
@@ -207,7 +208,7 @@ def test_the_patch_antenna_is_built_on_its_own_grid():
     assert [type(e).__name__ for e in (sim.boundary_spec.z.minus, sim.boundary_spec.z.plus)] == [
         "PECBoundary", "PML"]
     assert [s.name for s in sim.structures] == ["substrate", "ground", "patch", "line"]
-    assert isinstance(sim.structures[1].medium, td.PECMedium)
+    assert isinstance(sim.structures[1].medium, em.PECMedium)
     assert sim.structures[0].medium.permittivity == 2.2
     x, y, z = meshing.domain_lines(sim)
     # the sheets lie on grid lines, three cells span the substrate
@@ -235,7 +236,7 @@ def test_the_patch_antenna_is_built_on_its_own_grid():
     assert np.any(np.abs(y + 16e3) < 1e-6)
     assert np.count_nonzero((x > -4135.0 + 1e-6) & (x < -1675.0 - 1e-6)) >= 1
     # air cells: a twentieth of the shortest wavelength
-    assert np.diff(z).max() <= td.C_0 / 12e9 / 20 * (1 + 1e-9)
+    assert np.diff(z).max() <= em.C_0 / 12e9 / 20 * (1 + 1e-9)
     assert any("run time" in n for n in b.notes)
     assert sim.run_time == pytest.approx(max(200 / 7e9, 30 / 2e9))
     assert not sim.sources and not sim.monitors
@@ -252,7 +253,7 @@ def test_the_patch_antenna_is_built_on_its_own_grid():
 
 
 def test_sources_monitors_and_shapes():
-    td = pytest.importorskip("tidy3d")
+    from openem import em
 
     d = {"unit": "um", "wavelength": {"min": 0.5, "max": 0.7, "points": 5},
          "materials": {"glass": {"permittivity": 2.25}, "lossy": {"permittivity": 4,
@@ -293,29 +294,29 @@ def test_sources_monitors_and_shapes():
     assert len(told) == 1 and "acts as a loss tangent of 0.04 at" in told[0]
     assert "and of 0.013 at" in told[0]
     src = sim.sources[0]
-    assert isinstance(src, td.PlaneWave) and src.direction == "-"
+    assert isinstance(src, em.PlaneWave) and src.direction == "-"
     assert src.pol_angle == pytest.approx(np.pi / 2) and src.center[2] == pytest.approx(0.6)
     flux, cut = sim.monitors
-    assert isinstance(flux, td.FluxMonitor) and len(flux.freqs) == 5
-    assert isinstance(cut, td.FieldMonitor)
-    assert cut.freqs[0] == pytest.approx(td.C_0 / 0.6)
+    assert isinstance(flux, em.FluxMonitor) and len(flux.freqs) == 5
+    assert isinstance(cut, em.FieldMonitor)
+    assert cut.freqs[0] == pytest.approx(em.C_0 / 0.6)
     assert not b.ports and b.drive == []
     assert type(sim.boundary_spec.x.plus).__name__ == "Periodic"
 
 
 def test_a_plane_wave_at_an_angle_is_built():
-    td = pytest.importorskip("tidy3d")
+    from openem import em
     from openem import oblique
 
     # head on: nothing of what an angle brings
     b = sp.build(cell())
-    assert not b.sim.attrs and isinstance(b.sim.boundary_spec.x.plus, td.Periodic)
-    assert b.sim.boundary_spec.z.plus.num_layers == td.PML().num_layers
+    assert not b.sim.attrs and isinstance(b.sim.boundary_spec.x.plus, em.Periodic)
+    assert b.sim.boundary_spec.z.plus.num_layers == em.PML().num_layers
     assert b.sim.sources[0].angle_theta == 0 and b.sim.sources[0].num_freqs != 1
     head_on_time = b.sim.run_time
 
     f0 = 10e9
-    turns = 12e3 * f0 * np.sin(np.radians(40.0)) / td.C_0     # the phase across 12 mm, in turns
+    turns = 12e3 * f0 * np.sin(np.radians(40.0)) / em.C_0     # the phase across 12 mm, in turns
     for source, theta, phi, pol, sign in (
             ({"angle": 40, "towards": "x"}, 40.0, 0.0, np.pi / 2, 1.0),
             ({"angle": -40, "towards": "x"}, -40.0, 0.0, np.pi / 2, -1.0),
@@ -326,10 +327,10 @@ def test_a_plane_wave_at_an_angle_is_built():
         assert np.degrees(src.angle_theta) == pytest.approx(theta) and src.angle_phi == phi
         assert src.pol_angle == pytest.approx(pol) and src.num_freqs == 1
         # the wave travels towards +x for a positive angle, whichever way it goes along z
-        assert src._dir_vector[0] == pytest.approx(sign * np.sin(np.radians(40.0)))
+        assert waves.travel(src)[0] == pytest.approx(sign * np.sin(np.radians(40.0)))
         x, y = b.sim.boundary_spec.x.plus, b.sim.boundary_spec.y.plus
-        assert isinstance(x, td.BlochBoundary) and x.bloch_vec == pytest.approx(sign * turns)
-        assert isinstance(y, td.Periodic)
+        assert isinstance(x, em.BlochBoundary) and x.bloch_vec == pytest.approx(sign * turns)
+        assert isinstance(y, em.Periodic)
     assert b.sim.attrs == {"openem": {oblique.BAND: [9.2e9, 10.8e9]}}
     # the pulse keeps its spectrum away from 6.43 GHz, where the wave runs along the surface;
     # that makes it narrower in frequency than head on, and the run longer by as much
@@ -348,15 +349,15 @@ def test_a_plane_wave_at_an_angle_is_built():
                             "phase by 92.6") for n in b.notes)
     assert any(n.startswith("absorbers: 14 cells thick along z") for n in b.notes)
     orders = b.sim.monitors[1]
-    assert isinstance(orders, td.DiffractionMonitor) and orders.normal_dir == "-"
+    assert isinstance(orders, em.DiffractionMonitor) and orders.normal_dir == "-"
     assert len(orders.freqs) == 9 and orders.center[2] == pytest.approx(-25e3)
 
     # towards the second of the two axes across the wave, with the field in the plane of incidence
     b = sp.build(cell(angle=30, towards="y"))
     src = b.sim.sources[0]
     assert src.angle_phi == pytest.approx(np.pi / 2) and src.pol_angle == 0.0
-    assert isinstance(b.sim.boundary_spec.x.plus, td.Periodic)
-    assert b.sim.boundary_spec.y.plus.bloch_vec == pytest.approx(8e3 * f0 * 0.5 / td.C_0)
+    assert isinstance(b.sim.boundary_spec.x.plus, em.Periodic)
+    assert b.sim.boundary_spec.y.plus.bloch_vec == pytest.approx(8e3 * f0 * 0.5 / em.C_0)
 
     # a band that reaches too close to where the wave runs along the surface
     with pytest.raises(sp.SpecError) as err:
@@ -379,7 +380,7 @@ def test_a_plane_wave_at_an_angle_is_built():
 
 
 def test_a_phase_between_cells_is_built():
-    td = pytest.importorskip("tidy3d")
+    from openem import em
 
     d = {"unit": "mm", "frequency": {"min": 8, "max": 12, "unit": "GHz", "points": 9},
          "objects": [{"name": "patch", "shape": "box", "center": [0, 0, 2], "size": [10, 8, 0],
@@ -392,24 +393,23 @@ def test_a_phase_between_cells_is_built():
                         "phase": {"x": 90, "y": -30}}}
     b = sp.build(d)
     edges = b.sim.boundary_spec
-    assert isinstance(edges.x.minus, td.BlochBoundary) and edges.x.plus.bloch_vec == 0.25
+    assert isinstance(edges.x.minus, em.BlochBoundary) and edges.x.plus.bloch_vec == 0.25
     assert edges.y.plus.bloch_vec == pytest.approx(-30 / 360)
-    assert isinstance(edges.z.minus, td.PECBoundary) and isinstance(edges.z.plus, td.PML)
-    assert edges.z.plus.num_layers == td.PML().num_layers and not b.sim.attrs
+    assert isinstance(edges.z.minus, em.PECBoundary) and isinstance(edges.z.plus, em.PML)
+    assert edges.z.plus.num_layers == em.PML().num_layers and not b.sim.attrs
     assert sum(n.startswith("boundaries: the fields of two neighbouring cells")
                for n in b.notes) == 2
     up = b.sim.monitors[0]
-    assert isinstance(up, td.DiffractionMonitor) and up.normal_dir == "+" and len(up.freqs) == 9
+    assert isinstance(up, em.DiffractionMonitor) and up.normal_dir == "+" and len(up.freqs) == 9
     # without a phase the cell is plainly periodic, as before
     d["boundaries"].pop("phase")
-    assert isinstance(sp.build(d).sim.boundary_spec.x.plus, td.Periodic)
+    assert isinstance(sp.build(d).sim.boundary_spec.x.plus, em.Periodic)
     d["monitors"][0]["position"] = 40
     with pytest.raises(sp.SpecError, match="lies outside the domain"):
         sp.build(d)
 
 
 def test_what_does_not_fit_is_refused():
-    pytest.importorskip("tidy3d")
 
     d = patch()
     d["ports"][0]["center"] = [-2.905, -40, 0.397]
@@ -446,7 +446,6 @@ def _line(width=0.4, min_cells=None, wall=True):
 def test_the_mesh_advice_names_what_to_set():
     """A narrow strip over its ground: with three cells across the board the cells under it are
     two thirds of its width, and the warning gives the setting that mends it."""
-    pytest.importorskip("tidy3d")
     for wall in (True, False):                     # a conducting wall, or a ground sheet
         coarse = sp.build(_line(wall=wall))
         thick = [w for w in coarse.warnings if "thick along z" in w]
@@ -475,7 +474,6 @@ def test_the_mesh_advice_names_what_to_set():
 def test_the_mesh_advice_leaves_a_probe_alone():
     """A strip that stands far from the wall it faces is a wire, not a line over a ground: the
     rule for the cells under a strip says nothing about it."""
-    pytest.importorskip("tidy3d")
 
     def guide(back):
         return {"unit": "mm", "frequency": {"min": 7, "max": 13},
@@ -494,7 +492,6 @@ def test_the_mesh_advice_leaves_a_probe_alone():
 def test_the_mesh_advice_wants_a_ground_under_the_whole_strip():
     """A narrow probe beside a wider sheet is no ground plane for it: the shorting wall of an
     inverted-F antenna gets no advice about the cells towards its feed strip."""
-    pytest.importorskip("tidy3d")
     d = {"unit": "mm", "frequency": {"min": 1.5, "max": 3.5},
          "objects": [{"name": "plate", "shape": "box", "center": [14, 0, 6], "size": [28, 14, 0],
                       "material": "pec"},
@@ -512,7 +509,6 @@ def test_the_mesh_advice_wants_a_ground_under_the_whole_strip():
 def test_the_mesh_advice_counts_the_cells_across_a_round_cavity():
     """A cylinder of a dielectric cut into metal: the warning gives the shift of its resonances
     from the number of cells across it, and the setting that brings it to 1 %."""
-    pytest.importorskip("tidy3d")
 
     def cavity(cells=None, material="pec"):
         d = {"unit": "mm", "frequency": {"min": 2, "max": 6},
@@ -570,7 +566,6 @@ def test_the_mesh_advice_names_what_two_close_edges_need():
     """The edges of the line lie 0.3065 mm outside the edges of the opening under it. With cells
     of half a millimetre the grid can hold neither pair, and the warning gives the cells across
     the line that hold both."""
-    pytest.importorskip("tidy3d")
     close = [w for w in sp.build(_opening()).warnings if "two edges that close" in w]
     assert len(close) == 1
     assert close[0].startswith(
@@ -601,7 +596,6 @@ def test_the_mesh_advice_names_what_two_close_edges_need():
 def test_the_mesh_advice_for_close_edges_counts_the_cells_of_a_gap():
     """Without the post the opening is a gap between two sheets of one plane, which gets cells
     of its own: its edges make room for the edges of the line only with more cells across it."""
-    pytest.importorskip("tidy3d")
     close = [w for w in sp.build(_opening(post=False)).warnings if "two edges that close" in w]
     assert len(close) == 1
     assert close[0].endswith(
@@ -630,7 +624,6 @@ def _pair(gap_cells=None, board=3, across=6, gap=0.4):
 
 
 def test_a_gap_between_two_lines_gets_cells():
-    pytest.importorskip("tidy3d")
 
     def cells(*args, **kwargs):
         d = _pair(*args, **kwargs)
@@ -651,7 +644,6 @@ def test_a_gap_between_two_lines_gets_cells():
 
 
 def test_the_mesh_advice_names_what_a_gap_needs():
-    pytest.importorskip("tidy3d")
 
     def about_gaps(d):
         return [w for w in sp.build(d).warnings if w.startswith("mesh:") and "gap" in w]
@@ -674,7 +666,6 @@ def test_the_mesh_advice_names_what_a_gap_needs():
 
 
 def test_a_far_field_monitor_gets_its_surface():
-    pytest.importorskip("tidy3d")
 
     def dipole(z_low="pml"):
         return {"unit": "mm", "frequency": {"min": 0.8, "max": 1.2, "unit": "GHz"},
@@ -715,7 +706,6 @@ def test_a_far_field_monitor_gets_its_surface():
 
 def test_a_port_on_an_outer_face_of_the_domain_is_refused():
     """A run would refuse it. The builder says so, while the description can still be changed."""
-    pytest.importorskip("tidy3d")
     d = patch()
     d["objects"][3].update(center=[-2.905, -12, 0.794], size=[2.46, 16, 0])  # to the board edge
     d["ports"][0]["center"] = [-2.905, -20, 0.397]
@@ -734,7 +724,6 @@ def test_a_port_at_the_middle_of_a_thin_conductor_is_read_on_the_plane_it_is_tak
     line on each face and none between them, so the port is taken on a face, and its monitor has
     to record there: left at the middle, the voltage of the port could not be read after the
     run."""
-    pytest.importorskip("tidy3d")
     from openem import ports as ports_core
     from openem import rf
     from openem.scene import boundaries
@@ -777,8 +766,7 @@ def test_a_port_at_the_middle_of_a_thin_conductor_is_read_on_the_plane_it_is_tak
 def test_a_face_on_a_block_of_metal_gets_a_sheet():
     """A cavity cut into a block of metal: its floor and its ceiling are surfaces of the metal,
     and the points of the grid on them would belong to the cavity, which is listed later."""
-    pytest.importorskip("tidy3d")
-    import tidy3d as td
+    from openem import em
 
     def cavity(block_height, shape="cylinder", more=()):
         hole = ({"name": "cavity", "shape": "cylinder", "center": [0, 0, 7.5], "radius": 25,
@@ -798,7 +786,7 @@ def test_a_face_on_a_block_of_metal_gets_a_sheet():
 
     def sheets(built):
         return [tuple(np.round(np.ravel(s.geometry.bounds) / 1e3, 6)) for s in built.sim.structures
-                if isinstance(s.medium, td.PECMedium) and s.name is None]
+                if isinstance(s.medium, em.PECMedium) and s.name is None]
 
     # the block ends where the cavity ends: the walls of the domain close it, nothing is added
     flush = sp.build(cavity(15))
@@ -828,7 +816,6 @@ def test_a_face_on_a_block_of_metal_gets_a_sheet():
 def test_a_dipole_source_counts_as_a_part():
     """A point dipole beside a plate: the air padding is measured from the two together and
     the far-field surface encloses both. Without that the surface could cut between them."""
-    pytest.importorskip("tidy3d")
     d = {"unit": "mm", "frequency": {"min": 0.8, "max": 1.2, "unit": "GHz"},
          "objects": [{"name": "plate", "shape": "box", "center": [0, 0, 0],
                       "size": [300, 300, 0], "material": "pec"}],
@@ -845,7 +832,6 @@ def test_a_dipole_source_counts_as_a_part():
 def test_a_lossy_sheet_on_the_upper_wall_is_reported():
     """The edges on the upper conducting wall of an axis belong to the wall, which has no loss:
     a copper sheet drawn there would lose nothing without a word."""
-    pytest.importorskip("tidy3d")
 
     def line(top, height, plane="copper", wall="pec"):
         return {"unit": "mm", "frequency": {"min": 4, "max": 6, "unit": "GHz"},
@@ -906,7 +892,6 @@ def test_a_sheet_on_the_surface_of_an_object_stays_metal():
     two["objects"][1] = dict(post, axis="x")
     assert sp.placing_order(sp.normalize(two)) == [0, 1]
 
-    pytest.importorskip("tidy3d")
     b = sp.build(d)
     assert [s.name for s in b.sim.structures] == ["substrate", "ground", "patch", "line"]
     assert sum("stays metal" in note for note in b.notes) == 2
@@ -927,7 +912,6 @@ def test_an_order_that_starts_to_travel_in_the_band_is_warned_of():
     """With periodic sides and an absorber, the frequencies at which a diffraction order starts
     to travel are named when the pulse excites them well: in the band, or within one standard
     deviation of its spectrum from it."""
-    pytest.importorskip("tidy3d")
 
     def cell(period, phase=None, band=(8, 12), lid="pml"):
         return {"unit": "mm", "frequency": {"min": band[0], "max": band[1], "unit": "GHz"},

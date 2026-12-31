@@ -24,9 +24,9 @@
 
 :func:`normalize` checks such a description and fills in the defaults; it needs nothing but
 Python, and its error messages name the entry at fault, so that whoever wrote the description
-(a person or a language model) can correct it. :func:`build` turns a description into the Tidy3D
-simulation, the ports and the frequencies that OpenEM runs, on a grid placed by OpenEM's own mesh
-generator.
+(a person or a language model) can correct it. :func:`build` turns a description into the
+:class:`openem.em.Simulation`, the ports and the frequencies that OpenEM runs, on a grid placed by
+OpenEM's own mesh generator.
 
 Lengths are in the unit named by ``unit``. Objects are listed in the order they are placed: where
 two overlap, the later one wins. A box may have no thickness along one axis when it is made of a
@@ -155,7 +155,7 @@ run          {"time": "auto", "shutoff": 1e-6}  time in seconds; the run stops e
 
 #: Default of ``run.shutoff``.
 SHUTOFF = 1e-6
-#: Micrometres (the length unit of a Tidy3D simulation) per unit of length.
+#: Micrometres (the length unit of a simulation) per unit of length.
 LENGTH = {"nm": 1e-3, "um": 1.0, "mm": 1e3, "cm": 1e4, "m": 1e6}
 #: Hertz per unit of frequency.
 FREQUENCY = {"Hz": 1.0, "kHz": 1e3, "MHz": 1e6, "GHz": 1e9, "THz": 1e12}
@@ -642,8 +642,9 @@ class Built:
 
     Attributes:
         spec: The normalized description.
-        sim: The ``td.Simulation``: geometry, boundaries, monitors and grid, and the sources when
-            the description has any. Ports are not attached yet; :func:`openem.rf.solve` does it.
+        sim: The :class:`openem.em.Simulation`: geometry, boundaries, monitors and grid, and the
+            sources when the description has any. Ports are not attached yet;
+            :func:`openem.rf.solve` does it.
         ports: The :class:`openem.rf.LumpedPort` objects, in um.
         drive: Names of the ports to drive, one run each.
         freqs: Frequencies in Hz.
@@ -824,21 +825,21 @@ def material_label(mat) -> str:
 
 
 def _medium(mat, spec: dict, band: tuple[float, float]):
-    """The Tidy3D medium of a material in the band ``(lowest, highest frequency)``. A loss
+    """The medium of a material in the band ``(lowest, highest frequency)``. A loss
     tangent becomes the conductivity that gives it at the middle of the band, marked as such
     when the description asks for losses over the whole band. A metal with a
     finite conductivity becomes a lossy metal: a perfect conductor on the grid whose faces lose
     power with the surface resistance at the middle of the band (with the surface impedance
     over the whole band when the description asks for that), and whose sheets lose at their
     rims as a foil of its thickness does when it has one."""
-    import tidy3d as td
+    from openem import em
 
     p = properties(mat, spec)
     if p.get("pec"):
-        return td.PECMedium()
+        return em.PECMedium()
     if is_metal(mat, spec):
         foil = {"thickness": p["thickness"] * LENGTH[spec["unit"]]} if "thickness" in p else {}
-        return td.LossyMetalMedium(conductivity=p["conductivity"] * 1e-6,       # S/m -> S/um
+        return em.LossyMetalMedium(conductivity=p["conductivity"] * 1e-6,       # S/m -> S/um
                                    frequency_range=band, **foil)
     f0 = 0.5 * (band[0] + band[1])
     eps = p.get("permittivity", 1.0)
@@ -848,7 +849,7 @@ def _medium(mat, spec: dict, band: tuple[float, float]):
     # it stands for and holds that over the band (openem.scene.wideband)
     mark = ({"attrs": {ATTRS_KEY: {wideband.TANGENT: tan}}}
             if tan and spec.get("loss") == "wideband" else {})
-    return td.Medium(permittivity=eps, conductivity=sigma * 1e-6, **mark)      # S/m -> S/um
+    return em.Medium(permittivity=eps, conductivity=sigma * 1e-6, **mark)      # S/m -> S/um
 
 
 def _loss_tangent_over_the_band(name: str, p: dict, f_lo: float, f_hi: float) -> tuple:
@@ -880,44 +881,44 @@ def _loss_tangent_over_the_band(name: str, p: dict, f_lo: float, f_hi: float) ->
 
 
 def _geometry(o: dict, k: float):
-    import tidy3d as td
+    from openem import em
 
     shape = o["shape"]
     if shape == "box":
         lo, hi = bounds(o)
-        return td.Box.from_bounds(tuple(lo * k), tuple(hi * k))
+        return em.Box.from_bounds(tuple(lo * k), tuple(hi * k))
     if shape == "sphere":
-        return td.Sphere(center=tuple(np.array(o["center"]) * k), radius=o["radius"] * k)
+        return em.Sphere(center=tuple(np.array(o["center"]) * k), radius=o["radius"] * k)
     w = "xyz".index(o["axis"])
     if shape == "cylinder":
-        return td.Cylinder(center=tuple(np.array(o["center"]) * k), radius=o["radius"] * k,
+        return em.Cylinder(center=tuple(np.array(o["center"]) * k), radius=o["radius"] * k,
                            length=o["length"] * k, axis=w)
-    return td.PolySlab(vertices=[tuple(np.array(p) * k) for p in o["vertices"]], axis=w,
+    return em.PolySlab(vertices=[tuple(np.array(p) * k) for p in o["vertices"]], axis=w,
                        slab_bounds=(o["range"][0] * k, o["range"][1] * k))
 
 
 def _boundary(name: str, layers: int | None = None):
     """One side of the domain; ``layers`` is the thickness of an absorber in cells, where it is
-    not Tidy3D's own."""
-    import tidy3d as td
+    not the usual one."""
+    from openem import em
 
     if name == "pml" and layers is not None:
-        return td.PML(num_layers=layers)
-    return {"pml": td.PML, "pec": td.PECBoundary, "pmc": td.PMCBoundary,
-            "periodic": td.Periodic}[name]()
+        return em.PML(num_layers=layers)
+    return {"pml": em.PML, "pec": em.PECBoundary, "pmc": em.PMCBoundary,
+            "periodic": em.Periodic}[name]()
 
 
 def _duration(fwidth: float) -> float:
-    """How long a Gaussian pulse of Tidy3D lasts, in seconds, for the standard deviation
+    """How long a Gaussian pulse lasts, in seconds, for the standard deviation
     ``fwidth`` of its spectrum in Hz: its peak comes five standard deviations of its envelope
     after the start, and it has gone as long after the peak."""
     return 10.0 / (2.0 * math.pi * fwidth)
 
 
 def _tilt(s: dict) -> dict:
-    """The angles of Tidy3D for a plane wave source of a description that arrives at an angle.
+    """The angles of the plane wave source of a description that arrives at an angle.
 
-    Tidy3D tilts the direction of travel from the axis by ``angle_theta`` towards the first of
+    A source tilts the direction of travel from the axis by ``angle_theta`` towards the first of
     the two axes across it (``angle_phi`` 0) or the second (a quarter turn), and turns the whole
     direction around for a wave that travels towards the low side; the description counts the
     angle towards the high side of "towards" either way. ``pol_angle`` 0 is the electric field
@@ -928,8 +929,7 @@ def _tilt(s: dict) -> dict:
     return {"angle_theta": theta if s["direction"] == "+" else -theta,
             "angle_phi": 0.0 if s["towards"] == first else math.pi / 2,
             "pol_angle": 0.0 if s["polarization"] == s["towards"] else math.pi / 2,
-            # Tidy3D's own handling of a band, which it refuses for a pulse this narrow; the
-            # solver holds the wave over the band itself (openem.oblique)
+            # one profile for the band; the solver holds the wave over it itself (openem.oblique)
             "num_freqs": 1}
 
 
@@ -939,7 +939,7 @@ def _tilted_pulse(s: dict, f_lo: float, f_hi: float, f0: float, spec: dict, note
     Raises:
         SpecError: the band is too wide for the angle.
     """
-    import tidy3d as td
+    from openem import em
 
     theta = math.radians(s["angle"])
     try:
@@ -962,13 +962,13 @@ def _tilted_pulse(s: dict, f_lo: float, f_hi: float, f0: float, spec: dict, note
             "middle of the band. The cells keep one phase between them, so the angle changes "
             f"with the frequency: {low:.4g} degrees at {f_lo / 1e9:.6g} GHz and {high:.4g} "
             f"degrees at {f_hi / 1e9:.6g} GHz")
-    return td.GaussianPulse(freq0=f0, fwidth=width)
+    return em.GaussianPulse(freq0=f0, fwidth=width)
 
 
 def _absorber_layers(tilted: dict | None, axis: str, f_lo: float, f0: float,
                      notes: list) -> int | None:
     """The thickness in cells of the absorbers along ``axis`` for a plane wave at an angle that
-    travels along it, or None for Tidy3D's own."""
+    travels along it, or None for the usual number."""
     if tilted is None or tilted["axis"] != axis:
         return None
     steepest = float(oblique.angle(f_lo, f0, math.radians(tilted["angle"])))
@@ -1020,7 +1020,8 @@ def _order_warning(starts: list, axes: list, called) -> str:
             "wavelength of air or more between the structure and the absorber")
 
 
-def far_field_box(name: str, freqs, spec: dict, parts_lo, parts_hi, d_lo, d_hi, k: float):
+def far_field_box(name: str, freqs, spec: dict, parts_lo, parts_hi, d_lo, d_hi, k: float,
+                  lib=None):
     """The box of a ``far_field`` monitor and the plane monitors on its faces.
 
     On an open side the face lies half way between the objects and the absorber. A conducting
@@ -1035,13 +1036,15 @@ def far_field_box(name: str, freqs, spec: dict, parts_lo, parts_hi, d_lo, d_hi, 
         parts_lo, parts_hi: Corners of the box that holds all objects, ports and dipoles.
         d_lo, d_hi: Corners of the domain.
         k: Micrometres per unit of length of the corners.
+        lib: The module whose ``FieldMonitor`` is made, by default :mod:`openem.em`.
 
     Returns:
         ``(record, monitors)``. The record holds ``name``, ``freqs`` (Hz), ``low`` and ``high``
         (the box, um), ``origin`` (um), ``faces`` as ``[axis, sign, monitor name]`` and
         ``walls`` as ``[axis, side, kind]``.
     """
-    import tidy3d as td
+    if lib is None:
+        from openem import em as lib
 
     low, high, origin = np.zeros(3), np.zeros(3), 0.5 * (parts_lo + parts_hi)
     walls, open_sides = [], []
@@ -1078,7 +1081,7 @@ def far_field_box(name: str, freqs, spec: dict, parts_lo, parts_hi, d_lo, d_hi, 
         c[d] = low[d] if sign < 0 else high[d]
         s[d] = 0.0
         mon = f"{name}__far_{'xyz'[d]}{'m' if sign < 0 else 'p'}"
-        monitors.append(td.FieldMonitor(center=tuple(c * k), size=tuple(s * k),
+        monitors.append(lib.FieldMonitor(center=tuple(c * k), size=tuple(s * k),
                                         freqs=[float(f) for f in freqs], name=mon))
         faces.append([d, sign, mon])
     record = {"name": name, "freqs": [float(f) for f in freqs], "low": (low * k).tolist(),
@@ -1458,7 +1461,7 @@ def build(spec: dict) -> Built:
             domain, a port does not fit the grid, or the grid would be larger than
             ``mesh.max_cells``.
     """
-    import tidy3d as td
+    from openem import em
 
     from openem import rf
     from openem.scene import meshing, surface
@@ -1494,7 +1497,7 @@ def build(spec: dict) -> Built:
     structures = []
     for i in order:
         o = spec["objects"][i]
-        structures.append(td.Structure(geometry=_geometry(o, k), name=o.get("name"),
+        structures.append(em.Structure(geometry=_geometry(o, k), name=o.get("name"),
                                        medium=_medium(o["material"], spec, (f_lo, f_hi))))
     wide = spec.get("loss") == "wideband"
     for i, o in enumerate(spec["objects"]):
@@ -1680,17 +1683,17 @@ def build(spec: dict) -> Built:
             w = "xyz".index(s["axis"])
             pos = center * k
             pos[w] = s["position"] * k
-            extent = [td.inf] * 3
+            extent = [em.inf] * 3
             extent[w] = 0
             # the polarization angle is measured from the first of the two transverse axes
             first = [a for a in "xyz" if a != s["axis"]][0]
-            sources.append(td.PlaneWave(center=tuple(pos), size=tuple(extent), source_time=pulse,
+            sources.append(em.PlaneWave(center=tuple(pos), size=tuple(extent), source_time=pulse,
                                         direction=s["direction"],
                                         **(_tilt(s) if "angle" in s else {
                                             "pol_angle": 0.0 if s["polarization"] == first
                                             else np.pi / 2})))
         else:
-            sources.append(td.PointDipole(center=tuple(np.array(s["center"]) * k),
+            sources.append(em.PointDipole(center=tuple(np.array(s["center"]) * k),
                                           polarization="E" + s["polarization"],
                                           source_time=pulse))
 
@@ -1703,20 +1706,20 @@ def build(spec: dict) -> Built:
         if tilted is not None and a == tilted["towards"]:
             # the phase the wave has across the cell at the middle of the band, as Tidy3D
             # counts it
-            turns = float(td.Boundary.bloch_from_source(
+            turns = float(em.Boundary.bloch_from_source(
                 source=sources[0], domain_size=float(size[d] * k), axis=d,
                 medium=background).minus.bloch_vec)
         if turns:
-            edges[a] = td.Boundary.bloch(bloch_vec=turns)
+            edges[a] = em.Boundary.bloch(bloch_vec=turns)
             notes.append(f"boundaries: the fields of two neighbouring cells along {a} differ in "
                          f"phase by {360.0 * turns:.5g} degrees, at every frequency")
         else:
             layers = (_absorber_layers(tilted, a, f_lo, f0, notes) if "pml" in (low, high)
                       else None)
-            edges[a] = td.Boundary(minus=_boundary(low, layers), plus=_boundary(high, layers))
+            edges[a] = em.Boundary(minus=_boundary(low, layers), plus=_boundary(high, layers))
         if low == "periodic":
             cell[a] = (turns, float(size[d] * k) * 1e-6)
-    boundary_spec = td.BoundarySpec(**edges)
+    boundary_spec = em.BoundarySpec(**edges)
     if cell and any("pml" in spec["boundaries"][a] for a in "xyz"):
         # what the pulse excites well: the band and one standard deviation of its spectrum more
         starts = _order_starts(cell, float(np.sqrt(complex(background.eps_model(f0))).real),
@@ -1765,14 +1768,14 @@ def build(spec: dict) -> Built:
                                 f"({d_lo[w]:g} .. {d_hi[w]:g} {spec['unit']})")
             pos = center * k
             pos[w] = m["position"] * k
-            extent = [td.inf] * 3
+            extent = [em.inf] * 3
             extent[w] = 0
-            monitors.append(td.DiffractionMonitor(
+            monitors.append(em.DiffractionMonitor(
                 center=tuple(pos), size=tuple(extent), freqs=list(np.sort(mf)), name=m["name"],
                 normal_dir=m["direction"]))
             continue
         c, s = tuple(np.array(m["center"]) * k), tuple(np.array(m["size"]) * k)
-        cls = td.FluxMonitor if m["type"] == "flux" else td.FieldMonitor
+        cls = em.FluxMonitor if m["type"] == "flux" else em.FieldMonitor
         monitors.append(cls(center=c, size=s, freqs=list(np.sort(mf)), name=m["name"]))
 
     time = spec["run"]["time"]
@@ -1793,13 +1796,13 @@ def build(spec: dict) -> Built:
     conformal = spec["mesh"]["conformal"]
     if conformal:
         over_band[CONFORMAL] = True
-    sim = td.Simulation(center=tuple(center * k), size=tuple(size * k), run_time=float(time),
+    sim = em.Simulation(center=tuple(center * k), size=tuple(size * k), run_time=float(time),
                         structures=structures, sources=sources, monitors=monitors,
                         medium=background,
                         boundary_spec=boundary_spec, shutoff=spec["run"]["shutoff"],
-                        subpixel=td.SubpixelSpec(
-                            pec=td.PECConformal() if conformal else td.Staircasing()),
-                        grid_spec=td.GridSpec.uniform(dl=float(np.max(size)) * k / 10),
+                        subpixel=em.SubpixelSpec(
+                            pec=em.PECConformal() if conformal else em.Staircasing()),
+                        grid_spec=em.GridSpec.uniform(dl=float(np.max(size)) * k / 10),
                         **({"attrs": {ATTRS_KEY: over_band}} if over_band else {}))
 
     ports = [rf.LumpedPort(name=p["name"], center=tuple(np.array(p["center"]) * k),
@@ -1842,8 +1845,8 @@ def build(spec: dict) -> Built:
         for n, axis, at, lo, hi, i, j in sorted(inside, key=lambda item: -item[0]):
             # as large as the face itself: where the two objects pass through a side of the
             # domain into the absorber, the sheet goes with them
-            placed.insert(n + 1, td.Structure(
-                geometry=td.Box.from_bounds(tuple(lo * k), tuple(hi * k)),
+            placed.insert(n + 1, em.Structure(
+                geometry=em.Box.from_bounds(tuple(lo * k), tuple(hi * k)),
                 medium=_medium(spec["objects"][j]["material"], spec, (f_lo, f_hi)), name=None))
         sim = sim.updated_copy(structures=placed)
         for i, j in sorted({(i, j) for *_, i, j in inside}):

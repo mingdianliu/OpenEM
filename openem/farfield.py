@@ -304,7 +304,7 @@ def faces_of(data, record: dict) -> list:
     per frequency, in the form :func:`transform` takes.
 
     Args:
-        data: The ``td.SimulationData`` of the run.
+        data: The ``SimulationData`` of the run.
         record: The record of the monitor in ``Built.far_fields`` (see :mod:`openem.spec`).
     """
     um = 1e-6
@@ -335,7 +335,7 @@ def from_data(data, record: dict, step_deg: float = 3.0) -> list:
     """One :class:`Pattern` per frequency of a ``far_field`` monitor of a description.
 
     Args:
-        data: The ``td.SimulationData`` of the run.
+        data: The ``SimulationData`` of the run.
         record: The record of the monitor in ``Built.far_fields`` (see :mod:`openem.spec`).
     """
     origin = np.asarray(record["origin"], dtype=float) * 1e-6

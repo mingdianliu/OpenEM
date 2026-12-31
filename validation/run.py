@@ -146,13 +146,13 @@ def fields(description: dict, folder, monitors=()):
 def _sheet_monitors(description: dict) -> list:
     """One monitor per port of a description that records the field on the cells of the port,
     at the frequencies of its flux box (for :func:`_balance`)."""
-    import tidy3d as td
+    from openem import em
     from openem import spec as sp
 
     k = sp.LENGTH[description["unit"]]
     scale = sp.FREQUENCY[description["frequency"]["unit"]]
     freqs = [g * scale for g in description["monitors"][0]["frequencies"]]
-    return [td.FieldMonitor(center=tuple(c * k for c in p["center"]),
+    return [em.FieldMonitor(center=tuple(c * k for c in p["center"]),
                             size=tuple(1.25 * s * k for s in p["size"]), freqs=freqs,
                             fields=["E" + p["voltage_axis"]], colocate=False,
                             name="sheet_" + p["name"])
@@ -370,7 +370,7 @@ def microstrip(out, width: float = 2.413, thickness: float = 0.794, permittivity
     """Characteristic impedance and effective permittivity of a microstrip line, from the field
     along the line, against the closed forms of Hammerstad and Jensen (static) and of Kirschning
     and Jansen (dispersion)."""
-    import tidy3d as td
+    from openem import em
 
     description = describe("microstrip", width=width, thickness=thickness,
                            permittivity=permittivity, **options)
@@ -381,7 +381,7 @@ def microstrip(out, width: float = 2.413, thickness: float = 0.794, permittivity
     band = description["frequency"]
     freqs = np.linspace(band["min"], band["max"], 19) * 1e9
     margin = max(1.5 * thickness, 0.5 * width)
-    box = td.FieldMonitor(
+    box = em.FieldMonitor(
         center=(0, 0, 1.25 * thickness * k),
         size=((width + 2 * margin) * k, 0.5 * length * k, 2.5 * thickness * k),
         freqs=list(freqs), fields=["Ez", "Hx", "Hz"], colocate=False, name="line")
@@ -471,7 +471,7 @@ def coupled(out, width: float = 2.0, gap: float = 0.4, thickness: float = 0.794,
     from the field along the lines, against the closed forms of Kirschning and Jansen and a
     static solution of the cross section; and the near-end coupling against the four-port
     formulas with those mode values."""
-    import tidy3d as td
+    from openem import em
 
     from openem import spec as sp
 
@@ -482,7 +482,7 @@ def coupled(out, width: float = 2.0, gap: float = 0.4, thickness: float = 0.794,
     band = description["frequency"]
     freqs = np.linspace(band["min"], band["max"], 19) * 1e9
     margin = max(1.5 * thickness, 0.5 * width)
-    box = td.FieldMonitor(
+    box = em.FieldMonitor(
         center=(0, 0, 1.25 * thickness * k),
         size=((2 * width + gap + 2 * margin) * k, 0.5 * length * k, 2.5 * thickness * k),
         freqs=list(freqs), fields=["Ez", "Hx", "Hz"], colocate=False, name="lines")
@@ -544,7 +544,7 @@ def coplanar(out, width: float = 1.6, gap: float = 0.2, thickness: float = 0.794
     """Characteristic impedance and effective permittivity of a coplanar line over a ground
     plane, from the field along the line, against a static solution of the cross section; the
     closed form of Ghione and Naldi stands beside it."""
-    import tidy3d as td
+    from openem import em
 
     from openem import spec as sp
 
@@ -555,7 +555,7 @@ def coplanar(out, width: float = 1.6, gap: float = 0.2, thickness: float = 0.794
     side = 0.5 * description["domain"]["size"][0] - 0.5 * width - gap
     band = description["frequency"]
     freqs = np.linspace(band["min"], band["max"], 19) * 1e9
-    box = td.FieldMonitor(
+    box = em.FieldMonitor(
         center=(0, 0, 1.25 * thickness * k),
         size=((width + 2 * gap + side) * k, 0.5 * length * k, 2.5 * thickness * k),
         freqs=list(freqs), fields=["Ez", "Hx", "Hz"], colocate=False, name="line")
@@ -981,9 +981,7 @@ def example(out, which: str = "edge_fed_patch", **options) -> dict:
 def _tutorial_sphere(out, description: dict, options: dict) -> dict:
     """The radar cross-section of the sphere against the Mie series, in every direction and at
     every frequency of the description."""
-    import tidy3d as td
-
-    from openem import farfield
+    from openem import em, farfield
     from openem import spec as sp
     from openem.nb import backend
     from validation import tutorials
@@ -994,14 +992,14 @@ def _tutorial_sphere(out, description: dict, options: dict) -> dict:
     sim, freqs = built.sim, np.asarray(built.freqs)
     wave = sim.sources[0]
     half = 0.5e3 * tutorials.SPHERE_BOX                              # um
-    box = td.TFSF(center=(0, 0, 0), size=(2 * half,) * 3, source_time=wave.source_time,
+    box = em.TFSF(center=(0, 0, 0), size=(2 * half,) * 3, source_time=wave.source_time,
                   injection_axis=0, direction="+", pol_angle=wave.pol_angle)
     # the far field of what leaves the box: its faces half way between the box and the absorber
     record, faces = sp.far_field_box("scattered", freqs, built.spec, -half * np.ones(3),
                                      half * np.ones(3), *(np.array(c) for c in sim.bounds), 1.0)
     # the same box without the sphere: the incident wave itself, on a sheet across the box, and
     # what little of it the box lets out, which is taken off the field around the sphere
-    sheet = td.FieldMonitor(center=(0, 0, 0), size=(0, half, half), freqs=list(freqs),
+    sheet = em.FieldMonitor(center=(0, 0, 0), size=(0, half, half), freqs=list(freqs),
                             name="incident")
     backend.WORK_DIR = out / "work"
     t0 = time.time()
@@ -1223,7 +1221,7 @@ def coax_resonance(out, conductivity: float = 1e5, **options) -> dict:
     against half a wavelength at the speed of light and the quality factor of the smooth line.
     Both conductors are drawn in steps, on which the wave is slower; the static fields of the
     cross section on the same grid say by how much."""
-    import tidy3d as td
+    from openem import em
 
     from openem import spec as sp
 
@@ -1237,7 +1235,7 @@ def coax_resonance(out, conductivity: float = 1e5, **options) -> dict:
     f_closed = conductors.C0 / (2e-3 * length)
     q_closed = math.pi / (2e-3 * length * alpha)
     freqs = f_closed * (1.0 + np.linspace(-0.10, 0.04, 71))
-    probe = td.FieldMonitor(center=(0.5 * (inner + outer) * k, 0, 0),
+    probe = em.FieldMonitor(center=(0.5 * (inner + outer) * k, 0, 0),
                             size=(0.5 * (outer - inner) * k, 0, 0.5 * length * k),
                             freqs=list(freqs), fields=["Ex"], colocate=False, name="probe")
     built, data, seconds = fields(description, out, monitors=[probe])
@@ -1268,7 +1266,7 @@ def coax_resonance(out, conductivity: float = 1e5, **options) -> dict:
 def cavity_q(out, conductivity: float = 5.8e7, **options) -> dict:
     """Quality factor of the TE101 mode of a rectangular cavity with walls of a real metal, from
     the width of its resonance, against the closed form."""
-    import tidy3d as td
+    from openem import em
 
     from openem import spec as sp
 
@@ -1286,7 +1284,7 @@ def cavity_q(out, conductivity: float = 5.8e7, **options) -> dict:
         1e-6 * lines_x[np.abs(lines_x) <= 0.5 * a * k * (1 + 1e-9)],
         1e-6 * lines_z[np.abs(lines_z) <= 0.5 * d * k * (1 + 1e-9)], float(built.sim.dt))
     freqs = f_grid * (1.0 + np.linspace(-4.0, 4.0, 41) / q_closed)
-    probe = td.FieldMonitor(center=(0, 0, 0), size=(0.25 * a * k, 0, 0.25 * d * k),
+    probe = em.FieldMonitor(center=(0, 0, 0), size=(0.25 * a * k, 0, 0.25 * d * k),
                             freqs=list(freqs), fields=["Ey"], colocate=False, name="probe")
     built, data, seconds = fields(description, out, monitors=[probe])
     e = data["probe"].Ey
@@ -1311,7 +1309,7 @@ def round_cavity_q(out, conductivity: float = 1e5, **options) -> dict:
     first run therefore finds the resonance, with frequencies from 6 % below the closed form to
     2 % above it, and a second run reads its width, with frequencies across the resonance.
     """
-    import tidy3d as td
+    from openem import em
 
     from openem import spec as sp
 
@@ -1327,7 +1325,7 @@ def round_cavity_q(out, conductivity: float = 1e5, **options) -> dict:
     field = "Ez" if mode == "tm010" else "Ex"          # the one the dipole drives
 
     def look(folder, freqs):
-        probe = td.FieldMonitor(center=(0, 0, 0), size=(0.5 * radius * k, 0, 0.5 * height * k),
+        probe = em.FieldMonitor(center=(0, 0, 0), size=(0.5 * radius * k, 0, 0.5 * height * k),
                                 freqs=list(freqs), fields=[field], colocate=False, name="probe")
         built, data, seconds = fields(description, folder, monitors=[probe])
         e = getattr(data["probe"], field)
@@ -1620,7 +1618,7 @@ def stripline(out, width: float = 1.3, thickness: float = 0.794, permittivity: f
     So does the impedance of the static field on the grid lines of the run, which has the strip
     as the grid holds it: what lies between the two static solutions is the cost of the mesh,
     and what lies between the run and the second is the solver's own."""
-    import tidy3d as td
+    from openem import em
 
     from openem import spec as sp
 
@@ -1631,7 +1629,7 @@ def stripline(out, width: float = 1.3, thickness: float = 0.794, permittivity: f
     side = 0.5 * (description["domain"]["size"][0] - width)
     band = description["frequency"]
     freqs = np.linspace(band["min"], band["max"], 19) * 1e9
-    box = td.FieldMonitor(
+    box = em.FieldMonitor(
         center=(0, 0, thickness * k),
         size=((width + side) * k, 0.5 * length * k, 2.5 * thickness * k),
         freqs=list(freqs), fields=["Ez", "Hx", "Hz"], colocate=False, name="line")
@@ -1842,7 +1840,7 @@ def _modes(out, result: dict, describe_model, closed_form) -> dict:
         closed_form: ``closed_form(mode, description, model)``, frequency (Hz) and quality
             factor of a mode.
     """
-    import tidy3d as td
+    from openem import em
 
     from openem import spec as sp
 
@@ -1861,7 +1859,7 @@ def _modes(out, result: dict, describe_model, closed_form) -> dict:
         modes = len(closed) - 1
         windows = [f * (1.0 + np.linspace(-2.5, 2.5, 21) / q) for f, q in closed]
         freqs = np.unique(np.concatenate(windows))
-        probe = td.FieldMonitor(center=((0.5 - boards.OFFSET) * length * k, 0, 0),
+        probe = em.FieldMonitor(center=((0.5 - boards.OFFSET) * length * k, 0, 0),
                                 size=(0, 0, 0), freqs=list(freqs), fields=["Ez"],
                                 colocate=False, name="probe")
         built, data, took = fields(description, out / model, monitors=[probe])

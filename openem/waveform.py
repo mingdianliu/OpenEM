@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Mingdian Liu
-"""Source time waveform and spectrum: **delegate to Tidy3D, do not reimplement**.
+"""Source time waveform and spectrum, sampled from the pulse object of the simulation.
 
-Conventions like ``GaussianPulse``'s ``offset`` and ``remove_dc_component`` are buried inside
-Tidy3D, and reimplementing them is asking for bugs. Instead we call ``source_time.amp_time(t)``
-and sample it step by step into a table. That is a few hundred thousand floats, and the
-correctness comes for free.
+What a pulse is, its ``offset`` and ``remove_dc_component`` included, is written down in one
+place, the class of the pulse: Tidy3D's for a Tidy3D simulation, :mod:`openem.em.pulse` for one
+of OpenEM's own. Here ``source_time.amp_time(t)`` is called and sampled step by step into a
+table, a few hundred thousand floats.
 """
 
 from __future__ import annotations

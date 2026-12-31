@@ -17,14 +17,18 @@ surfaces, the client projects them, and the result is compared against the refer
 from __future__ import annotations
 
 import contextlib
+from typing import TYPE_CHECKING
 
 import numpy as np
-import tidy3d as td
 
 from openem import colocate, knobs
 from openem.scene import modes
+from openem.scene.kinds import is_a, library
 from openem.scene.normalize_td import normalization  # noqa: F401  re-export (global normalization convention)
 from openem.units import UM
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 
 #: Order and naming suffix of the six surfaces, one per ``normal_dir``.
@@ -60,20 +64,20 @@ FAR_FIELD_SCALE = UM
 
 def is_projection(mon) -> bool:
     """Whether this is a far-field projection monitor, in the angle domain or in k space."""
-    return isinstance(mon, td.components.monitor.AbstractFieldProjectionMonitor)
+    return is_a(mon, "AbstractFieldProjectionMonitor")
 
 
-def _face_monitor(center, size, freqs, apod, name: str) -> td.FieldMonitor:
-    """One near-field surface monitor.
+def _face_monitor(lib, center, size, freqs, apod, name: str) -> td.FieldMonitor:
+    """One near-field surface monitor, made of the classes of ``lib``.
 
     ``name`` is assembled by the caller from ``name_template``; the template takes three fields, and
     passing them flat would leak the string assembly down into here. ``colocate=True`` is left at
     its default because the data has already been colocated onto the plane in :func:`field_data`,
     and the two conventions have to agree.
     """
-    return td.FieldMonitor(center=tuple(center), size=tuple(size),
-                           freqs=list(np.asarray(freqs, dtype=float)),
-                           apodization=apod, name=name)
+    return lib.FieldMonitor(center=tuple(center), size=tuple(size),
+                            freqs=list(np.asarray(freqs, dtype=float)),
+                            apodization=apod, name=name)
 
 
 def surface_monitors(mon, sim: td.Simulation,
@@ -105,7 +109,7 @@ def surface_monitors(mon, sim: td.Simulation,
     """
     apod = getattr(mon, "apodization", None)
     if apod is None:                     # a td monitor always has this field; this is a backstop
-        apod = td.ApodizationSpec()
+        apod = library(mon).ApodizationSpec()
     out = []
     lo, hi = mon.bounds
     thick = [i for i in range(3) if mon.size[i] > 0]
@@ -136,7 +140,7 @@ def surface_monitors(mon, sim: td.Simulation,
             a_hi = min(float(hi[a]), float(b[-2]) - 1e-6)
             center[a] = 0.5 * (a_lo + a_hi)
             size[a] = a_hi - a_lo
-        out.append((_face_monitor(
+        out.append((_face_monitor(library(mon),
             center, size, mon.freqs, apod,
             name_template.format(name=mon.name, axis="xyz"[ax], sign=sign)),
             sign, ax))
@@ -158,7 +162,7 @@ def surface_monitors(mon, sim: td.Simulation,
         # 5e-16 already raises "outside the interpolation range".
         center[ax] = float(hi[ax] if sign == "+" else lo[ax])
         size[ax] = 0.0
-        out.append((_face_monitor(
+        out.append((_face_monitor(library(mon),
             center, size, mon.freqs, apod,
             name_template.format(name=mon.name, axis=ax_name, sign=sign)),
             sign, ax))
@@ -421,7 +425,7 @@ def field_data(sim: td.Simulation, mon: td.FieldMonitor, spec, phasors: np.ndarr
                 dedup[ax] = dd
         arr2 = _interp_component(full, tgt, flat, dedup)
         fields[nm] = ScalarFieldDataArray(arr2, coords=dict(**tgt, f=freqs))
-    return td.FieldData(monitor=mon, symmetry=(0, 0, 0), symmetry_center=(0, 0, 0),
+    return library(mon).FieldData(monitor=mon, symmetry=(0, 0, 0), symmetry_center=(0, 0, 0),
                         grid_expanded=sim.discretize(mon), **fields)
 
 
@@ -466,7 +470,7 @@ def project(sim: td.Simulation, proj_mon, faces: list, datas: list):
     """
     from tidy3d.components.field_projection import FieldProjector
 
-    sim_data = td.SimulationData(simulation=sim.updated_copy(
+    sim_data = library(sim).SimulationData(simulation=sim.updated_copy(
         monitors=[f[0] for f in faces]), data=tuple(datas))
     fp = FieldProjector.from_near_field_monitors(
         sim_data=sim_data, near_monitors=[f[0] for f in faces],

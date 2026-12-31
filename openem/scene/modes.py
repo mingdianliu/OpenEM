@@ -24,7 +24,6 @@ import contextlib as _ctx
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
-import tidy3d as td
 
 from openem import knobs
 from openem.cpml import C_0
@@ -32,9 +31,13 @@ from openem.grid import cyclic_axes, normal_axis
 from openem.model import MODE_PLANE_SUFFIX
 from openem.scene._util import plane_index, sign_of, upstream_h_index
 from openem.scene.cache import atomic_write, cache_root, hash_data_arrays
+from openem.scene import beams, guided, waves
+from openem.scene.kinds import is_a, is_own, library
 from openem.units import UM
 
 if TYPE_CHECKING:
+    import tidy3d as td
+
     from openem.model import ModeSource
 
 #: Name suffix of the expanded FieldMonitor (the value lives in model.MODE_PLANE_SUFFIX, which
@@ -62,7 +65,7 @@ def plane_monitor(mon) -> td.FieldMonitor:
     volumetric ModeMonitor (pinned down by
     tests/test_modes.py::test_tidy3d_itself_rejects_volume_mode_monitor).
     """
-    return td.FieldMonitor(
+    return library(mon).FieldMonitor(
         center=mon.center, size=mon.size, freqs=mon.freqs,
         name=mon.name + PLANE_SUFFIX, colocate=True)
 
@@ -77,7 +80,7 @@ def mode_solver(sim: td.Simulation, mon):
 
     return ModeSolver(
         simulation=sim,
-        plane=td.Box(center=mon.center, size=mon.size),
+        plane=library(mon).Box(center=mon.center, size=mon.size),
         mode_spec=mon.mode_spec,
         freqs=tuple(float(f) for f in np.atleast_1d(mon.freqs)),
         colocate=True,
@@ -180,9 +183,9 @@ def _averaged_on(sim: td.Simulation, grid, key: str, freq, places: dict):
 
 def _tensorial(sim) -> bool:
     """Whether a medium of the simulation has permittivity components off the diagonal."""
-    optical = (medium.optical if isinstance(medium, td.MultiPhysicsMedium) else medium
+    optical = (medium.optical if is_a(medium, "MultiPhysicsMedium") else medium
                for medium in sim.scene.mediums)
-    return any(isinstance(medium, td.FullyAnisotropicMedium) for medium in optical)
+    return any(is_a(medium, "FullyAnisotropicMedium") for medium in optical)
 
 
 @_ctx.contextmanager
@@ -462,7 +465,7 @@ def _solve_plane(sim: td.Simulation, src, ax: int) -> td.Box:
             lo = max(center[a] - size[a] / 2 - pad, sim.center[a] - sim.size[a] / 2)
             hi = min(center[a] + size[a] / 2 + pad, sim.center[a] + sim.size[a] / 2)
             center[a], size[a] = 0.5 * (lo + hi), hi - lo
-    return td.Box(center=center, size=size)
+    return library(src).Box(center=center, size=size)
 
 
 def _place(prof, coords, grid, axis_kind: tuple[str, str],
@@ -601,10 +604,11 @@ class _Plane(NamedTuple):
 
 
 class _Beam(NamedTuple):
-    """The analytic beam profile object, together with the background refractive index needed to
-    evaluate it (``prof_src._beam_fields_on_component_grid(..., background_n=[n_bg])``)."""
+    """An analytic beam: ``fields(x, y, z)`` gives its six components on the points of three
+    coordinate vectors in um, ``{"Ex": ..., ...}``; ``n_bg`` is the refractive index of the
+    background it is evaluated in."""
 
-    prof_src: object
+    fields: object
     n_bg: float
 
 
@@ -625,6 +629,7 @@ class _SolveCtx(NamedTuple):
     comps: tuple
     dl_h: float
     half_sign: float
+    cut: object = None          # the cross-section for OpenEM's own mode solver, for our own objects
 
 
 def _tangential_comps(t1: int, t2: int) -> tuple:
@@ -635,12 +640,10 @@ def _tangential_comps(t1: int, t2: int) -> tuple:
 
 
 def _beam_profiles(beam: _Beam, grid, pl: _Plane) -> tuple[dict, tuple]:
-    """Evaluate the four tangential components analytically on **our own Yee coordinates**
-    (``_beam_fields_on_component_grid``, with the coordinates cast to complex128 to dodge a
-    tidy3d dtype bug on real coordinates), with no interpolation. The E profiles are taken on
+    """Evaluate the four tangential components analytically on **our own Yee coordinates**, with
+    no interpolation. The E profiles are taken on
     the source plane and the H profiles on the neighboring H plane. Returns ``(prof, comps)``,
     where ``comps`` is the component table carrying the plane coordinates."""
-    prof_src, n_bg = beam
     ax, t1, t2, ks, direction = pl
     e_plane = float(grid.axes[ax].edges[ks])
     kh = upstream_h_index(ks, direction)
@@ -656,11 +659,7 @@ def _beam_profiles(beam: _Beam, grid, pl: _Plane) -> tuple[dict, tuple]:
         co[t1] = _coords(kind[0], t1)
         co[t2] = _coords(kind[1], t2)
         arrs = {c: co["xyz".index(c)] for c in "xyz"}
-        out = prof_src._beam_fields_on_component_grid(
-            x=np.asarray(arrs["x"], dtype=np.complex128),
-            y=np.asarray(arrs["y"], dtype=np.complex128),
-            z=np.asarray(arrs["z"], dtype=np.complex128),
-            background_n=np.array([n_bg]))
+        out = beam.fields(arrs["x"], arrs["y"], arrs["z"])
         a3 = np.asarray(out[td_name]).reshape(
             len(arrs["x"]), len(arrs["y"]), len(arrs["z"]))
         return np.ascontiguousarray(
@@ -889,36 +888,53 @@ def _beam_carrier(sim, src, grid, beam: _Beam, pl: _Plane) -> ModeSource:
                n_eff=complex(beam.n_bg))
 
 
-def _beam_source(sim: td.Simulation, src, grid, profile_cls, pol_angle=None,
+def _beam_source(sim: td.Simulation, src, grid, profile: str, pol_angle=None,
                  **extra) -> ModeSource:
     """The part shared by all beam-like sources (GaussianBeam / PlaneWave) on the way to a
     ModeSource carrier: the normal, the direction, the plane index, the background refractive
-    index at the source center, and then building the analytic profile with ``profile_cls``
-    (``extra`` holds the fields specific to that profile class, such as the waist).
+    index at the source center, and then building the analytic profile ``profile``, the name of
+    the profile class (``extra`` holds the fields specific to that profile class, such as the waist).
     ``pol_angle`` stands in for the polarization angle of the source when given."""
     ax = normal_axis(src.size)
     direction = sign_of(src.direction)
     ks = plane_index(grid, ax, src.center[ax])
     f0 = float(src.source_time.freq0)
     n_bg = _bg_index(sim, f0, src.center)
-    prof_src = profile_cls(
-        center=src.center, size=src.size, resolution=10.0, **extra,
-        freqs=[f0], direction=str(src.direction),
-        pol_angle=float(src.pol_angle if pol_angle is None else pol_angle),
-        angle_theta=float(src.angle_theta),
-        angle_phi=float(getattr(src, "angle_phi", 0.0)))
-    return _beam_carrier(sim, src, grid, _Beam(prof_src, n_bg),
+    if is_own(src):
+        field = (waves.plane_wave_field if profile == "PlaneWaveBeamProfile"
+                 else beams.gaussian_beam_field)
+
+        def fields(x, y, z):
+            return field(src, n_bg, f0, x, y, z, pol_angle)
+    else:
+        prof_src = getattr(library(src), profile)(
+            center=src.center, size=src.size, resolution=10.0, **extra,
+            freqs=[f0], direction=str(src.direction),
+            pol_angle=float(src.pol_angle if pol_angle is None else pol_angle),
+            angle_theta=float(src.angle_theta),
+            angle_phi=float(getattr(src, "angle_phi", 0.0)))
+
+        def fields(x, y, z):
+            # the coordinates are cast to complex128 to dodge a dtype bug on real ones
+            return prof_src._beam_fields_on_component_grid(
+                **{a: np.asarray(v, dtype=np.complex128) for a, v in zip("xyz", (x, y, z))},
+                background_n=np.array([n_bg]))
+    return _beam_carrier(sim, src, grid, _Beam(fields, n_bg),
                          _Plane.of(ax, ks, direction))
 
 
 def gaussian_beam(sim: td.Simulation, src, grid) -> ModeSource:
-    """``td.GaussianBeam`` -> :class:`openem.model.ModeSource` (normal or oblique incidence).
+    """``GaussianBeam`` or ``AstigmaticGaussianBeam`` -> :class:`openem.model.ModeSource` (normal or
+    oblique incidence).
 
     Normal incidence uses the real solver; oblique incidence (angle_theta>0) triggers the
     complex path through the scene's Bloch boundaries. For the profile and the carrier, see
     :func:`_beam_carrier`.
     """
-    return _beam_source(sim, src, grid, td.GaussianBeamProfile,
+    if is_a(src, "AstigmaticGaussianBeam"):
+        return _beam_source(sim, src, grid, "AstigmaticGaussianBeamProfile",
+                            waist_sizes=src.waist_sizes, waist_distances=src.waist_distances)
+    return _beam_source(sim, src, grid, "GaussianBeamProfile",
                         waist_radius=float(src.waist_radius),
                         waist_distance=float(getattr(src, "waist_distance", 0.0)))
 
@@ -930,7 +946,7 @@ def plane_wave_beam(sim: td.Simulation, src, grid) -> ModeSource:
     auxiliary grid, which is cheaper); this only takes oblique incidence (angle_theta>0), whose
     profile carries a transverse phase and therefore has to take the complex Bloch path.
     """
-    base = _beam_source(sim, src, grid, td.PlaneWaveBeamProfile)
+    base = _beam_source(sim, src, grid, "PlaneWaveBeamProfile")
     band = _plane_wave_band(sim)
     return base if band is None else _over_band(sim, src, grid, base, band)
 
@@ -1002,7 +1018,7 @@ def _over_band(sim: td.Simulation, src, grid, base: ModeSource, band) -> ModeSou
     # the two components along the boundaries of the direction of travel, and the cell sizes
     # there: where the cells of an axis are all the same, the wave of the grid is known exactly
     tangential = cyclic_axes(ax)
-    sines = [float(src._dir_vector[t]) for t in tangential]
+    sines = [float(waves.travel(src)[t]) for t in tangential]
     cells = []
     for t in tangential:
         dl = np.asarray(grid.axes[t].dl, dtype=np.float64)
@@ -1013,7 +1029,7 @@ def _over_band(sim: td.Simulation, src, grid, base: ModeSource, band) -> ModeSou
     for name, weight, at in (("p", np.cos(pol), 0.0), ("s", np.sin(pol), 0.5 * np.pi)):
         if abs(weight) < 1e-9:
             continue
-        part = _beam_source(sim, src, grid, td.PlaneWaveBeamProfile, pol_angle=at)
+        part = _beam_source(sim, src, grid, "PlaneWaveBeamProfile", pol_angle=at)
         a_e, a_h = oblique.corrections(whole, half, dt, band, f0, sines, index, name, dz_h,
                                        dz_e, cells)
         terms.append((weight, part, a_e, a_h))
@@ -1094,7 +1110,7 @@ BB_BUILD_MIN = 1e-3
 BB_CHECK_MOST = 9
 
 
-def _check_broadband(sim: td.Simulation, src, plane: td.Box) -> float:
+def _check_broadband(sim: td.Simulation, src, plane: td.Box, cut=None) -> float:
     """``num_freqs>1``: measure how badly using only the freq0 profile misses at the edges of
     the band, and raise if it is too large.
 
@@ -1123,8 +1139,6 @@ def _check_broadband(sim: td.Simulation, src, plane: td.Box) -> float:
         The largest mismatch over the frequencies looked at (both ends of the band and up to
         :data:`BB_CHECK_MOST` in all), or the first one found above :data:`BB_BUILD_MIN`.
     """
-    from tidy3d.plugins.mode import ModeSolver
-
     fg = np.asarray(src.frequency_grid, dtype=np.float64)
     f0 = float(src.source_time.freq0)
     mi = int(src.mode_index)
@@ -1141,6 +1155,10 @@ def _check_broadband(sim: td.Simulation, src, plane: td.Box) -> float:
     def prof(fr: float) -> np.ndarray:
         # the same plane as mode_source (including the OPENEM_MODESRC_PAD growth); with pad=0
         # it is src's own box
+        if cut is not None:
+            v = guided.solve(cut, src.mode_spec, fr).E[:2, ..., mi].ravel()
+            return v / np.linalg.norm(v)
+        from tidy3d.plugins.mode import ModeSolver
         d = _cached_solve(ModeSolver(
             simulation=sim, plane=plane,
             mode_spec=src.mode_spec, freqs=[float(fr)], colocate=True))
@@ -1183,6 +1201,20 @@ def _mode_profile_at(ctx: _SolveCtx, pl: _Plane,
     2.07e-02 (four sets of measurements are recorded in the comments of
     sources_setup._MODE_SIGNS).
     """
+    src = ctx.src
+    if ctx.cut is not None:
+        prof, n_eff = guided.source_profile(ctx.cut, src.mode_spec, int(src.mode_index), f_inj)
+    else:
+        prof, n_eff = _tidy3d_profile(ctx, pl, f_inj)
+    beta = 2 * np.pi * f_inj / C_0 * n_eff.real         # 1/m (the β the transverse operator sees)
+    dl_h = ctx.dl_h
+    k_prop = _k_num(beta, dl_h) if _disc_on() else beta   # wavenumber advancing on the grid
+    ph = np.exp(ctx.half_sign * 1j * k_prop * dl_h / 2.0)
+    return prof, n_eff, k_prop, ph
+
+
+def _tidy3d_profile(ctx: _SolveCtx, pl: _Plane, f_inj: float) -> tuple[dict, complex]:
+    """``(prof, n_eff)`` of :func:`_mode_profile_at` from Tidy3D's local mode solver."""
     from tidy3d.plugins.mode import ModeSolver
 
     src, grid = ctx.src, ctx.grid
@@ -1205,11 +1237,7 @@ def _mode_profile_at(ctx: _SolveCtx, pl: _Plane,
             co[0].size, co[1].size, co[2].size)
         arr = np.transpose(a3, (t1, t2, ax))[:, :, 0]
         prof[nm] = _place(arr, [co[0], co[1], co[2]], grid, kind, tangs=(t1, t2))
-    beta = 2 * np.pi * f_inj / C_0 * n_eff.real         # 1/m (the β the transverse operator sees)
-    dl_h = ctx.dl_h
-    k_prop = _k_num(beta, dl_h) if _disc_on() else beta   # wavenumber advancing on the grid
-    ph = np.exp(ctx.half_sign * 1j * k_prop * dl_h / 2.0)
-    return prof, n_eff, k_prop, ph
+    return prof, n_eff
 
 
 def _broadband_terms(ctx: _SolveCtx, pl: _Plane, dx: float,
@@ -1268,9 +1296,14 @@ def mode_source(sim: td.Simulation, src, grid) -> ModeSource:
             "it)."
         )
     plane = _solve_plane(sim, src, ax)
+    cut = guided.cut(sim, grid, plane) if is_own(sim) else None
+    if cut is not None and src.mode_spec.angle_theta:
+        raise NotImplementedError(
+            f"a mode source whose waveguide leaves its plane at an angle (angle_theta="
+            f"{src.mode_spec.angle_theta}) is not offered; put the plane across the waveguide")
     bb_mismatch = 0.0
     if int(src.num_freqs) != 1:
-        bb_mismatch = _check_broadband(sim, src, plane)
+        bb_mismatch = _check_broadband(sim, src, plane, cut)
     direction = sign_of(src.direction)
     ks = plane_index(grid, ax, src.center[ax])
     f0 = float(src.source_time.freq0)
@@ -1285,7 +1318,7 @@ def mode_source(sim: td.Simulation, src, grid) -> ModeSource:
     pl = _Plane.of(ax, ks, direction)
     ctx = _SolveCtx(sim, plane, src, grid, comps,
                     dl_h=float(grid.axes[ax].dl[upstream_h_index(ks, direction)]),
-                    half_sign=_half_cell_sign())
+                    half_sign=_half_cell_sign(), cut=cut)
     prof, n_eff, k_prop, ph = _mode_profile_at(ctx, pl, f_inj)
     # Snap-phase compensation on the source plane (2026-09-05): Tidy3D references the mode phase
     # to **the source center the user gave**, x_c, and propagates it to the snapped grid line

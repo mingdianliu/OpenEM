@@ -66,8 +66,11 @@ def _most() -> int:
 def _start(sim, started: list) -> None:
     """Start the processes for the mode monitors of ``sim`` and append them to ``started``."""
     from openem.scene import modes
+    from openem.scene.kinds import is_own
     from openem.scene.subpixel import averaging
 
+    if is_own(sim):                              # its modes are solved after the run
+        return
     # tidy3d-extras keeps its own state in this process, which another one would not have
     most = _most()
     if most < 1 or knobs.env("MODE_CACHE") == "0" or averaging() != "native":

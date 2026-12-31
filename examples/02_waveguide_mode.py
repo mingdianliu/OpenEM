@@ -16,39 +16,37 @@ the fundamental mode and the total flux both come out very close to 1. The highe
 between the cladding index of 1 and the core index sqrt(12.1) = 3.48.
 """
 import numpy as np
-import tidy3d as td
 
 import openem
+from openem import em
 
 F0 = 1.934e14                 # about 1.55 um
 
 
 def main():
-    openem.install()
-
-    mode_spec = td.ModeSpec(num_modes=2)
+    mode_spec = em.ModeSpec(num_modes=2)
     plane = dict(size=(0, 1.8, 1.4))
-    sim = td.Simulation(
+    sim = em.Simulation(
         size=(2.0, 2.4, 2.0),
-        grid_spec=td.GridSpec.uniform(dl=0.05),
-        structures=[td.Structure(
-            geometry=td.Box(center=(0, 0, 0), size=(td.inf, 0.5, 0.22)),
-            medium=td.Medium(permittivity=12.1))],
-        sources=[td.ModeSource(
+        grid_spec=em.GridSpec.uniform(dl=0.05),
+        structures=[em.Structure(
+            geometry=em.Box(center=(0, 0, 0), size=(em.inf, 0.5, 0.22)),
+            medium=em.Medium(permittivity=12.1))],
+        sources=[em.ModeSource(
             center=(-0.6, 0, 0), **plane, direction="+", mode_index=0,
-            mode_spec=td.ModeSpec(num_modes=1),
-            source_time=td.GaussianPulse(freq0=F0, fwidth=0.1 * F0))],
+            mode_spec=em.ModeSpec(num_modes=1),
+            source_time=em.GaussianPulse(freq0=F0, fwidth=0.1 * F0))],
         monitors=[
-            td.ModeMonitor(center=(0.5, 0, 0), **plane, mode_spec=mode_spec,
+            em.ModeMonitor(center=(0.5, 0, 0), **plane, mode_spec=mode_spec,
                            freqs=[0.98 * F0, F0, 1.02 * F0], name="m"),
-            td.FluxMonitor(center=(0.5, 0, 0), **plane, freqs=[F0], name="fl"),
-            td.ModeSolverMonitor(center=(0.0, 0, 0), **plane, mode_spec=mode_spec,
+            em.FluxMonitor(center=(0.5, 0, 0), **plane, freqs=[F0], name="fl"),
+            em.ModeSolverMonitor(center=(0.0, 0, 0), **plane, mode_spec=mode_spec,
                                  freqs=[F0], name="ms"),
         ],
         run_time=2e-13,
-        boundary_spec=td.BoundarySpec.all_sides(td.PML(num_layers=8)))
+        boundary_spec=em.BoundarySpec.all_sides(em.PML(num_layers=8)))
 
-    sim_data = td.web.run(sim, task_name="waveguide_mode")
+    sim_data = openem.run(sim, task_name="waveguide_mode")
 
     amps = sim_data["m"].amps.sel(direction="+")
     p_fwd = np.abs(np.asarray(amps.values)) ** 2          # shape (f, mode_index)

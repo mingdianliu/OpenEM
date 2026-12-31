@@ -24,8 +24,6 @@ import json
 import numpy as np
 import pytest
 
-pytest.importorskip("tidy3d")
-
 from openem.nb import backend  # noqa: E402
 from openem.ui import studio  # noqa: E402
 

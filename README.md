@@ -2,41 +2,42 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-A CUDA FDTD solver that takes Tidy3D `Simulation` objects as its input and solves them on one local
-GPU — fp32, Yee grid, single card. After `openem.install()`, `tidy3d.web.run(sim)` and the `grad` of
-tidy3d's autograd interface run on that GPU; an existing notebook needs no edits.
+A CUDA FDTD solver for electromagnetic simulations on one local GPU — fp32, Yee grid, single card. A
+simulation is a Python script written with OpenEM's own objects (`openem.em`), a description in plain
+JSON, or a conversation with a language model in the browser. It can also be a Tidy3D `Simulation`: after
+`openem.install()`, `tidy3d.web.run(sim)` and the `grad` of tidy3d's autograd interface run on that GPU,
+and an existing notebook needs no edits.
 
 OpenEM is one of the fastest open-source FDTD solvers: on one GPU it updates 19 to 28 billion cells per
 second on grids of 16 million cells and more, and among the five open-source codes measured under
 [Speed](#speed) it is the fastest on the largest grid with a dispersive medium or with frequency-domain
 monitors.
 
-It is an independent research project. It builds on the open-source Tidy3D client, whose
-results are the reference that OpenEM checks itself against, and it is not affiliated with or endorsed by
-Flexcompute, who make Tidy3D.
+It is an independent research project. Tidy3D's results are the reference that OpenEM checks its optical
+simulations against, and OpenEM is not affiliated with or endorsed by Flexcompute, who make Tidy3D.
 
-> **The grid and the materials come from Tidy3D.** OpenEM reads a `td.Simulation` and takes the grid,
-> the geometry rasterization and the material arrays **directly from what the Tidy3D client has already
-> computed**. It only does the time stepping, the boundaries, the source injection and the monitor
-> readout. This is deliberate: with both sides fed the same discretization (with subpixel averaging on,
-> the default; see Limitations for staircasing), a difference in the results can only come from the
-> solver itself — otherwise you cannot tell a modelling difference from a solver difference. OpenEM also
-> has a grid generator and a subpixel averaging of its own: they serve simulations written as a plain
-> description (see [Chat interface, ports and mesher](#chat-interface-ports-and-mesher)), and the
-> averaging takes over when Tidy3D's add-on for it is not installed.
+> **Tidy3D is optional.** Simulations made with `openem.em`, with a description or in the chat use
+> OpenEM's own mesher, subpixel averaging and waveguide mode solver, and nothing of Tidy3D has to be
+> installed for them. A `td.Simulation` is treated differently: OpenEM takes the grid, the geometry
+> rasterization and the material arrays **directly from what the Tidy3D client has already computed**
+> and only does the time stepping, the boundaries, the source injection and the monitor readout. This is
+> deliberate: with both sides fed the same discretization (with subpixel averaging on, the default; see
+> Limitations for staircasing), a difference in the results can only come from the solver itself —
+> otherwise you cannot tell a modelling difference from a solver difference.
 
 ## Install
 
 ```bash
 git clone <repository url>
 cd OpenEM
-pip install -e ".[gpu]"      # or: pip install -e .   if cupy is already installed
+pip install -e ".[gpu]"           # or: pip install -e .   if cupy is already installed
+pip install -e ".[gpu,tidy3d]"    # to run scripts and notebooks written for Tidy3D as well
 ```
 
-Requirements: Python ≥ 3.10, `tidy3d` 2.12.0 (the version everything here was validated with, and
-the one the install asks for; 2.13 is not supported yet), NumPy, SciPy, and an NVIDIA GPU with
-CUDA 12 or newer
-plus `cupy-cuda12x` ≥ 13 (that is what the `gpu` extra pulls in). The CUDA kernels are compiled by
+Requirements: Python ≥ 3.10, NumPy, SciPy, xarray, and an NVIDIA GPU with CUDA 12 or newer
+plus `cupy-cuda12x` ≥ 13 (that is what the `gpu` extra pulls in). The `tidy3d` extra installs version
+2.12.0, the one everything here was validated with; 2.13 is not supported yet. The CUDA kernels are
+compiled by
 cupy on first use, so there is no build step and no `nvcc` needed at install time. On a machine
 without a GPU the package still imports and the tests that do not need CUDA still run (that is the
 configuration CI uses). There, `OPENEM_ENGINE=cpu` selects a numpy solver that is far slower and
@@ -49,44 +50,45 @@ gradients and a few kinds of media and sources need the GPU. See [`docs/chat.md`
 A plane wave at normal incidence on a 0.3 µm slab of ε = 4, transmission read off a flux monitor:
 
 ```python
-import tidy3d as td
 import openem
-
-openem.install()                       # from here on td.web.run solves locally
+from openem import em
 
 f0 = 2.998e14                          # 1 µm
-periodic = td.Boundary(plus=td.Periodic(), minus=td.Periodic())
-sim = td.Simulation(
+periodic = em.Boundary(plus=em.Periodic(), minus=em.Periodic())
+sim = em.Simulation(
     size=(0.6, 0.6, 3.0),
-    grid_spec=td.GridSpec.uniform(dl=0.02),
-    structures=[td.Structure(
-        geometry=td.Box(center=(0, 0, 0), size=(td.inf, td.inf, 0.3)),
-        medium=td.Medium(permittivity=4.0))],
-    sources=[td.PlaneWave(
-        center=(0, 0, -1.0), size=(td.inf, td.inf, 0), direction="+",
-        source_time=td.GaussianPulse(freq0=f0, fwidth=0.2 * f0))],
-    monitors=[td.FluxMonitor(center=(0, 0, 1.0), size=(td.inf, td.inf, 0),
+    grid_spec=em.GridSpec.uniform(dl=0.02),
+    structures=[em.Structure(
+        geometry=em.Box(center=(0, 0, 0), size=(em.inf, em.inf, 0.3)),
+        medium=em.Medium(permittivity=4.0))],
+    sources=[em.PlaneWave(
+        center=(0, 0, -1.0), size=(em.inf, em.inf, 0), direction="+",
+        source_time=em.GaussianPulse(freq0=f0, fwidth=0.2 * f0))],
+    monitors=[em.FluxMonitor(center=(0, 0, 1.0), size=(em.inf, em.inf, 0),
                              freqs=[f0], name="T")],
     run_time=4e-13,
-    boundary_spec=td.BoundarySpec(x=periodic, y=periodic, z=td.Boundary.pml()))
+    boundary_spec=em.BoundarySpec(x=periodic, y=periodic, z=em.Boundary.pml()))
 
-sim_data = td.web.run(sim, task_name="slab")
+sim_data = openem.run(sim)
 print("transmission =", float(sim_data["T"].flux.values[0]))
 ```
 
 ```
-transmission = 0.8310044973694679
+transmission = 0.8310044973694676
 ```
 
 The analytic single-layer thin-film formula gives 0.8373 for this slab. `examples/01_slab_planewave.py`
 is the same simulation over 11 frequencies and prints the reflection and the energy balance as well;
 `docs/tutorial.md` walks through it, a mode source and a gradient.
 
-`openem.install()` patches `web.Batch` and `web.Job` the same way, so a notebook that submits batches
-keeps working, and the cost queries return a placeholder, since nothing is submitted. If you would
-rather not patch anything, `openem.run(sim)` solves a `Simulation` — or a list, or a `{name: sim}`
-dict — directly and hands back a real `td.SimulationData`; that path keeps its intermediate files on
-disk and reuses them, which the tutorial explains.
+`openem.run` takes one simulation, a list or a `{name: simulation}` dict. It keeps the intermediate
+files of a run on disk and reuses them, which the tutorial explains.
+
+**Scripts written for Tidy3D** run without an edit when the `tidy3d` extra is installed: after
+`openem.install()`, `td.web.run(sim)`, `web.Batch`, `web.Job` and the `grad` of its autograd interface
+solve on the local GPU, and the cost queries return a placeholder, since nothing is submitted.
+`openem.run(sim)` takes a `td.Simulation` as well, without patching anything, and hands back a
+`td.SimulationData`.
 
 ## Website and local interface
 
@@ -171,7 +173,7 @@ The pieces behind the page also work on their own from Python:
 | **Sources** | `PlaneWave` (normal and oblique), `ModeSource`, `PointDipole`, `UniformCurrentSource`, `GaussianBeam`, `TFSF`, `CustomFieldSource`, `CustomCurrentSource` |
 | **Ports** | lumped ports (`openem.rf.LumpedPort`): S-parameters, input impedance, Touchstone export |
 | **Monitors** | `FluxMonitor` (plane or box), `FluxTimeMonitor`, `FieldMonitor`, `FieldTimeMonitor`, `ModeMonitor`, `ModeSolverMonitor`, `PermittivityMonitor`, `DiffractionMonitor`, and field projection monitors (angle domain and k-space) |
-| **Gradients** | the discrete adjoint behind tidy3d's autograd interface: permittivity, `CustomMedium` pixels, and geometry parameters of `Box` / `Cylinder` / `PolySlab` / `GeometryGroup` |
+| **Gradients** | for `openem.em`, the discrete adjoint of OpenEM (`openem.gradient`): any parameter that moves a dielectric shape or changes its permittivity, and every value of a `CustomMedium`, for objectives made of mode amplitudes and of fields at points. For a `td.Simulation`, the adjoint behind Tidy3D's autograd interface: permittivity, `CustomMedium` pixels, and the parameters of `Box` / `Cylinder` / `PolySlab` / `GeometryGroup` |
 
 Everything outside this list fails closed — the scene builder raises `NotImplementedError` rather than
 quietly substituting something else.
@@ -349,6 +351,16 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 - **One GPU.** No multi-GPU and no multi-node. A simulation has to fit on a single card;
   `install()` refuses anything above 80 M cells by default, and `install(max_cells=...)` moves that
   ceiling.
+- **OpenEM's own objects cover less than a `td.Simulation` can.** `openem.em` has no fully anisotropic,
+  two-dimensional or time-modulated media, no dispersive media that vary in space, no triangle meshes,
+  no `CustomFieldSource`, and no field projection monitors: far fields come from the field on a box
+  (`openem.farfield`). A `CustomMedium` needs `subpixel=False`. The mode solver takes media with a
+  diagonal permittivity; against Tidy3D's, the effective index of straight waveguides agrees to
+  6e-11 on the same grid and that of bent ones to 3e-3 to 8e-3 at cells of 20 nm, and a waveguide that
+  crosses the plane at an angle converges at first order. Gradients of these objects are for
+  objectives made of mode amplitudes and of electric fields at points; an objective made of a flux,
+  of a field over a surface, of diffraction orders or of the quantities of a port is refused, and so
+  are symmetry planes and perfect conductors that move.
 - **For a `td.Simulation`, the grid comes from the Tidy3D client**, as described at the top, and so do
   the materials when `tidy3d-extras` is installed and licensed. Without it OpenEM averages the
   permittivity itself (`OPENEM_SUBPIXEL=extras` or `native` forces either one). The two agree closely
@@ -436,7 +448,7 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   `pec` in the boundaries has no loss, and neither has a metal sheet that lies on the upper of the
   two walls across it, where the wall holds the field; the builder warns. A plane that is to lose
   power lies on the lower wall, or a cell or more inside the domain.
-- **Setting up a large grid takes long.** Turning the Tidy3D objects of a simulation into material
+- **Setting up a large grid takes long.** Turning the objects of a simulation into material
   arrays is done on the processor, once for a simulation: about a minute for 216 million cells
   (`benchmarks/README.md`), and longer than that where very many round shapes have to be averaged.
 - **A run of millions of time steps can grow slowly in the absorbing layers.** In a domain with
@@ -459,7 +471,7 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 
 | | |
 |---|---|
-| [`docs/tutorial.md`](docs/tutorial.md) | three worked steps: slab transmission against the analytic formula, a waveguide mode source and mode monitor, a gradient through autograd |
+| [`docs/tutorial.md`](docs/tutorial.md) | three worked steps: slab transmission against the analytic formula, a waveguide mode source and mode monitor, the gradient with respect to three dimensions |
 | [`docs/chat.md`](docs/chat.md) | the chat interface of `openem serve`, the simulation description format, lumped ports, the mesher, OpenEM's own subpixel averaging, running without a GPU and sharing one machine behind a site's sign-in |
 | [`docs/architecture.md`](docs/architecture.md) | directory tree, one line per module, and the import boundaries the tests lock down |
 | [`docs/validation.md`](docs/validation.md) | the 128-notebook comparison, one row per notebook |

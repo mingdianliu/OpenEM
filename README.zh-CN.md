@@ -2,35 +2,36 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-一个 CUDA FDTD 求解器：输入是 Tidy3D 的 `Simulation` 对象，在本地单张 GPU 上解，fp32、Yee 网格。
-装上钩子（`openem.install()`）之后，`tidy3d.web.run(sim)` 和 autograd 的 `grad` 都落到这张卡上，
-原来的 notebook 一行都不用改。
+一个 CUDA FDTD 求解器，在本地单张 GPU 上解电磁仿真，fp32、Yee 网格。仿真有三种写法：用 OpenEM 自己的
+对象（`openem.em`）写 Python 脚本，写一份纯 JSON 的仿真描述，或者在浏览器里和语言模型对话。Tidy3D 的
+`Simulation` 也可以直接拿来解：调用 `openem.install()` 之后，`tidy3d.web.run(sim)` 和 autograd 的 `grad`
+都落到这张卡上，原来的 notebook 一行都不用改。
 
 OpenEM 是目前最快的开源 FDTD 求解器之一：1600 万格以上的网格，单张 GPU 每秒更新 190 亿到 280 亿个格子；
 和另外四个开源求解器在同一台机器上比，最大的那档网格上，带色散材料和带频域监视器的问题是 OpenEM 最快
 （见[速度](#速度)）。
 
-它是独立的研究项目，建立在开源的 Tidy3D 客户端之上，用 Tidy3D 求解器的结果作参考来核对自己；
-它和 Tidy3D 的开发方 Flexcompute 没有隶属关系，也没有得到对方的背书。
+它是独立的研究项目，光学算例用 Tidy3D 求解器的结果作参考来核对自己；它和 Tidy3D 的开发方 Flexcompute
+没有隶属关系，也没有得到对方的背书。
 
-> **网格和材料来自 Tidy3D。** OpenEM 读进一个 `td.Simulation`，**网格、几何光栅化、材料数组直接取用
-> Tidy3D 客户端已经算好的结果**，自己只做时间步进、边界、源注入和监视器读出。这是刻意的：两侧吃同一份
+> **Tidy3D 不是必须装的。** 用 `openem.em`、仿真描述或者对话搭出来的仿真，网格、subpixel 平均和波导模式
+> 都由 OpenEM 自己算，不需要装 Tidy3D。`td.Simulation` 的处理不一样：**网格、几何光栅化、材料数组直接取用
+> Tidy3D 客户端已经算好的结果**，OpenEM 只做时间步进、边界、源注入和监视器读出。这是刻意的：两侧用同一份
 > 离散化（指打开 subpixel 平均的情况，也就是默认设置；阶梯化见「限制」），结果上的差异就只可能来自
-> 求解器本身，否则分不清是建模差异还是求解差异。OpenEM 也有自己的网格生成和 subpixel 平均：用纯数据写的
-> 仿真描述走的是这一套（见[对话界面、端口和网格生成](#对话界面端口和网格生成)），没装 Tidy3D 做 subpixel
-> 平均的附加包时，材料平均也由它接手。
+> 求解器本身，否则分不清是建模差异还是求解差异。
 
 ## 安装
 
 ```bash
 git clone <仓库地址>
 cd OpenEM
-pip install -e ".[gpu]"      # 已经装好 cupy 的话，pip install -e . 就够
+pip install -e ".[gpu]"           # 已经装好 cupy 的话，pip install -e . 就够
+pip install -e ".[gpu,tidy3d]"    # 还要运行为 Tidy3D 写的脚本和 notebook 时，装这个
 ```
 
-需要 Python ≥ 3.10、`tidy3d` 2.12.0（这里的全部结果都是在这个版本上验证的，安装时固定用它；2.13 还不支持）、
-NumPy、SciPy，以及一张 CUDA 12 及以上的 NVIDIA GPU 和
-`cupy-cuda12x` ≥ 13（`gpu` 这个 extra 装的就是它）。CUDA 内核由 cupy 在首次用到时编译，
+需要 Python ≥ 3.10、NumPy、SciPy、xarray，以及一张 CUDA 12 及以上的 NVIDIA GPU 和
+`cupy-cuda12x` ≥ 13（`gpu` 这个 extra 装的就是它）。`tidy3d` 这个 extra 固定装 2.12.0，这里的全部结果都是在
+这个版本上验证的；2.13 还不支持。CUDA 内核由 cupy 在首次用到时编译，
 装的时候不需要编译步骤，也不需要 nvcc。没有 GPU 的机器上包仍然能 import，不依赖 CUDA 的测试也能跑
 （CI 就是这么配的）。在这样的机器上设 `OPENEM_ENGINE=cpu`，可以用一个 numpy 求解器，速度慢得多，对话界面
 搭出来的问题大多能解（集总端口、偶极子、正入射和斜入射的平面波、色散和有损耗的介质、周期边界和带相位差的
@@ -42,42 +43,41 @@ NumPy、SciPy，以及一张 CUDA 12 及以上的 NVIDIA GPU 和
 平面波正入射打一块 0.3 µm 厚、ε=4 的介质板，用通量监视器读透射：
 
 ```python
-import tidy3d as td
 import openem
-
-openem.install()                       # 之后 td.web.run 就在本地解
+from openem import em
 
 f0 = 2.998e14                          # 1 µm
-periodic = td.Boundary(plus=td.Periodic(), minus=td.Periodic())
-sim = td.Simulation(
+periodic = em.Boundary(plus=em.Periodic(), minus=em.Periodic())
+sim = em.Simulation(
     size=(0.6, 0.6, 3.0),
-    grid_spec=td.GridSpec.uniform(dl=0.02),
-    structures=[td.Structure(
-        geometry=td.Box(center=(0, 0, 0), size=(td.inf, td.inf, 0.3)),
-        medium=td.Medium(permittivity=4.0))],
-    sources=[td.PlaneWave(
-        center=(0, 0, -1.0), size=(td.inf, td.inf, 0), direction="+",
-        source_time=td.GaussianPulse(freq0=f0, fwidth=0.2 * f0))],
-    monitors=[td.FluxMonitor(center=(0, 0, 1.0), size=(td.inf, td.inf, 0),
+    grid_spec=em.GridSpec.uniform(dl=0.02),
+    structures=[em.Structure(
+        geometry=em.Box(center=(0, 0, 0), size=(em.inf, em.inf, 0.3)),
+        medium=em.Medium(permittivity=4.0))],
+    sources=[em.PlaneWave(
+        center=(0, 0, -1.0), size=(em.inf, em.inf, 0), direction="+",
+        source_time=em.GaussianPulse(freq0=f0, fwidth=0.2 * f0))],
+    monitors=[em.FluxMonitor(center=(0, 0, 1.0), size=(em.inf, em.inf, 0),
                              freqs=[f0], name="T")],
     run_time=4e-13,
-    boundary_spec=td.BoundarySpec(x=periodic, y=periodic, z=td.Boundary.pml()))
+    boundary_spec=em.BoundarySpec(x=periodic, y=periodic, z=em.Boundary.pml()))
 
-sim_data = td.web.run(sim, task_name="slab")
+sim_data = openem.run(sim)
 print("transmission =", float(sim_data["T"].flux.values[0]))
 ```
 
 ```
-transmission = 0.8310044973694679
+transmission = 0.8310044973694676
 ```
 
 同一块板，解析的单层薄膜公式给 0.8373。`examples/01_slab_planewave.py` 是这个仿真的 11 频点版本，
 还会打印反射和能量守恒；[`docs/tutorial.md`](docs/tutorial.md) 把它、模式源和求梯度各讲了一遍。
 
-`openem.install()` 同样接管 `web.Batch` 和 `web.Job`，用批量提交的 notebook 照跑不误；成本查询接口
-返回一个占位数，因为没有提交任何任务。不想打补丁的话，`openem.run(sim)` 直接解一个 `Simulation`
-（也接受列表或 `{名字: sim}` 字典），返回真正的 `td.SimulationData`；这条路会把中间文件留在磁盘上
-并且能复用，教程里有说明。
+`openem.run` 接受一个仿真、一个列表或者 `{名字: 仿真}` 字典。中间文件会留在磁盘上，下次可以直接用，教程里有说明。
+
+**给 Tidy3D 写的脚本**装上 `tidy3d` 这个可选依赖后不用改就能跑：调用 `openem.install()` 之后，`td.web.run(sim)`、
+`web.Batch`、`web.Job` 和它的 autograd 接口求梯度都在本地 GPU 上算；查询成本的接口返回一个占位数，因为没有提交任何任务。
+不想改动 Tidy3D 的函数，也可以直接把 `td.Simulation` 交给 `openem.run(sim)`，拿回来的是 `td.SimulationData`。
 
 ## 网站与本地界面
 
@@ -149,7 +149,7 @@ chat-completions 接口：
 | **源** | `PlaneWave`（正入射与斜入射）、`ModeSource`、`PointDipole`、`UniformCurrentSource`、`GaussianBeam`、`TFSF`、`CustomFieldSource`、`CustomCurrentSource` |
 | **端口** | 集总端口（`openem.rf.LumpedPort`）：S 参数、输入阻抗、Touchstone 导出 |
 | **监视器** | `FluxMonitor`（面或盒）、`FluxTimeMonitor`、`FieldMonitor`、`FieldTimeMonitor`、`ModeMonitor`、`ModeSolverMonitor`、`PermittivityMonitor`、`DiffractionMonitor`，以及远场投影监视器（角度域与 k 空间） |
-| **梯度** | tidy3d autograd 接口背后的离散伴随：介电常数、`CustomMedium` 的逐格像素，以及 `Box` / `Cylinder` / `PolySlab` / `GeometryGroup` 的几何参数 |
+| **梯度** | 用 `openem.em` 写的仿真由 OpenEM 自己的离散伴随求（`openem.gradient`）：凡是移动介质形状、改变介电常数的参数，以及 `CustomMedium` 里的每个数值，都能求；目标函数可以由模式振幅和某些点上的场组成。`td.Simulation` 走 Tidy3D autograd 接口背后的伴随：介电常数、`CustomMedium` 的逐格像素，以及 `Box` / `Cylinder` / `PolySlab` / `GeometryGroup` 的几何参数 |
 
 这张表之外的东西一律 fail closed——场景构建器直接抛 `NotImplementedError`，不会悄悄换个别的做法。
 
@@ -275,6 +275,11 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
 
 - **单卡**。不支持多卡，也不支持多机。一个仿真必须放得进一张卡；`install()` 默认拒绝 8000 万格以上的
   场景，要放宽用 `install(max_cells=...)`。
+- **OpenEM 自己的对象支持的范围比 `td.Simulation` 小。** `openem.em` 没有全张量介质、二维材料、时变介质、随位置变化的色散介质、
+  三角网格、`CustomFieldSource` 和远场投影监视器（远场用 `openem.farfield`，从包住结构的盒面上的场算）。`CustomMedium`
+  要配 `subpixel=False`。模式求解器只支持对角的介电常数；和 Tidy3D 的比，同一套网格上直波导的有效折射率相差不超过 6e-11，
+  弯曲波导在 20 nm 的格子上差 3e-3 到 8e-3，斜穿过截面的波导只有一阶收敛。求梯度时，目标函数只能由模式振幅和某些点上的
+  电场组成；用通量、整个面上的场、衍射级次或者端口的量做目标函数会报错，有对称面或者理想导体会移动时也会报错。
 - **输入是 `td.Simulation` 时，网格来自 Tidy3D 客户端**，见开头那段；装了 `tidy3d-extras` 并且有许可时，
   材料也来自它。没有的话，介电常数由 OpenEM 自己平均（`OPENEM_SUBPIXEL=extras` 或 `native` 可以强制用其中
   一种）。两种算法的结果很接近，但不是逐位相同：教程里的波导，用附加包得到的有效折射率是 2.3900，用 OpenEM
@@ -333,7 +338,7 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
   电感也比光滑的大：同轴线在外导体内径上 36 格时阻抗偏高 3.7%、波速偏低 3.8%，72 格时是 1.8% 和 2.2%。
   边界里写成 `pec` 的壁面没有损耗；正好画在坐标较大一侧那面壁上的金属片也没有损耗（那里的场由壁面
   定住了，搭建时会给出警告）：要算损耗的地板，画在坐标较小一侧的壁面上，或者离壁面至少一格。
-- **大网格的准备时间长。** 把仿真里的 Tidy3D 对象变成材料数组这一步在处理器上做，每个仿真做一次：2.16 亿格
+- **大网格的准备时间长。** 把仿真里的对象变成材料数组这一步在处理器上做，每个仿真做一次：2.16 亿格
   大约一分钟（见 `benchmarks/README.md`）；要平均的圆形物体特别多时会更久。
 - **跑到几百万个时间步，场会在吸收层里慢慢变大。** 六个面都是吸收层、里面又没有任何电导率的区域里，脉冲过后
   剩下的那点场在 30 万到 60 万步之后不再衰减，转而缓慢增长：三组试验（空气、介电常数 4.4 的板材、同一种板材
@@ -349,7 +354,7 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
 
 | | |
 |---|---|
-| [`docs/tutorial.md`](docs/tutorial.md) | 三步上手：平板透射对解析公式、波导模式源与模式监视器、用 autograd 求梯度 |
+| [`docs/tutorial.md`](docs/tutorial.md) | 三步上手：平板透射对解析公式、波导模式源与模式监视器、对三个几何参数求梯度 |
 | [`docs/chat.md`](docs/chat.md) | `openem serve` 的对话界面、仿真描述的格式、集总端口、网格生成、OpenEM 自己的 subpixel 平均、没有显卡时怎么跑、几个人怎么共用一台机器 |
 | [`docs/architecture.md`](docs/architecture.md) | 目录树、每个模块一行职责，以及测试锁住的两条 import 边界 |
 | [`docs/validation.md`](docs/validation.md) | 128 本 notebook 的逐本对照 |

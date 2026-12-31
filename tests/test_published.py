@@ -34,7 +34,6 @@ def test_every_published_case_is_known_and_named_once():
     ("ex_line_fence_20", 589_680), ("ex_line_open_20_thick", 504_600),
     ("ex_line_measured_20_round", 435_942), ("ex_line_measured_20_wide", 603_508)])
 def test_the_descriptions_give_the_grids_of_the_stored_results(label, cells):
-    pytest.importorskip("tidy3d")
     case, options = next((c, o) for name, c, o in published.PLAN if name == label)
     built = sp.build(run.describe(case, **options))
     assert run._grid(built)["cells"] == cells
@@ -141,7 +140,6 @@ def test_the_posts_and_the_ground_of_the_measured_board_are_whole_on_the_grid():
     post and on the ground is conducting: 49 lines through each of the six cells of the board
     for a post, and the whole lowest plane for the ground. Two of the posts once lacked the
     lines of two faces, and the ground was no conductor at all."""
-    pytest.importorskip("tidy3d")
     from openem import rf, scene
 
     built = sp.build(examples.via_fence_line("measured", conductor="pec"))

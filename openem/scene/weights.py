@@ -21,16 +21,20 @@ OpenEM's own averaging knows fᵢ and β of every cell, so there nothing is samp
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
-import tidy3d as td
 
 from openem import knobs
 from openem.scene import geometry
+from openem.scene.kinds import library, name_of
 from openem.scene.media import (
     epsilon_complex, media_structures, mix_key, monitor_freqs, own_averaging)
 from openem.scene.poles import ANISOTROPIC
+from openem.units import C_UM
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 
 #: Relative ceiling on the least-squares residual. ``sim.epsilon`` returns complex64, whose
@@ -175,7 +179,7 @@ def media_columns(sim: td.Simulation, axis: int) -> list:
 def _along(med, axis: int) -> tuple:
     """The scalar medium that the field component along ``axis`` sees in ``med``, and a key made
     of its content without the name."""
-    if type(med) in ANISOTROPIC:
+    if name_of(med) in ANISOTROPIC:
         med = (med.xx, med.yy, med.zz)[axis]
     bare = med if med.name is None else med.updated_copy(name=None)
     return med, bare.json()
@@ -316,15 +320,16 @@ def scalar_pole_residue(pr):
     return eps_inf, poles
 
 
-def _percell_eps_model(eps_inf: float, poles: list,
+def _percell_eps_model(lib, eps_inf: float, poles: list,
                        freqs: np.ndarray) -> np.ndarray:
     """``ε(f)`` of the reference cell, paired with the ``(eps_inf, poles)`` from
     :func:`scalar_pole_residue`.
 
-    Evaluated with Tidy3D's own ``PoleResidue`` so that rewriting the formula here cannot drift.
+    Evaluated with the ``PoleResidue`` of ``lib``, the library the medium came from, so that
+    rewriting the formula here cannot drift.
     """
     return np.asarray(
-        td.PoleResidue(eps_inf=eps_inf, poles=poles).eps_model(freqs),
+        lib.PoleResidue(eps_inf=eps_inf, poles=poles).eps_model(freqs),
         dtype=np.complex128).ravel()
 
 
@@ -397,8 +402,8 @@ def widen_if_ill_conditioned(freqs: np.ndarray, rep_meds: list, coord_key: str =
         wide = np.linspace(center * (1 - half), center * (1 + half), len(freqs))
         cond = float(np.linalg.cond(design_matrix(rep_meds, wide)))
         if cond <= COND_MAX:
-            print(f"[openem] {coord_key} monitor band too narrow ({td.C_0 / freqs[-1]:.4f}–"
-                  f"{td.C_0 / freqs[0]:.4f} µm), medium design matrix ill-conditioned; widening "
+            print(f"[openem] {coord_key} monitor band too narrow ({C_UM / freqs[-1]:.4f}–"
+                  f"{C_UM / freqs[0]:.4f} µm), medium design matrix ill-conditioned; widening "
                   f"the sample window to ±{half * 100:.0f}% (condition number {cond:.1e})")
             return wide
     return freqs
@@ -514,7 +519,7 @@ def _decompose_percell(sim: td.Simulation, coord_key: str, freqs: np.ndarray,
                     f"observation {(nf, ncell)}")
             cols[i] = ci
             eps_inf, poles = scalar_pole_residue(m.pole_residue)
-            ref = _percell_eps_model(eps_inf, poles, freqs)
+            ref = _percell_eps_model(library(m), eps_inf, poles, freqs)
             scale[i] = percell_strength(ci, eps_inf, ref)
         else:
             cols[i] = _eps_col(m, freqs)[:, None]
@@ -583,7 +588,7 @@ def _static_null_vector(mat: np.ndarray, rep_meds: list) -> np.ndarray | None:
     _, _, vt = np.linalg.svd(mat)
     v = vt[-1]
     support = np.flatnonzero(np.abs(v) > 1e-6 * np.abs(v).max())
-    if all(type(rep_meds[i]) is td.Medium for i in support):
+    if all(name_of(rep_meds[i]) == "Medium" for i in support):
         return v / np.linalg.norm(v)
     return None
 

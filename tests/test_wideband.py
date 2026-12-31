@@ -178,7 +178,6 @@ def test_the_default_is_left_out_of_a_description():
 
 
 def test_what_the_builder_says_about_a_loss_tangent():
-    pytest.importorskip("tidy3d")
     said = sp.build(line())
     text = " ".join(said.notes + said.warnings)
     assert "the loss is modelled as a conductivity" in text and "relaxation terms" not in text
@@ -195,7 +194,7 @@ def test_what_the_builder_says_about_a_loss_tangent():
 
 
 def test_a_simulation_carries_the_band_and_marks_its_media():
-    td = pytest.importorskip("tidy3d")
+    from openem import em
     from openem.ports import ATTRS_KEY
     from openem.scene import wideband as scene_wideband
 
@@ -206,7 +205,7 @@ def test_a_simulation_carries_the_band_and_marks_its_media():
     sim = sp.build(line("wideband")).sim
     assert scene_wideband.band(sim) == BAND
     marks = [scene_wideband.marked(s.medium) for s in sim.structures]
-    assert marks == [type(s.medium) is td.Medium and s.medium.conductivity > 0
+    assert marks == [type(s.medium) is em.Medium and s.medium.conductivity > 0
                      for s in sim.structures] and any(marks)
     board = next(s.medium for s in sim.structures if scene_wideband.marked(s.medium))
     assert board.attrs[ATTRS_KEY][wideband.TANGENT] == 0.02
@@ -260,7 +259,6 @@ def _port_cells(description, monkeypatch) -> dict:
 
 
 def test_the_loss_of_the_board_becomes_relaxation_terms(monkeypatch):
-    pytest.importorskip("tidy3d")
     narrow = _scene(line(), monkeypatch)
     wide = _scene(line("wideband"), monkeypatch)
     assert narrow.dispersion is None and wide.dispersion is not None
@@ -307,7 +305,6 @@ def test_the_loss_of_the_board_becomes_relaxation_terms(monkeypatch):
 
 
 def test_a_scene_without_the_key_is_untouched(monkeypatch):
-    pytest.importorskip("tidy3d")
     from openem.scene import build
 
     monkeypatch.setenv("OPENEM_SUBPIXEL", "native")
@@ -317,7 +314,6 @@ def test_a_scene_without_the_key_is_untouched(monkeypatch):
 
 
 def test_a_foam_keeps_part_of_its_loss_as_a_conductivity(monkeypatch):
-    pytest.importorskip("tidy3d")
     foam = {"permittivity": 1.05, "loss_tangent": 0.05}
     narrow = _scene(line(material=foam), monkeypatch)
     wide = _scene(line("wideband", material=foam), monkeypatch)
@@ -334,7 +330,6 @@ def test_a_foam_keeps_part_of_its_loss_as_a_conductivity(monkeypatch):
 def test_a_conductivity_of_its_own_stays_a_conductivity(monkeypatch):
     """A material given by a conductivity is not a loss tangent: its cells keep it, also where
     they touch the board."""
-    pytest.importorskip("tidy3d")
     extra = {"carbon": {"permittivity": 3.0, "conductivity": 0.4}}
     block = {"name": "block", "shape": "box", "center": [6, 5, 2.6], "size": [6, 4, 2],
              "material": "carbon"}
@@ -400,7 +395,6 @@ def test_a_resonator_of_board_rings_as_its_closed_form_says(monkeypatch, tmp_pat
     """The validation case ``board_q`` on the numpy solver, on a resonator small enough for
     it: the quality factors of its modes with the loss as a conductivity and with the loss
     held over the band, each against the closed form of its model."""
-    pytest.importorskip("tidy3d")
     from openem.nb import backend
     from validation import run
 
@@ -459,7 +453,6 @@ def test_same_answer_as_the_gpu_solver(description, monkeypatch):
     """Both solvers on a line with a port and absorbing layers, on the resonator, and on a
     band narrow enough for two terms, which the GPU steps on a path of its own; then the GPU
     paths that are off by default."""
-    pytest.importorskip("tidy3d")
     pytest.importorskip("cupy")
     d = {"line": line("wideband"), "resonator": _resonator("wideband"),
          "narrow band": {**_resonator("wideband"),
@@ -651,7 +644,6 @@ def test_the_closed_form_of_a_resonator_of_two_plates():
 
 
 def test_what_the_builder_says_about_a_metal():
-    pytest.importorskip("tidy3d")
     said = sp.build(line(strip=COPPER))
     assert any("lose power with the surface resistance of the middle of the band" in w
                and "Away from the middle the loss is off" in w for w in said.warnings)
@@ -671,7 +663,6 @@ def test_the_table_of_a_scene_follows_the_band(monkeypatch):
     """The faces and the rim of a strip of copper foil: with the key the table has the terms
     of the band and the resistances of its middle, which are those of the scene without the
     key; and it comes back from a scene file as it went in."""
-    pytest.importorskip("tidy3d")
     narrow = _scene(line(strip=COPPER), monkeypatch).surface_loss
     sc = _scene(line("wideband", strip=COPPER), monkeypatch)
     wide = sc.surface_loss
@@ -686,7 +677,6 @@ def test_the_table_of_a_scene_follows_the_band(monkeypatch):
 
 
 def test_a_scene_file_keeps_the_terms(monkeypatch, tmp_path):
-    pytest.importorskip("tidy3d")
     from openem import serialize
 
     sc = _scene(line("wideband", strip=COPPER), monkeypatch)
@@ -706,7 +696,6 @@ def test_a_resonator_of_two_plates_rings_as_its_closed_form_says(monkeypatch, tm
     """The validation case ``plate_q`` on the numpy solver, on a resonator small enough for
     it: the quality factors of its modes with the surface resistance of the middle of the band
     and with the surface impedance over the band, each against the closed form of its model."""
-    pytest.importorskip("tidy3d")
     from openem.nb import backend
     from validation import run
 
@@ -732,7 +721,6 @@ def test_a_film_that_hardly_conducts_stays_finite(monkeypatch):
     """A line whose strip is a film of a thousand ohm per square: its rim edges conduct so
     little that most of their current charges the permittivity at the edge (``q`` of 60), where
     a step that left that out would run away. The run stays finite and the field dies out."""
-    pytest.importorskip("tidy3d")
     sc = _scene(line("wideband", {"permittivity": 4.4}, strip=FILM), monkeypatch)
     loss = sc.surface_loss
     q = loss.edge_terms(sc.dt, sc.rim_eps())[-1]
@@ -747,7 +735,6 @@ def test_conductors_give_the_same_answer_on_the_gpu_solver(description, monkeypa
     """Both solvers on a line whose strip is a foil of a poor metal (faces and rim), on the
     same line with a film that hardly conducts, and on the resonator of two plates; then the
     GPU paths that are off by default, and the step launched kernel by kernel."""
-    pytest.importorskip("tidy3d")
     pytest.importorskip("cupy")
     d = {"foil": line("wideband", {"permittivity": 4.4}, strip=POOR),
          "film": line("wideband", {"permittivity": 4.4}, strip=FILM),

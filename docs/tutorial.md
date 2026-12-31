@@ -1,21 +1,23 @@
 # 上手教程
 
-三步：平面波打介质板读通量并与解析公式对照、波导的模式源与模式监视器、用 autograd 对一个几何参数
-求梯度。每一步的代码都能直接存成 `.py` 跑，输出是实跑贴回来的。
+三步：平面波打介质板读通量并与解析公式对照、波导的模式源与模式监视器、对几何参数求梯度。每一步的代码都能
+直接存成 `.py` 跑，输出是实跑贴回来的。
 
-装好之后，唯一要记住的就是这一行：
+仿真用 OpenEM 自己的对象写，再交给 `openem.run`，在本地 GPU 上解：
 
 ```python
 import openem
-openem.install()      # 之后 td.web.run / web.Batch / autograd 的 grad 都落到本地 GPU
+from openem import em
+
+sim = em.Simulation(...)     # 结构、源、监视器
+data = openem.run(sim)       # 结果，按监视器的名字取
 ```
 
-原来的 Tidy3D 脚本或 notebook 一行都不用改。不想打补丁的话，用 `openem.run(sim)` 直接解一个
-`Simulation`，返回真正的 `td.SimulationData`。
+类名、参数名和单位都和 Tidy3D 公开的接口一样：长度用 µm，频率用 Hz。**已经有 Tidy3D 的脚本或 notebook，一行都不用改**：
+装上可选依赖 `pip install -e ".[gpu,tidy3d]"`，在开头调用一次 `openem.install()`，之后 `td.web.run`、`web.Batch`
+和 autograd 的 `grad` 都在本地 GPU 上算。
 
-**下面的数字是在什么环境上跑的**：单张 NVIDIA H800、tidy3d 2.12.0、cupy 13.3.0，并且装了
-`tidy3d-extras`（客户端能做 subpixel 平均）。换硬件末位会有差异。**没装 `tidy3d-extras` 时，
-ε 由 OpenEM 自己的 subpixel 平均给出**，数字和下面的会有小的出入——差多少，第二步那一节里给了。
+**下面的数字是在什么环境上跑的**：单张 NVIDIA H800、cupy 13.3.0。换硬件末位会有差异。
 
 ---
 
@@ -27,9 +29,9 @@ openem.install()      # 之后 td.web.run / web.Batch / autograd 的 grad 都落
 
 ```python
 import numpy as np
-import tidy3d as td
 
 import openem
+from openem import em
 
 C0 = 2.99792458e8          # 真空光速 m/s
 LAM0 = 1.0                 # 中心波长 µm
@@ -46,33 +48,31 @@ def analytic_transmission(freqs_hz):
 
 
 def main():
-    openem.install()                       # 之后 td.web.run 落到本地 GPU
-
     f0 = C0 / (LAM0 * 1e-6)
     freqs = np.linspace(0.85 * f0, 1.15 * f0, 11)
-    periodic = td.Boundary(plus=td.Periodic(), minus=td.Periodic())
+    periodic = em.Boundary(plus=em.Periodic(), minus=em.Periodic())
 
-    sim = td.Simulation(
+    sim = em.Simulation(
         size=(0.6, 0.6, 3.0),
-        grid_spec=td.GridSpec.uniform(dl=0.02),
-        structures=[td.Structure(
-            geometry=td.Box(center=(0, 0, 0), size=(td.inf, td.inf, D_SLAB)),
-            medium=td.Medium(permittivity=N_SLAB ** 2))],
-        sources=[td.PlaneWave(
-            center=(0, 0, -1.0), size=(td.inf, td.inf, 0), direction="+",
-            source_time=td.GaussianPulse(freq0=f0, fwidth=0.2 * f0))],
+        grid_spec=em.GridSpec.uniform(dl=0.02),
+        structures=[em.Structure(
+            geometry=em.Box(center=(0, 0, 0), size=(em.inf, em.inf, D_SLAB)),
+            medium=em.Medium(permittivity=N_SLAB ** 2))],
+        sources=[em.PlaneWave(
+            center=(0, 0, -1.0), size=(em.inf, em.inf, 0), direction="+",
+            source_time=em.GaussianPulse(freq0=f0, fwidth=0.2 * f0))],
         monitors=[
-            td.FluxMonitor(center=(0, 0, 1.0), size=(td.inf, td.inf, 0),
+            em.FluxMonitor(center=(0, 0, 1.0), size=(em.inf, em.inf, 0),
                            freqs=list(freqs), name="T"),
-            td.FluxMonitor(center=(0, 0, -1.2), size=(td.inf, td.inf, 0),
+            em.FluxMonitor(center=(0, 0, -1.2), size=(em.inf, em.inf, 0),
                            freqs=list(freqs), name="R"),
-            td.FieldMonitor(center=(0, 0, 0), size=(td.inf, 0, td.inf),
+            em.FieldMonitor(center=(0, 0, 0), size=(em.inf, 0, em.inf),
                             freqs=[f0], name="fxz"),
         ],
         run_time=4e-13,
-        boundary_spec=td.BoundarySpec(x=periodic, y=periodic, z=td.Boundary.pml()))
+        boundary_spec=em.BoundarySpec(x=periodic, y=periodic, z=em.Boundary.pml()))
 
-    sim_data = td.web.run(sim, task_name="slab_planewave")
+    sim_data = openem.run(sim, task_name="slab_planewave")
 
     T = np.asarray(sim_data["T"].flux.values, dtype=float)
     R = -np.asarray(sim_data["R"].flux.values, dtype=float)   # 反射波朝 −z，通量为负
@@ -124,39 +124,37 @@ xz 面 max|Ex|  : 64.5887   数组形状 (31, 1, 175, 1)
 
 ```python
 import numpy as np
-import tidy3d as td
 
 import openem
+from openem import em
 
 F0 = 1.934e14                 # ≈ 1.55 µm
 
 
 def main():
-    openem.install()
-
-    mode_spec = td.ModeSpec(num_modes=2)
+    mode_spec = em.ModeSpec(num_modes=2)
     plane = dict(size=(0, 1.8, 1.4))
-    sim = td.Simulation(
+    sim = em.Simulation(
         size=(2.0, 2.4, 2.0),
-        grid_spec=td.GridSpec.uniform(dl=0.05),
-        structures=[td.Structure(
-            geometry=td.Box(center=(0, 0, 0), size=(td.inf, 0.5, 0.22)),
-            medium=td.Medium(permittivity=12.1))],
-        sources=[td.ModeSource(
+        grid_spec=em.GridSpec.uniform(dl=0.05),
+        structures=[em.Structure(
+            geometry=em.Box(center=(0, 0, 0), size=(em.inf, 0.5, 0.22)),
+            medium=em.Medium(permittivity=12.1))],
+        sources=[em.ModeSource(
             center=(-0.6, 0, 0), **plane, direction="+", mode_index=0,
-            mode_spec=td.ModeSpec(num_modes=1),
-            source_time=td.GaussianPulse(freq0=F0, fwidth=0.1 * F0))],
+            mode_spec=em.ModeSpec(num_modes=1),
+            source_time=em.GaussianPulse(freq0=F0, fwidth=0.1 * F0))],
         monitors=[
-            td.ModeMonitor(center=(0.5, 0, 0), **plane, mode_spec=mode_spec,
+            em.ModeMonitor(center=(0.5, 0, 0), **plane, mode_spec=mode_spec,
                            freqs=[0.98 * F0, F0, 1.02 * F0], name="m"),
-            td.FluxMonitor(center=(0.5, 0, 0), **plane, freqs=[F0], name="fl"),
-            td.ModeSolverMonitor(center=(0.0, 0, 0), **plane, mode_spec=mode_spec,
+            em.FluxMonitor(center=(0.5, 0, 0), **plane, freqs=[F0], name="fl"),
+            em.ModeSolverMonitor(center=(0.0, 0, 0), **plane, mode_spec=mode_spec,
                                  freqs=[F0], name="ms"),
         ],
         run_time=2e-13,
-        boundary_spec=td.BoundarySpec.all_sides(td.PML(num_layers=8)))
+        boundary_spec=em.BoundarySpec.all_sides(em.PML(num_layers=8)))
 
-    sim_data = td.web.run(sim, task_name="waveguide_mode")
+    sim_data = openem.run(sim, task_name="waveguide_mode")
 
     amps = sim_data["m"].amps.sel(direction="+")
     p_fwd = np.abs(np.asarray(amps.values)) ** 2          # (f, mode_index)
@@ -180,101 +178,109 @@ if __name__ == "__main__":
 
 ```
 格数              : 200704  (56, 64, 56)
-n_eff (f0)        : mode0 2.3900   mode1 1.3080
-|amp+|² mode0     : 0.9997  0.9994  0.9988
-|amp+|² mode1     : 3.743e-19  1.693e-19  1.018e-19
+n_eff (f0)        : mode0 2.3884   mode1 1.3049
+|amp+|² mode0     : 0.9998  0.9994  0.9988
+|amp+|² mode1     : 1.109e-30  1.518e-30  9.777e-32
 总通量 (f0)       : 0.9994
 |amp0|²/通量 (f0) : 1.0000
 ```
 
 怎么读：
 
-- **n_eff 落在包层和芯层之间。** 芯层 √12.1 = 3.478，包层 1，基模 2.3900、一阶模 1.3080，
+- **n_eff 落在包层和芯层之间。** 芯层 √12.1 = 3.478，包层 1，基模 2.3884、一阶模 1.3049，
   基模更靠近芯层折射率——导波模式本该如此。
-- **`|amp+|²` mode0 ≈ 1。** 直波导无损、无散射，注入多少功率就到达多少。三个频点从 0.9997 掉到
+- **`|amp+|²` mode0 ≈ 1。** 直波导无损、无散射，注入多少功率就到达多少。三个频点从 0.9998 掉到
   0.9988，是带边的正常衰减。这个数同时说明模式源的注入幅值和模式分解的口径是一致的。
-- **一阶模是 1e-19。** 源只注入 mode0，直波导不会把功率耦合到高阶模，剩下的就是数值零。
+- **一阶模是 1e-30。** 源只注入 mode0，直波导不会把功率耦合到高阶模，剩下的就是数值零。
 - **模式分解与坡印廷通量对得上。** 总通量 0.9994，`|amp0|²/通量 = 1.0000`。
-- **没装 `tidy3d-extras` 的话数字会略有不同。** 这时 ε 由 OpenEM 自己的 subpixel 平均给出，同一段
-  代码的 n_eff mode0 = **2.3884**（装了是 2.3900；网格加密一倍后，两边分别是 2.3794 和 2.3787）。
-  如果把 subpixel 平均关掉（`subpixel=False`），阶梯化给出的是 **2.5775**：波导厚 0.22 µm，在
-  `dl=0.05` 的网格上只有 4.4 格，阶梯化把芯层算胖了，n_eff 因此偏高。
+- **换成 Tidy3D 的对象，数字会略有不同。** 这里界面处的介电常数由 OpenEM 自己平均。同一个结构写成 `td.Simulation`，
+  并且装了 `tidy3d-extras`（Tidy3D 做这种平均的附加包），n_eff mode0 是 **2.3900**；网格加密一倍后，两边分别是 2.3787
+  和 2.3794。如果把这种平均关掉（`subpixel=False`），得到的是 **2.5775**：波导厚 0.22 µm，在 `dl=0.05` 的网格上
+  只有 4.4 格，按整格填充会把芯层算胖，n_eff 因此偏高。
 
 ---
 
-## 第三步：用 autograd 对一个几何参数求梯度
+## 第三步：对几个几何参数求梯度
 
-场景：一根宽 0.5 µm 的硅波导，中间插一段长 0.6 µm、宽 `w` 的展宽段。`w` 偏离 0.5 µm 会引起模式
-失配，透射跟着变。目标 J 是模式监视器上前向基模的 `|amp|²`，要的是 dJ/dw。
+场景：第二步那种硅波导，上方隔着一层空气放一小块硅。目标是传到右边监视器的基模功率 `|a|²`，参数有三个：
+硅块的长度、宽度，以及它和波导之间的间隙。完整文件是 [`examples/04_gradient.py`](../examples/04_gradient.py)。
 
-装了钩子之后，写法就是 tidy3d 官方 autograd 的写法——`autograd.value_and_grad` 包住一个
-「造仿真 → `td.web.run` → 取标量」的函数，正向和伴随都在本地 GPU 上跑：
+用法是写两个函数：`design(p)` 由参数造出仿真，`power(data)` 从结果算出一个实数。
+`gradient.value_and_gradient` 返回目标值和它对每个参数的导数：
 
 ```python
-import autograd as ag
-import autograd.numpy as anp
-import tidy3d as td
+import numpy as np
 
 import openem
+from openem import em, gradient
 
-F0 = 1.934e14                                   # ≈ 1.55 µm
-WG = td.Structure(geometry=td.Box(center=(0, 0, 0), size=(td.inf, 0.5, 0.22)),
-                  medium=td.Medium(permittivity=12.1))
-
-
-def make_sim(w):
-    """中间一段宽度为 w 的展宽段；其余部分是宽 0.5 µm 的直波导。"""
-    seg = td.Structure(geometry=td.Box(center=(0, 0, 0), size=(0.6, w, 0.22)),
-                       medium=td.Medium(permittivity=12.1))
-    return td.Simulation(
-        size=(2.4, 2.4, 1.4), grid_spec=td.GridSpec.uniform(dl=0.05),
-        structures=[WG, seg],
-        sources=[td.ModeSource(center=(-0.8, 0, 0), size=(0, 1.6, 1.0), direction="+",
-                               source_time=td.GaussianPulse(freq0=F0, fwidth=0.1 * F0),
-                               mode_spec=td.ModeSpec(num_modes=1), mode_index=0)],
-        monitors=[td.ModeMonitor(center=(0.8, 0, 0), size=(0, 1.6, 1.0), freqs=[F0],
-                                 mode_spec=td.ModeSpec(num_modes=1), name="m")],
-        run_time=2.0e-13, shutoff=0.0,
-        boundary_spec=td.BoundarySpec.all_sides(td.PML(num_layers=8)))
+F0 = 1.934e14                             # ≈ 1.55 µm
+START = {"length": 0.40, "width": 0.40, "gap": 0.10}      # µm
+STEP = 0.0005                             # 差分的步长 µm
 
 
-def objective(w):
-    sim_data = td.web.run(make_sim(w), task_name="widen", verbose=False)
-    amp = sim_data["m"].amps.sel(direction="+", f=F0, mode_index=0)
-    return anp.sum(anp.abs(amp.values) ** 2)
+def design(p):
+    length, width, gap = p
+    silicon = em.Medium(permittivity=12.1)
+    plane = dict(size=(0, 1.2, 1.2), mode_spec=em.ModeSpec(num_modes=1))
+    return em.Simulation(
+        size=(2.0, 1.8, 1.8), grid_spec=em.GridSpec.uniform(dl=0.025),
+        structures=[
+            em.Structure(geometry=em.Box(size=(em.inf, 0.5, 0.22)), medium=silicon),
+            em.Structure(geometry=em.Box(center=(0, 0, 0.21 + gap), size=(length, width, 0.2)),
+                         medium=silicon)],
+        sources=[em.ModeSource(
+            center=(-0.6, 0, 0), **plane, direction="+", mode_index=0,
+            source_time=em.GaussianPulse(freq0=F0, fwidth=0.1 * F0))],
+        monitors=[em.ModeMonitor(center=(0.6, 0, 0), **plane, freqs=[F0], name="out")],
+        run_time=6e-13, shutoff=1e-7,        # 等场衰减干净，差分才可靠
+        boundary_spec=em.BoundarySpec.all_sides(em.PML(num_layers=8)))
 
 
-openem.install()
+def power(data):
+    return abs(data["out"].amps.sel(direction="+", f=F0, mode_index=0).item()) ** 2
 
-w0 = 0.90
-J0, g = ag.value_and_grad(objective)(w0)
-w1 = w0 + 0.01 * float(g)          # 沿梯度走一步；g 是负的，所以 w 变小
-J1 = objective(w1)
-print()
-print(f"J(w={w0:.4f})       : {float(J0):.6f}")
-print(f"dJ/dw             : {float(g):+.5f}")
-print(f"w <- w + 0.01*g   : {w1:.4f}")
-print(f"J(w={w1:.4f})       : {float(J1):.6f}")
-print(f"两点连线的斜率    : {(float(J1) - float(J0)) / (w1 - w0):+.2f}")
+
+def main():
+    start = np.array(list(START.values()))
+    value, slope = gradient.value_and_gradient(design, start, power)
+    ends = openem.run({f"{name} {sign:+d}": design(start + sign * STEP * row)
+                       for name, row in zip(START, np.eye(3)) for sign in (1, -1)})
+    print()
+    print(f"透射功率    : {value:.6f}")
+    print(f"{'每 µm':<9}:     伴随       差分")
+    for name, by_adjoint in zip(START, slope):
+        difference = (power(ends[f"{name} +1"]) - power(ends[f"{name} -1"])) / (2 * STEP)
+        print(f"{name:<12}: {by_adjoint:>+9.4f} {difference:>+11.4f}")
+
+
+if __name__ == "__main__":
+    main()
 ```
 
 跑出来：
 
 ```
-J(w=0.9000)       : 0.684555
-dJ/dw             : -3.93767
-w <- w + 0.01*g   : 0.8606
-J(w=0.8606)       : 0.851527
-两点连线的斜率    : -4.24
+透射功率    : 0.932463
+每 µm     :     伴随       差分
+length      :   -2.2975     -2.3132
+width       :   -2.3657     -2.3810
+gap         :   -0.1084     -0.1107
 ```
 
 怎么读：
 
-- **一次 `value_and_grad` 里跑了两个仿真**：正向一个，伴随一个（伴随源由 tidy3d 客户端造，
-  步数照抄正向）。参数再多，代价也还是这两个仿真——这正是伴随法的意义。
-- **梯度是负的**，说明在 w=0.9 µm 附近把这段变窄能提高透射。沿梯度走一步，J 确实升上去了。
-- **两点连线的斜率和梯度同号、同量级**（差不到 10%）。这是这类校验能给到的程度，别指望更准，
-  原因见下一节。
+- **伴随一共只跑了两个仿真**：原来的一个，再加一个从监视器往回发同一个模式的。参数再多也是两个；
+  差分则是每个参数两个，这里一共六个。
+- **两列差不到 1%**；间隙那一项本身接近零，差 0.002。
+- **长度和宽度的导数是负的**：在这个位置，把硅块缩短、变窄都能提高透射。
+
+目标函数可以由模式振幅和某些点上的电场组成。用通量、整个面上的场或者衍射级次做目标函数会直接报错。
+
+**Tidy3D 的脚本**用它自己的 autograd 写法求梯度，不用改：调用 `openem.install()` 之后，`autograd.value_and_grad`
+包住的 `td.web.run` 在本地 GPU 上跑正向和伴随。例子是
+[`examples/05_tidy3d_script_gradient.py`](../examples/05_tidy3d_script_gradient.py)，它求的伴随梯度是 −1.676，
+步长为一格的差分是 −1.700。
 
 ---
 
@@ -286,8 +292,8 @@ J(w=0.8606)       : 0.851527
 近似做法接着算。报错信息里会写清楚这个位置支持哪些类型，例如：
 
 ```
-NotImplementedError: 只支持 PlaneWave / PointDipole / UniformCurrentSource /
-CustomCurrentSource / CustomFieldSource / ModeSource / GaussianBeam / TFSF，收到 ...
+NotImplementedError: only PlaneWave / PointDipole / UniformCurrentSource / CustomCurrentSource /
+CustomFieldSource / ModeSource / GaussianBeam / AstigmaticGaussianBeam / TFSF are supported, got ...
 ```
 
 为什么这么设计：静默降级会让后面所有的偏差都归不到因——你分不清一个 8% 的差异是求解器的问题，
@@ -334,7 +340,7 @@ with this medium combination ...; rebuilding with subpixel=False`），以及 `L
 
 每个频率要解一次特征值问题，截面上的格子越多越慢：几千个格子时一个频率约 0.1 秒，两万个格子时约 2 秒。
 显卡在算场的时候，OpenEM 会另开几个进程先解这些模式，几十到一百个频率通常在场算完之前就解好了；
-频率有几百上千个时，还是要等。模式随频率变化得很平缓，可以少解几个频率再插值：
+频率有几百上千个时，还是要等。模式随频率变化得很平缓，仿真是 `td.Simulation` 时可以少解几个频率再插值：
 
 ```python
 mode_spec = td.ModeSpec(num_modes=1, interp_spec=td.ModeInterpSpec.cheb(num_points=9))
@@ -345,20 +351,18 @@ mode_spec = td.ModeSpec(num_modes=1, interp_spec=td.ModeInterpSpec.cheb(num_poin
 包里所有 `OPENEM_*` 开关都在 `openem/knobs.py` 登记了默认值和用途；性能类的开关切换后结果
 逐位不变。
 
-### 几何参数的梯度，能用有限差分校验吗
+### 几何参数的梯度，能用差分校验吗
 
-只能粗校验，别当判据。原因有两层：
+能，但差分要做得仔细。网格是不动的，界面在格子里移动时，变的是那一格的介电常数，而且变得很陡：在 25 nm 的格子里，
+硅的界面退 4 nm，这一格的介电常数就从 12.1 降到 4.4。所以：
 
-- 网格是不动的，几何一变只改变 ε 数组。**在没有 subpixel 平均的环境里，ε 图对几何参数是阶梯函数**
-  ——把宽度从 1.000 µm 挪到 1.005 µm，在 `dl=0.05` 的网格上光栅化出来是同一份 ε，目标函数一个数都不变，
-  有限差分会给 0。
-- 有了 subpixel 平均，ε 随几何连续变化了，但它在格内**不是线性的**，所以有限差分的值还依赖你取的
-  步长和界面落在格子里的位置。
+- **步长要小。** 第三步里间隙的导数是 −0.11，用 4 nm 的步长去差分只能得到 0.001。
+- **仿真要等场衰减干净。** 步长小，两次结果的差也小，`shutoff` 用默认的 1e-5 时误差会盖过它，第三步用的是 1e-7。
+- **不要关掉界面处的平均**（`subpixel=False`）。关掉之后，界面在格子里移动时介电常数不变，差分得到的是 0。
 
-OpenEM 的几何梯度算的是**离散目标函数的斜率**（ε 图扰动的离散链式法则），这正是优化器需要的量。
-上面第三步用一个 0.04 µm 的步长做两点斜率，和伴随梯度差不到 10%，这个量级的一致就说明梯度是对的。
-要更严格的梯度校验，看官方的 `Autograd2GradientChecking`——它是对介电常数（连续参数）做的，
-那种校验才能对到几位。
+`openem.gradient` 给出的是**网格上这个目标函数在这一点的斜率**。网格较粗时，界面每移动一格，目标函数会起伏一次，这一点的
+斜率可能和整体趋势相反：上面的间隙就是这样，这一点是 −0.11，前后各看一格的趋势却是 +0.64。做优化时可以把
+`value_and_gradient` 的 `step` 设成一格（这里是 0.025），它会取介电常数在这段距离上的平均变化，得到 +0.59；或者把网格加密。
 
 ### 还想看什么
 

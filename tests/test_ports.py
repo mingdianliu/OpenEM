@@ -422,7 +422,7 @@ def test_attach_several_driven_ports():
     p1 = LumpedPort("in", (0, -2500, 0), (1000, 0, 1000), 2, 50)
     p2 = LumpedPort("mid", (0, 0, 0), (1000, 0, 1000), 2, 60)
     p3 = LumpedPort("out", (0, 2500, 0), (1000, 0, 1000), 2, 80)
-    st = rf.default_source_time(np.linspace(40e9, 80e9, 5))
+    st = rf.default_source_time(np.linspace(40e9, 80e9, 5), td)
     delay = 3e-12
     both = rf.attach(sim, [p1, p2, p3], drive=["out", "in"], source_time=st, delays={"out": delay})
     # the sources come in the order of the ports, whatever the order they were named in

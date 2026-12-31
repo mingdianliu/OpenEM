@@ -5,9 +5,9 @@
 from __future__ import annotations
 
 import dataclasses
+from typing import TYPE_CHECKING
 
 import numpy as np
-import tidy3d as td
 
 from openem import flux as flux_mod
 from openem import waveform
@@ -25,7 +25,11 @@ from openem.model import (
     PermittivityMonitor,
     ProjectionMonitor,
 )
+from openem.scene.kinds import is_a, library
 from openem.units import UM
+
+if TYPE_CHECKING:
+    import tidy3d as td
 
 #: Ceiling on the device buffer of one FieldMonitor. An H800 has 80 GB and the fields plus the
 #: coefficients already take most of it; 24 GB covers every case in the validation set (the largest
@@ -361,8 +365,8 @@ def _diffraction_as_flux(mon) -> td.FluxMonitor:
     """A diffraction monitor is a plane, and underneath it takes the colocated tangential phasors
     (the same as a FluxMonitor); the near-field to diffraction-order FFT happens on the readout
     side (nb.backend._diffraction_data)."""
-    return td.FluxMonitor(center=mon.center, size=mon.size, freqs=mon.freqs,
-                          name=mon.name, normal_dir=mon.normal_dir)
+    return library(mon).FluxMonitor(center=mon.center, size=mon.size, freqs=mon.freqs,
+                                    name=mon.name, normal_dir=mon.normal_dir)
 
 
 def _box_flux(sim: td.Simulation, mon, grid: Grid) -> tuple[list[FluxMonitor], BoxFluxMonitor]:
@@ -419,21 +423,21 @@ def build(sim: td.Simulation, grid: Grid) -> MonitorSet:
                 name=mon.name,
                 surface_names=tuple(fm.name for fm, _, _ in faces),
                 normal_dirs=tuple(sign for _, sign, _ in faces)))
-        elif isinstance(mon, td.PermittivityMonitor):
+        elif is_a(mon, "PermittivityMonitor"):
             out.permittivity.append(permittivity_monitor(sim, mon, grid))
-        elif isinstance(mon, td.FieldTimeMonitor):
+        elif is_a(mon, "FieldTimeMonitor"):
             out.field_time.append(field_time_monitor(sim, mon, grid))
-        elif isinstance(mon, td.FluxTimeMonitor):
+        elif is_a(mon, "FluxTimeMonitor"):
             out.flux_time.append(flux_time_monitor(sim, mon, grid))
         elif type(mon).__name__ == "DiffractionMonitor":
             out.flux.append(flux_monitor(sim, _diffraction_as_flux(mon), grid))
-        elif isinstance(mon, td.FieldMonitor):
+        elif is_a(mon, "FieldMonitor"):
             out.field.append(field_monitor(sim, mon, grid))
         elif type(mon).__name__ == "ModeSolverMonitor":
             # Mode profile monitor: it needs no FDTD field and is computed at assembly time with
             # tidy3d's local mode solver (the ModeSolverMonitor branch of nb.backend.build).
             continue
-        elif isinstance(mon, td.FluxMonitor):
+        elif is_a(mon, "FluxMonitor"):
             if all(v > 0 for v in mon.size):
                 faces, box = _box_flux(sim, mon, grid)
                 out.flux.extend(faces)
