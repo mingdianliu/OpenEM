@@ -18,7 +18,7 @@ from openem.grid import unravel_cells
 from openem.model import Scene
 from openem.scene import (
     boundaries, conformal, dispersion, magnetic, media, mirror, modulation, monitors, nonlinear, oneway,
-    ports, sources, surface, unread, wideband,
+    ports, sources, surface, unread, wavespeed, wideband,
 )
 from openem.scene._util import E_KEYS
 from openem.scene.kinds import is_own
@@ -253,6 +253,7 @@ def from_simulation(sim: td.Simulation) -> Scene:
     sim, magnetic_cells = magnetic.take_out(sim)
     media.refuse_unsupported(sim)
     unread.check(sim)
+    wavespeed.check(sim)
     # This has to be aligned explicitly, the default will not do: both directions fail silently.
     # **Set it and do not restore it** (it must not be wrapped in local_subpixel): within one
     # cloud_emulation scope, the readout code that runs after the scene is built (_perm_data in

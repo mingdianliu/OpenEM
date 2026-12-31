@@ -263,6 +263,113 @@ def test_staircased_media_and_volumetric_mean():
     assert np.all(vol >= np.real(m.epsilon([1.0, 4.0])) - 1e-12)
 
 
+def _bodies(z0, z1):
+    square = [(-0.33, -0.27), (0.38, -0.27), (0.38, 0.22), (-0.33, 0.22)]
+    yield Box([-0.33, -0.27, z0], [0.38, 0.22, z1])
+    yield Cylinder([0.0, 0.0, 0.0], 0.45, 2, z0, z1)
+    yield Prism(np.array(square), 2, z0, z1)
+    yield SlantedPrism(np.array(square), 0.9 * np.array(square), 2, z0, z1)
+
+
+@pytest.mark.parametrize("below, above", [(0, 0), (-2e-16, 3e-14), (3e-14, -2e-16), (2e-14, 2e-14),
+                                          (-2e-14, -2e-14)])
+def test_a_grid_line_that_misses_a_face_by_rounding_lies_on_it(below, above):
+    # a staircased body holds the field components on its faces, whichever way the grid line was rounded
+    lines = EDGES[2].copy()
+    z0, z1 = lines[4], lines[11]
+    lines[4], lines[11] = z0 + below, z1 + above
+    for axis in (0, 1):
+        for body in _bodies(z0, z1):
+            m = mix(Lattice([EDGES[0], EDGES[1], lines], axis), [Layer(body, 1)], staircased=[1])
+            held = np.flatnonzero((m.top == 1).any(axis=(0, 1)))
+            np.testing.assert_array_equal(held, np.arange(4, 12), err_msg=type(body).__name__)
+
+
+def test_two_staircased_bodies_that_share_a_face_leave_it_to_the_later_one():
+    lines = EDGES[2].copy()
+    lines[8] += 1e-14
+    low, high = Box([-9, -9, -0.41], [9, 9, EDGES[2][8]]), Box([-9, -9, EDGES[2][8]], [9, 9, 0.41])
+    for order, there in (((low, high), 2), ((high, low), 2)):
+        layers = [Layer(body, k + 1) for k, body in enumerate(order)]
+        m = mix(Lattice([EDGES[0], EDGES[1], lines], 0), layers, staircased=[1, 2])
+        assert np.all(m.top[:, :, 8] == there)
+
+
+def test_the_straight_walls_of_a_prism_are_flat_faces():
+    prism = Prism([(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 3.0), (0.0, 3.0)], 2, 0.0, 1.0)
+    on = np.array([(0.0, 1.5), (2.0, 0.5), (1.5, 1.0), (1.0, 2.0), (0.5, 3.0), (0.5, 0.0), (1.0, 1.0)])
+    out = np.array([(1.0, 0.0), (-1.0, 0.0), (0.0, -1.0), (-1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-1.0, -1.0)])
+    for off, held in ((0.0, True), (1e-14, True), (-1e-14, True), (1e-3, True), (-1e-3, False)):
+        p, q = (on + off * out).T                       # to the inner side, and to the outer one
+        assert (prism.holds(p, q, np.full(p.shape, 0.5)) == held).all()
+    p, q = (on - 1e-14 * out).T
+    assert not prism.inside(p, q, np.full(p.shape, 0.5)).any()      # the averaging goes by the numbers
+    round_ = Cylinder((0.0, 0.0, 0.0), 1.0, 2, 0.0, 1.0)
+    assert not round_.holds(1.0 + 1e-12, 0.0, 0.5)
+
+
+def test_points_on_the_edges_of_a_polygon():
+    angle = np.linspace(0, 2 * np.pi, 400, endpoint=False)
+    ring = np.stack([np.cos(angle), np.sin(angle)], axis=1)
+    middle, normal = (ring + np.roll(ring, -1, axis=0)) / 2, np.stack([np.cos(angle), np.sin(angle)], axis=1)
+    for off, on in ((0.0, True), (0.9e-9, True), (-0.9e-9, True), (3e-9, False), (-3e-9, False)):
+        p, q = (middle + off * normal).T
+        assert (raster.polygon_on_edge(ring, p, q, 1e-9) == on).all()
+    p, q = np.random.default_rng(0).uniform(-1.2, 1.2, (2, 5000))
+    assert not raster.polygon_on_edge(ring, p, q, 1e-9).any()
+    assert raster.polygon_on_edge(ring, p[:0], q[:0], 1e-9).shape == (0,)
+
+
+def test_an_edge_that_only_passes_near_a_position_adds_no_cell():
+    """The distance is that to the edge itself, not to the line through it, and only positions on
+    the edge count."""
+    turned = np.array([(-0.31, -0.42), (0.52, -0.17), (0.27, 0.66), (-0.56, 0.41)]) + 0.0037
+    angle = np.linspace(0, 2 * np.pi, 3000, endpoint=False)
+    ring = 0.4999 * np.stack([np.cos(angle), np.sin(angle)], axis=1)
+    x, y = np.meshgrid(np.linspace(-1, 1, 201), np.linspace(-1, 1, 201), indexing="ij")
+    for vertices in (turned, ring):
+        prism = Prism(vertices, 2, 0.0, 1.0)
+        np.testing.assert_array_equal(prism.holds(x, y, 0.5), prism.inside(x, y, 0.5))
+    # on the continuation of an edge, at any distance from its end but the margin
+    square = Prism([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], 2, 0.0, 1.0)
+    beyond = np.array([1e-6, 0.1, 1.0, -1e-6 - 1, -1.1])
+    assert not square.holds(1 + beyond, 1.0, 0.5).any()
+    assert not square.holds(1.0, 1 + beyond, 0.5).any()
+    # a slanted edge through grid positions: those on it, and no other, are gained
+    diamond = Prism([(-0.5, 0.0), (0.0, -0.5), (0.5, 0.0), (0.0, 0.5)], 2, 0.0, 1.0)
+    gained = diamond.holds(x, y, 0.5) & ~diamond.inside(x, y, 0.5)
+    assert gained.any() and np.abs(np.abs(x) + np.abs(y) - 0.5)[gained].max() < 1e-9
+    assert diamond.holds(x, y, 0.5).sum() == (np.abs(x) + np.abs(y) < 0.5 + 1e-9).sum()
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_a_shape_that_cannot_be_seen_does_not_count(monkeypatch, axis):
+    # rings drawn as discs one on top of the other: all of them end in the planes z = -0.41 and 0.36
+    radii = np.array([0.75, 0.6, 0.45, 0.3, 0.15])
+    discs = [Layer(Cylinder([0.0, 0.0, 0.0], r, 2, LO[2], HI[2]), 1 + k % 2) for k, r in enumerate(radii)]
+    lat = Lattice(EDGES, axis)
+    m = mix(lat, discs)
+    monkeypatch.setattr(mixing, "_hidden", lambda lat, layers, shape, index, over: over < -9)
+    every = mix(lat, discs)
+    # the fractions are those of the whole stack, or computed where they were sampled (against
+    # 64^3 points in a cell: off by at most 0.00040 there, and by 0.00044 before)
+    np.testing.assert_array_equal(m.cells, every.cells)
+    np.testing.assert_allclose(m.frac, every.frac, atol=1e-3)
+    assert m.sampled < every.sampled
+    # where only two of the discs can be seen, these two alone make the same normal
+    x, y, _ = np.meshgrid(*lat.coord, indexing="ij")
+    r = np.hypot(x, y).reshape(-1)[m.cells]
+    worst = 0.0
+    for k in range(4):
+        two = (r < radii[k] - 0.1) & (r > (radii[k + 2] + 0.1 if k < 3 else -1.0))
+        alone = mix(lat, discs[k:k + 2], 3)
+        at = np.searchsorted(alone.cells, m.cells[two])
+        np.testing.assert_array_equal(alone.cells[at], m.cells[two])
+        np.testing.assert_allclose(m.beta[two], alone.beta[at], atol=1e-3)
+        worst = max(worst, np.abs(every.beta[two] - alone.beta[at]).max())
+    assert worst > 0.1                                       # the hidden discs turned it
+
+
 def test_complex_values_and_periodic_lattice():
     lat = Lattice(EDGES, 2, periodic=(True, True, False))
     m = mix(lat, [Layer(Box([-9, -9, -0.123], [9, 9, 0.277]), 1)])
@@ -466,7 +573,7 @@ def test_a_staircased_medium_on_a_seam_follows_the_component_position():
         np.testing.assert_array_equal(top.top, plain.top)
         lat = mixing.Lattice(EDGES16, axis)
         x, y, z = np.meshgrid(*lat.coord, indexing="ij")
-        np.testing.assert_array_equal(plain.top == 1, metal[0].shape.inside(x, y, z))
+        np.testing.assert_array_equal(plain.top == 1, metal[0].shape.holds(x, y, z))
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2])

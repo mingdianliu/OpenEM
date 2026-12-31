@@ -54,6 +54,16 @@ __all__ = ["Box", "Cylinder", "Lattice", "Layer", "Mix", "Prism", "Sampled", "Sl
 #: A fraction closer than this to 0 or 1 is taken as 0 or 1.
 TOL = 1e-9
 
+#: A position this close to a flat face (um) lies on it, and what lies on a face belongs to the body,
+#: or to the later one in the list where two bodies touch there. The grid is laid on the faces, but a
+#: line can miss its face by a rounding error (1e-16 to 1e-14 um), and without this the errors of the
+#: two faces would decide whether a staircased body has a cell more or less. The straight side walls of a
+#: prism are flat faces too. This is for the question
+#: which body has a position (``holds``) only; the averaging goes by the numbers as they are (``inside``).
+#: A lens of td.CustomMedium with a line 1e-16 um below and one 2e-14 um above it agrees with the reference
+#: solver to 2 % of the field when both lines count, and is 55 % off when neither does.
+ON_FACE = 1e-9
+
 #: Cells handled per block (bounds the temporaries of the fraction routines).
 BLOCK = 100_000
 
@@ -295,7 +305,25 @@ def _combine(*rel) -> np.ndarray:
     return out
 
 
-class Box:
+def _between(r, lo, hi, margin) -> np.ndarray:
+    """Whether coordinates lie between two flat faces, or within ``margin`` of them."""
+    return (r >= lo - margin) & (r <= hi + margin)
+
+
+class _Shape:
+    """What all shapes share: the two ways to ask whether points are in them. A subclass gives
+    ``_has(x, y, z, margin)``, where ``margin`` is how far off a flat face still counts."""
+
+    def inside(self, x, y, z) -> np.ndarray:
+        """Whether points are inside, for the averaging."""
+        return self._has(x, y, z, 0.0)
+
+    def holds(self, x, y, z) -> np.ndarray:
+        """Whether the shape has these positions, those on its flat faces (:data:`ON_FACE`) included."""
+        return self._has(x, y, z, ON_FACE)
+
+
+class Box(_Shape):
     """The axis-aligned box ``[lo, hi]``; infinite bounds are allowed."""
 
     def __init__(self, lo, hi):
@@ -319,11 +347,11 @@ class Box:
             q[part] = _squares(w)
         return f, q, np.ones(vol.n, dtype=bool)
 
-    def inside(self, x, y, z) -> np.ndarray:
+    def _has(self, x, y, z, margin) -> np.ndarray:
         r = (x, y, z)
         out = np.ones(np.broadcast(x, y, z).shape, dtype=bool)
         for d in range(3):
-            out &= (r[d] >= self.lo[d]) & (r[d] <= self.hi[d])
+            out &= _between(r[d], self.lo[d], self.hi[d], margin)
         return out
 
     def sliced(self, d: int, value: float) -> list:
@@ -335,7 +363,7 @@ class Box:
         return [Box(lo, hi)]
 
 
-class Sphere:
+class Sphere(_Shape):
     def __init__(self, center, radius: float):
         self.center = np.asarray(center, dtype=np.float64)
         self.radius = float(radius)
@@ -357,7 +385,7 @@ class Sphere:
         f = raster.sphere_fraction(vol, self.center, self.radius)
         return f, _squares(vol.center - self.center), np.zeros(vol.n, dtype=bool)
 
-    def inside(self, x, y, z) -> np.ndarray:
+    def _has(self, x, y, z, margin) -> np.ndarray:            # a sphere has no flat face
         c = self.center
         return (x - c[0]) ** 2 + (y - c[1]) ** 2 + (z - c[2]) ** 2 <= self.radius ** 2
 
@@ -366,7 +394,7 @@ class Sphere:
         return [Cylinder(self.center, np.sqrt(h2), d, -np.inf, np.inf)] if h2 > 0 else []
 
 
-class _Extruded:
+class _Extruded(_Shape):
     """A cross-section extruded along a coordinate axis from ``lo_w`` to ``hi_w``.
 
     A subclass gives the cross-section: ``_section_relation``, ``_fraction``, ``_section_inside``,
@@ -432,13 +460,13 @@ class _Extruded:
         f = self._fraction(vol, -np.inf, np.inf)
         return f, (1.0 - f)[:, None] * self._side_normal(vol.center[:, p], vol.center[:, q])
 
-    def inside(self, x, y, z) -> np.ndarray:
+    def _has(self, x, y, z, margin) -> np.ndarray:
         r = [np.asarray(c) for c in (x, y, z)]
         w = self.axis
         p, q = transverse(w)
         # the cross-section is looked at once for a whole column of points along the extrusion
-        section = self._section_inside(*np.broadcast_arrays(r[p], r[q]))
-        return section & (r[w] >= self.lo_w) & (r[w] <= self.hi_w)
+        section = self._section_inside(*np.broadcast_arrays(r[p], r[q]), margin)
+        return section & _between(r[w], self.lo_w, self.hi_w, margin)
 
 
 class Cylinder(_Extruded):
@@ -473,7 +501,7 @@ class Cylinder(_Extruded):
         norm = np.linalg.norm(d, axis=1, keepdims=True)
         return np.where(norm > 0, d / np.where(norm > 0, norm, 1.0), np.sqrt(0.5))
 
-    def _section_inside(self, p_coord, q_coord):
+    def _section_inside(self, p_coord, q_coord, margin=0.0):    # a round wall is no flat face
         p, q = transverse(self.axis)
         return ((p_coord - self.center[p]) ** 2 + (q_coord - self.center[q]) ** 2
                 <= self.radius ** 2)
@@ -581,8 +609,11 @@ class Prism(_Extruded):
                 self.vertices, center[:, 0], center[:, 1], reach.max(axis=1)))
         return f, side
 
-    def _section_inside(self, p_coord, q_coord):
-        return raster.polygon_contains(self.vertices, p_coord, q_coord)
+    def _section_inside(self, p_coord, q_coord, margin=0.0):
+        within = raster.polygon_contains(self.vertices, p_coord, q_coord)
+        if margin > 0:
+            within |= raster.polygon_on_edge(self.vertices, p_coord, q_coord, margin)
+        return within
 
     def sliced(self, d: int, value: float) -> list:
         w = self.axis
@@ -603,7 +634,7 @@ class Prism(_Extruded):
         return out
 
 
-class SlantedPrism:
+class SlantedPrism(_Shape):
     """A polygon extruded along the coordinate axis ``axis`` with slanted side walls.
 
     The cross-section is ``low`` at ``lo_w`` and ``high`` at ``hi_w``, two polygons with the same
@@ -663,7 +694,7 @@ class SlantedPrism:
                 f[rim] = raster.slanted_fraction(vol.take(rim), self.walls, w, self.lo_w, self.hi_w)
         return f, _squares(vec), flat
 
-    def inside(self, x, y, z) -> np.ndarray:
+    def _has(self, x, y, z, margin) -> np.ndarray:
         r = [np.asarray(c) for c in (x, y, z)]
         w = self.axis
         p, q = transverse(w)
@@ -671,7 +702,7 @@ class SlantedPrism:
         # for a whole column of points along the extrusion
         column = np.broadcast_arrays(r[p], r[q])
         within, reach = (end._section_inside(*column) for end in (self._smallest, self._largest))
-        height = (r[w] >= self.lo_w) & (r[w] <= self.hi_w)
+        height = _between(r[w], self.lo_w, self.hi_w, margin)
         out = np.array(within & height)
         rest = np.nonzero(reach & ~within & height)
         if rest[0].size:
@@ -704,7 +735,7 @@ class SlantedPrism:
         return out
 
 
-class Sampled:
+class Sampled(_Shape):
     """Any shape that can only say whether a point is inside it.
 
     The fallback for shapes with no dedicated routine. A cell counts as cut when the corners and
@@ -714,10 +745,11 @@ class Sampled:
     Args:
         inside: ``inside(x, y, z) -> bool array`` for arrays of equal shape.
         lo, hi: bounding box.
+        holds: the same with the points on the flat faces (:data:`ON_FACE`); by default ``inside``.
     """
 
-    def __init__(self, inside, lo, hi):
-        self._inside = inside
+    def __init__(self, inside, lo, hi, holds=None):
+        self._inside, self._holds = inside, holds or inside
         self.lo = np.asarray(lo, dtype=np.float64)
         self.hi = np.asarray(hi, dtype=np.float64)
         self.flat_box = None
@@ -742,23 +774,24 @@ class Sampled:
         # half size of the volume
         return f, _squares(moment / (0.5 * (hi - lo))), np.zeros(vol.n, dtype=bool)
 
-    def inside(self, x, y, z) -> np.ndarray:
+    def _has(self, x, y, z, margin) -> np.ndarray:
         x, y, z = np.broadcast_arrays(x, y, z)
-        return np.asarray(self._inside(x, y, z), dtype=bool)
+        return np.asarray((self._holds if margin else self._inside)(x, y, z), dtype=bool)
 
     def sliced(self, d: int, value: float) -> list:
         if not self.lo[d] <= value <= self.hi[d]:
             return []
-        inside = self._inside
 
-        def frozen(x, y, z):
-            r = [x, y, z]
-            r[d] = np.full(np.shape(r[d]), value)
-            return inside(*r)
+        def frozen(inside):
+            def there(x, y, z):
+                r = [x, y, z]
+                r[d] = np.full(np.shape(r[d]), value)
+                return inside(*r)
+            return there
 
         lo, hi = self.lo.copy(), self.hi.copy()
         lo[d], hi[d] = -np.inf, np.inf
-        return [Sampled(frozen, lo, hi)]
+        return [Sampled(frozen(self._inside), lo, hi, frozen(self._holds))]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -866,15 +899,25 @@ def _grid_arrays(arrays, win) -> list[np.ndarray]:
 
 
 def _collect(lat: Lattice, layers: list[Layer]):
-    """First pass: the pure cells, and one entry per (cell, shape) where a shape cuts a cell."""
+    """First pass: the pure cells, and one entry per (cell, shape) where a shape cuts a cell and
+    can be seen there.
+
+    The last shape comes first, and a cell is left alone once a shape fills it. Where a shape cuts
+    a cell with flat faces only, it also hides the shapes under it that end, in this cell, within
+    its faces: rings drawn as discs one on top of the other all end in the same plane, and only the
+    last disc shows. Returns the medium of the pure cells, the entries, and the cells in which a
+    shape was left out for this reason.
+    """
     most = max((layer.medium for layer in layers), default=0)
     top = np.zeros(lat.shape, dtype=np.int16 if most < 2 ** 15 else np.int32)
-    cover = np.full(lat.shape, -1, dtype=np.int32)       # the last layer that filled the cell
+    # -1: nothing yet; -2: a shape fills the cell; else the last one looked at that cuts it with flat faces
+    over = np.full(lat.shape, -1, dtype=np.int32)
     spans = [lat.span(d) for d in range(3)]
     lo_all, hi_all = [s[0] for s in spans], [s[1] for s in spans]
     entries = []                                          # (cell, layer, f, q, flat)
-    for s, layer in enumerate(layers):
-        shape = layer.shape
+    thinned = [np.zeros(0, dtype=np.int64)]
+    for s in range(len(layers) - 1, -1, -1):
+        shape = layers[s].shape
         win = lat.window(shape.lo, shape.hi)
         if any(w.stop <= w.start for w in win):
             continue
@@ -882,13 +925,18 @@ def _collect(lat: Lattice, layers: list[Layer]):
                                       * (win[2].stop - win[2].start)))
         for i0 in range(win[0].start, win[0].stop, per_slab):
             sub = (slice(i0, min(i0 + per_slab, win[0].stop)), win[1], win[2])
-            dims = tuple(w.stop - w.start for w in sub)
+            free = over[sub] != -2
             rel = np.broadcast_to(shape.relation(_grid_arrays(lo_all, sub),
-                                                 _grid_arrays(hi_all, sub)), dims)
-            full = rel > 0
-            cand = np.argwhere(rel == 0)
+                                                 _grid_arrays(hi_all, sub)), free.shape)
+            full = (rel > 0) & free
+            cand = np.argwhere((rel == 0) & free)
             for b0 in range(0, len(cand), BLOCK):
                 blk = cand[b0:b0 + BLOCK]
+                index = blk + [w.start for w in sub]
+                hidden = _hidden(lat, layers, shape, index, over[sub][tuple(blk.T)])
+                if hidden.any():
+                    thinned.append(np.ravel_multi_index(tuple(index[hidden].T), lat.shape))
+                    blk = blk[~hidden]
                 i, j, k = (blk[:, d] + sub[d].start for d in range(3))
                 f, q, flat = shape.measure(lat.volumes(i, j, k))
                 whole = f >= 1 - TOL
@@ -899,9 +947,23 @@ def _collect(lat: Lattice, layers: list[Layer]):
                     cell = np.ravel_multi_index((i[part], j[part], k[part]), lat.shape)
                     entries.append((cell, np.full(cell.size, s, dtype=np.int32), f[part],
                                     q[part], flat[part]))
-            top[sub][full] = layer.medium
-            cover[sub][full] = s
-    return top, cover, entries
+                    over.reshape(-1)[cell[flat[part]]] = s
+            top[sub][full] = layers[s].medium
+            over[sub][full] = -2
+    return top, entries, np.unique(np.concatenate(thinned))
+
+
+def _hidden(lat: Lattice, layers: list[Layer], shape, index, over) -> np.ndarray:
+    """In which of the cells ``index`` (n, 3) a shape lies wholly within the later one ``over`` it."""
+    out = np.zeros(len(index), dtype=bool)
+    for s in np.unique(over[over >= 0]):
+        here = np.flatnonzero(over == s)
+        lo, hi = lat.volumes(*index[here].T).bounds()
+        tol = TOL * (hi - lo)
+        flat_lo, flat_hi = layers[s].shape.flat_box
+        out[here] = np.all((flat_lo <= np.maximum(shape.lo, lo) + tol)
+                           & (flat_hi >= np.minimum(shape.hi, hi) - tol), axis=1)
+    return out
 
 
 def _visible_boxes(vol: Volumes, boxes: list[tuple[np.ndarray, np.ndarray]]) -> list[np.ndarray]:
@@ -977,7 +1039,7 @@ def mix(lat: Lattice, layers: list[Layer], n_media: int | None = None, staircase
                 if not flagged[layer.medium] or any(w.stop <= w.start for w in win):
                     continue
                 x, y, z = _grid_arrays(zone.lat.node, win)
-                inside = np.broadcast_to(layer.shape.inside(x, y, z),
+                inside = np.broadcast_to(layer.shape.holds(x, y, z),
                                          tuple(w.stop - w.start for w in win))
                 held[win] |= inside & ~flagged[top[index][win]]
             if held.any():
@@ -1012,7 +1074,7 @@ def _node_media(lat: Lattice, layers: list[Layer], mask: np.ndarray, out: np.nda
         if not len(ijk):
             continue
         x, y, z = (lat.node[d][win[d]][ijk[:, d]] for d in range(3))
-        hold = ijk[np.asarray(layer.shape.inside(x, y, z), dtype=bool)]
+        hold = ijk[np.asarray(layer.shape.holds(x, y, z), dtype=bool)]
         out[win][hold[:, 0], hold[:, 1], hold[:, 2]] = layer.medium
 
 
@@ -1100,7 +1162,7 @@ def _merge(lat: Lattice, zones: list[_Zone], layers: list[Layer], n_media: int):
 def _mix_zone(lat: Lattice, layers: list[Layer], n_media: int):
     """One block of volumes against one stack: ``(top, cells, frac, dirs, sampled)`` as in
     :class:`Mix`, with the squared direction cosines of the normal in place of ``beta``."""
-    top, cover, entries = _collect(lat, layers)
+    top, entries, thinned = _collect(lat, layers)
     empty = (top, np.zeros(0, dtype=np.int64), np.zeros((0, n_media)), np.zeros((0, 3)), 0)
     if not entries:
         return empty
@@ -1109,14 +1171,9 @@ def _mix_zone(lat: Lattice, layers: list[Layer], n_media: int):
     frac_of = np.concatenate([e[2] for e in entries])
     dirs_of = np.concatenate([e[3] for e in entries])
     flat_of = np.concatenate([e[4] for e in entries])
-    # an entry under a later shape that fills the whole cell is not visible
-    keep = layer_of > cover.reshape(-1)[cell]
-    if not keep.any():
-        return empty
-    order = np.lexsort((layer_of[keep], cell[keep]))
-    cell, layer_of, frac_of, dirs_of, flat_of = (x[keep][order] for x in
+    order = np.lexsort((layer_of, cell))
+    cell, layer_of, frac_of, dirs_of, flat_of = (x[order] for x in
                                                  (cell, layer_of, frac_of, dirs_of, flat_of))
-    cells, start, count = np.unique(cell, return_index=True, return_counts=True)
     medium_of = np.array([layer.medium for layer in layers], dtype=np.int64)
     # the box each shape reduces to inside a cell it cuts with flat faces only (nan: it has none)
     flat_lo = np.full((len(layers), 3), np.nan)
@@ -1124,7 +1181,9 @@ def _mix_zone(lat: Lattice, layers: list[Layer], n_media: int):
     for s, layer in enumerate(layers):
         if layer.shape.flat_box is not None:
             flat_lo[s], flat_hi[s] = layer.shape.flat_box
+    cells, start, count = np.unique(cell, return_index=True, return_counts=True)
     base = top.reshape(-1)[cells]                         # the medium under every visible entry
+    thinned = np.isin(cells, thinned)
     rows = np.arange(cells.size)
     frac = np.zeros((cells.size, n_media))
     dirs = np.zeros((cells.size, 3))
@@ -1170,21 +1229,23 @@ def _mix_zone(lat: Lattice, layers: list[Layer], n_media: int):
                     hit = [layers[s].shape.inside(pts[..., 0], pts[..., 1], pts[..., 2])
                            for s in combo]
                     exact_f = frac_of[ent_s[blk]]                 # (cells, k), each one alone
+                    # the top-most shape is covered by nothing: its fraction is exact, and the
+                    # sampled shares of what is under it are scaled to the rest
+                    on_top = np.full(wts.shape, -1)
+                    for j in range(k):
+                        on_top[hit[j]] = j
+                    seen = [np.sum(wts * (on_top == j), axis=1) for j in range(k)]
+                    under = 1.0 - seen[-1]
+                    scale = np.where(under > 0, (1.0 - exact_f[:, -1])
+                                     / np.where(under > 0, under, 1.0), 0.0)
+                    seen = [x * scale for x in seen[:-1]] + [exact_f[:, -1]]
                     if k == 2:
-                        # both fractions are known exactly; only their overlap is sampled
+                        # both fractions are known exactly; only their overlap is sampled (not
+                        # where a third shape was left out: there it is no better, and the fraction
+                        # stays what it is with that shape)
                         both = np.sum(wts * (hit[0] & hit[1]), axis=1)
-                        seen = [np.clip(exact_f[:, 0] - both, 0.0, 1.0), exact_f[:, 1]]
-                    else:
-                        # the top-most shape is covered by nothing: its fraction is exact, and
-                        # the sampled shares of what is under it are scaled to the rest
-                        on_top = np.full(wts.shape, -1)
-                        for j in range(k):
-                            on_top[hit[j]] = j
-                        seen = [np.sum(wts * (on_top == j), axis=1) for j in range(k)]
-                        under = 1.0 - seen[-1]
-                        scale = np.where(under > 0, (1.0 - exact_f[:, -1])
-                                         / np.where(under > 0, under, 1.0), 0.0)
-                        seen = [x * scale for x in seen[:-1]] + [exact_f[:, -1]]
+                        seen[0] = np.where(thinned[r], seen[0],
+                                           np.clip(exact_f[:, 0] - both, 0.0, 1.0))
                     for j in range(k):
                         np.add.at(frac, (r, medium_of[combo[j]]), seen[j])
                     np.add.at(frac, (r, base[r]), np.clip(1.0 - sum(seen), 0.0, 1.0))

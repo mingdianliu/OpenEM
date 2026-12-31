@@ -56,7 +56,7 @@ from openem import grid as grid_mod
 from openem.grid import YEE_ON_EDGE
 from openem.model import COMPONENTS
 from openem import scene as scene_mod
-from openem.scene import derived, mode_ahead, poles as _poles
+from openem.scene import derived, mode_ahead, poles as _poles, wavespeed
 from openem.scene.kinds import is_a, is_own, library, name_of
 from openem.scene.sources import norm_source_time
 from openem.scene.unread import note
@@ -489,6 +489,7 @@ def _run_fdtd(sim: "td.Simulation", work: pathlib.Path, verbose: bool):
     # JSON serialization silently drops the spatial data of CustomMedium and TriangleMesh. What is
     # written to disk is only a record.
     _record(sim, work)
+    asked, sim = sim, wavespeed.for_the_solver(sim)
     try:
         sc = scene_mod.from_simulation(sim)
     except NotImplementedError as exc:
@@ -498,8 +499,8 @@ def _run_fdtd(sim: "td.Simulation", work: pathlib.Path, verbose: bool):
             print(f"[openem] the builder does not support subpixel with this medium combination "
                   f"({str(exc)[:40]}...); rebuilding with subpixel=False, which is physically "
                   f"equivalent against a uniform background")
-        sim = sim.updated_copy(subpixel=False)
-        _record(sim, work)
+        asked, sim = asked.updated_copy(subpixel=False), sim.updated_copy(subpixel=False)
+        _record(asked, work)
         sc = scene_mod.from_simulation(sim)
     if verbose:
         print(f"[openem] scene {sc.shape} = {sc.grid.num_cells:,} cells, nominal steps "
@@ -523,7 +524,7 @@ def _run_fdtd(sim: "td.Simulation", work: pathlib.Path, verbose: bool):
               f"GPU {meta['wall']:.1f}s")
     # Assembly is left to build, which covers flux, field, mode, time-domain and projection monitors
     # alike.
-    return build(sim, sc, ours)
+    return wavespeed.as_asked(asked, sim, build(sim, sc, ours))
 
 
 @scene_mod.media.cloud_emulation()
@@ -2152,7 +2153,7 @@ def _kspace_data(sim, sc, mon, ours):
             _dbg(f"{mon.name}: colocating surface field {fm.name} failed: {type(e).__name__}: {str(e)[:300]}")
             return None
     try:
-        return projection.project(sim, mon, faces, datas)
+        return projection.project(sim, *wavespeed.near_fields(sim, mon, faces, datas))
     except Exception as e:
         _dbg(f"{mon.name}: the projection failed: {type(e).__name__}: {str(e)[:300]}")
         return None

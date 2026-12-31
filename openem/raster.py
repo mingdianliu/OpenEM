@@ -641,6 +641,30 @@ def polygon_contains(vertices, p, q, chunk_elems: int = 1_000_000) -> np.ndarray
     return out.reshape(shape)
 
 
+def polygon_on_edge(vertices, p, q, margin: float, chunk_elems: int = 1_000_000) -> np.ndarray:
+    """Whether the points ``(p, q)`` lie on an edge of a polygon, that is no further than ``margin``
+    from it. Arrays of equal shape."""
+    pa, qa, pb, qb, _ = _polygon_edges(vertices)
+    p, q = np.broadcast_arrays(np.asarray(p, dtype=np.float64), np.asarray(q, dtype=np.float64))
+    shape = p.shape
+    p, q = p.ravel(), q.ravel()
+    out = np.zeros(p.size, dtype=bool)
+    if p.size == 0:
+        return out.reshape(shape)
+    dp, dq = pb - pa, qb - qa
+    length2 = np.maximum(dp ** 2 + dq ** 2, 1e-300)
+    index = _Buckets(np.minimum(qa, qb) - margin, np.maximum(qa, qb) + margin, 0.0)
+    step = index.rows(1, chunk_elems)
+    for i0 in range(0, p.size, step):
+        sl = slice(i0, i0 + step)
+        r, e = index.pairs(q[sl], q[sl])
+        x, y = p[sl][r] - pa[e], q[sl][r] - qa[e]
+        along = np.clip((x * dp[e] + y * dq[e]) / length2[e], 0.0, 1.0)
+        on = np.hypot(x - along * dp[e], y - along * dq[e]) <= margin
+        out[sl][r[on]] = True
+    return out.reshape(shape)
+
+
 def _nearest_edge(pa, qa, dp, dq, length2, p, q, chunk_elems: int):
     """Index of the edge nearest to each point, looking at every edge."""
     out = np.empty(p.size, dtype=np.int64)

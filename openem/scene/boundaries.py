@@ -353,9 +353,25 @@ def absorber_slabs(sim: td.Simulation, grid: Grid) -> list[AbsorberSlab]:
 #: ``OPENEM_PML_DISP_ALPHA`` overrides it; setting 0 restores the old behaviour.
 PML_DISP_ALPHA = 0.05
 
+#: The largest CFS alpha that is injected, in units of the angular frequency of the source times the
+#: vacuum permittivity.
+#:
+#: The alpha above grows as the cells shrink, and an alpha that is not small against omega*eps0 takes
+#: the absorption away: in front of a grating on very fine cells, where it came to 1.9 of these units, the
+#: reflected surface wave made a ripple of 0.12 in the field, and one of 0.01 without the alpha. Up to 60
+#: cells per wavelength in the medium the limit is not reached, and the layer is what it is without it.
+PML_DISP_ALPHA_MOST = 0.5
+
 
 def _pml_disp_alpha() -> float:
     return float(knobs.env("PML_DISP_ALPHA"))     # default registered in knobs.KNOBS, equal to PML_DISP_ALPHA (locked by tests/test_knobs_scene.py)
+
+
+def _source_omega(sim: td.Simulation) -> float | None:
+    """The angular frequency of the source, the lowest one where there are several; None without any."""
+    if not sim.sources:
+        return None
+    return 2.0 * np.pi * min(waveform.central_frequency(s.source_time) for s in sim.sources)
 
 
 def _band_has_poles(poled: np.ndarray | None, grid: Grid, ax: int,
@@ -397,7 +413,8 @@ def build_pml(
     ``poled`` says of every cell, by its flat index, whether any component carries ADE poles
     (Dispersion together with DispersionMix). A psi-PML face whose layer band contains pole cells
     and whose user alpha_max is 0 gets a CFS alpha injected (:data:`PML_DISP_ALPHA`, the fix for
-    the scheme-level instability); every other face is bitwise unchanged.
+    the scheme-level instability, at most :data:`PML_DISP_ALPHA_MOST`); every other face is bitwise
+    unchanged.
 
     ``dl`` is the representative step at that end (see :func:`_faces`).
 
@@ -406,9 +423,12 @@ def build_pml(
     :func:`fold_absorber_sigma`.
     """
     pml: dict[tuple[int, str], cpml.PMLCoeffs] = {}
+    omega = _source_omega(sim)
     for ax, side, params, dl in _faces(sim, grid, "psi"):
         speed = _avg_speed(eps_normal, ax, side, params.num_layers)
         acoef = _pml_disp_alpha()
+        if omega is not None:                                      # PML_DISP_ALPHA_MOST, in units of acoef
+            acoef = min(acoef, PML_DISP_ALPHA_MOST * omega * dl / (cpml.C_0 * speed))
         if (acoef != 0.0 and params.alpha_max == 0.0 and params.alpha_min == 0.0
                 and _band_has_poles(poled, grid, ax, side,
                                     params.num_layers)):
@@ -483,10 +503,10 @@ def pole_damping(sim: td.Simulation, grid: Grid) -> PoleDamping | None:
     """The depth-graded damping of the poles inside a psi-PML band; None when it is switched off, no
     face is a psi-PML or there is no source. With several sources the lowest frequency counts."""
     rel = _pml_pole_damp()
-    prof = _pml_depth_profiles(sim, grid) if rel != 0.0 and sim.sources else None
+    omega = _source_omega(sim)
+    prof = _pml_depth_profiles(sim, grid) if rel != 0.0 and omega is not None else None
     if prof is None:
         return None
-    omega = 2.0 * np.pi * min(waveform.central_frequency(s.source_time) for s in sim.sources)
     # A cell is as deep as on the axis where it is deepest; the ranks of the depths compare alike
     depths = np.unique(np.concatenate([[0.0], *prof]))
     x, y, z = (np.searchsorted(depths, p).astype(np.uint16) for p in prof)

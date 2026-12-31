@@ -157,6 +157,14 @@ The pieces behind the page also work on their own from Python:
   instead of following their edges (the method of Dey and Mittra). On the same grid the backscatter of
   a conducting sphere is then off by 0.6 % instead of 8.7 % (rms over ka = 0.8 to 7.7), for 43 % more
   time steps. It is off by default.
+- **Large scatterers** (`openem.scene.wavespeed`): a wave on the grid is a little slower than the true one,
+  and the error of its phase grows with the size of the object. With
+  `attrs={"openem": {"compensate_wave_speed": True}}` a simulation of `openem.em` or Tidy3D records its
+  fields at the slightly lower frequency where the wave on the grid has the true wavelength, and gives them
+  back under the frequency asked for. The far field of a conducting sphere of 4 wavelengths radius at 20
+  cells per wavelength is then off by 1.8 % instead of 7.2 %, at the same cost; that of a dielectric sphere
+  (radius 2 wavelengths, index 1.5) by 14 % instead of 34 %, because the wave inside it is not corrected.
+  It is off by default, and works with field, flux and projection monitors.
 - **Subpixel averaging** (`openem.mixing`): the permittivity of a cell cut by an interface, computed by
   OpenEM itself. It is used when `tidy3d-extras` is not installed or not licensed, and
   `OPENEM_SUBPIXEL=native` selects it in any case.

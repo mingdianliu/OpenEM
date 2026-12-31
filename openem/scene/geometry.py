@@ -35,6 +35,9 @@ A medium that varies in space (``CustomMedium`` and its like) has in every cell 
 position of the field component, or at the nearest position within the bounds of its structures. At
 its surface it is averaged with that value when its ``subpixel`` flag is set, and staircased when
 it is not, which is Tidy3D's default; the surfaces between the other media are averaged either way.
+
+A staircased body holds the field components that lie on its flat faces, within a rounding error
+(:data:`openem.mixing.ON_FACE`); where two bodies touch there, the later one in the list has them.
 """
 
 from __future__ import annotations
@@ -55,7 +58,7 @@ if TYPE_CHECKING:
     import tidy3d as td
 
 #: Bump when the averaging changes, so that mode profiles kept on disk are not reused.
-VERSION = "native-8"
+VERSION = "native-10"
 
 _LOCK = threading.Lock()
 _MEDIA: OrderedDict = OrderedDict()          # key -> (media, medium index of every structure)
@@ -80,7 +83,7 @@ def shapes_of(geometry) -> list:
     if kind == "PolySlab":
         return [_prism(geometry)]
     lo, hi = geometry.bounds
-    return [mixing.Sampled(_inside(geometry), lo, hi)]
+    return [mixing.Sampled(_inside(geometry), lo, hi, _inside(geometry, faces=True))]
 
 
 def _prism(slab) -> mixing.Prism | mixing.SlantedPrism:
@@ -99,33 +102,37 @@ _COMBINE = {"union": np.logical_or, "intersection": np.logical_and,
             "difference": lambda a, b: a & ~b, "symmetric_difference": np.logical_xor}
 
 
-def _inside(geometry):
+def _inside(geometry, faces: bool = False):
     """``inside(x, y, z)`` of a geometry, for points in any arrangement.
 
     Tidy3D's own function takes them for every geometry but a polygon slab with slanted walls,
     which it handles for a mesh of points only. A geometry made of others is therefore taken
     apart here, so that such a slab in it is looked at by :class:`openem.mixing.SlantedPrism`.
+    With ``faces`` its boxes, cylinders and slabs hold the points on their flat faces as they do on
+    their own (``holds`` in :mod:`openem.mixing`); Tidy3D's function decides those by the last bit.
     """
     kind = name_of(geometry)
     if kind == "PolySlab" and geometry.sidewall_angle != 0:
-        return _prism(geometry).inside
+        return _prism(geometry).holds if faces else _prism(geometry).inside
     if kind == "ClipOperation":
-        first, second = _inside(geometry.geometry_a), _inside(geometry.geometry_b)
+        first, second = _inside(geometry.geometry_a, faces), _inside(geometry.geometry_b, faces)
         return lambda x, y, z: _COMBINE[geometry.operation](first(x, y, z), second(x, y, z))
     if kind == "Transformed":
-        base, back = _inside(geometry.geometry), np.asarray(geometry.inverse)
+        base, back = _inside(geometry.geometry, faces), np.asarray(geometry.inverse)
 
         def moved(x, y, z):
             pts = back @ np.stack([np.ravel(x), np.ravel(y), np.ravel(z), np.ones(np.size(x))])
             return base(*pts[:3]).reshape(np.shape(x))
         return moved
     if kind == "GeometryArray":
-        return _inside(geometry._geometry_group)
+        return _inside(geometry._geometry_group, faces)
     if balls.many(geometry):
         return balls.inside(geometry)
     if kind == "GeometryGroup":
-        parts = [_inside(g) for g in geometry.geometries]
+        parts = [_inside(g, faces) for g in geometry.geometries]
         return lambda x, y, z: np.any([part(x, y, z) for part in parts], axis=0)
+    if faces and (kind == "Box" or kind in ("Cylinder", "PolySlab") and geometry.sidewall_angle == 0):
+        return shapes_of(geometry)[0].holds
     return geometry.inside
 
 

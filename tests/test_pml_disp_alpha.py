@@ -129,6 +129,23 @@ def test_center_confined_dispersive_unchanged():
         assert _same(sc.pml[(2, side)], plain)
 
 
+def test_fine_cells_do_not_raise_alpha_above_its_limit(monkeypatch):
+    """The alpha that grows with 1/dl stops at a share of omega*eps0; coarser grids do not notice."""
+    sim = _sim(LORENTZ)
+    sc = from_simulation(sim)
+    speed = boundaries._avg_speed(sc.eps_ez, 2, "hi", 12)
+    in_units = boundaries.PML_DISP_ALPHA * speed * cpml.C_0 / (
+        2 * np.pi * FREQ0 * float(sc.grid.axes[2].dl[-1]))              # alpha/(omega*eps0) at the outer end
+    assert in_units < boundaries.PML_DISP_ALPHA_MOST                     # the grids of the tests above
+    monkeypatch.setattr(boundaries, "PML_DISP_ALPHA_MOST", in_units / 2)
+    params = boundaries._pml_params(sim, 2, "hi")
+    half = boundaries._cfs_coeffs(params, float(sc.grid.axes[2].dl[-1]), "hi", float(sc.dt), speed,
+                                  boundaries.PML_DISP_ALPHA / 2)
+    got = from_simulation(sim).pml[(2, "hi")]
+    np.testing.assert_allclose(got.b_E, half.b_E, rtol=1e-12)
+    np.testing.assert_allclose(got.a_H, half.a_H, rtol=1e-12)
+
+
 def test_env_override_zero_restores_old(monkeypatch):
     """OPENEM_PML_DISP_ALPHA=0 is bitwise identical to the old behaviour."""
     monkeypatch.setenv("OPENEM_PML_DISP_ALPHA", "0")
