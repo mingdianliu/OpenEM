@@ -43,7 +43,7 @@ def test_defaults_are_filled_in():
     assert out["boundaries"] == {"x": ["pml", "pml"], "y": ["pml", "pml"], "z": ["pec", "pml"]}
     assert out["mesh"] == {"cells_per_wavelength": 20.0, "min_cells": {"substrate": [0, 0, 3]},
                            "grading": 1.4, "max_cells": 50_000_000, "edge_correction": True,
-                           "gap_cells": "auto"}
+                           "gap_cells": "auto", "conformal": False}
     assert out["run"] == {"time": "auto", "shutoff": 1e-6}
     assert out["domain"] == {"padding": [[6.0, 6.0], [6.0, 6.0], [0.0, 10.0]]}
     assert out["ports"][0]["impedance"] == 50.0

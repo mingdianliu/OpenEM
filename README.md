@@ -4,7 +4,16 @@
 
 A CUDA FDTD solver that takes Tidy3D `Simulation` objects as its input and solves them on one local
 GPU — fp32, Yee grid, single card. After `openem.install()`, `tidy3d.web.run(sim)` and the `grad` of
-tidy3d's autograd interface run on that GPU instead of the cloud; an existing notebook needs no edits.
+tidy3d's autograd interface run on that GPU; an existing notebook needs no edits.
+
+OpenEM is one of the fastest open-source FDTD solvers: on one GPU it updates 19 to 28 billion cells per
+second on grids of 16 million cells and more, and among the five open-source codes measured under
+[Speed](#speed) it is the fastest on the largest grid with a dispersive medium or with frequency-domain
+monitors.
+
+It is an independent research project. It builds on the open-source Tidy3D client, whose
+results are the reference that OpenEM checks itself against, and it is not affiliated with or endorsed by
+Flexcompute, who make Tidy3D.
 
 > **The grid and the materials come from Tidy3D.** OpenEM reads a `td.Simulation` and takes the grid,
 > the geometry rasterization and the material arrays **directly from what the Tidy3D client has already
@@ -74,7 +83,7 @@ is the same simulation over 11 frequencies and prints the reflection and the ene
 `docs/tutorial.md` walks through it, a mode source and a gradient.
 
 `openem.install()` patches `web.Batch` and `web.Job` the same way, so a notebook that submits batches
-keeps working, and the cost queries return a placeholder instead of talking to the cloud. If you would
+keeps working, and the cost queries return a placeholder, since nothing is submitted. If you would
 rather not patch anything, `openem.run(sim)` solves a `Simulation` — or a list, or a `{name: sim}`
 dict — directly and hands back a real `td.SimulationData`; that path keeps its intermediate files on
 disk and reuses them, which the tutorial explains.
@@ -95,7 +104,8 @@ parameters, and only same-origin requests.
    language model asks for what is missing and writes a *simulation description*: plain JSON with the
    objects, materials, ports or sources, domain, boundaries and mesh settings.
 2. **Check the mesh.** OpenEM meshes the description and draws the model with its grid lines in three
-   cut planes, with the cell counts, the smallest and largest cells and the time step.
+   cut planes and in a 3D view that can be turned, zoomed and cut open, with the cell counts, the
+   smallest and largest cells and the time step.
 3. **Run.** One button solves it on the machine: on its GPU, or with `OPENEM_ENGINE=cpu` on the
    CPU (minutes instead of seconds for an antenna).
 4. **Ask.** S-parameters, input impedance, port voltages, fields and, when the description asks for
@@ -141,6 +151,11 @@ The pieces behind the page also work on their own from Python:
 - **Periodic structures** in a description: a plane wave that arrives at an angle, a phase between
   the cells of a phased array (the reflection of an element inside the scanned array), and the
   power and angle of every diffraction order, on the GPU and on the numpy solver.
+- **Curved perfect conductors** (`openem.scene.conformal`): with `"conformal": true` in the `mesh` of a
+  description, the surface of a sphere, a cylinder or a tilted block cuts the cells where it is drawn
+  instead of following their edges (the method of Dey and Mittra). On the same grid the backscatter of
+  a conducting sphere is then off by 0.6 % instead of 8.7 % (rms over ka = 0.8 to 7.7), for 43 % more
+  time steps. It is off by default.
 - **Subpixel averaging** (`openem.mixing`): the permittivity of a cell cut by an interface, computed by
   OpenEM itself. It is used when `tidy3d-extras` is not installed or not licensed, and
   `OPENEM_SUBPIXEL=native` selects it in any case.
@@ -163,7 +178,7 @@ quietly substituting something else.
 
 ## Validation
 
-**Optical examples, against the cloud solver.**
+**Optical examples, with the results of Tidy3D's solver as the reference.**
 
 - **128 notebooks** from the Tidy3D example library, each run end to end and compared number by number
   and figure by figure with the reference output: **99 agree**, **11 agree within a wider band**, and
@@ -175,7 +190,7 @@ quietly substituting something else.
   flux-objective gradient carries a tolerance, for the reason under Limitations.
 - The test suite covers the solver piece by piece (`pytest tests`); the CUDA tests skip on a machine
   without a GPU.
-- Timing against the reference implementation, 118 simulations: [`docs/performance.md`](docs/performance.md).
+- Times of 118 of these simulations, beside those of Tidy3D: [`docs/performance.md`](docs/performance.md).
   Its times start when the finished scene is handed to the solver. Turning a simulation into material
   arrays and solving its waveguide modes, which the processor does, come on top; the page also gives
   the time of complete runs, from the call to the data.
@@ -344,12 +359,16 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   [`docs/chat.md`](docs/chat.md)), so refine the gap before using such a number. OpenEM's averaging
   does not handle media that vary in space; there the scene builder falls back to staircasing and
   prints that it did.
+- **Conductors are staircased unless the conformal treatment is switched on**, and that treatment covers
+  perfect conductors with a volume only: metal sheets and metals with a loss stay as they are, and so
+  does the part of a surface inside an absorbing layer. It cannot be combined with a phase between
+  periodic cells. For a `td.Simulation` it is switched on by `OPENEM_PEC=conformal`.
 - **With subpixel averaging off, a field sample lying exactly on an interface is assigned differently
-  from the cloud.** OpenEM rasterizes such simulations with tidy3d's point sampling (it pins the client's
+  from Tidy3D's solver.** OpenEM rasterizes such simulations with tidy3d's point sampling (it pins the client's
   local-subpixel switch off, so the result does not depend on whether `tidy3d-extras` is installed); the
-  cloud solver assigns the sample to the structure. For a 0.3 µm slab whose faces sit exactly on a 25 nm
-  grid that gives T = 0.827 in OpenEM and 0.720 on the cloud (the thin-film value is 0.837); built with
-  the cloud's assignment, OpenEM gives 0.7201. With subpixel averaging on, the Tidy3D default, the two
+  solver of Tidy3D assigns the sample to the structure. For a 0.3 µm slab whose faces sit exactly on a 25 nm
+  grid that gives T = 0.827 in OpenEM and 0.720 in Tidy3D (the thin-film value is 0.837); built with
+  that assignment, OpenEM gives 0.7201. With subpixel averaging on, the Tidy3D default, the two
   agree to 1e-4.
 - **Fail closed.** Unsupported physics raises `NotImplementedError`. There is no silent degradation,
   because a silent fallback makes every later discrepancy impossible to attribute.
@@ -445,7 +464,7 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 | [`docs/architecture.md`](docs/architecture.md) | directory tree, one line per module, and the import boundaries the tests lock down |
 | [`docs/validation.md`](docs/validation.md) | the 128-notebook comparison, one row per notebook |
 | [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 6,003 paired numbers and 1,125 figures, one page and one JSON file per notebook |
-| [`docs/performance.md`](docs/performance.md) | per-example timing against the reference implementation, and the time of complete runs |
+| [`docs/performance.md`](docs/performance.md) | the time of every example beside that of Tidy3D, and the time of complete runs |
 | [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 42 runs of periodic cells (plane waves at an angle, phased-array cells, diffraction orders) against formulas, a row of cells and openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D |
 | [`evaluation/README.md`](evaluation/README.md) | the assistant of the chat interface measured on 30 tasks with two language models |
 | [`benchmarks/README.md`](benchmarks/README.md) | throughput against FDTDX, gprMax, openEMS and Meep, and against the memory bandwidth of the card |

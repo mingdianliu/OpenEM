@@ -46,13 +46,14 @@ openem/
 │   ├── ports.py           集总端口：从 sim.attrs 读出来，落到网格上
 │   ├── surface.py         真实金属的表面损耗：金属仍是理想导体，表面电阻（或整个频段上的表面阻抗）加在贴着表面的 H 上
 │   ├── rim.py             带厚度的铜箔在金属片边缘多出来的那部分损耗
+│   ├── conformal.py       弯曲或倾斜的理想导体表面：每条棱、每个面有多少在导体外面（默认不用）
 │   ├── wideband.py        在整个频段上成立的介质损耗：把标了损耗角正切的介质的电导率换成弛豫项
 │   ├── normalize_td.py    「原始 DFT → 监视器数据」的源谱除数
 │   ├── cache.py           磁盘缓存的公共件：数组哈希、缓存目录、原子写
 │   └── _util.py           Yee 坐标、分量键、符号、平面索引这些小工具
 │
 ├── nb/                    notebook 接入层。允许 import tidy3d 的另一处
-│   ├── backend.py         web.run 的平替：建场景 → 求解 → 归一化 → 组装 td.SimulationData
+│   ├── backend.py         接住 web.run：建场景 → 求解 → 归一化 → 组装 td.SimulationData
 │   ├── solve_worker.py    解一个场景（内存里的，或者 scene.npz），结果存成 ours.npz，也可当子进程用
 │   ├── autograd_hook.py   钩子本体：接管 tidy3d 的正向 / 伴随入口，以及 Job / Batch 壳
 │   └── shapegrad.py       几何参数的伴随梯度，改走 ε 图扰动的离散链式法则
@@ -87,7 +88,7 @@ openem/
 ├── waveform.py            源的时间波形与频谱，转调 Tidy3D 不自己实现
 ├── serialize.py           Scene 的 npz 存取
 ├── results.py             求解结果的数据类
-├── knobs.py               58 个 OPENEM_* 环境变量的总表：默认值、类别、用途
+├── knobs.py               60 个 OPENEM_* 环境变量的总表：默认值、类别、用途
 ├── units.py               长度单位
 │
 ├── rf.py                  集总端口的用户接口：LumpedPort、solve、S 参数 / 输入阻抗 / Touchstone
@@ -114,7 +115,7 @@ openem/
 ├── autograd_hook.py       转发 shim → nb/autograd_hook.py
 ├── shapegrad.py           转发 shim → nb/shapegrad.py
 │
-└── kernels/               18 个 .cu 文件，一共 62 个内核，全是 extern "C" __global__
+└── kernels/               19 个 .cu 文件，一共 63 个内核，全是 extern "C" __global__
     ├── yee.cu             通用非均匀 Yee 更新 + 三轴 CPML（每轴独立地是周期或吸收，介质可有损）
     ├── yee_lean.cu        内域瘦内核 + 边界壳分治（默认关，实测更慢）
     ├── yee_habs.cu        update_h 与 H 族吸收衰减融成一个内核
@@ -131,6 +132,7 @@ openem/
     ├── absorb_batch.cu    吸收层衰减批量版，一次发射覆盖所有 slab
     ├── modulation.cu      时变介质：每步把被调制格子的 ca/cb 换成当步的值
     ├── surface.cu         真实金属的表面损耗：单个频率的表面电阻，以及整个频段上的表面阻抗（表面旁的 H、铜箔边缘上的 E）
+    ├── conformal.cu       弯曲的理想导体表面：被表面切到的面，H 的增量按留在外面的面积补足
     ├── dft_sub.cu         远场投影的面监视器只累加切向分量
     └── tmon_batch.cu      时域监视器批量采样，一次发射处理全部监视器
 ```
@@ -171,7 +173,7 @@ openem/
 - **`openem.install()` 之后的 `td.web.run(sim)`** → `nb/autograd_hook.py`。它在进程内建场景、
   调 `solver.run`、把结果组装成 `td.SimulationData`，**不落中间文件、不复用上次结果**。
   `web.Job` / `web.Batch` 的 `run` / `load` / `start` / `monitor` 同样换成本地替身，
-  `estimate_cost` / `real_cost` 返回占位值——本地跑没有云端账单。
+  `estimate_cost` / `real_cost` 返回占位值，因为没有提交任何任务。
 - **`openem.run(sim)`** → `nb/backend.py`。它把建好的场景交给 `solve_worker` 解出 `ours.npz`，再归一化
   并组装。工作目录默认是当前目录下的 `openem_runs/`（`OPENEM_WORK_DIR` 可改）。`OPENEM_SUBPROCESS=1` 时
   每次求解起一个子进程，场景先存成 `scene.npz` 给它读。
@@ -207,7 +209,7 @@ autograd 的逆设计走 `nb/autograd_hook.py`：tidy3d 的 `local_gradient` 模
 
 ## 开关
 
-58 个 `OPENEM_*` 环境变量都在 `openem/knobs.py` 登记（默认值、类别、用途），分三类：
+60 个 `OPENEM_*` 环境变量都在 `openem/knobs.py` 登记（默认值、类别、用途），分三类：
 
 - `perf` 性能开关：切换后结果**逐位不变**，只影响速度和显存，每条都有哨兵测试守着；
 - `policy` 口径开关：会改结果，只在对照实验里用；

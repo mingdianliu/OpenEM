@@ -167,8 +167,7 @@ append("cap-cloud", t("sc.cl.cap1b"));
     oo: pct((grid("sphere", 1).at(-1).value / sphRef - 1) * 100), co: pct((grid("sphere", 1).at(-1).cloud.value / sphRef - 1) * 100) });
   document.getElementById("ans3").innerHTML = t("sc.ans3", {
     n: withCloud.length, wg: sci(wgMax), slab: sci(slab1Max), sph: sphereDiffs, same: sameSteps,
-    sm: rng(fmt(Math.min(...small)), fmt(Math.max(...small))), lg: rng(fmt(Math.min(...large)), fmt(Math.max(...large))),
-    credit: fmt(D.cloud_credit_total, 2) });
+    sm: rng(fmt(Math.min(...small)), fmt(Math.max(...small))), lg: rng(fmt(Math.min(...large)), fmt(Math.max(...large))) });
 }
 
 // ---- every run

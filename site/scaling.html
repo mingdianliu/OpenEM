@@ -10,8 +10,8 @@
 <main class="wrap">
   <section class="hero">
     <h1 data-i18n="sc.h1">Scaling and convergence</h1>
-    <p class="lead" data-i18n="sc.lead">Two questions, measured on three scenes that have an exact answer, with every run repeated on the
-      Tidy3D cloud. If the domain grows and the grid stays the same, how does the cost grow, and does the result stay put? If the
+    <p class="lead" data-i18n="sc.lead">Two questions, measured on three scenes that have an exact answer, with every run repeated in
+      Tidy3D. If the domain grows and the grid stays the same, how does the cost grow, and does the result stay put? If the
       grid gets finer and the domain stays the same, how fast does the cost grow, does the result converge, and at what rate?</p>
   </section>
 
@@ -19,7 +19,7 @@
     <div class="card"><h3 data-i18n="sc.q1">Bigger domain, same grid</h3><div id="ans1"></div></div>
     <div class="card"><h3 data-i18n="sc.q2">Same domain, finer grid</h3><div id="ans2"></div></div>
   </div>
-  <div class="card" style="margin-top:16px"><h3 data-i18n="sc.q3">Against the Tidy3D cloud</h3><div id="ans3"></div></div>
+  <div class="card" style="margin-top:16px"><h3 data-i18n="sc.q3">Checked with Tidy3D</h3><div id="ans3"></div></div>
 
   <h2 data-i18n="sc.scenes.h">The three scenes</h2>
   <div class="tablewrap"><table>
@@ -39,25 +39,25 @@
   <h2 data-i18n="sc.dom.h">Bigger domain, same grid</h2>
   <figure><div class="lg"></div><div id="c-steps"></div><figcaption data-i18n="sc.dom.cap1">Time steps to the automatic stop.</figcaption></figure>
   <div class="tablewrap"><table id="t-inv"><thead><tr><th data-i18n="sc.col.scene">Scene</th><th data-i18n="sc.inv.range">Domain range</th>
-    <th data-i18n="sc.inv.values">OpenEM result over that range</th><th data-i18n="sc.inv.spread">Spread</th><th data-i18n="sc.inv.cloud">Cloud spread</th></tr></thead><tbody></tbody></table></div>
+    <th data-i18n="sc.inv.values">OpenEM result over that range</th><th data-i18n="sc.inv.spread">Spread</th><th data-i18n="sc.inv.cloud">Tidy3D spread</th></tr></thead><tbody></tbody></table></div>
   <p class="small muted" data-i18n="sc.inv.note">* The slab enlarged six-fold is left out of the spread.</p>
 
   <h2 data-i18n="sc.cost.h">Cost per step and memory</h2>
   <figure><div class="lg"></div><div id="c-step"></div><figcaption data-i18n="sc.cost.cap1">Time per step against the number of cells.</figcaption></figure>
   <figure><div class="lg"></div><div id="c-mem"></div><figcaption id="cap-mem" data-i18n="sc.dom.cap2">Peak device memory against cells.</figcaption></figure>
 
-  <h2 data-i18n="sc.cl.h">The same runs on the Tidy3D cloud</h2>
+  <h2 data-i18n="sc.cl.h">The same runs with Tidy3D</h2>
   <figure><div class="lg"></div><div id="c-cloud"></div><figcaption id="cap-cloud" data-i18n="sc.cl.cap1">Stepping time of every run, OpenEM
-    against the cloud.</figcaption></figure>
-  <figure><div id="c-ratio"></div><figcaption id="cap-ratio" data-i18n="sc.cl.cap2">OpenEM time per step divided by the cloud's.</figcaption></figure>
+    and Tidy3D.</figcaption></figure>
+  <figure><div id="c-ratio"></div><figcaption id="cap-ratio" data-i18n="sc.cl.cap2">OpenEM time per step divided by Tidy3D's.</figcaption></figure>
   <div class="callout small" id="note-extras"></div>
 
   <h2 data-i18n="sc.data.h">Every run</h2>
   <div class="tablewrap" style="max-height:560px;overflow:auto"><table id="t-all"><thead><tr>
     <th data-i18n="sc.col.case">Run</th><th data-i18n="sc.col.cells">Cells</th><th data-i18n="sc.col.steps">Steps</th>
-    <th data-i18n="sc.col.ostep">OpenEM stepping s</th><th data-i18n="sc.col.cstep">Cloud stepping s</th>
-    <th data-i18n="sc.col.mem">Memory MB</th><th data-i18n="sc.col.value">OpenEM result</th><th data-i18n="sc.col.cvalue">Cloud result</th>
-    <th data-i18n="sc.col.err">Error vs exact</th><th data-i18n="sc.col.diff">OpenEM vs cloud</th><th data-i18n="sc.col.credit">Credit</th>
+    <th data-i18n="sc.col.ostep">OpenEM stepping s</th><th data-i18n="sc.col.cstep">Tidy3D stepping s</th>
+    <th data-i18n="sc.col.mem">Memory MB</th><th data-i18n="sc.col.value">OpenEM result</th><th data-i18n="sc.col.cvalue">Tidy3D result</th>
+    <th data-i18n="sc.col.err">Error vs exact</th><th data-i18n="sc.col.diff">Difference</th><th data-i18n="sc.col.credit">Credit</th>
   </tr></thead><tbody></tbody></table></div>
 </main>
 <script src="assets/common.js"></script>

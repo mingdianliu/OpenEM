@@ -483,6 +483,13 @@ def test_power_and_patterns_are_read_back(tmp_path):
     far = res["far_fields"][0]
     assert sorted(far["cuts"]) == ["xy", "xz", "yz"] and len(far["cuts"]["xz"]["dbi"]) == 2
     assert len(far["cuts"]["xz"]["angle_deg"]) == len(far["cuts"]["xz"]["dbi"][0]) == 121
+    # all directions for the picture in three dimensions, 6 degrees apart with both ends: the
+    # dipole again, 1.76 dBi all around the horizon and nothing along its axis
+    ball = far["sphere"]
+    assert ball["theta_deg"][:2] == [0.0, 6.0] and ball["theta_deg"][-1] == 180.0
+    assert ball["phi_deg"][:2] == [0.0, 6.0] and ball["phi_deg"][-1] == 360.0
+    assert np.shape(ball["dbi"]) == (2, 31, 61)
+    assert ball["dbi"][0][15] == pytest.approx([1.76] * 61, abs=0.02) and max(ball["dbi"][0][0]) < -50
     over = studio.overview(tmp_path)["monitors"]
     assert over[0] == {"monitor": "through", "type": "flux", "run": "feed"}
     assert over[1]["summary"][0]["radiation_efficiency"] == pytest.approx(
@@ -504,6 +511,30 @@ def test_power_and_patterns_are_read_back(tmp_path):
 # ---------------------------------------------------------------------------------------------
 # The requests of the page
 # ---------------------------------------------------------------------------------------------
+
+def test_a_field_map_comes_with_the_structure(tmp_path):
+    """The field on a plane goes to the page with what it needs to draw the objects over it:
+    the unit of length, the objects with their boxes, the axis across the plane and where the
+    plane is."""
+    d = patch()
+    d["monitors"] = [{"name": "above", "type": "field", "center": [0, 0, 2.4],
+                      "size": [30, 40, 0]}]
+    write_results(d, tmp_path)
+    np.savez(tmp_path / "monitors.npz", **{
+        "000_f": np.array([7.4e9, 7.5e9]), "000_c0": np.linspace(-15, 15, 5),
+        "000_c1": np.linspace(-20, 20, 4), "000_abs": np.ones((5, 4, 2), dtype=np.float32)})
+    (tmp_path / "monitors.json").write_text(json.dumps([
+        {"key": "000", "run": "feed", "monitor": "above", "type": "field", "axes": "xy"}]))
+    res = studio.results(tmp_path)
+    (field,) = res["fields"]
+    assert (field["axes"], field["normal"], field["position"]) == ("xy", "z", 2.4)
+    assert np.shape(field["abs"]) == (2, 5, 4) and field["freq"] == [7.4e9, 7.5e9]
+    assert res["unit"] == "mm"
+    shown = {o["name"]: o for o in res["objects"]}
+    assert list(shown) == ["substrate", "patch", "line"]
+    assert shown["patch"]["metal"] and not shown["substrate"]["metal"]
+    assert shown["patch"]["lo"] == [-6.225, -4.0, 0.794] and shown["patch"]["hi"] == [6.225, 12.0, 0.794]
+
 
 def _tank(td, f0: float, q_loaded: float, grows: float = 0.0):
     """A stand-in for the solver that returns monitor data assembled the way the real one

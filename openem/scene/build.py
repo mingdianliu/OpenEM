@@ -16,7 +16,8 @@ import tidy3d as td
 from openem.grid import unravel_cells
 from openem.model import Scene
 from openem.scene import (
-    boundaries, dispersion, media, modulation, monitors, ports, sources, surface, wideband,
+    boundaries, conformal, dispersion, media, modulation, monitors, ports, sources, surface,
+    wideband,
 )
 from openem.scene.poles import any_dispersive
 
@@ -117,8 +118,8 @@ def _check_tensor_placement(tensor, shape, srcs, absorbers) -> None:
 
 
 class Materials(NamedTuple):
-    """The seven things the material side builds. ``pec``, ``disp``, ``disp_mix``, ``mod`` and
-    ``tensor`` are None when the scene has nothing of that kind."""
+    """The eight things the material side builds. ``pec``, ``disp``, ``disp_mix``, ``mod``,
+    ``tensor`` and ``conformal`` are None when the scene has nothing of that kind."""
 
     eps: dict
     sigma: dict
@@ -127,6 +128,7 @@ class Materials(NamedTuple):
     disp_mix: object
     mod: object
     tensor: object
+    conformal: object = None
 
 
 def _materials(sim: td.Simulation, grid) -> Materials:
@@ -138,7 +140,7 @@ def _materials(sim: td.Simulation, grid) -> Materials:
     and only risk a regression. The kernel side has a single path, locked down by the
     bitwise-identical test in test_dispersion. The three unsupported combinations fail closed here.
     """
-    disp = disp_mix = pec = mod = tensor = None
+    disp = disp_mix = pec = mod = tensor = conf = None
     # Each of these booleans is computed once: every call has to walk sim.volumetric_structures (a
     # plain tidy3d property that re-converts Medium2D each time)
     has_tensor = media.has_tensor(sim)
@@ -171,8 +173,13 @@ def _materials(sim: td.Simulation, grid) -> Materials:
             # the pole parameters and dt, are unaffected by the modulation, and stay as they are.
             mod = modulation.build(sim, grid, eps, sigma)
     else:
+        # perfect conductors whose surfaces do not follow the grid, where the simulation asks
+        # for their conformal treatment
+        cut = conformal.cut(sim) if with_pec and not has_tensor else None
         eps, sigma, pec = media.epsilon_and_sigma(
-            media.tensor_free_sim(sim) if has_tensor else sim)
+            media.tensor_free_sim(sim) if has_tensor else sim, cut=cut)
+        if cut is not None:
+            conf = cut.table(sim, eps)
         if is_mod:
             if pec is not None:
                 raise NotImplementedError(
@@ -181,7 +188,7 @@ def _materials(sim: td.Simulation, grid) -> Materials:
             mod = modulation.build(sim, grid, eps, sigma)
     if has_tensor:
         tensor = media.tensor_entries(sim, grid, eps, sigma)
-    return Materials(eps, sigma, pec, disp, disp_mix, mod, tensor)
+    return Materials(eps, sigma, pec, disp, disp_mix, mod, tensor, conf)
 
 
 def _poled_cells(disp, disp_mix, shape) -> tuple[np.ndarray | None, np.ndarray | None]:
@@ -307,6 +314,7 @@ def _build(sim: td.Simulation) -> Scene:
         pec_ey=mats.pec["ey"] if mats.pec is not None else None,
         pec_ez=mats.pec["ez"] if mats.pec is not None else None,
         surface_loss=surface.build(sim, grid, mats.pec),
+        conformal=mats.conformal,
         dispersion=mats.disp,
         dispersion_mix=mats.disp_mix,
         modulation=mats.mod,

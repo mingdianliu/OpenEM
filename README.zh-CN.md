@@ -6,6 +6,13 @@
 装上钩子（`openem.install()`）之后，`tidy3d.web.run(sim)` 和 autograd 的 `grad` 都落到这张卡上，
 原来的 notebook 一行都不用改。
 
+OpenEM 是目前最快的开源 FDTD 求解器之一：1600 万格以上的网格，单张 GPU 每秒更新 190 亿到 280 亿个格子；
+和另外四个开源求解器在同一台机器上比，最大的那档网格上，带色散材料和带频域监视器的问题是 OpenEM 最快
+（见[速度](#速度)）。
+
+它是独立的研究项目，建立在开源的 Tidy3D 客户端之上，用 Tidy3D 求解器的结果作参考来核对自己；
+它和 Tidy3D 的开发方 Flexcompute 没有隶属关系，也没有得到对方的背书。
+
 > **网格和材料来自 Tidy3D。** OpenEM 读进一个 `td.Simulation`，**网格、几何光栅化、材料数组直接取用
 > Tidy3D 客户端已经算好的结果**，自己只做时间步进、边界、源注入和监视器读出。这是刻意的：两侧吃同一份
 > 离散化（指打开 subpixel 平均的情况，也就是默认设置；阶梯化见「限制」），结果上的差异就只可能来自
@@ -68,7 +75,7 @@ transmission = 0.8310044973694679
 还会打印反射和能量守恒；[`docs/tutorial.md`](docs/tutorial.md) 把它、模式源和求梯度各讲了一遍。
 
 `openem.install()` 同样接管 `web.Batch` 和 `web.Job`，用批量提交的 notebook 照跑不误；成本查询接口
-返回一个占位数，不会去碰云端。不想打补丁的话，`openem.run(sim)` 直接解一个 `Simulation`
+返回一个占位数，因为没有提交任何任务。不想打补丁的话，`openem.run(sim)` 直接解一个 `Simulation`
 （也接受列表或 `{名字: sim}` 字典），返回真正的 `td.SimulationData`；这条路会把中间文件留在磁盘上
 并且能复用，教程里有说明。
 
@@ -85,7 +92,7 @@ transmission = 0.8310044973694679
 
 1. **描述。** 用一句话说出要仿真什么，比如「在 1.6 mm 厚的 FR-4 上做一个 2.45 GHz 的贴片天线」。语言模型会追问缺的
    信息，然后写出一份**仿真描述**：一段纯 JSON，里面是物体、材料、端口或激励源、计算区域、边界和网格设置。
-2. **检查网格。** OpenEM 按描述生成网格，在三个剖面上把模型和网格线一起画出来，同时给出网格数、最小和最大的
+2. **检查网格。** OpenEM 按描述生成网格，在三个剖面上把模型和网格线一起画出来，另有可以旋转、缩放、剖开的立体视图，同时给出网格数、最小和最大的
    网格尺寸、时间步长。
 3. **运行。** 点一下按钮，在这台机器上求解：有 GPU 就用 GPU；没有的话设 `OPENEM_ENGINE=cpu` 用 CPU
    （一个天线从几秒变成几分钟）。
@@ -125,6 +132,9 @@ chat-completions 接口：
   有地板时按镜像原理处理。
 - **周期结构**：描述里可以写斜入射的平面波、相控阵相邻单元之间的相位差（得到的是单元在扫描状态的阵列里的
   反射），还可以记录每个衍射级次的功率和角度；GPU 和 numpy 两个求解器都支持。
+- **弯曲的理想导体**（`openem.scene.conformal`）：描述的 `mesh` 里写 `"conformal": true`，球、圆柱、斜放的
+  金属块就按表面实际切过网格的位置来算，不再当成台阶（Dey 和 Mittra 的共形方法）。同样的网格下，导体球后向
+  散射的均方根误差（ka = 0.8–7.7）从 8.7% 降到 0.6%，时间步数多 43%。默认不开。
 - **subpixel 平均**（`openem.mixing`）：被界面切开的网格取什么介电常数，由 OpenEM 自己来算。没装
   `tidy3d-extras` 或者没有它的许可时用的就是这个，设 `OPENEM_SUBPIXEL=native` 可以强制使用。
 
@@ -145,7 +155,7 @@ chat-completions 接口：
 
 ## 验证
 
-**光学例子，和云端求解器对照。**
+**光学例子，以 Tidy3D 求解器的结果为参考。**
 
 - **128 本** Tidy3D 官方 example library 的 notebook，整本跑完、逐个数字逐张图与参考输出对照：
   **99 本一致**、**11 本基本一致**、**18 本只有轨迹差异**（非凸优化两侧走到不同设计，但正向结果和首步
@@ -153,7 +163,7 @@ chat-completions 接口：
   原因也在那页。
 - **22 个金标准仿真**（`tools/golden.py`）与基线**按位比对**。只有通量目标的梯度带容差，理由见下面的限制。
 - 测试套件逐块覆盖求解器（`pytest tests`）；没有 GPU 的机器上 CUDA 相关的用例自动跳过。
-- 与参考实现的耗时对照（118 个仿真）：[`docs/performance.md`](docs/performance.md)。表里的时间从场景建好、
+- 其中 118 个仿真的耗时，旁边列出 Tidy3D 的耗时：[`docs/performance.md`](docs/performance.md)。表里的时间从场景建好、
   交给求解器时算起；把仿真变成材料数组、解波导模式这两步在处理器上做，不在里面。同一页也给出了完整运行
   （从调用到拿到结果）的时间。
 - 「一致」是怎么判的，以及每类判定对应多大的偏差：见 [`docs/validation.md`](docs/validation.md)
@@ -272,10 +282,13 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
   耦合强度用哪种平均都差 2% 到 11%，差的还不一样多（表在 [`docs/chat.md`](docs/chat.md)）；要用这样的数，
   先把间隙里的网格加密。OpenEM 自己的平均处理不了随位置变化的介质，遇到时场景构建器退回阶梯化，并且会把
   这件事打印出来。
-- **关闭 subpixel 平均时，正好落在界面上的场采样点归哪一边，和云端不一样。** OpenEM 对这类仿真用
+- **导体表面默认按台阶处理，要打开共形处理才按实际形状算。** 共形处理只管有体积的理想导体：金属片和有
+  损耗的金属还是原来的办法，伸进吸收层的那部分表面也还是台阶；周期单元之间带相位差时不能用。输入是
+  `td.Simulation` 时，设 `OPENEM_PEC=conformal` 打开。
+- **关闭 subpixel 平均时，正好落在界面上的场采样点归哪一边，和 Tidy3D 的求解器不一样。** OpenEM 对这类仿真用
   tidy3d 的逐点采样离散材料（它会把客户端的 local subpixel 开关显式关掉，这样结果不取决于有没有装
-  `tidy3d-extras`）；云端求解器则把这个点算进结构。一个 0.3 µm 的平板，表面正好落在 25 nm 网格的网格线上时，
-  OpenEM 给出 T = 0.827，云端给出 0.720（薄膜公式是 0.837）；按云端的判法建场景后，OpenEM 给出 0.7201。
+  `tidy3d-extras`）；Tidy3D 的求解器则把这个点算进结构。一个 0.3 µm 的平板，表面正好落在 25 nm 网格的网格线上时，
+  OpenEM 给出 T = 0.827，Tidy3D 给出 0.720（薄膜公式是 0.837）；按它的判法建场景后，OpenEM 给出 0.7201。
   打开 subpixel 平均（Tidy3D 的默认设置）时，两边一致到 1e-4。
 - **fail closed**。不支持的物理直接抛 `NotImplementedError`，不静默降级——静默降级会让后面的偏差
   归因不到任何地方。
@@ -341,7 +354,7 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
 | [`docs/architecture.md`](docs/architecture.md) | 目录树、每个模块一行职责，以及测试锁住的两条 import 边界 |
 | [`docs/validation.md`](docs/validation.md) | 128 本 notebook 的逐本对照 |
 | [`docs/comparisons/`](docs/comparisons/) | 同一批对照的完整数据：6,003 个配对数字、1,125 张图，一本一页外加一份 JSON |
-| [`docs/performance.md`](docs/performance.md) | 与参考实现的逐例耗时对照，以及完整运行的时间 |
+| [`docs/performance.md`](docs/performance.md) | 每个例子的耗时（旁边列出 Tidy3D 的），以及完整运行的时间 |
 | [`validation/README.md`](validation/README.md) | 179 个传输线、电路、过孔、天线、金属壁面和整个频段上的损耗的算例对照解析公式、实测和功率守恒，其中 33 个还对照了 openEMS；42 次周期单元的运行（斜入射的平面波、相控阵单元、衍射级次）对照解析公式、一排单元和 openEMS；另有 64 次运行取自 openEMS 教程和 Tidy3D 例子网页上的结构 |
 | [`evaluation/README.md`](evaluation/README.md) | 对话界面里的助手在 30 个任务上、用两个语言模型做的评测 |
 | [`benchmarks/README.md`](benchmarks/README.md) | 和 FDTDX、gprMax、openEMS、Meep 比每秒更新的格数，以及和显卡内存带宽的上限比 |

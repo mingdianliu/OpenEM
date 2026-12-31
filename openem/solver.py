@@ -12,6 +12,8 @@ Timing of one step (standard leapfrog; it matches the launch order in ``_step_bo
                  update_h)
     surface(H)   the loss on conducting faces over a band, or at one frequency with a stiff
                  face (surface_wide_h), on the H of before and after the whole H step
+    conformal    the faces partly in a perfect conductor (conformal_h): what the H step added
+                 to them, over their part outside
     disp_pre     two-pass path only: advance the polarization to P_half with E^n, write the
                  history term
     update_e     after mix_pre / modulate_coeffs / tensor_dot, advance H^{n+1/2} to E^{n+1}
@@ -51,6 +53,7 @@ from openem.device_tables import (
     _mix_table,
     _plane_wave_tables,
     _step_clock,
+    _conformal_table,
     _surface_loss_table,
     _surface_wide_tables,
 )
@@ -459,6 +462,7 @@ def run(
     P.update(_dipole_tables(sc, n_total, P.dims))                       # dip dip_h g_dip g_dip_h
     P.surface = _surface_loss_table(sc, P.dims)
     P.wide_faces, P.wide_edges = _surface_wide_tables(sc, P.dims)
+    P.conformal = _conformal_table(sc, P.dims)
     P.mons, P.fmons, P.tmons, P.ftmons, P.dftab = _monitor_buffers(
         sc, P.dims, n_total, batch_cap=_dft_batch_cap(use_shutoff))
     P.update(_dual_volumes_eps(sc, P.dims, gpu=knobs.env("INIT_GPU") != "0"))   # vols eps_dev
@@ -557,6 +561,7 @@ def _bind_kernels(P: StepPlan) -> None:
     P.kdip_h = k["inject_dipole_h"]
     P.ksurface = k["surface_loss_h"]
     P.kwide_h, P.kwide_e = k["surface_wide_h"], k["surface_wide_e"]
+    P.kconformal = k["conformal_h"]
     P.kbox = k["accumulate_dft_box"]
     P.ktab = k["dft_phase_table"]
     P.kabsb = k["absorb_batch"] if P.absb else None
@@ -704,6 +709,8 @@ def _plan_hefuse(P: StepPlan) -> None:
                 # a conductor loss stepped after the curl has a kernel between the two
                 # (surface_wide_h)
                 and P.wide_faces is None and P.wide_edges is None
+                # and so has a conductor with faces that are partly inside it (conformal_h)
+                and P.conformal is None
                 and _no_h_source(P.plane_src, P.tfsf, P.mode_srcs, P.dip_h)
                 and _plain_step(P.absb, P.abs_slabs, P.disp, P.mix, P.mod, P.ten)
                 and nx >= 2 * _FNI and _plain_neighbors(nxt, prv, (nx, ny, nz)))
@@ -941,6 +948,12 @@ def _launch_h_phase(P: StepPlan) -> None:
         P.kwide_h(w["launch"][0], w["launch"][1],
                   (P.hx, P.hy, P.hz, w["flat"], w["comp"], w["scale"], w["am1"], w["step"],
                    w["terms"], w["prev"], w["total"], w["nterm"], w["n"]))
+    if P.conformal is not None:
+        # faces partly in a perfect conductor: what the step added, over their part outside
+        cf = P.conformal
+        P.kconformal(cf["launch"][0], cf["launch"][1],
+                     (P.hx, P.hy, P.hz, cf["flat"], cf["comp"], cf["gain"], cf["prev"],
+                      cf["n"]))
 
 
 def _launch_e_phase(P: StepPlan) -> None:
@@ -1277,6 +1290,8 @@ def _refuse_unsupported_bloch(sc: Scene) -> None:
         bad.append("time-varying media")
     if sc.any_tensor:
         bad.append("tensor media")
+    if sc.any_conformal:
+        bad.append("the conformal treatment of perfect conductors")
     if sc.flux_time_monitors:
         bad.append("FluxTimeMonitor")
     if any(m.real_fields_only for m in sc.mode_sources):

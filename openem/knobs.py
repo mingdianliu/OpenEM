@@ -45,6 +45,11 @@ KNOBS: dict[str, tuple[str | None, str, str]] = {
     "SUBPIXEL": ("auto", "policy", ("who computes the subpixel-averaged permittivity: auto (the "
                                     "tidy3d-extras add-on where it is installed and licensed, "
                                     "OpenEM's own averaging elsewhere), extras, native")),
+    "PEC": ("auto", "policy", ("perfect conductors whose surfaces do not follow the grid: auto "
+                               "(the conformal treatment where the simulation asks for it, as a "
+                               "description with mesh.conformal does, and a staircase "
+                               "elsewhere), conformal (also for every simulation set to "
+                               "PECConformal, Tidy3D's default), staircase")),
     # ---- absorber ----
     "ABS_1D": ("1", "perf", ("P50: when same-axis slabs do not overlap, premultiply six 1D decay "
                              "profiles and the slab loop disappears")),

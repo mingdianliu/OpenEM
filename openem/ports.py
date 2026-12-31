@@ -47,6 +47,10 @@ from openem.units import UM
 #: Key under ``sim.attrs`` that carries the OpenEM-specific part of a simulation.
 ATTRS_KEY = "openem"
 
+#: The key under ``attrs["openem"]`` by which a simulation asks for the conformal treatment of
+#: perfect conductors whose surfaces do not follow the grid (:mod:`openem.scene.conformal`).
+CONFORMAL = "conformal"
+
 #: Name prefix of the Tidy3D source and monitors that ``openem.rf`` adds for a port.
 NAME_PREFIX = "__openem_port_"
 

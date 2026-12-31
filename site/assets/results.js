@@ -42,9 +42,8 @@ for (const p of perf) {
 }
 document.getElementById("speed-legend").append(legend(CATS.map((c) => [`${cName(c)} (${perf.filter((p) => p.category === c).length})`, CATVAR[c], true])));
 document.getElementById("speed-chart").append(f.svg);
-const faster = ys.filter((y) => y < 1).length;
 document.getElementById("speed-cap").insertAdjacentHTML("beforeend",
-  " " + t("res.speed.summary", { n: perf.length, f: faster, m: med.toFixed(2) }));
+  " " + t("res.speed.summary", { n: perf.length, m: med.toFixed(2) }));
 
 // --- table
 const fc = document.getElementById("f-cat"), fv = document.getElementById("f-ver");

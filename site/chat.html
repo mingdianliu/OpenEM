@@ -47,12 +47,14 @@
   .viewbar label { font-size: 14px; color: var(--ink-2); display: inline-flex; gap: 8px; align-items: center; }
   .viewbar input[type="range"] { width: 200px; }
   .canvasbox { position: relative; }
-  #mesh-canvas { width: 100%; height: clamp(320px, calc(100vh - 400px), 720px); display: block; border: 1px solid var(--border);
+  #mesh-canvas, #mesh-canvas-3d { width: 100%; height: clamp(320px, calc(100vh - 400px), 720px); display: block; border: 1px solid var(--border);
     border-radius: 8px; background: var(--surface-2); touch-action: none; cursor: grab; }
+  #mesh-overlay-3d { position: absolute; left: 1px; top: 1px; width: calc(100% - 2px); height: calc(100% - 2px); pointer-events: none; }
+  .viewbar .with { font-size: 14px; color: var(--ink-2); display: inline-flex; gap: 8px; align-items: center; }
   .zoomhint { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 5px 12px; border-radius: 999px;
     background: var(--ink); color: var(--bg); font-size: 13px; opacity: 0; transition: opacity .25s; pointer-events: none; white-space: nowrap; }
   .zoomhint.on { opacity: .88; }
-  #mesh-canvas.drag { cursor: grabbing; }
+  #mesh-canvas.drag, #mesh-canvas-3d.drag { cursor: grabbing; }
   #mesh-hover { min-height: 22px; font-variant-numeric: tabular-nums; }
   .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font-size: 14px; margin: 10px 0; }
   .kv dt { color: var(--ink-2); } .kv dd { margin: 0; font-variant-numeric: tabular-nums; }
@@ -65,10 +67,18 @@
     padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--code); color: var(--ink); resize: vertical; }
   .plots { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 14px; }
   .plots figure { margin: 0; }
+  .figure-head { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; }
+  .figure-head .compare { display: inline-flex; gap: 8px; align-items: center; font-size: 14px; color: var(--ink-2); }
+  .chart svg.live { touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: crosshair; }
+  .readout { display: flex; flex-wrap: wrap; gap: 2px 14px; min-height: 1.5em; font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .readout .at { color: var(--ink); font-weight: 600; }
+  .readout i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
   .polars { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
   .polars figure { margin: 0; }
+  canvas.pattern3d { display: block; width: 100%; aspect-ratio: 1 / 1; touch-action: none; cursor: grab; }
+  canvas.pattern3d.drag { cursor: grabbing; }
   .polar { width: 100%; max-width: 340px; display: block; margin: 0 auto; }
-  .fieldimg { width: 100%; border-radius: 8px; border: 1px solid var(--border); image-rendering: auto; display: block; }
+  canvas.fieldmap { display: block; width: 100%; }
   ul.plain { margin: 6px 0; padding-left: 20px; font-size: 14px; }
   #res-out h3 { margin: 22px 0 8px; font-size: 17px; }
 </style>
@@ -139,22 +149,39 @@ openem serve</code></pre>
                 <button type="button" class="on" data-p="xy">xy</button>
                 <button type="button" data-p="xz">xz</button>
                 <button type="button" data-p="yz">yz</button>
+                <button type="button" data-p="3d" id="plane-3d">3D</button>
               </div>
-              <label><span id="slice-label"></span><input type="range" id="slice" min="0" max="0" step="1"></label>
+              <span class="with hide" id="cut-box"><span data-i18n="c.cut">Open along</span>
+                <span class="seg" id="cut-axes">
+                  <button type="button" class="on" data-c="" data-i18n="c.cut.none">none</button>
+                  <button type="button" data-c="x">x</button>
+                  <button type="button" data-c="y">y</button>
+                  <button type="button" data-c="z">z</button>
+                </span>
+              </span>
+              <label id="slice-box"><span id="slice-label"></span><input type="range" id="slice" min="0" max="0" step="1"></label>
               <label><input type="checkbox" id="show-grid" checked><span data-i18n="c.mesh.lines">Grid lines</span></label>
               <span class="seg">
                 <button type="button" id="zoom-out" data-i18n-attr="aria-label:c.mesh.out" aria-label="Zoom out">−</button>
                 <button type="button" id="zoom-in" data-i18n-attr="aria-label:c.mesh.in" aria-label="Zoom in">+</button>
                 <button type="button" id="fit" data-i18n="c.mesh.fit">Whole view</button>
               </span>
+              <span class="seg hide" id="looks">
+                <button type="button" data-v="iso" data-i18n="c.look.iso">Corner</button>
+                <button type="button" data-v="top" data-i18n="c.look.top">Top</button>
+                <button type="button" data-v="front" data-i18n="c.look.front">Front</button>
+                <button type="button" data-v="side" data-i18n="c.look.side">Side</button>
+              </span>
             </div>
             <div class="canvasbox">
               <canvas id="mesh-canvas"></canvas>
+              <canvas id="mesh-canvas-3d" class="hide"></canvas>
+              <canvas id="mesh-overlay-3d" class="hide"></canvas>
               <span class="zoomhint" id="zoom-hint"></span>
             </div>
             <p class="note" id="mesh-hover"></p>
             <div class="legend" id="mesh-legend"></div>
-            <p class="note" data-i18n="c.mesh.help">Drag to move; pinch, or hold Ctrl (⌘ on a Mac) and scroll, to zoom; double-click for the
+            <p class="note" id="mesh-help" data-i18n="c.mesh.help">Drag to move; pinch, or hold Ctrl (⌘ on a Mac) and scroll, to zoom; double-click for the
               whole view. The slider moves the cut through the model; it stops on every grid line and half way between two of them.</p>
             <div class="callout hide" id="mesh-warn"></div>
             <dl class="kv" id="mesh-stats"></dl>

@@ -46,7 +46,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from openem import mesh, oblique, wideband
-from openem.ports import ATTRS_KEY
+from openem.ports import ATTRS_KEY, CONFORMAL
 
 __all__ = ["GUIDE", "Built", "SpecError", "bounds", "build", "faces_on_metal", "frequencies",
            "is_metal", "material_label", "normalize", "placing_order", "properties",
@@ -142,6 +142,11 @@ mesh         {"cells_per_wavelength": 20, "min_cells": {"substrate": [0, 0, 3]},
               0 leaves the gap to the other rules). Cells across a gap cannot be thinner than
               the cells across the substrate under it, so refine the substrate first; a warning
               names the number.
+              "conformal": true puts the round or slanted surface of a "pec" object with a
+              volume (a sphere, a cylinder, a tilted block) where it is drawn instead of on a
+              staircase of cells: on the same mesh the error of a conducting sphere is about a
+              tenth. The time step is then 0.7 of the usual one, so a run takes about 1.4 times
+              the steps. Flat metal along the grid, sheets and metals with a loss are as before.
 run          {"time": "auto", "shutoff": 1e-6}  time in seconds; the run stops earlier once the
              energy of the field has decayed to the shutoff level, as a fraction of its peak.
              At 1e-6 the S-parameters of the two built-in antennas are within 0.002 of those of
@@ -578,9 +583,11 @@ def normalize(spec: dict) -> dict:
 
     msh = spec.get("mesh", {})
     _keys(msh, "mesh", ("cells_per_wavelength", "min_cells", "grading", "max_cells",
-                        "edge_correction", "gap_cells"))
+                        "edge_correction", "gap_cells", "conformal"))
     if not isinstance(msh.get("edge_correction", True), bool):
         raise SpecError("mesh.edge_correction must be true or false")
+    if not isinstance(msh.get("conformal", False), bool):
+        raise SpecError("mesh.conformal must be true or false")
     gap_cells = msh.get("gap_cells", "auto")
     if gap_cells != "auto" and (isinstance(gap_cells, bool) or not isinstance(gap_cells, int)
                                 or gap_cells < 0 or gap_cells == 1):
@@ -604,7 +611,8 @@ def normalize(spec: dict) -> dict:
         "grading": _num(msh.get("grading", 1.4), "mesh.grading", low=1.0),
         "max_cells": int(_num(msh.get("max_cells", 50_000_000), "mesh.max_cells", low=1000)),
         "edge_correction": msh.get("edge_correction", True),
-        "gap_cells": gap_cells}
+        "gap_cells": gap_cells,
+        "conformal": msh.get("conformal", False)}
 
     run = spec.get("run", {})
     _keys(run, "run", ("time", "shutoff"))
@@ -1775,17 +1783,22 @@ def build(spec: dict) -> Built:
             time += max(0.0, _duration(pulse.fwidth) - _duration(0.1 * f0))
         notes.append(f"run time: up to {time * 1e9:.4g} ns; the run stops earlier once the "
                      f"field has decayed to {spec['run']['shutoff']:g} of its peak")
-    # Metal is staircased here. Tidy3D's default would take 30 % off the time step for its
-    # conformal treatment of perfect conductors, which only adds time steps.
+    # Metal is a staircase unless the mesh asks for the conformal treatment of perfect
+    # conductors (openem/scene/conformal.py), which takes 30 % off the time step as Tidy3D's
+    # does. Without it that would only add time steps.
     # what the solver is asked to hold over the whole band
     over_band = {key: [f_lo, f_hi] for key, wanted in (
         (wideband.BAND, spec.get("loss") == "wideband"), (oblique.BAND, tilted is not None))
         if wanted}
+    conformal = spec["mesh"]["conformal"]
+    if conformal:
+        over_band[CONFORMAL] = True
     sim = td.Simulation(center=tuple(center * k), size=tuple(size * k), run_time=float(time),
                         structures=structures, sources=sources, monitors=monitors,
                         medium=background,
                         boundary_spec=boundary_spec, shutoff=spec["run"]["shutoff"],
-                        subpixel=td.SubpixelSpec(pec=td.Staircasing()),
+                        subpixel=td.SubpixelSpec(
+                            pec=td.PECConformal() if conformal else td.Staircasing()),
                         grid_spec=td.GridSpec.uniform(dl=float(np.max(size)) * k / 10),
                         **({"attrs": {ATTRS_KEY: over_band}} if over_band else {}))
 

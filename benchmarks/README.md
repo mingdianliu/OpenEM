@@ -521,9 +521,9 @@ takes 3, 20 and 60 s for its three sizes, on a node where the earlier one took 1
 - **Speed says nothing about accuracy.** `validation/` compares OpenEM with closed forms, with a
   published measurement and with openEMS on the same grids.
 
-Tidy3D's cloud solver, whose input format OpenEM reads, is not in this benchmark: its time loop
+Tidy3D's own solver, whose input format OpenEM reads, is not in this benchmark: its time loop
 cannot be timed from outside, and its hardware is not ours to choose. `docs/performance.md`
-compares whole runs with it on 118 of its published examples instead.
+lists the times of 118 of its published examples.
 
 ## Files
 

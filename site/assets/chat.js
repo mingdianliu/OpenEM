@@ -3,6 +3,9 @@
 // model and its mesh, a run button, and the results with a second chat about them. Everything it
 // shows comes from the local server (/api/studio, /api/projects/...); see openem/ui/api.py.
 import { el, frame, polyline, legend } from "./charts.js";
+import { View3D } from "./view3d.js";
+import { Pattern3D } from "./pattern3d.js";
+import { FieldMap } from "./fieldmap.js";
 
 await OE.ready;
 const t = OE.t;
@@ -148,8 +151,8 @@ function plotFigure(p) {
     return runs ? `${what} · ${c.run}` : what;
   };
   const axis = kinds ? "" : t("c.plot.axis." + p.curves[0].quantity);
-  const drawn = chart(p.curves.map((c, i) => ({ x: c.frequency_hz.map((f) => f / fu.scale), y: c.values, color: colors[i % 4] })),
-    t("c.res.freq", { unit: fu.name }), axis);
+  const drawn = chart(p.curves.map((c, i) => ({ x: c.frequency_hz.map((f) => f / fu.scale), y: c.values, color: colors[i % 4], name: name(c),
+    ...(c.quantity === "s_phase_deg" ? { wrap: 360 } : {}) })), t("c.res.freq", { unit: fu.name }), axis, undefined, { x: fu.name });
   const fig = figure(p.title || t("c.plot.title"), drawn.svg, legend(p.curves.map((c, i) => [name(c), colors[i % 4]])));
   fig.classList.add("chatplot");
   return fig;
@@ -601,14 +604,38 @@ class Viewer {
 }
 
 let hintTimer = 0;
-const viewer = new Viewer($("mesh-canvas"), (text) => { $("mesh-hover").textContent = text; }, () => {
+function zoomHint() {
   const hint = $("zoom-hint");
   hint.textContent = t(/Mac|iPhone|iPad/.test(navigator.platform) ? "c.mesh.hint.mac" : "c.mesh.hint");
   hint.classList.add("on");
   clearTimeout(hintTimer);
   hintTimer = setTimeout(() => hint.classList.remove("on"), 1600);
-});
+}
+const viewer = new Viewer($("mesh-canvas"), (text) => { $("mesh-hover").textContent = text; }, zoomHint);
 const slices = {};          // plane -> {positions, index}
+
+// The same model in three dimensions (view3d.js). It shares the slider with the cut viewer: the
+// model is opened across an axis at the position of the cut of that axis.
+const CUT_PLANE = ["yz", "xz", "xy"];        // the plane of the cut viewer across x, y and z
+let space = false;                           // the 3D view is the one shown
+let cutAxis = null;                          // the axis the 3D view is opened along: 0, 1, 2 or null
+let lookAfresh = true;                       // the 3D view has yet to be turned to this model
+
+/** What the pointer is on in the 3D view, in words. */
+function named(item) {
+  if (!item) return "";
+  const unit = viewer.pv.unit;
+  const span = (lo, hi) => AX.split("").map((a, d) => (hi[d] > lo[d] ? `${a} ${num(lo[d])} … ${num(hi[d])}` : `${a} ${num(lo[d])}`)).join(", ");
+  const box = (c, size) => span(c.map((x, d) => x - size[d] / 2), c.map((x, d) => x + size[d] / 2));
+  if (item.kind === "object") return `${item.object.name} · ${item.object.material} · ${span(item.object.lo, item.object.hi)} ${unit}`;
+  if (item.kind === "port") return `${t("c.leg.port")} ${item.port.name} · ${box(item.port.center, item.port.size)} ${unit}`;
+  if (item.kind === "source" && item.source.center) return `${t("c.leg.source")} · ${span(item.source.center, item.source.center)} ${unit}`;
+  return "";
+}
+const view3d = new View3D($("mesh-canvas-3d"), $("mesh-overlay-3d"), {
+  css, cutObject, onHover: (item) => { $("mesh-hover").textContent = named(item); },
+});
+if (!view3d.ok) $("plane-3d").classList.add("hide");      // a browser without WebGL keeps the three cuts
 
 function slicePositions(pv, n) {
   const lines = pv.lines[AX[n]], out = [];
@@ -639,24 +666,53 @@ function defaultSlices(pv) {
   }
 }
 
+/** The plane the slider moves: that of the cut viewer, or in 3D the one the model is opened along (null: whole). */
+function sliderPlane() { return space ? (cutAxis === null ? null : CUT_PLANE[cutAxis]) : viewer.plane; }
+
 function applySlice() {
-  const sl = slices[viewer.plane], n = viewer.ax[2];
-  $("slice").max = sl.positions.length - 1;
-  $("slice").value = sl.index;
-  viewer.pos = sl.positions[sl.index];
-  $("slice-label").textContent = `${AX[n]} = ${num(viewer.pos, 5)} ${viewer.pv.unit}`;
+  if (!viewer.pv) return;   // no model yet: the buttons only remember the choice
+  const plane = sliderPlane(), at = (name) => slices[name].positions[slices[name].index];
+  $("slice-box").classList.toggle("hide", plane === null);
+  if (plane !== null) {
+    $("slice").max = slices[plane].positions.length - 1;
+    $("slice").value = slices[plane].index;
+    $("slice-label").textContent = `${AX[CUT_PLANE.indexOf(plane)]} = ${num(at(plane), 5)} ${viewer.pv.unit}`;
+  }
+  viewer.pos = at(viewer.plane);
+  if (space) view3d.setCut(cutAxis, cutAxis === null ? 0 : at(plane));
 }
 
-$("slice").addEventListener("input", () => { slices[viewer.plane].index = +$("slice").value; applySlice(); viewer.draw(); });
+/** Show the cut viewer or the 3D view, with the controls of the one shown. */
+function showView() {
+  document.querySelectorAll("#planes button").forEach((b) => b.classList.toggle("on", b.dataset.p === (space ? "3d" : viewer.plane)));
+  $("mesh-canvas").classList.toggle("hide", space);
+  for (const id of ["mesh-canvas-3d", "mesh-overlay-3d", "cut-box", "looks"]) $(id).classList.toggle("hide", !space);
+  const help = $("mesh-help");
+  help.setAttribute("data-i18n", space ? "c.mesh.help3d" : "c.mesh.help");
+  help.textContent = t(help.getAttribute("data-i18n"));
+  $("mesh-hover").textContent = "";
+  if (!viewer.pv) return;
+  applySlice();
+  if (!space) viewer.fit();
+  else if (lookAfresh) { lookAfresh = false; view3d.look("iso"); } else view3d.draw();
+}
+
+$("slice").addEventListener("input", () => { slices[sliderPlane()].index = +$("slice").value; applySlice(); if (!space) viewer.draw(); });
 document.querySelectorAll("#planes button").forEach((b) => b.addEventListener("click", () => {
-  viewer.plane = b.dataset.p;
-  document.querySelectorAll("#planes button").forEach((x) => x.classList.toggle("on", x === b));
-  applySlice(); viewer.fit();
+  space = b.dataset.p === "3d";
+  if (!space) viewer.plane = b.dataset.p;
+  showView();
 }));
-$("show-grid").addEventListener("change", () => { viewer.grid = $("show-grid").checked; viewer.draw(); });
-$("fit").addEventListener("click", () => viewer.fit());
-$("zoom-in").addEventListener("click", () => viewer.zoom(1.5));
-$("zoom-out").addEventListener("click", () => viewer.zoom(1 / 1.5));
+document.querySelectorAll("#cut-axes button").forEach((b) => b.addEventListener("click", () => {
+  cutAxis = b.dataset.c ? AX.indexOf(b.dataset.c) : null;
+  document.querySelectorAll("#cut-axes button").forEach((x) => x.classList.toggle("on", x === b));
+  applySlice();
+}));
+document.querySelectorAll("#looks button").forEach((b) => b.addEventListener("click", () => view3d.look(b.dataset.v)));
+$("show-grid").addEventListener("change", () => { viewer.grid = view3d.grid = $("show-grid").checked; viewer.draw(); view3d.draw(); });
+$("fit").addEventListener("click", () => (space ? view3d.fit() : viewer.fit()));
+$("zoom-in").addEventListener("click", () => (space ? view3d : viewer).zoom(1.5));
+$("zoom-out").addEventListener("click", () => (space ? view3d : viewer).zoom(1 / 1.5));
 
 function renderMesh(fresh) {
   const st = S.state, pv = st && st.preview;
@@ -665,7 +721,7 @@ function renderMesh(fresh) {
   $("mesh-empty").classList.toggle("hide", !!pv || !!(st && st.error));
   $("mesh-body").classList.toggle("hide", !pv);
   $("patch-form").open = !pv;
-  if (!pv) { viewer.set(null); return; }
+  if (!pv) { viewer.set(null); view3d.set(null); return; }
   if (fresh || viewer.pv !== pv) {
     const keep = viewer.pv && fresh !== "new" ? { ...slices } : null;
     viewer.pv = pv;
@@ -674,8 +730,11 @@ function renderMesh(fresh) {
       slices[plane].index = nearest(slices[plane].positions, keep[plane].positions[keep[plane].index]);
     }
     viewer.set(pv);
-    applySlice();
-    viewer.fit();
+    const size = AX.split("").map((a) => num(pv.lines[a][pv.lines[a].length - 1] - pv.lines[a][0])).join(" × ");
+    view3d.caption = `${t("c.mesh.domain")} ${size} ${pv.unit}`;
+    view3d.set(pv, (material) => viewer.color(viewer.colors.get(material)));
+    if (!keep) lookAfresh = true;                            // another model: turn the 3D view to it
+    showView();
   }
   const r = pv.report, unit = pv.unit, stats = $("mesh-stats");
   stats.replaceChildren();
@@ -775,23 +834,244 @@ function ticks(lo, hi, n = 5) {
   return out;
 }
 
-/** A line chart: series [{x, y, color, dashed}], axis labels, an optional fixed y range. */
-function chart(series, xlabel, ylabel, ylim) {
-  const xs = series.flatMap((s) => s.x), ys = series.flatMap((s) => s.y).filter(Number.isFinite);
-  const x0 = Math.min(...xs), x1 = Math.max(...xs);
-  let [y0, y1] = ylim || [Math.min(...ys), Math.max(...ys)];
-  if (!(y1 > y0)) { y0 -= 1; y1 += 1; }
-  const yt = ticks(y0, y1, 5);
-  if (!ylim) { y0 = Math.min(y0, yt[0]); y1 = Math.max(y1, yt[yt.length - 1]); }
-  const f = frame({ width: 560, height: 330, x: [x0, x1], y: [y0, y1], xlog: false, ylog: false,
-    xticks: ticks(x0, x1, 6), yticks: yt.filter((v) => v >= y0 && v <= y1), xlabel, ylabel,
-    xtick: (v) => num(v, 6), ytick: (v) => num(v, 6) });
-  for (const s of series) {
-    const pts = [];
-    s.x.forEach((x, i) => { if (Number.isFinite(s.y[i])) pts.push([f.X(x), f.Y(Math.min(Math.max(s.y[i], y0), y1))]); });
-    polyline(f, pts, s.color, s.dashed);
+/**
+ * A line chart: series [{x, y, color, dashed, name, wrap}], axis labels, an optional fixed y range,
+ * and in ``units`` the units of the two axes for the read-out (x, y) and the y ticks of a fixed
+ * range that wants its own (yticks). The pointer over it reads every curve at the
+ * nearest sample; dragging across it shows that part of the x axis, a double click all of it again.
+ * A series with ``wrap`` (360 for a phase) is not joined across a jump of more than half of it.
+ * Returns {svg}: the element to put on the page.
+ */
+function chart(series, xlabel, ylabel, ylim, units = {}) {
+  const readout = node("div", { class: "readout" }), holder = node("div", { class: "chart" });
+  const xs = series.flatMap((s) => s.x), whole = [Math.min(...xs), Math.max(...xs)];
+  let range = whole;
+  const draw = () => {
+    const [x0, x1] = range, seen = (s, i) => s.x[i] >= x0 && s.x[i] <= x1 && Number.isFinite(s.y[i]);
+    const ys = series.flatMap((s) => s.y.filter((_, i) => seen(s, i)));
+    let [y0, y1] = ylim || (ys.length ? [Math.min(...ys), Math.max(...ys)] : [0, 0]);
+    if (!(y1 > y0)) { y0 -= 1; y1 += 1; }
+    const yt = units.yticks || ticks(y0, y1, 5);
+    if (!ylim) { y0 = Math.min(y0, yt[0]); y1 = Math.max(y1, yt[yt.length - 1]); }
+    const unit = (u) => (!u ? "" : u.startsWith("°") ? u : " " + u);
+    const f = frame({ width: 560, height: 330, x: [x0, x1], y: [y0, y1], xlog: false, ylog: false,
+      xticks: ticks(x0, x1, 6), yticks: yt.filter((v) => v >= y0 && v <= y1), xlabel, ylabel,
+      xtick: (v) => num(v, 6), ytick: (v) => num(v, 6) });
+    const yOf = (v) => f.Y(Math.min(Math.max(v, y0), y1));
+    for (const s of series) {
+      let pts = [], last = 0;
+      const flush = () => { if (pts.length > 1) polyline(f, pts, s.color, s.dashed); pts = []; };
+      s.x.forEach((x, i) => {
+        if (!seen(s, i)) return;
+        if (s.wrap && pts.length && Math.abs(s.y[i] - last) > s.wrap / 2) flush();
+        pts.push([f.X(x), yOf(s.y[i])]);
+        last = s.y[i];
+      });
+      flush();
+    }
+    // the read-out: a rule at the nearest sample with a dot on every curve, and the band of a drag
+    const top = f.m.t, bottom = f.H - f.m.b, left = f.m.l, right = f.W - f.m.r;
+    const band = el("rect", { y: top, height: bottom - top, visibility: "hidden", style: "fill:var(--accent);fill-opacity:0.14" });
+    const mark = el("g", { visibility: "hidden" });
+    const rule = el("line", { y1: top, y2: bottom, style: "stroke:var(--ink-2)", "stroke-dasharray": "3 3" });
+    const dots = series.map((s) => el("circle", { r: 3.5, style: `fill:var(${s.color});stroke:var(--surface);stroke-width:1.5` }));
+    mark.append(rule, ...dots);
+    f.svg.append(band, mark);
+    f.svg.classList.add("live");
+    const place = (ev) => {              // the pointer in the units of the drawing, kept inside the plot
+      const box = f.svg.getBoundingClientRect();
+      return Math.min(right, Math.max(left, (ev.clientX - box.left) * f.W / box.width));
+    };
+    const value = (px) => x0 + (px - left) / (right - left) * (x1 - x0);
+    let from = null;
+    const read = (ev) => {
+      const at = value(place(ev)), parts = [];
+      let shown = null;
+      series.forEach((s, k) => {
+        let best = -1;
+        s.x.forEach((x, i) => { if (seen(s, i) && (best < 0 || Math.abs(x - at) < Math.abs(s.x[best] - at))) best = i; });
+        dots[k].setAttribute("visibility", best < 0 ? "hidden" : "inherit");
+        if (best < 0) return;
+        if (shown === null) shown = s.x[best];
+        dots[k].setAttribute("cx", f.X(s.x[best]));
+        dots[k].setAttribute("cy", yOf(s.y[best]));
+        const swatch = node("i", {});
+        swatch.style.background = `var(${s.color})`;
+        parts.push(node("span", {}, swatch, `${s.name ? s.name + " " : ""}${num(s.y[best], 5)}${unit(units.y)}`));
+      });
+      if (shown === null) return;
+      rule.setAttribute("x1", f.X(shown));
+      rule.setAttribute("x2", f.X(shown));
+      mark.setAttribute("visibility", "visible");
+      readout.replaceChildren(node("span", { class: "at", text: `${num(shown, 6)}${unit(units.x)}` }), ...parts);
+    };
+    f.svg.addEventListener("pointermove", (ev) => {
+      read(ev);
+      if (from === null) return;
+      const to = place(ev);
+      band.setAttribute("x", Math.min(from, to));
+      band.setAttribute("width", Math.abs(to - from));
+      band.setAttribute("visibility", "visible");
+    });
+    f.svg.addEventListener("pointerleave", () => { if (from === null) { mark.setAttribute("visibility", "hidden"); readout.replaceChildren(); } });
+    f.svg.addEventListener("pointerdown", (ev) => { from = place(ev); f.svg.setPointerCapture(ev.pointerId); ev.preventDefault(); });
+    f.svg.addEventListener("pointerup", (ev) => {
+      if (from === null) return;
+      const a = value(Math.min(from, place(ev))), b = value(Math.max(from, place(ev))), wide = Math.abs(place(ev) - from) > 6;
+      from = null;
+      band.setAttribute("visibility", "hidden");
+      // a drag wide enough to mean it, with at least two samples of some curve inside
+      if (wide && series.some((s) => s.x.filter((x) => x >= a && x <= b).length > 1)) { range = [a, b]; draw(); }
+    });
+    f.svg.addEventListener("pointercancel", () => { from = null; band.setAttribute("visibility", "hidden"); });
+    f.svg.addEventListener("dblclick", () => { if (range !== whole) { range = whole; draw(); } });
+    readout.replaceChildren();
+    holder.replaceChildren(f.svg, readout);
+  };
+  draw();
+  return { svg: holder };
+}
+
+/**
+ * A Smith chart of reflection coefficients: traces [{re, im, color, name, z0}] over the values x
+ * (with their unit for the read-out). The pointer reads the nearest point of a trace: the
+ * reflection coefficient, the impedance it stands for, and the standing-wave ratio.
+ */
+function smith(traces, x, xunit) {
+  const W = 560, H = 400, cx = W / 2, cy = H / 2, R = 178;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", class: "live" });
+  const at = (re, im) => [cx + R * re, cy - R * im];
+  const clip = el("clipPath", { id: `smith-${++smithCount}` });
+  clip.append(el("circle", { cx, cy, r: R }));
+  svg.append(clip);
+  const grid = el("g", { "clip-path": `url(#smith-${smithCount})`, fill: "none", style: "stroke:var(--grid)" });
+  for (const r of [0.2, 0.5, 1, 2, 5]) {                       // circles of one resistance
+    grid.append(el("circle", { cx: cx + R * r / (1 + r), cy, r: R / (1 + r) }));
+    svg.append(el("text", { x: cx + R * (r - 1) / (r + 1) + 3, y: cy - 3, "font-size": 10, style: "fill:var(--muted)" }, String(r)));
   }
-  return f;
+  for (const v of [0.2, 0.5, 1, 2, 5]) for (const sign of [1, -1]) {   // arcs of one reactance
+    grid.append(el("circle", { cx: cx + R, cy: cy - sign * R / v, r: R / v }));
+    const [gx, gy] = [(v * v - 1) / (v * v + 1), sign * 2 * v / (v * v + 1)];          // where the arc meets the rim
+    svg.append(el("text", { x: cx + (R + 12) * gx, y: cy - (R + 12) * gy + 4, "text-anchor": "middle", "font-size": 10, style: "fill:var(--muted)" },
+      (sign > 0 ? "+j" : "-j") + v));
+  }
+  grid.append(el("line", { x1: cx - R, y1: cy, x2: cx + R, y2: cy }));
+  svg.append(grid, el("circle", { cx, cy, r: R, fill: "none", style: "stroke:var(--axis)", "stroke-width": 1.2 }));
+  for (const tr of traces) {
+    svg.append(el("polyline", { points: tr.re.map((re, i) => at(re, tr.im[i]).map((v) => v.toFixed(1)).join(",")).join(" "), fill: "none",
+      style: `stroke:var(${tr.color})`, "stroke-width": 2, "stroke-linejoin": "round" }));
+    const [sx, sy] = at(tr.re[0], tr.im[0]);                   // a ring where the trace starts
+    svg.append(el("circle", { cx: sx, cy: sy, r: 4, style: `fill:var(--surface);stroke:var(${tr.color});stroke-width:2` }));
+  }
+  const dotAt = el("circle", { r: 4.5, visibility: "hidden", style: "stroke:var(--surface);stroke-width:1.5" });
+  svg.append(dotAt);
+  const readout = node("div", { class: "readout" });
+  svg.addEventListener("pointermove", (ev) => {
+    const box = svg.getBoundingClientRect(), px = (ev.clientX - box.left) * W / box.width, py = (ev.clientY - box.top) * H / box.height;
+    let best = null;
+    for (const tr of traces) tr.re.forEach((re, i) => {
+      const [u, v] = at(re, tr.im[i]), d = (u - px) ** 2 + (v - py) ** 2;
+      if (!best || d < best.d) best = { d, tr, i, u, v };
+    });
+    if (!best) return;
+    const { tr, i } = best, re = tr.re[i], im = tr.im[i], mag = Math.hypot(re, im);
+    const den = (1 - re) ** 2 + im * im, zr = tr.z0 * (1 - re * re - im * im) / den, zi = tr.z0 * 2 * im / den;
+    dotAt.setAttribute("cx", best.u);
+    dotAt.setAttribute("cy", best.v);
+    dotAt.setAttribute("visibility", "visible");
+    dotAt.style.fill = `var(${tr.color})`;
+    const swatch = node("i", {});
+    swatch.style.background = `var(${tr.color})`;
+    readout.replaceChildren(node("span", { class: "at", text: `${num(x[i], 6)} ${xunit}` }), node("span", {}, swatch, tr.name),
+      node("span", { text: `Γ ${num(mag, 3)} ∠ ${num(Math.atan2(im, re) * 180 / Math.PI, 4)}°` }),
+      node("span", { text: `Z ${num(zr, 4)} ${zi < 0 ? "−" : "+"} j${num(Math.abs(zi), 4)} Ω` }),
+      node("span", { text: `${t("c.res.view.vswr")} ${mag < 1 ? num((1 + mag) / (1 - mag), 4) : "∞"}` }));
+  });
+  svg.addEventListener("pointerleave", () => { dotAt.setAttribute("visibility", "hidden"); readout.replaceChildren(); });
+  return { svg: node("div", { class: "chart" }, svg, readout) };
+}
+let smithCount = 0;
+
+/**
+ * The S-parameters of a run in one of four views: magnitude, phase, and for what comes back at
+ * the driven port itself the standing-wave ratio and the Smith chart. Another finished run of the
+ * project can be laid under it as dashed curves in the same colours (not in the Smith chart).
+ */
+let sView = "db", sOther = "";
+const otherRuns = new Map();              // results fetched for a comparison, by "project/run"
+function sFigure(res, x, fu) {
+  const colors = ["--s1", "--s2", "--s3", "--s4"], label = (c) => `S(${c.out}, ${c.in})`;
+  const all = res.s.map((c, i) => ({ ...c, color: colors[i % 4], name: label(c) }));
+  const back = all.filter((c) => c.out === c.in).map((c) => {
+    const mag = c.db.map((v) => 10 ** (v / 20)), rad = c.phase.map((v) => v * Math.PI / 180);
+    const port = res.ports.find((p) => p.name === c.in);
+    return { ...c, mag, re: mag.map((m, i) => m * Math.cos(rad[i])), im: mag.map((m, i) => m * Math.sin(rad[i])), z0: port ? port.impedance : 50 };
+  });
+  const views = [["db", "c.res.view.db"], ["phase", "c.res.view.phase"], ...(back.length ? [["vswr", "c.res.view.vswr"], ["smith", "c.res.view.smith"]] : [])];
+  if (!views.some(([name]) => name === sView)) sView = "db";
+  const freq = t("c.res.freq", { unit: fu.name }), body = node("div", {}), seg = node("div", { class: "seg" });
+  const others = (S.state ? S.state.runs : []).filter((r) => r.run !== S.run && r.state === "done").map((r) => r.run);
+  if (!others.includes(sOther)) sOther = "";
+  const stored = (run) => otherRuns.get(`${S.project}/${run}`);
+  /** The curves of the other run as series of this chart; value(c) gives the y values of one. */
+  const under = (value, extra = {}) => {
+    const o = sOther && stored(sOther);
+    if (!o || !o.freq) return [];
+    const ox = o.freq.map((f) => f / fu.scale);
+    return o.s.flatMap((c) => {
+      const y = value(c), mine = all.find((m) => m.out === c.out && m.in === c.in);
+      return y ? [{ x: ox, y, color: mine ? mine.color : "--ink-2", name: `${label(c)} · ${sOther}`, dashed: true, ...extra }] : [];
+    });
+  };
+  const draw = () => {
+    seg.replaceChildren(...views.map(([name, key]) => {
+      const b = node("button", { type: "button", class: name === sView ? "on" : "", text: t(key) });
+      b.addEventListener("click", () => { sView = name; draw(); });
+      return b;
+    }));
+    let plot, shown = all;
+    if (sView === "db") {
+      const floor = Math.max(-80, Math.floor(Math.min(...all.flatMap((c) => c.db), -30) / 10) * 10);
+      plot = chart([...all.map((c) => ({ x, y: c.db, color: c.color, name: c.name })), ...under((c) => c.db)],
+        freq, t("c.res.sdb"), [floor, 0], { x: fu.name, y: "dB" });
+    } else if (sView === "phase") {
+      plot = chart([...all.map((c) => ({ x, y: c.phase, color: c.color, name: c.name, wrap: 360 })), ...under((c) => c.phase, { wrap: 360 })],
+        freq, t("c.res.phase"), [-180, 180], { x: fu.name, y: "°", yticks: [-180, -90, 0, 90, 180] });
+    } else if (sView === "vswr") {
+      shown = back;
+      const ratio = back.map((c) => c.mag.map((m) => (m < 1 ? (1 + m) / (1 - m) : Infinity)));
+      const top = Math.min(10, Math.max(2, Math.ceil(Math.max(...ratio.flat().filter(Number.isFinite), 1))));
+      const swr = (c) => (c.out !== c.in ? null : c.db.map((v) => { const m = 10 ** (v / 20); return m < 1 ? Math.min((1 + m) / (1 - m), 1e6) : 1e6; }));
+      plot = chart([...back.map((c, i) => ({ x, y: ratio[i].map((v) => Math.min(v, 1e6)), color: c.color, name: c.name })), ...under(swr)],
+        freq, t("c.res.view.vswr"), [1, top], { x: fu.name, yticks: [1, ...ticks(1, top, 5).filter((v) => v > 1)] });
+    } else {
+      shown = back;
+      plot = smith(back, x, fu.name);
+    }
+    body.replaceChildren(legend(shown.map((c) => [c.name, c.color])), plot.svg);
+    if (sOther && stored(sOther) && sView !== "smith") body.append(node("p", { class: "note", text: t("c.res.compare.note", { run: sOther }) }));
+  };
+  draw();
+  const fig = node("figure", {});
+  const head = node("div", { class: "figure-head" }, node("b", { text: t("c.res.s") }), seg);
+  if (others.length) {
+    const pick = node("select", {}, node("option", { value: "", text: t("c.res.compare.none") }),
+      ...others.map((r) => node("option", { value: r, text: r })));
+    pick.value = sOther;
+    const project = S.project;
+    const load = async () => {
+      if (sOther && !stored(sOther)) {
+        const run = sOther, data = await api("GET", `api/projects/${project}/runs/${run}`);
+        otherRuns.set(`${project}/${run}`, data.results || {});
+      }
+      draw();
+    };
+    pick.addEventListener("change", () => { sOther = pick.value; load().catch(() => { sOther = ""; pick.value = ""; draw(); }); });
+    head.append(node("label", { class: "compare" }, t("c.res.compare"), pick));
+    if (sOther && !stored(sOther)) load().catch(() => {});
+  }
+  fig.append(head, body);
+  return fig;
 }
 
 function figure(title, body, lgd) {
@@ -841,6 +1121,18 @@ function farField(ff) {
   const pick = node("select", {}, ...ff.summary.map((r, k) => node("option", { value: k, text: `${num(r.frequency_hz / fu.scale, 5)} ${fu.name}` })));
   const body = node("div", {});
   const db = (v) => (Number.isFinite(v) ? `${num(v, 3)} dBi` : "-");
+  // all directions in three dimensions, when the server sends them: made once, so that turning
+  // it survives a change of the frequency
+  let ball = null, ballFigure = null;
+  if (ff.sphere) {
+    const canvas = node("canvas", { class: "pattern3d" }), read = node("div", { class: "readout" });
+    const tell = (at) => read.replaceChildren(...(at ? [
+      node("span", { class: "at", text: `θ ${num(at.theta, 3)}°, φ ${num(at.phi, 3)}°` }), node("span", { text: db(at.dbi) })]
+      : [node("span", { text: t("c.res.far.3d.help") })]));
+    ball = new Pattern3D(canvas, { css, onHover: tell });
+    tell(null);
+    ballFigure = figure(t("c.res.far.3d"), node("div", {}, canvas, read));
+  }
   const draw = () => {
     const k = +pick.value, r = ff.summary[k];
     const cut = (plane, color) => ({ angle: ff.cuts[plane].angle_deg, dbi: ff.cuts[plane].dbi[k], color });
@@ -851,6 +1143,7 @@ function farField(ff) {
         [[0, "+z"], [90, "+x, +y"], [180, "-z"], [-90, "-x, -y"]], top), legend([[t("c.res.far.xz"), "--s1"], [t("c.res.far.yz"), "--s2"]])),
       figure(t("c.res.far.horizon"), polar([cut("xy", "--s3")], "right",
         [[0, "+x"], [90, "+y"], [180, "-x"], [270, "-y"]], top), legend([[t("c.res.far.xy"), "--s3"]])));
+    if (ball) { plots.append(ballFigure); ball.set(ff.sphere.theta_deg, ff.sphere.phi_deg, ff.sphere.dbi[k], top); }
     const bw = r.beamwidth_deg || {};
     const widths = ["xz", "yz", "xy"].filter((p) => bw[p] != null).map((p) => `${p} ${num(bw[p], 3)}°`).join(", ");
     const rows = [
@@ -881,19 +1174,39 @@ function percentile(values, q) {
   return s.length ? s[Math.min(s.length - 1, Math.max(0, Math.round(q * (s.length - 1))))] : 0;
 }
 
-function drawField(canvas, field, k) {
-  const a = field.abs[k], nx = a.length, ny = a[0].length;
-  canvas.width = nx; canvas.height = ny;
-  const ctx = canvas.getContext("2d"), img = ctx.createImageData(nx, ny);
-  let m = 0;
-  for (const rowv of a) for (const v of rowv) m = Math.max(m, v);
-  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
-    const v = Math.sqrt(a[i][ny - 1 - j] / (m || 1)), p = 4 * (j * nx + i);       // square root: the weak parts stay visible
-    img.data[p] = 255 * (1 - 0.92 * v); img.data[p + 1] = 255 * (1 - 0.78 * v); img.data[p + 2] = 255 * (1 - 0.3 * v); img.data[p + 3] = 255;
+/**
+ * The field of one monitor on its plane: the magnitude as a map with its scale and axes, the
+ * outlines of the objects over it, a choice of the frequency and of a linear or a dB scale, and
+ * the value under the pointer.
+ */
+function fieldMap(fd, res) {
+  const fu = freqUnit(Math.max(...fd.freq)), unit = res.unit || "", [na, nb] = fd.axes;
+  const canvas = node("canvas", { class: "fieldmap" }), read = node("div", { class: "readout" });
+  const pick = node("select", {}, ...fd.freq.map((f, k) => node("option", { value: k, text: `${num(f / fu.scale, 5)} ${fu.name}` })));
+  const tell = (at) => read.replaceChildren(...(at ? [
+    node("span", { class: "at", text: `${na} ${num(at.u, 5)}, ${nb} ${num(at.v, 5)}${unit ? " " + unit : ""}` }),
+    node("span", { text: t("c.res.field.at", { part: num(at.level, 3), db: Number.isFinite(at.db) ? num(at.db, 3) : "-∞" }) })]
+    : [node("span", { text: t("c.res.field.help") })]));
+  const map = new FieldMap(canvas, { css, cutObject, captions: { linear: "|E| / max", db: "dB" }, onHover: tell });
+  const seg = node("div", { class: "seg" });
+  const scales = () => seg.replaceChildren(...[["linear", "c.res.field.linear"], ["db", "c.res.field.db"]].map(([name, key]) => {
+    const b = node("button", { type: "button", class: name === map.scale ? "on" : "", text: t(key) });
+    b.addEventListener("click", () => { map.scale = name; scales(); map.draw(); });
+    return b;
+  }));
+  const controls = node("div", { class: "controls" }, pick, seg);
+  if (res.objects && fd.normal) {                 // a result read by an older server has no outlines
+    const box = node("input", { type: "checkbox" });
+    box.checked = true;
+    box.addEventListener("change", () => { map.outlines = box.checked; map.draw(); });
+    controls.append(node("label", {}, box, t("c.res.field.outlines")));
   }
-  ctx.putImageData(img, 0, 0);
-  const c0 = field.coords[0], c1 = field.coords[1];
-  canvas.style.aspectRatio = `${Math.abs(c0[c0.length - 1] - c0[0]) || 1} / ${Math.abs(c1[c1.length - 1] - c1[0]) || 1}`;
+  const show = () => map.set(fd, +pick.value, res.objects || [], unit);
+  pick.addEventListener("change", show);
+  scales(); tell(null); show();
+  const fig = figure(t("c.res.field", { monitor: fd.monitor, axes: fd.axes }) + (fd.run ? ` · ${fd.run}` : ""), node("div", {}, canvas, read));
+  fig.insertBefore(controls, fig.lastChild);
+  return fig;
 }
 
 function renderResults() {
@@ -921,24 +1234,23 @@ function renderResults() {
   if (stt.state !== "done" || !d.results) return;
 
   const res = d.results, plots = node("div", { class: "plots" });
+  if (res.freq || res.flux.length || (res.diffraction || []).length) out.append(node("p", { class: "note", text: t("c.res.chart.help") }));
   if (res.freq) {
     const fu = freqUnit(Math.max(...res.freq)), x = res.freq.map((f) => f / fu.scale), colors = ["--s1", "--s2", "--s3", "--s4"];
-    const all = res.s.flatMap((c) => c.db);
-    const floor = Math.max(-80, Math.floor(Math.min(...all, -30) / 10) * 10);
-    const sChart = chart(res.s.map((c, i) => ({ x, y: c.db, color: colors[i % 4] })), t("c.res.freq", { unit: fu.name }), t("c.res.sdb"), [floor, 0]);
-    plots.append(figure(t("c.res.s"), sChart.svg, legend(res.s.map((c, i) => [`S(${c.out}, ${c.in})`, colors[i % 4]]))));
+    plots.append(sFigure(res, x, fu));
 
     for (const name of res.driven) {
       const z = res.z_in[name], span = [...z.re, ...z.im];
       const lim = [Math.min(percentile(span, 0.03), -10), Math.max(percentile(span, 0.97), 10)];
       const pad = 0.15 * (lim[1] - lim[0]);
-      const zChart = chart([{ x, y: z.re, color: "--s1" }, { x, y: z.im, color: "--s2" }], t("c.res.freq", { unit: fu.name }), t("c.res.ohm"),
-        [lim[0] - pad, lim[1] + pad]);
+      const zChart = chart([{ x, y: z.re, color: "--s1", name: t("c.res.re") }, { x, y: z.im, color: "--s2", name: t("c.res.im") }],
+        t("c.res.freq", { unit: fu.name }), t("c.res.ohm"), [lim[0] - pad, lim[1] + pad], { x: fu.name, y: "Ω" });
       plots.append(figure(t("c.res.z", { port: name }), zChart.svg, legend([[t("c.res.re"), "--s1"], [t("c.res.im"), "--s2"]])));
     }
     for (const name of res.driven) {
       const v = res.voltage[name], tt = v.t.map((s) => s * 1e9);
-      const vChart = chart(v.v.map((row, i) => ({ x: tt, y: row, color: colors[i % 4] })), t("c.res.ns"), t("c.res.volt"));
+      const vChart = chart(v.v.map((row, i) => ({ x: tt, y: row, color: colors[i % 4], name: res.ports[i] ? res.ports[i].name : "" })),
+        t("c.res.ns"), t("c.res.volt"), undefined, { x: "ns", y: "V" });
       const fig = figure(t("c.res.v", { port: name }), vChart.svg, legend(res.ports.map((p, i) => [p.name, colors[i % 4]])));
       // the run ended before the structure had rung down: say by how much the curves may be off
       if (v.truncation > 1e-2) {
@@ -977,18 +1289,11 @@ function renderResults() {
   for (const dd of res.diffraction || []) out.append(orders(dd));
   for (const fl of res.flux) {
     const fu = freqUnit(Math.max(...fl.freq));
-    const c = chart([{ x: fl.freq.map((f) => f / fu.scale), y: fl.value, color: "--s1" }], t("c.res.freq", { unit: fu.name }), t("c.res.flux"));
+    const c = chart([{ x: fl.freq.map((f) => f / fu.scale), y: fl.value, color: "--s1" }], t("c.res.freq", { unit: fu.name }), t("c.res.flux"),
+      undefined, { x: fu.name, y: "W" });
     out.append(figure(`${fl.monitor}${fl.run ? " · " + fl.run : ""}`, c.svg));
   }
-  for (const fd of res.fields) {
-    const fu = freqUnit(Math.max(...fd.freq)), canvas = node("canvas", { class: "fieldimg" });
-    const pick = node("select", {}, ...fd.freq.map((f, k) => node("option", { value: k, text: `${num(f / fu.scale, 5)} ${fu.name}` })));
-    pick.addEventListener("change", () => drawField(canvas, fd, +pick.value));
-    drawField(canvas, fd, 0);
-    const fig = figure(t("c.res.field", { monitor: fd.monitor, axes: fd.axes }) + (fd.run ? ` · ${fd.run}` : ""), canvas);
-    fig.insertBefore(node("div", { class: "controls" }, pick), canvas);
-    out.append(fig);
-  }
+  for (const fd of res.fields) out.append(fieldMap(fd, res));
   if (res.files.length) {
     const p = node("p", { class: "note", text: t("c.res.files") + " " });
     res.files.forEach((name, i) => {
@@ -1011,7 +1316,8 @@ function orders(dd) {
   const box = node("div", {});
   if (x.length > 1) {
     const shown = rows.slice(0, 8);
-    const c = chart(shown.map((r, i) => ({ x, y: r.power, color: colors[i % 4], dashed: i >= 4 })), t("c.res.freq", { unit: fu.name }), share);
+    const c = chart(shown.map((r, i) => ({ x, y: r.power, color: colors[i % 4], dashed: i >= 4, name: `(${r.o.join(", ")})` })),
+      t("c.res.freq", { unit: fu.name }), share, undefined, { x: fu.name });
     box.append(c.svg);
   }
   const range = (values, digits, unit) => {
@@ -1138,7 +1444,6 @@ async function openProject(id) {
   history.replaceState(null, "", "#" + id);
   $("chat-note").textContent = "";
   viewer.plane = "xy";
-  document.querySelectorAll("#planes button").forEach((b) => b.classList.toggle("on", b.dataset.p === "xy"));
   renderProjects();
   renderWork("new");
   await openRun(S.state.runs.length ? S.state.runs[0].run : null);

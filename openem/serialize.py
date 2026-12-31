@@ -24,7 +24,7 @@ import numpy as np
 from openem import cpml, waveform
 from openem.grid import Axis, Grid
 from openem.model import (
-    AbsorberSlab, BoxFluxMonitor, Dispersion, DispersionMix, FieldMonitor,
+    AbsorberSlab, BoxFluxMonitor, Conformal, Dispersion, DispersionMix, FieldMonitor,
     FieldTimeMonitor, FluxMonitor, FluxTimeMonitor, ModeMonitorSpec, ModeSource,
     PermittivityMonitor, PlaneWaveSource, PointDipole, ProjectionMonitor, Scene,
     SurfaceLoss, TensorEps, TFSFSource, TimeModulation)
@@ -40,11 +40,12 @@ from openem.model import (
 #: complex field path has to inject the whole exp(iφ)·g(t)); from 10 on, the oblique-incidence
 #: geometry of TFSF (k̂/ê/dl₁/proj0/number of table columns, not written at normal incidence);
 #: from 11 on, the loss on the faces of conductors with a finite conductivity (SurfaceLoss);
-#: from 12 on, the relaxation terms that take that loss over a band.
-#: Reading accepts 1..12, writing is always the newest version. The bloch_k of an old npz
+#: from 12 on, the relaxation terms that take that loss over a band; from 13 on, the perfect
+#: conductors whose surfaces do not follow the grid (Conformal).
+#: Reading accepts 1..13, writing is always the newest version. The bloch_k of an old npz
 #: reads as all zeros: those could only ever be k=0 scenes (k≠0 already failed closed on the
 #: extraction side in v8 and earlier).
-FORMAT_VERSION = 12
+FORMAT_VERSION = 13
 
 _PML_FIELDS = ("a_E", "b_E", "inv_kappa_E", "a_H", "b_H", "inv_kappa_H")
 _DMIX_FIELDS = ("comp", "cell", "p_ofs", "pa", "pb", "q_ofs", "qa", "qb",
@@ -150,6 +151,11 @@ def _save_arrays(d: dict, sc: Scene) -> None:
         d["pec_ex"] = sc.pec_ex
         d["pec_ey"] = sc.pec_ey
         d["pec_ez"] = sc.pec_ez
+    if sc.any_conformal:
+        for name in ("edge_comp", "edge_cell", "edge_part", "face_comp", "face_cell",
+                     "face_part"):
+            d["conformal_" + name] = getattr(sc.conformal, name)
+        d["conformal_limited"] = np.array(sc.conformal.limited)
     if sc.any_surface_loss:
         d["surface_loss_comp"] = sc.surface_loss.comp
         d["surface_loss_cell"] = sc.surface_loss.cell
@@ -188,6 +194,12 @@ def _load_arrays(z) -> dict:
                 "omega": float(z["surface_loss_omega"])}
                if "surface_loss_rates" in z else {}))
             if "surface_loss_comp" in z else None),
+        "conformal": (Conformal(
+            **{name: z["conformal_" + name]
+               for name in ("edge_comp", "edge_cell", "edge_part", "face_comp", "face_cell",
+                            "face_part")},
+            limited=int(z["conformal_limited"]))
+            if "conformal_edge_comp" in z else None),
     }
 
 

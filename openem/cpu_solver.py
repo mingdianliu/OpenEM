@@ -163,6 +163,13 @@ def _e_coeffs(sc: Scene) -> tuple[list, list]:
             # with relaxation terms the E of the edge is made from the curl after the update
             ca[c].reshape(-1)[idx] = rim[0][pick].astype(F32)
             cb[c].reshape(-1)[idx] = rim[1][pick].astype(F32)
+    conf = sc.conformal
+    if conf is not None and conf.n_edge:
+        # edges partly in a perfect conductor: the curl of H times their part outside
+        for c in range(3):
+            pick = conf.edge_comp == c
+            idx = np.ascontiguousarray(conf.edge_cell[pick], dtype=np.int64)
+            cb[c].reshape(-1)[idx] *= conf.edge_part[pick].astype(F32)
     return ca, cb
 
 
@@ -209,6 +216,21 @@ def _surface_loss(sc: Scene) -> list:
     g = loss.factors(sc.dt).astype(F32)
     return [(c, np.ascontiguousarray(loss.cell[loss.comp == c], dtype=np.int64),
              g[loss.comp == c]) for c in range(3) if np.any(loss.comp == c)]
+
+
+def _conformal(sc: Scene, dtype=F32) -> list:
+    """Per H component with faces that are partly in a perfect conductor
+    (:class:`openem.model.Conformal`; as in kernels/conformal.cu): the cells, what is added on
+    top of the plain update as a multiple of it, and the H of the step before."""
+    conf = sc.conformal
+    if conf is None or not conf.n_face:
+        return []
+    gain = conf.gains().astype(F32)
+    return [SimpleNamespace(comp=c, cells=np.ascontiguousarray(conf.face_cell[conf.face_comp == c],
+                                                               dtype=np.int64),
+                            gain=gain[conf.face_comp == c],
+                            prev=np.zeros(int(np.count_nonzero(conf.face_comp == c)), dtype))
+            for c in range(3) if np.any(conf.face_comp == c)]
 
 
 def _surface_wide(sc: Scene, dtype=F32) -> tuple[list, list]:
@@ -673,6 +695,7 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
                              f"{m.e1.shape}, the plane has {want} cells")
     surface = [(h[c].reshape(-1), idx, g) for c, idx, g in _surface_loss(sc)]
     wide_faces, wide_edges = _surface_wide(sc, kind)
+    cut_faces = _conformal(sc, kind)
     poles = {t.comp: t for t in _poles(sc, 2 if cplx else 1)}
     eps0_dt = F32(cpml.EPSILON_0 / sc.dt)
 
@@ -732,6 +755,13 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
             new = flat[t.cells]
             new -= (t.g * (new + t.prev) + t.m @ t.am1) / (F32(1.0) + t.g)
             t.m += t.m * t.am1 + t.kb * (new + t.prev)[:, None]
+            flat[t.cells] = new
+            t.prev[:] = new
+        for t in cut_faces:
+            # faces partly in a perfect conductor: what the step added, over their part outside
+            flat = h[t.comp].reshape(-1)
+            new = flat[t.cells]
+            new += t.gain * (new - t.prev)
             flat[t.cells] = new
             t.prev[:] = new
 

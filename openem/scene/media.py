@@ -951,10 +951,15 @@ def reference_freq_pair(sim: td.Simulation) -> tuple[float, float]:
 
 
 def epsilon_and_sigma(
-    sim: td.Simulation,
+    sim: td.Simulation, cut=None,
 ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray | None],
            dict[str, np.ndarray] | None]:
     """``(real part of ε, σ, PEC mask)`` at the three Yee component positions.
+
+    ``cut``: what the surfaces of perfect conductors cut, where they have the conformal
+    treatment (:func:`openem.scene.conformal.cut`). An E component whose edge is cut is then
+    conducting only when nothing of the edge is outside the conductor, and keeps its ε
+    otherwise.
 
     With PEC present the query splits in two, taking the best of each (both copies keep the grid
     pinned):
@@ -994,6 +999,8 @@ def epsilon_and_sigma(
         if sim_mask is None:
             continue
         mask = conducting(sim_mask, COORD_KEYS[i], freq)
+        if cut is not None:
+            mask = cut.take(i, mask)
         eps[key] = np.where(mask, 1.0, eps[key])
         if sigma[key] is not None:
             sigma[key] = np.where(mask, 0.0, sigma[key])

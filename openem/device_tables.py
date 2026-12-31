@@ -17,6 +17,7 @@ import numpy as np
 
 from openem import cpml
 from openem.coeffs import (
+    _apply_conformal,
     _apply_pec,
     _apply_rim_edges,
     _curl_passthrough,
@@ -218,6 +219,7 @@ def _e_coeff_tables(sc: Scene, tabs, d: Dims) -> dict:
     # 0 on every step; the edges on the rim of a foil keep a small cb, their resistance
     _apply_pec(sc, ca, cb, d)
     _apply_rim_edges(sc, ca, cb, d)
+    _apply_conformal(sc, cb, d)
     return {"ch": ch, "ca": ca, "cb": cb, "ten": ten}
 
 
@@ -327,6 +329,24 @@ def _surface_loss_table(sc: Scene, d: Dims) -> dict | None:
         "comp": cp.asarray(np.ascontiguousarray(loss.comp, dtype=np.int32)),
         "g": _f32(loss.factors(sc.dt)),
         "launch": grid_1d(loss.n_entry),
+    }
+
+
+def _conformal_table(sc: Scene, d: Dims) -> dict | None:
+    """The H components whose faces are partly in a perfect conductor, for ``conformal_h``
+    (kernels/conformal.cu), with the H of the step before (zero at the start); None when no
+    conductor has such a face."""
+    conf = sc.conformal
+    if conf is None or not conf.n_face:
+        return None
+    return {
+        "n": np.int32(conf.n_face),
+        "flat": cp.asarray(_repitch_cells(np.ascontiguousarray(conf.face_cell, np.int64),
+                                          d.ny, d.nz, d.nzp)),
+        "comp": cp.asarray(np.ascontiguousarray(conf.face_comp, dtype=np.int32)),
+        "gain": _f32(conf.gains()),
+        "prev": cp.zeros(conf.n_face, cp.float32),
+        "launch": grid_1d(conf.n_face),
     }
 
 

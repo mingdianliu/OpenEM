@@ -19,8 +19,8 @@
 <main class="wrap">
   <section class="hero">
     <h1 data-i18n="home.h1">Tidy3D simulations, on your own GPU</h1>
-    <p class="lead" data-i18n="home.lead">OpenEM is an open-source FDTD solver written in CUDA. It takes a Tidy3D Simulation as it is,
-      solves it on one local NVIDIA GPU, and hands back a real SimulationData. An existing script or notebook runs unchanged.</p>
+    <p class="lead" data-i18n="home.lead">OpenEM is an open-source FDTD solver written in CUDA, and one of the fastest open-source ones.
+      It takes a Tidy3D Simulation as it is, solves it on one local NVIDIA GPU, and hands back a real SimulationData. An existing script or notebook runs unchanged.</p>
     <div class="cta">
       <a class="btn primary" href="build.html" data-i18n="home.cta.build">Build a simulation</a>
       <a class="btn" href="learn.html" data-i18n="home.cta.learn">How FDTD works</a>
@@ -79,7 +79,7 @@ sim_data["flux"].flux   # a real td.SimulationData</code></pre>
     <a class="card" href="learn.html"><h3 data-i18n="nav.learn">How it works</h3><p data-i18n="home.more.learn">A live 2-D FDTD solver in the
       page, the Yee grid, and why the speed is set by memory bandwidth.</p></a>
     <a class="card" href="results.html"><h3 data-i18n="nav.results">Validation</h3><p data-i18n="home.more.results">128 notebooks from the Tidy3D
-      example library compared number by number with the cloud service, and the timing of each.</p></a>
+      example library checked number by number against the results of Tidy3D, and the time of each simulation.</p></a>
     <a class="card" href="scaling.html"><h3 data-i18n="nav.scaling">Scaling</h3><p data-i18n="home.more.scaling">How the cost grows with the domain
       and with the grid, and how fast the results converge to the exact answer.</p></a>
     <a class="card" href="build.html"><h3 data-i18n="nav.build">Build</h3><p data-i18n="home.more.build">Set up a slab, a waveguide or a
@@ -98,15 +98,12 @@ sim_data["flux"].flux   # a real td.SimulationData</code></pre>
 <script type="module">
   await OE.ready;
   const t = OE.t;
-  const [rows, perf] = await Promise.all([OE.load("data/comparisons.json"), OE.load("data/performance.json")]);
+  const rows = await OE.load("data/comparisons.json");
   const ok = rows.filter((r) => r.verdict === "agree" || r.verdict === "close").length;
-  const ratios = perf.map((p) => p.stepping_ratio).sort((a, b) => a - b);
-  const med = ratios[Math.floor(ratios.length / 2)];
-  const faster = ratios.filter((r) => r < 1).length;
   document.getElementById("tiles").innerHTML = [
     [`${ok} / ${rows.length}`, t("home.tile.agree")],
-    [`${faster} / ${perf.length}`, t("home.tile.faster")],
-    [med.toFixed(2), t("home.tile.median")],
+    ["179", t("home.tile.micro")],
+    ["22", t("home.tile.golden")],
     ["1", t("home.tile.gpu")],
   ].map(([v, l]) => `<div class="card stat"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
 </script>

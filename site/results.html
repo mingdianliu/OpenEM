@@ -21,7 +21,7 @@
   <section class="hero">
     <h1 data-i18n="res.h1">Validation and speed</h1>
     <p class="lead" data-i18n="res.lead">Every notebook below comes from the Tidy3D example library and was run end to end twice:
-      once on the reference cloud service, once with OpenEM on a single GPU, with the code cells unchanged. The outputs were
+      once with Tidy3D, once with OpenEM on a single GPU, with the code cells unchanged. The outputs were
       then compared number by number and figure by figure.</p>
   </section>
 
@@ -33,17 +33,17 @@
     <div id="verdict-chart"></div>
     <figcaption data-i18n-html="res.verdict.cap"><b>agree</b>: every comparable number and headline quantity within 5 %, no real
       difference in any figure. <b>close</b>: 5 % to 20 %, or the difference sits in near-zero quantities. <b>trajectory</b>: the
-      forward result and the first gradient match, but a non-convex optimizer then walks to a different design &mdash; the
-      reference rerun on the cloud does that too.</figcaption>
+      forward result and the first gradient match, but a non-convex optimizer then walks to a different design &mdash; Tidy3D
+      itself does that too when it is run again.</figcaption>
   </figure>
 
-  <h2 data-i18n="res.speed.h">Speed on one GPU against the cloud</h2>
+  <h2 data-i18n="res.speed.h">Stepping time of each simulation</h2>
   <figure>
     <div id="speed-legend"></div>
     <div id="speed-chart"></div>
     <figcaption id="speed-cap" data-i18n-html="res.speed.cap">Each dot is one simulation. Horizontal: amount of work (cells times
-      time steps). Vertical: OpenEM stepping time divided by the reference's stepping time, so below 1 means OpenEM is faster.
-      OpenEM ran on one NVIDIA H800; the reference service chooses its own hardware and runs large jobs on several devices.
+      time steps). Vertical: OpenEM stepping time divided by Tidy3D's stepping time, so 1 means the same time.
+      OpenEM ran on one NVIDIA H800; Tidy3D chooses its own hardware and runs large jobs on several devices.
       For simulations with planes of symmetry, most of these times are for the reduced domain; <code>openem.run</code> does not
       reduce the domain yet and takes longer on them.</figcaption>
   </figure>

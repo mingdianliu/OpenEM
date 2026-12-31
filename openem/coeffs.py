@@ -185,6 +185,25 @@ def _apply_rim_edges(sc, ca, cb, d: Dims) -> None:
         cb[c].ravel()[dev] = cp.asarray(rim[1][pick].astype(np.float32))
 
 
+def _apply_conformal(sc, cb, d: Dims) -> None:
+    """The E components whose edges are partly in a perfect conductor
+    (:class:`openem.model.Conformal`): their ``cb`` times the part of the edge that is outside
+    (modifies ``cb`` in place). The sources that are multiplied by cb go with it; with no such
+    edge this does nothing."""
+    conf = sc.conformal
+    if conf is None or not conf.n_edge:
+        return
+    nx, ny, nz, nzp = d
+    for c in range(3):
+        pick = conf.edge_comp == c
+        if not pick.any():
+            continue
+        dev = cp.asarray(_repitch_cells(np.ascontiguousarray(conf.edge_cell[pick], np.int64),
+                                        ny, nz, nzp).astype(np.int64))
+        flat = cb[c].ravel()
+        flat[dev] = flat[dev] * cp.asarray(conf.edge_part[pick].astype(np.float32))
+
+
 def _curl_passthrough(tab, ca, cb, d: Dims) -> None:
     """Set ``ca/cb`` of these cells to 0/1, so update_e passes the stretched curl straight out."""
     ny, nz, nzp = d.ny, d.nz, d.nzp

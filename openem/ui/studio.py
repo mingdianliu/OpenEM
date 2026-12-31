@@ -55,13 +55,6 @@ def preview(description: dict) -> dict:
     lines = [np.asarray(x) / k for x in meshing.domain_lines(built.sim)]
     full = [np.asarray(built.sim.grid.boundaries.to_dict[a]) / k for a in "xyz"]
     rep = meshing.describe(built.sim)
-    objects = []
-    for i, o in enumerate(d["objects"]):
-        lo, hi = sp.bounds(o)
-        item = {key: value for key, value in o.items() if key != "material"}
-        item.update(name=o.get("name", f"object {i + 1}"), material=sp.material_label(o["material"]),
-                    metal=sp.is_metal(o["material"], d), lo=lo.tolist(), hi=hi.tolist())
-        objects.append(item)
     boxes = {r["name"]: r for r in built.far_fields}
     monitors = []
     for mon in d["monitors"]:
@@ -76,7 +69,7 @@ def preview(description: dict) -> dict:
         "lines": {a: np.round(x, 9).tolist() for a, x in zip("xyz", lines)},
         "absorber": {a: [float(x[0] - f[0]), float(f[-1] - x[-1])]
                      for a, x, f in zip("xyz", lines, full)},
-        "objects": objects,
+        "objects": _objects(d),
         "ports": d["ports"], "sources": d["sources"], "monitors": monitors,
         "report": {
             "cells": rep["cells"], "total_cells": rep["total_cells"],
@@ -89,6 +82,21 @@ def preview(description: dict) -> dict:
             "frequency": [float(built.freqs.min()), float(built.freqs.max())],
             "runs": max(1, len(built.drive))},
         "notes": built.notes, "warnings": built.warnings}
+
+
+def _objects(d: dict) -> list[dict]:
+    """The objects of a normalized description as the page draws them: each with a name, the
+    label of its material, whether it is a conductor, and its bounding box."""
+    from openem import spec as sp
+
+    out = []
+    for i, o in enumerate(d["objects"]):
+        lo, hi = sp.bounds(o)
+        item = {key: value for key, value in o.items() if key != "material"}
+        item.update(name=o.get("name", f"object {i + 1}"), material=sp.material_label(o["material"]),
+                    metal=sp.is_metal(o["material"], d), lo=lo.tolist(), hi=hi.tolist())
+        out.append(item)
+    return out
 
 
 # ---------------------------------------------------------------------------------------------
@@ -386,14 +394,32 @@ def results(folder) -> dict:
                         "angle": [[_finite(a) if _finite(a) is None else round(float(a), 6)
                                    for a in row] for row in z[f"{k}_angle"]]})
                 elif e["type"] == "far_field":
-                    out["far_fields"].append({**e, "cuts": _cuts(z[f"{k}_theta"], z[f"{k}_phi"],
-                                                                 z[f"{k}_d"])})
+                    grid = z[f"{k}_theta"], z[f"{k}_phi"], z[f"{k}_d"]
+                    out["far_fields"].append({**e, "cuts": _cuts(*grid), "sphere": _sphere(*grid)})
                 else:
                     out["fields"].append({
                         **e, "freq": z[f"{k}_f"].tolist(),
                         "coords": [z[f"{k}_c0"].tolist(), z[f"{k}_c1"].tolist()],
                         "abs": np.moveaxis(z[f"{k}_abs"], -1, 0).round(6).tolist()})
+    if out["fields"]:
+        _outlines(out)
     return out
+
+
+def _outlines(out: dict) -> None:
+    """Add what the page needs to draw the structure over the field maps of ``out``: the unit of
+    length, the objects, and for every map the axis across its plane and the plane's position."""
+    from openem import spec as sp
+
+    try:
+        d = sp.normalize(out["description"])
+    except sp.SpecError:                       # a description stored by an older version
+        return
+    out["unit"], out["objects"] = d["unit"], _objects(d)
+    planes = {m["name"]: m for m in d["monitors"] if m["type"] == "field"}
+    for field in out["fields"]:
+        (n,) = [a for a in range(3) if "xyz"[a] not in field["axes"]]
+        field.update(normal="xyz"[n], position=float(planes[field["monitor"]]["center"][n]))
 
 
 def _cuts(theta, phi, directivity) -> dict:
@@ -412,6 +438,18 @@ def _cuts(theta, phi, directivity) -> dict:
             rows.append(np.round(10.0 * np.log10(np.maximum(values, 1e-6)), 2).tolist())
         out[plane] = {"angle_deg": np.round(angle, 3).tolist(), "dbi": rows}
     return out
+
+
+def _sphere(theta, phi, directivity, step_deg: float = 6.0) -> dict:
+    """The patterns of a far-field monitor over all directions, in dBi, for the picture of the
+    page in three dimensions: one table per frequency with a row per ``theta``, of every direction
+    about ``step_deg`` apart (all of them when that would leave out an end of an angle)."""
+    step = max(1, round(step_deg / max(float(theta[1] - theta[0]), 1e-9)))
+    if (theta.size - 1) % step or (phi.size - 1) % step:
+        step = 1
+    d = 10.0 * np.log10(np.maximum(directivity[:, ::step, ::step], 1e-6))
+    return {"theta_deg": np.round(theta[::step], 3).tolist(),
+            "phi_deg": np.round(phi[::step], 3).tolist(), "dbi": np.round(d, 2).tolist()}
 
 
 def pattern(folder, monitor: str | None = None, plane: str = "xz", frequency_hz=None,

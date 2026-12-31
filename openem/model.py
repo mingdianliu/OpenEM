@@ -1040,6 +1040,66 @@ class SurfaceLoss:
 
 
 @dataclass(frozen=True)
+class Conformal:
+    """Perfect conductors whose surfaces do not follow the grid, in the conformal treatment of
+    Dey and Mittra (:mod:`openem.scene.conformal`).
+
+    Faraday's law is taken over the part of a cell face that lies outside the conductor, with
+    the E of an edge stored as its average over the whole edge (zero on the part inside). The
+    curl of E is then the one the solver takes anyway, and two things change:
+
+    - an E component whose edge is partly in a conductor takes the curl of H times the part of
+      the edge that is outside (``edge_part``, a factor on ``cb``);
+    - an H component whose face is partly in a conductor takes what a time step adds to it
+      divided by the part of the face that is outside (``face_part``).
+
+    E components wholly in a conductor are in the PEC masks as ever, and a scene whose
+    conductors all follow the grid has no table at all.
+
+    Attributes:
+        edge_comp: ``(n_edge,)`` component, 0/1/2 -> Ex/Ey/Ez.
+        edge_cell: ``(n_edge,)`` flat cell index ``(i*ny + j)*nz + k``; a pair (comp, cell)
+            appears once, and none of them is a cell of the PEC masks.
+        edge_part: ``(n_edge,)`` the part of the edge outside the conductor, between 0 and 1.
+        face_comp: ``(n_face,)`` component, 0/1/2 -> Hx/Hy/Hz.
+        face_cell: ``(n_face,)`` flat cell index; a pair (comp, cell) appears once.
+        face_part: ``(n_face,)`` the part of the face outside the conductor, between 0 and 1,
+            raised where the time step needs it.
+        limited: how many of the faces had their part raised to keep the time step stable.
+    """
+
+    edge_comp: np.ndarray
+    edge_cell: np.ndarray
+    edge_part: np.ndarray
+    face_comp: np.ndarray
+    face_cell: np.ndarray
+    face_part: np.ndarray
+    limited: int = 0
+
+    def __post_init__(self) -> None:
+        for what in ("edge", "face"):
+            comp, cell, part = (np.asarray(getattr(self, f"{what}_{name}"))
+                                for name in ("comp", "cell", "part"))
+            if not comp.shape == cell.shape == part.shape or comp.ndim != 1:
+                raise ValueError(f"the {what} arrays of a Conformal table differ in length")
+            if part.size and not (np.all(part > 0.0) and np.all(part < 1.0)):
+                raise ValueError(f"{what}_part must lie between 0 and 1")
+
+    @property
+    def n_edge(self) -> int:
+        return int(self.edge_comp.size)
+
+    @property
+    def n_face(self) -> int:
+        return int(self.face_comp.size)
+
+    def gains(self) -> np.ndarray:
+        """``(n_face,)`` what is added to the H of a face on top of what the plain update gave
+        it, as a multiple of that: ``1 / face_part - 1``."""
+        return 1.0 / np.asarray(self.face_part, dtype=np.float64) - 1.0
+
+
+@dataclass(frozen=True)
 class Scene:
     """Everything the solver takes as input. Pure numpy, no tidy3d objects."""
 
@@ -1074,6 +1134,10 @@ class Scene:
     #: Loss on the faces of conductors with a finite conductivity. ``None`` means every
     #: conductor is perfect, and then the solvers never run the step that applies it.
     surface_loss: SurfaceLoss | None = None
+
+    #: Perfect conductors whose surfaces do not follow the grid. ``None`` means every conductor
+    #: is a staircase, and then the solvers never run the step that this takes.
+    conformal: Conformal | None = None
 
     #: Dispersion pole data (E form). ``None`` means nothing in the domain is dispersive.
     dispersion: Dispersion | None = None
@@ -1186,6 +1250,11 @@ class Scene:
         return self.surface_loss is not None and self.surface_loss.n_entry > 0
 
     @property
+    def any_conformal(self) -> bool:
+        """Whether a conductor has a surface that does not follow the grid."""
+        return self.conformal is not None and (self.conformal.n_edge + self.conformal.n_face) > 0
+
+    @property
     def num_cells_cloud(self) -> int:
         """The convention behind "computational grid points" in Tidy3D's log: on a symmetric
         axis its solver computes only half the domain and adds one ghost layer at each end,
@@ -1219,7 +1288,7 @@ def homogeneous(sc: Scene) -> Scene:
     at = (0, 0, src.plane_index)
     const = np.full(sc.eps_ex.shape, float(sc.eps_ex[at]), dtype=np.float64)
     out = replace(sc, eps_ex=const, eps_ey=const.copy(), eps_ez=const.copy(),
-                  pec_ex=None, pec_ey=None, pec_ez=None, surface_loss=None,
+                  pec_ex=None, pec_ey=None, pec_ez=None, surface_loss=None, conformal=None,
                   dispersion=_homogeneous_dispersion(sc, at))
     if sc.sigma_ex is not None:
         sig = np.full(sc.eps_ex.shape, float(sc.sigma_ex[at]), dtype=np.float64)
