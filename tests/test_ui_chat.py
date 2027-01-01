@@ -286,6 +286,7 @@ def test_a_guide_has_scattering_but_no_impedance(tmp_path):
                        s=np.full((41, 3, 3), 0.5 + 0j))
     for name in ("in", "probe"):
         data.tail[name], data.truncation[name], data.decayed[name] = 1e-5, 2e-4, True
+    data.sure["probe"] = 9e9                      # the page says below which frequency S is not good
     data.v["probe"], data.i["probe"] = np.ones((3, 41), complex), np.full((3, 41), 0.01 + 0j)
     data.voltage_time["probe"] = (np.arange(10) * 1e-12, np.zeros((3, 10)))
     data.save(tmp_path / "ports.npz")
@@ -295,7 +296,9 @@ def test_a_guide_has_scattering_but_no_impedance(tmp_path):
     assert {(c["out"], c["in"]) for c in res["s"]} == {(o, i) for o in ("in", "out", "probe")
                                                       for i in ("in", "probe")}
     assert list(res["z_in"]) == ["probe"] and "t" in res["voltage"]["probe"]
-    assert res["voltage"]["in"] == {"tail": 1e-5, "truncation": 2e-4, "decayed": True}
+    assert res["voltage"]["probe"]["sure"] == 9e9 and res["voltage"]["probe"]["lower"][0] == 8e9
+    assert res["voltage"]["in"] == {"tail": 1e-5, "truncation": 2e-4, "decayed": True, "sure": None,
+                                    "lower": None}
     assert studio.curve(tmp_path, "vswr", "in", points=3)["vswr"] == [3.0, 3.0, 3.0]
     with pytest.raises(ValueError, match="in.*wave port"):
         studio.curve(tmp_path, "impedance", "in")

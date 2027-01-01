@@ -36,6 +36,7 @@ from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 
+from openem import ports as _core
 from openem.cpml import C_0
 from openem.units import UM
 
@@ -149,6 +150,10 @@ def power_name(port_name: str) -> str:
     return f"{NAME_PREFIX}{port_name}_power"
 
 
+def record_name(port_name: str) -> str:
+    return f"{NAME_PREFIX}{port_name}_record"
+
+
 def _lines(sim, axis: int) -> tuple[np.ndarray, float]:
     """The grid lines along ``axis`` inside the domain, without those of an absorber, in um, and a
     length far below a cell."""
@@ -238,8 +243,9 @@ def _behind(sim, port: WavePort) -> float:
     return float(outside[SOURCE_BEHIND - 1])
 
 
-def objects(sim, port: WavePort, freqs, source_time, lib) -> tuple[list, list]:
-    """``(sources, monitors)`` of one port; no source where ``source_time`` is None."""
+def objects(sim, port: WavePort, freqs, source_time, lib, record: bool = False) -> tuple[list, list]:
+    """``(sources, monitors)`` of one port; no source where ``source_time`` is None. With ``record`` the
+    amplitudes of its mode are kept at every step as well, for :func:`rest`."""
     read = {}
     if len(freqs) > SOLVED_AT:
         read["interp_spec"] = lib.ModeInterpSpec.cheb(SOLVED_AT)
@@ -257,6 +263,9 @@ def objects(sim, port: WavePort, freqs, source_time, lib) -> tuple[list, list]:
                         mode_spec=port.mode_spec(lib, **read), name=monitor_name(port.name)),
         lib.FluxTimeMonitor(center=inner[0], size=inner[1], interval=1,
                             name=power_name(port.name))]
+    if record:
+        monitors.append(lib.ModeTimeMonitor(center=at, size=port.size, interval=1,
+                                            mode_spec=port.mode_spec(lib), name=record_name(port.name)))
     return sources, monitors
 
 
@@ -268,12 +277,17 @@ def waves(sim_data, port: WavePort) -> tuple[np.ndarray, np.ndarray]:
     there = {"+": "-", "-": "+"}[port.direction]
     enter, leave = (np.conj(np.asarray(data.amps.sel(direction=d, mode_index=int(port.mode_index)).values,
                                        dtype=np.complex128)) for d in (port.direction, there))
-    if port.closed:                             # from the plane that is read back to that of the port
-        index = np.conj(np.asarray(data.n_complex.sel(mode_index=int(port.mode_index)).values))
-        way = abs(data.monitor.center[port.axis] - port.center[port.axis]) * UM
-        turn = np.exp(2j * np.pi * np.asarray(data.amps.f) / C_0 * index * way)
-        enter, leave = enter * turn, leave / turn
-    return enter, leave
+    turn = _turn(data, port)
+    return enter * turn, leave / turn
+
+
+def _turn(data, port: WavePort) -> np.ndarray:
+    """What takes the wave that enters from the plane on which ``port`` is read back to its own."""
+    if not port.closed:
+        return np.ones(data.amps.f.size)
+    index = np.conj(np.asarray(data.n_complex.sel(mode_index=int(port.mode_index)).values))
+    way = abs(data.monitor.center[port.axis] - port.center[port.axis]) * UM
+    return np.exp(2j * np.pi * np.asarray(data.amps.f) / C_0 * index * way)
 
 
 def line_impedance(sim_data, port: WavePort) -> np.ndarray | None:
@@ -319,5 +333,61 @@ def ringing(sim_data, ports, fwidth: float, part: float = 0.1, stretches: int = 
     return tail, error
 
 
+def rest(sim_data, ports, freqs, after: float, balanced: bool = False) -> np.ndarray:
+    """What :func:`waves` of every port lacks because the run ended while they still rang, from the
+    amplitudes over time (:func:`objects` with ``record``).
+
+    :func:`ringing` cannot see it all: it takes the waves from the power through the planes, and the field of
+    a charged conductor that discharges slowly carries none, yet at a frequency where the pulse has hardly
+    anything it can be more than the pulse.
+
+    Args:
+        ports: The wave ports, all with a record.
+        after: When the pulse is over, in seconds.
+        balanced: Whether it has no part at 0 Hz.
+
+    Returns:
+        ``(3, 2, len(ports), nf)``, each time for the waves that enter and those that leave: what is to be
+        added to them, and by how much two other fits differ from it (:func:`openem.ports.foretold`). Where
+        the record is too short for a fit nothing is added, and the others are the most that its end lets
+        expect.
+    """
+    freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
+    dt, back = float(sim_data.simulation.dt), {"+": "-", "-": "+"}
+    amps = [sim_data[record_name(p.name)].amps.sel(mode_index=int(p.mode_index)) for p in ports]
+    t = np.asarray(amps[0].coords["t"].values, dtype=np.float64)
+    v = np.stack([np.conj(np.asarray(a.sel(direction=d).values, dtype=np.complex128))
+                  for a, p in zip(amps, ports) for d in (p.direction, back[p.direction])])
+    v = v if v.imag.any() else v.real
+    try:
+        rate, size, offset, others = _core.foretold(v, t, dt, freqs, after, float(freqs.max()), balanced)
+    except (ValueError, np.linalg.LinAlgError):
+        rate, size, offset = np.zeros(0), np.zeros((0, len(v))), np.zeros((len(v), freqs.size))
+        most = np.stack([_core.truncation_errors(x, t[:-1] + 0.5 * dt, freqs, np.ones((1, 1)), stretches=1)
+                         for x in _core.half_step_average(v)])
+        enters = (np.arange(len(v)) % 2 == 0)[:, None]
+        others = np.stack([most * enters, most * ~enters])
+    last = float(t[-1])
+    whole = _core.sampled_average_transform(v, t, dt, freqs) + _core.rest(rate, size, last, dt, freqs)
+    whole = whole / np.cos(np.pi * freqs * dt)
+    # The monitor of the modes has E up to the step after the record and H up to half a step before that. In a
+    # wave that enters H counts as E does, in one that leaves against it: half a step of their difference.
+    lacks = _core.later(rate, size, last, dt, freqs, 2)
+    end = (size.T @ np.exp(rate * dt))[:, None] * np.exp(-2j * np.pi * freqs * (last + dt))
+    out = np.zeros((3, 2, len(ports), freqs.size), dtype=np.complex128)
+    for k, port in enumerate(ports):
+        pair = slice(2 * k, 2 * k + 2)
+        lack = lacks[pair] + 0.25 * (end[pair] - end[pair][::-1])
+        seen = whole[pair] - lack
+        # from the mode of the record to that of the monitor at each frequency, by the larger of the two waves
+        data = sim_data[monitor_name(port.name)]
+        turn = np.stack([_turn(data, port), 1.0 / _turn(data, port)])
+        larger = np.argmax(np.abs(seen), axis=0), np.arange(freqs.size)
+        scale = (np.stack(waves(sim_data, port)) / turn)[larger] / seen[larger]
+        out[0, :, k] = scale * (lack + offset[pair]) * turn
+        out[1:, :, k] = scale * others[:, pair] * turn
+    return out
+
+
 __all__ = ["ROOM", "SOURCE_BEHIND", "WavePort", "absorbers", "monitor_name", "objects", "power_name",
-           "read_at", "ringing", "source_name", "waves"]
+           "read_at", "record_name", "rest", "ringing", "source_name", "waves"]

@@ -132,10 +132,11 @@ def lumped_element_filter(fine: float = 1.0) -> dict:
         "lumped_element_filter", objects,
         [port("1", (0, -15, h / 2), (w, 0, h)), port("2", (0, 15, h / 2), (w, 0, h))],
         0.2, 2, 181, [(-8, 8), (-18.75, 18.75), (0, 8)], fine=fine, drive="1", z_top="pml", sides="pml",
-        min_cells={}, elements=elements) | {"mesh": {
+        min_cells={}, elements=elements) | {"run": {"shutoff": 1e-8}, "mesh": {
             "cells_per_wavelength": 20 * fine, "min_cells": {"substrate": many((0, 0, 8), fine)},
             "max_step": {"pad": [0.2 / fine, 0.3 / fine, 50], "node1": [0.15 / fine, 0.3 / fine, 50],
-                         "node-1": [0.15 / fine, 0.3 / fine, 50], "line1": [0.4 / fine, 2, 50]}}}
+                         "node-1": [0.15 / fine, 0.3 / fine, 50], "line1": [0.4 / fine, 1 / fine, 50],
+                         "line-1": [0.4 / fine, 1 / fine, 50]}}}
 
 
 def rat_race_coupler(fine: float = 1.0) -> dict:

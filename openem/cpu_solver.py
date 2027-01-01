@@ -1296,7 +1296,7 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
     return Result(
         phasors=phasors, steps_run=steps_run, shutoff_triggered=triggered, decay_trace=trace,
         energy_trace=(pol.energy_decay.abs_history if pol.energy_decay is not None else []),
-        source_end=int(source_end), wall_seconds=wall, stop_reason=pol.reason,
+        source_end=int(source_end), left=pol.left(source_end), wall_seconds=wall, stop_reason=pol.reason,
         shutoff_summary=pol.summary(),
         fields=({name: arr.copy() for name, arr in zip(COMPONENTS, fields)}
                 if return_fields else {}),

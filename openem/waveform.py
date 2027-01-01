@@ -52,6 +52,17 @@ def central_frequency(source_time) -> float:
     return float(freq0 if freq0 is not None else 0.5 * sum(source_time.frequency_range_sigma(1.0)))
 
 
+def share(source_time, freqs) -> np.ndarray:
+    """``(nf,)`` the spectrum of a pulse at ``freqs`` (Hz) over its largest; ones for a source without end."""
+    end = source_time.end_time()
+    if end is None:
+        return np.ones(np.size(freqs))
+    middle = central_frequency(source_time)
+    step = 0.05 / max(middle + 4.0 * float(getattr(source_time, "fwidth", 0.0)), float(np.max(freqs)))
+    size = np.abs(source_time.spectrum(np.arange(0.0, float(end), step), np.append(freqs, middle), step))
+    return size[:-1] / size.max()
+
+
 def sample(source_time, dt: float, num_steps: int) -> Waveform:
     """Sample ``source_time`` into a table of ``num_steps+1`` points.
 

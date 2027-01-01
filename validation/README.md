@@ -1281,8 +1281,8 @@ solvers on the same grid (the coarsest but one for the horn, the coarsest for th
 | `RadarUWBTutorial.py`: a planar monopole for 3 to 5 GHz | lower end of the band with S11 below −10 dB | 3.072 GHz | 3.085, 3.059, 3.072, 3.072 GHz | |
 | | directivity at 4 GHz | 3.04 dBi | 3.01, 3.02, 3.01, 3.01 dBi | 3.01 / 2.99 dBi |
 | | realized gain at 4 GHz | 2.96 dBi | 2.94, 2.95, 2.95, 2.95 dBi | |
-| `MSL_NotchFilter.py`: a microstrip line with an open stub | notch of S21 | 3.6723 GHz | 3.6731, 3.6796, 3.6795 GHz | 3.6731 / 3.6756 GHz |
-| `StripLine2MSL.py`: a stripline through a via to a microstrip line | level of S21 up to 10 GHz, largest difference from the script | | 0.089, 0.069 dB | |
+| `MSL_NotchFilter.py`: a microstrip line with an open stub | notch of S21 | 3.6723 GHz | 3.6770, 3.6800, 3.6799 GHz | 3.6770 / 3.6756 GHz |
+| `StripLine2MSL.py`: a stripline through a via to a microstrip line | level of S21 up to 10 GHz, largest difference from the script | | 0.087, 0.068 dB | |
 | `RCS_Sphere.py`: a conducting sphere in a plane wave | backscatter from 50 MHz to 1 GHz against the Mie series, largest error / rms | 3.01 / 1.00 dB | 3.10 / 1.05, 1.21 / 0.45, 0.59 / 0.21 dB | |
 
 | Cells per wavelength, and cells | 1st mesh | 2nd | 3rd | 4th |
@@ -1295,7 +1295,7 @@ solvers on the same grid (the coarsest but one for the horn, the coarsest for th
 | Sphere | 20, 1.16 million | 40, 6.43 million | 80, 41.06 million | |
 
 On the same grid the complex S-parameters of the two solvers differ by 0.002 to 0.076 and their
-magnitudes by 0.002 to 0.024, over the band and over the entries of the matrix. The horn is the
+magnitudes by 0.002 to 0.016, over the band and over the entries of the matrix. The horn is the
 exception, whose walls the two draw differently (below the table):
 
 | Case | Cells | S-parameters, largest difference | Of their magnitudes | Notch or dip, OpenEM / openEMS | Directivity |
@@ -1303,14 +1303,14 @@ exception, whose walls the two draw differently (below the table):
 | Patch | 413,712 | 0.0031 | 0.0031 | 2.4421 / 2.4420 GHz | within 0.012 dB |
 | Horn | 2,962,080 | 0.1174 | 0.1173 | 10.6866 / 10.5744 GHz | within 0.39 dB |
 | Monopole | 794,880 | 0.0039 | 0.0022 | 4.7074 / 4.7028 GHz | within 0.023 dB |
-| Notch filter | 514,176 | 0.0275 | 0.0235 | 3.6731 / 3.6756 GHz | |
-| Transition | 484,848 | 0.0314 | 0.0112 | | |
+| Notch filter | 514,176 | 0.0105 | 0.0048 | 3.6770 / 3.6756 GHz | |
+| Transition | 484,848 | 0.0221 | 0.0070 | | |
 | Edge-fed patch of Tidy3D, perfect conductors | 1,072,500 | 0.0239 | 0.0060 | 35.1986 / 35.1963 GHz | within 0.013 dB |
 | Hybrid filter of Tidy3D, perfect conductors | 2,314,088 | 0.0471 | 0.0131 | 5.1001 / 5.0991 GHz | |
 | Coupled-line filter of Tidy3D, as published | 807,840 | 0.0748 | 0.0147 | 7.0030 / 7.0120 GHz | |
 | Coupled-line filter of Tidy3D, optimized | 835,380 | 0.0759 | 0.0160 | 5.6245 / 5.6258 GHz | |
 | Circularly polarized patch of Tidy3D | 4,225,296 | 0.0020 | 0.0016 | 2.4216 / 2.4207 GHz | within 0.009 dB |
-| Coplanar line of Tidy3D without vias, perfect conductors | 467,712 | 0.0300 | 0.0162 | 71.6559 / 71.5849 GHz | |
+| Coplanar line of Tidy3D without vias, perfect conductors | 467,712 | 0.0299 | 0.0161 | 71.6561 / 71.5849 GHz | |
 | The same line with its fence of vias | 589,680 | 0.0251 | 0.0137 | 14.2599 / 14.2525 GHz | |
 | The same line as it was built | 434,484 | 0.0200 | 0.0145 | 36.1058 / 36.1063 GHz | |
 | As it was built, 30 cells per wavelength | 874,417 | 0.0172 | 0.0057 | 36.0802 / 36.0820 GHz | |
@@ -1350,10 +1350,11 @@ across the grid, and of the ports and absorbers the script chooses, not of the s
 - **Monopole.** The curve of S11 differs from the script's by 0.034 to 0.038 on all four
   meshes, the directivity by less than 0.04 dB and the realized gain by less than 0.03 dB. The
   end of the band is read from a curve with a point every 12.8 MHz, 0.42 %.
-- **Notch filter.** The notch is 0.02 % to 0.20 % above the script's; the magnitude of S21
-  differs from the script's by 0.024, 0.020 and 0.017 and that of S11 by 0.047, 0.033 and 0.030.
-- **Transition.** The magnitude of S21 differs from the script's by 0.010 and 0.008 and that of
-  S11 by 0.030 and 0.017, from 0 to 10 GHz. A stripline has a plane on either side, so its end
+- **Notch filter.** The notch is 0.13 % to 0.21 % above the script's, and on the first mesh 0.04 % above
+  that of openEMS on the same grid; the magnitude of S21 differs from the script's by 0.024, 0.018 and
+  0.017 and that of S11 by 0.047, 0.034 and 0.030.
+- **Transition.** The magnitude of S21 differs from the script's by 0.010 and 0.007 and that of
+  S11 by 0.030 and 0.022, from 0 to 10 GHz. A stripline has a plane on either side, so its end
   takes two lumped ports, from the lower plane to the strip and from the strip to the upper
   plane; driven against each other they are the port of the stripline
   (`tutorials.stripline_port`).
@@ -1498,12 +1499,12 @@ The board without vias, with the depth of each notch in brackets:
 | | Cells | Notches of S21 in GHz (dB) |
 |---|---|---|
 | Page | | 45.75 (−4.6), 55.05 (−10.7), 62.65 (−21.5), 70.60 (−23.4), 80.15 (−19.8), 91.95 (−23.4) |
-| OpenEM, sheets, 20 cells per wavelength | 0.47 million | 46.24 (−4.9), 55.23 (−8.5), 63.36 (−21.1), 71.56 (−25.9), 80.87 (−21.8), 92.84 (−19.6) |
-| 30 | 1.15 million | 46.26 (−4.8), 55.24 (−8.4), 63.40 (−21.0), 71.62 (−25.6), 80.94 (−22.0), 92.98 (−18.3) |
-| 40 | 2.23 million | 46.26 (−4.8), 55.24 (−8.4), 63.40 (−20.9), 71.64 (−25.6), 80.96 (−22.2), 93.01 (−18.1) |
-| Blocks, 20 | 0.50 million | 45.27 (−4.7), 54.60 (−12.3), 62.28 (−23.4), 70.15 (−24.7), 79.77 (−20.6), 91.27 (−28.0) |
+| OpenEM, sheets, 20 cells per wavelength | 0.47 million | 46.24 (−4.9), 55.23 (−8.6), 63.36 (−21.1), 71.56 (−25.9), 80.87 (−21.8), 92.84 (−19.6) |
+| 30 | 1.15 million | 46.26 (−4.8), 55.24 (−8.5), 63.40 (−21.0), 71.62 (−25.6), 80.94 (−22.0), 92.98 (−18.3) |
+| 40 | 2.23 million | 46.25 (−4.8), 55.24 (−8.4), 63.40 (−20.9), 71.64 (−25.6), 80.96 (−22.2), 93.01 (−18.1) |
+| Blocks, 20 | 0.50 million | 45.27 (−4.7), 54.60 (−12.3), 62.28 (−23.4), 70.15 (−24.7), 79.77 (−20.6), 91.27 (−27.9) |
 | 30 | 1.23 million | 45.54 (−4.7), 54.83 (−11.8), 62.58 (−22.9), 70.46 (−25.5), 80.02 (−20.8), 91.73 (−26.6) |
-| 40 | 2.31 million | 45.67 (−4.7), 54.98 (−11.9), 62.74 (−23.4), 70.56 (−25.4), 80.15 (−20.4), 91.93 (−21.3) |
+| 40 | 2.31 million | 45.67 (−4.7), 54.98 (−11.9), 62.74 (−23.3), 70.56 (−25.4), 80.15 (−20.4), 91.93 (−21.3) |
 | 60 | 6.35 million | 45.78 (−4.7), 55.07 (−11.5), 62.86 (−22.7), 70.72 (−25.8), 80.26 (−20.9), 92.11 (−18.8) |
 | Sheets, perfect conductors, 20 | 0.47 million | 46.32 (−5.2), 55.27 (−11.7), 63.47 (−27.7), 71.66 (−30.4), 80.96 (−28.4), 92.90 (−22.9) |
 
@@ -1522,7 +1523,7 @@ The board with the fence:
 |---|---|---|
 | Page | | −0.22, −0.28, −0.39, −0.39, −0.84, −1.01 dB |
 | OpenEM, sheets, 20 cells per wavelength | 0.59 million | −0.31, −0.38, −0.42, −0.48, −0.82, −1.05 dB |
-| 30 | 1.39 million | −0.32, −0.38, −0.42, −0.47, −0.82, −1.05 dB |
+| 30 | 1.39 million | −0.31, −0.38, −0.42, −0.47, −0.83, −1.05 dB |
 | 40 | 2.68 million | −0.32, −0.39, −0.42, −0.48, −0.83, −1.06 dB |
 | Perfect conductors, 20 | 0.59 million | −0.08, −0.10, −0.10, −0.12, −0.44, −0.62 dB |
 

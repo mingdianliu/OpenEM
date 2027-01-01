@@ -95,7 +95,7 @@ def test_a_run_goes_where_it_is_finished_sooner(tmp_path, monkeypatch):
     where, why = app._place(_report(2_000_000)["report"])
     assert where is None and "above the limit of the compute nodes (1,000,000 cells)" in why
     where, why = app._place(_report(50_000, 40_000_000)["report"])    # 2e12 at 2e9 a second
-    assert where is None and "about 17 minutes on a compute node and 10 minutes" in why
+    assert where is None and "up to 17 minutes on a compute node and 10 minutes" in why
     # what a node cannot take stays here when it fits here
     assert app._place(_report(5000, 400_000_000)["report"]) == ("here", "")
 

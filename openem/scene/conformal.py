@@ -273,7 +273,9 @@ BESIDE = {signs: 1 << i for i, signs in enumerate(itertools.product((-1, 1), rep
 
 
 def _open_area(corner: list, la0, la1, lb0, lb1) -> np.ndarray:
-    """The part of a face outside the conductor, whose surface is straight between its cuts.
+    """The part of a face outside the conductor, whose surface is straight between its cuts. An edge that is
+    open between two corners in the conductor crosses a gap of one cell: there the conductor is at each of
+    the two by itself.
 
     Args:
         corner: whether the four corners are in the conductor, in the order (0, 0), (1, 0), (1, 1),
@@ -292,7 +294,11 @@ def _open_area(corner: list, la0, la1, lb0, lb1) -> np.ndarray:
     area = np.where(n_in == 2, np.where(along_a, 0.5 * (lb0 + lb1),
                                         np.where(along_b, 0.5 * (la0 + la1),
                                                  1.0 - clipped)), area)
-    return np.where(n_in == 4, 0.0, np.where(n_in == 3, left, area))
+    area = np.where(n_in == 3, left, area)
+    gap = np.any([p & q & (part > 0.0) for p, q, part in (
+        (corner[0], corner[1], la0), (corner[3], corner[2], la1),
+        (corner[0], corner[3], lb0), (corner[1], corner[2], lb1))], axis=0)
+    return np.where(n_in == 4, 0.0, np.where(gap, 1.0 - clipped, area))
 
 
 def _share(q: list, room: np.ndarray) -> np.ndarray:

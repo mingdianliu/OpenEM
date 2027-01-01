@@ -622,25 +622,204 @@ def truncation_error(v_step: np.ndarray, t_half: np.ndarray, vs_hat: np.ndarray,
         vs_hat: ``(nf,)`` transform of the source voltage of the driven port.
         freqs, impedances, driven: As in :func:`s_column`.
     """
+    r = np.asarray(impedances, dtype=np.float64)
+    scale = 2.0 * np.sqrt(r[driven] / r)[:, None] / np.abs(np.asarray(vs_hat))[None, :]
+    return float(np.max(truncation_errors(v_step, t_half, freqs, scale, part, stretches)))
+
+
+def truncation_errors(v_step: np.ndarray, t_half: np.ndarray, freqs: np.ndarray, scale: np.ndarray,
+                      part: float = 0.1, stretches: int = 5) -> np.ndarray:
+    """``(nf,)``, :func:`truncation_error` at every frequency, for records of any kind: ``scale``, which goes
+    with ``(n, nf)``, is what an error of 1 in a transform makes in an S-parameter. With one stretch the
+    record is taken to decay as slowly as :data:`Q_CAP` says."""
     v_step = np.atleast_2d(_samples(v_step))
     t_half = np.asarray(t_half, dtype=np.float64)
-    r = np.asarray(impedances, dtype=np.float64)
     n = v_step.shape[-1]
     m = max(1, int(part * n))
-    scale = 2.0 * np.sqrt(r[driven] / r)[:, None] / np.abs(np.asarray(vs_hat))[None, :]
     count = max(1, min(int(stretches), n // m))
     pieces = [np.abs(transform(v_step[:, n - (i + 1) * m:n - i * m],
                                t_half[n - (i + 1) * m:n - i * m], freqs)) * scale
               for i in range(count)][::-1]                                  # oldest first
-    level = float(np.max(pieces[-1]))
-    if not level > 0.0:
-        return 0.0
+    level = np.max(pieces[-1], axis=0)
+    if not np.max(level) > 0.0:
+        return np.zeros(level.shape)
     sizes = np.array([np.linalg.norm(a) for a in pieces])
     if count >= 2 and np.all(sizes > 0.0):
         q = min(float(np.exp(np.polyfit(np.arange(count), np.log(sizes), 1)[0])), Q_CAP)
     else:
         q = Q_CAP
     return level * q / (1.0 - q)
+
+
+#: How many samples of the end of a record the fit of :func:`ringing` takes, and of how many ports at most.
+FIT_SAMPLES, FIT_PORTS = 1200, 8
+
+
+#: What is below this part of the largest value of a record is rounding in single precision, of which up to
+#: 4e-7 was seen: nothing is fitted to it.
+QUIET = 1e-6
+#: With more than this part of the largest value left nothing is foretold either.
+LOUD = 0.01
+#: The most that the rounding of a run in single precision adds to the sum of a record, as a part of the
+#: largest value of its spectrum. It comes from the update of the fields, step by step while the signal is
+#: strong. On cables, a line between two shorts and six published models it was up to 3e-7 on the GPU, and
+#: 1.5e-8 to 4e-7 on the CPU, which adds in another order.
+ROUNDING = 4e-7
+
+
+def ringing(v: np.ndarray, times: np.ndarray, after: float, top: float, part: int = 3,
+            to_come: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """The decaying exponentials with which the records of a run end.
+
+    Once the pulse is over, whatever is read at a port is a sum of them, the same ones at all ports: the
+    natural frequencies of the structure. The matrix pencil method (Hua and Sarkar, IEEE Trans. Acoust. Speech
+    Signal Process. 38, 814, 1990) finds them in the second half of the record, or where that is long in its
+    last :data:`FIT_SAMPLES` samples at five to a period of ``top``.
+
+    Args:
+        v: ``(n, K)`` records at the times ``times``, evenly spaced.
+        after: When the pulse is over, in seconds.
+        top: The highest frequency that rings, in Hz.
+        part: The fit is for at most one exponential to this many samples.
+        to_come: ``(n,)``, where it is known, what the integral of each record over all later times is, in
+            volt seconds. The amplitudes then have it, with the least change to how they fit the samples.
+
+    Returns:
+        ``(rate, amplitude)``: after the last time ``T`` of the record it goes on as
+        ``sum_q amplitude[q, :] exp(rate[q] (t - T))``, with ``rate`` in 1/s.
+
+    Raises:
+        ValueError: the record is too short to say how it goes on.
+    """
+    from openem.resonance import _rates
+
+    v, t = np.atleast_2d(_samples(v)), np.asarray(times, dtype=np.float64)
+    step = float(t[1] - t[0])
+    free = _free(t, after)
+    if free < 24:
+        raise ValueError("the record ends too soon after the pulse")
+    every = max(1, min(int(1.0 / (5.0 * top * step)), 4 * free // FIT_SAMPLES))
+    count = min(free // every, FIT_SAMPLES)
+    start = t.size - count * every
+    thin = v[:, start:].reshape(len(v), count, every).mean(axis=2)
+    if not thin.any():
+        return np.zeros(0, dtype=np.complex128), np.zeros((0, len(v)), dtype=np.complex128)
+    loud = np.argsort(-np.abs(thin).max(axis=1))[:FIT_PORTS]
+    z = _rates(thin[loud], count // part, 1e-6)
+    rate = np.log(z[(np.abs(z) < 1.0) & (np.abs(z) > 1e-9)]) / (every * step)
+    # a sample is the mean over ``every`` of them; the amplitudes are those at the end of the record
+    turn = np.exp(np.outer(step * every * np.arange(count), rate))
+    turn = turn * np.exp(np.outer(step * np.arange(every), rate)).mean(axis=0)
+    amplitude = np.linalg.lstsq(turn, thin.T.astype(np.complex128), rcond=None)[0]
+    at_end = np.exp(rate * (t[-1] - t[start]))
+    if to_come is not None and rate.size:
+        each = at_end * 0.5 * step / np.tanh(-0.5 * step * rate)        # of each exponential from there on
+        r = np.linalg.qr(turn, mode="r")
+        change = np.linalg.lstsq(r, np.linalg.lstsq(r.conj().T, each.conj(), rcond=None)[0], rcond=None)[0]
+        amplitude = amplitude + np.outer(change, to_come - each @ amplitude) / (each @ change)
+    return rate, amplitude * at_end[:, None]
+
+
+def _free(t: np.ndarray, after: float) -> int:
+    """How many samples at the end of a record :func:`ringing` looks at."""
+    return t.size - max(int(np.searchsorted(t, after)), t.size // 2)
+
+
+def later(rate: np.ndarray, amplitude: np.ndarray, last: float, dt: float, freqs: np.ndarray,
+          first: int = 1) -> np.ndarray:
+    """``(n, nf)`` sum of ``v(t) exp(-j w t)`` over the steps ``t = last + m dt`` from ``m = first`` on, where
+    the record that ended at ``last`` goes on as :func:`ringing` says: a geometric series."""
+    w = 2j * np.pi * np.atleast_1d(np.asarray(freqs, dtype=np.float64))
+    grow = (rate[:, None] - w) * dt
+    return (amplitude.T @ (np.exp(first * grow) / -np.expm1(grow))) * np.exp(-w * last)
+
+
+def rest(rate: np.ndarray, amplitude: np.ndarray, last: float, dt: float, freqs: np.ndarray) -> np.ndarray:
+    """``(n, nf)``, what the transform of :func:`half_step_average` of a record lacks that ended at ``last``
+    and goes on as :func:`ringing` says."""
+    half = 1j * np.pi * np.atleast_1d(np.asarray(freqs, dtype=np.float64)) * dt
+    return (np.cosh(half) * later(rate, amplitude, last, dt, freqs)
+            + 0.5 * amplitude.sum(axis=0)[:, None] * np.exp(-half - 2.0 * half * last / dt))
+
+
+def foretold(v: np.ndarray, times: np.ndarray, dt: float, freqs: np.ndarray, after: float,
+             top: float, balanced: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """:func:`ringing` with how far it can be trusted: ``(rate, amplitude, offset, others)``.
+
+    ``others``, ``(2, n, nf)``, is what two other fits make of :func:`rest`, less what this one makes of it:
+    one with more exponentials, and one that has not seen the last twentieth of what follows the pulse. Their
+    largest size is that of the largest error, at most 2.1 times too small in the 13 published
+    models it was held against. At one frequency it can be far too small: 5e-6 for 9e-5 where a coplanar line
+    still rings in a resonance narrower than 0.25 GHz, too weakly to be fitted. Where the record has
+    fallen below :data:`QUIET` the ringing is over: no exponentials, and zeros.
+
+    ``balanced`` says that the pulse has no part at 0 Hz. Then no record of a passive structure has one: with
+    what follows, its sum is zero. What it is instead has two causes. The fit is wrong by so much, and its
+    amplitudes are put right; or rounding added it while the signal was strong (:data:`ROUNDING`), and then
+    ``offset``, ``(n, nf)``, takes it out of the transform, in the middle of the signal. It is divided between
+    the two as the squares of how large each can be. Rounding also leaves a charge on metal that nothing
+    grounds, such as the inner conductor of a line that ends in absorbers: a level that stays at the end of a
+    record and has the sign of the sum is taken out from the middle of the signal on.
+
+    Where the sum is more than both explain, something discharges so slowly that the record does not show it:
+    a capacitor of 10 nF behind 50 ohm takes half a microsecond. Nothing is changed then, and ``others`` has
+    the most that can be missing: the sum, or what a slow decay has that starts where the record ends. A
+    slower one cannot be told from rounding, and ``offset`` is then wrong by as much as rounding can be.
+
+    A field at the cut-off of a guide is no sum of exponentials, it falls as a power of time. The fit brings a
+    straight guide of 100 mm nearer to the truth after 20 ns, and ``others`` says far too little of what is
+    still wrong there, 3e-6 where the power is off by 0.018.
+
+    Raises:
+        ValueError: as :func:`ringing`, and where more than :data:`LOUD` is left."""
+    v, t = np.atleast_2d(_samples(v)), np.asarray(times, dtype=np.float64)
+    freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
+    free, last, size = _free(t, after), float(t[-1]), np.abs(v)
+    left = size[:, -max(2, free // 10):].max() / size.max()
+    if left > LOUD:
+        raise ValueError("most of the signal is still to come")
+    cut = t.size - max(1, free // 20)
+    end = float(t[cut - 1])
+    rows = np.append(freqs, 0.0)                                                   # the last one is the sum
+    seen = sampled_average_transform(v, t, dt, rows)
+    unseen = sampled_average_transform(v[:, cut - 1:], t[cut - 1:] - end, dt, rows) * np.exp(
+        -2j * np.pi * rows * end)
+
+    def fits(extra):
+        """The three fits with what else has to follow, and what each makes of the rest of the record."""
+        less, one, more = (None if extra is None else -dt * (x[:, -1] + extra) for x in (
+            seen - unseen, seen, seen))
+        found = [ringing(v, t, after, top, 3, one), ringing(v, t, after, top, 2, more),
+                 ringing(v[:, :cut], t[:cut], after, top, 3, less)]
+        what = [rest(*found[0], last, dt, rows), rest(*found[1], last, dt, rows),
+                rest(*found[2], end, dt, rows) - unseen]
+        return found[0], what[0], np.stack(what[1:]) - what[0]
+
+    if free >= 24 and left < QUIET:
+        rate, amplitude = np.zeros(0), np.zeros((0, len(v)))
+        ahead, others = np.zeros(seen.shape), np.zeros((2, *seen.shape))
+    else:
+        (rate, amplitude), ahead, others = fits(None)
+    offset = np.zeros(seen.shape, dtype=np.complex128)
+    if balanced:
+        wrong, unsure = (seen + ahead)[:, -1], np.abs(others[:, :, -1]).max(axis=0)
+        rounded = ROUNDING * np.abs(seen).max()
+        middle = float((size @ t).sum() / max(size.sum(), 1e-300))
+        still = (rate.size == 0) * v[:, -max(2, free // 10):].mean(axis=1) * (last - middle) / dt
+        still = np.where(np.abs(wrong - still) < np.abs(wrong), still, 0.0)
+        wrong = wrong - still
+        if np.all(np.abs(wrong) <= np.hypot(rounded, 4 * unsure)):
+            extra = -wrong * rounded ** 2 / np.maximum(rounded ** 2 + unsure ** 2, 1e-300)
+            if rate.size:
+                (rate, amplitude), ahead, others = fits(extra)
+            offset = extra[:, None] * np.exp(-2j * np.pi * rows * middle) - still[:, None] * np.sinc(
+                rows * (last - middle)) * np.exp(-1j * np.pi * rows * (last + middle))
+        else:
+            level = size[:, -max(2, free // 10):].max(axis=1, keepdims=True)
+            most = np.minimum(np.abs(wrong)[:, None], level / (2 * np.pi * np.maximum(rows, 1e-3) * dt))
+            turned = (-1.0) ** np.arange(len(v))[:, None]        # whatever the sign of one to the next
+            others = others + np.stack([most, most * turned])
+    return rate, amplitude, offset[:, :-1], others[:, :, :-1]
 
 
 def input_impedance(v_bar: np.ndarray, vs_hat: np.ndarray, impedance: float) -> np.ndarray:

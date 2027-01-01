@@ -168,7 +168,11 @@ sources      instead of ports, for scattering and optics:
               of incidence (p, TM); along the other axis, across it (s, TE). The angle is that
               of the middle of the band: the cells keep one phase between them at every
               frequency, so the wave is steeper at lower frequencies, and a steep angle needs a
-              narrow band (an error names the widest one).
+              narrow band (an error names the widest one). "towards": 30 in place of an axis is the
+              azimuth in degrees of the way it is tilted, from the first of the two axes across
+              the wave to the second (from x to y for a wave along z, x to z along y, y to z along
+              x). The polarization is then "p" or "s": the electric field in the plane of incidence
+              or across it.
              {"type": "plane_wave", "axis": "x", "direction": "+", "polarization": "z",
               "box": "auto"}  the wave that an object in open space scatters: instead of
               starting at a "position" it fills a box around the objects, and outside the box
@@ -184,6 +188,15 @@ sources      instead of ports, for scattering and optics:
              "polarization": "right" or "left" in place of an axis is a circularly polarized wave:
               with the thumb of that hand along the direction of travel, the electric field turns
               as the fingers do. Diffraction orders then also tell which way they turn.
+             {"type": "gaussian_beam", "axis": "z", "direction": "+", "center": [x, y, z0], "waist": 5,
+              "polarization": "x"}  a beam that starts from the plane z = z0, with its middle at
+              "center": its field falls to 1/e at the distance "waist" from its middle where it is
+              narrowest. "focus": 20 puts that place so far ahead along the beam (default 0: on the plane
+              itself; a negative number: behind it, so that the beam widens from the start). "angle" and
+              "towards" tilt it as a plane wave, here with "pml" on the sides across it. "uniform": "y"
+              makes it the same all along y, a "periodic" axis, as in a model of two dimensions. The beam
+              carries 1 W, so a flux is a share of its power. Its form holds for a waist wide against the
+              wavelength, and is that of the middle of the band.
              {"type": "dipole", "center": [x, y, z], "polarization": "z"}
 resonances   {} asks for the frequencies and quality factors of everything that rings in the band, in a
              cavity, a resonator, a filter or a periodic cell (the eigenmodes). It takes no sources
@@ -277,8 +290,15 @@ run          {"time": "auto", "shutoff": 1e-6}  time in seconds; the run stops e
              energy of the field has decayed to the shutoff level, as a fraction of its peak.
              At 1e-6 the S-parameters of the two built-in antennas are within 0.002 of those of
              a ten times longer decay; at the 1e-5 that Tidy3D uses by default, within 0.008.
+             "auto" is a limit: 200 periods, and the time that the pulse takes to cross the domain in
+             its slowest material and come back. When the time is up before the field has decayed, a
+             warning says how much of its energy was left.
 """
 
+#: The width of a "uniform" beam along that axis, in widths across it: without an end.
+UNIFORM = 1e6
+#: The share of the power of a beam beyond the sides of the domain from which a warning tells it.
+BEAM_CUT = 1e-3
 #: Default of ``run.shutoff``.
 SHUTOFF = 1e-6
 #: Micrometres (the length unit of a simulation) per unit of length.
@@ -778,6 +798,12 @@ def _periodic_parts(out: dict, phase: dict) -> None:
         if len(out["sources"]) > 1:
             raise SpecError(f"sources[{i}]: a plane wave at an angle has to be the only source, "
                             "because it sets the phase between the cells")
+    for i, s in enumerate(out["sources"]):
+        for a in across(s["axis"]) if s["type"] == "gaussian_beam" else ():
+            if (bnd[a][0] == "periodic") != (a == s.get("uniform")):
+                raise SpecError(
+                    f'sources[{i}]: a "periodic" axis repeats a beam from cell to cell, so the beam '
+                    f'has to be "uniform" along it, and along no other axis; boundaries.{a} is {bnd[a]}')
     kept = {}
     for a, v in phase.items():
         degrees = _num(v, f"boundaries.phase.{a}")
@@ -804,6 +830,69 @@ def _periodic_parts(out: dict, phase: dict) -> None:
         if not out["ports"] and not waves:
             raise SpecError(f"monitors[{i}]: a diffraction monitor gives shares of the power "
                             "of a plane wave or of a driven port; this simulation has neither")
+
+
+def _tilted_entry(s: dict, path: str, axis: str, what: str) -> dict:
+    """The entries "angle" and "towards" of the source ``s`` along ``axis``, checked; nothing for one head
+    on, which is written without them."""
+    angle = _num(s.get("angle", 0.0), f"{path}.angle")
+    if abs(angle) > ANGLE_MAX:
+        raise SpecError(f"{path}.angle: {what} may be tilted {ANGLE_MAX:g} degrees "
+                        f"from its axis at most, got {angle:g}")
+    towards = s.get("towards")
+    if isinstance(towards, str):
+        if _choice(towards, f"{path}.towards", "xyz") == axis:
+            raise SpecError(f"{path}.towards: {what} is tilted towards one of the two "
+                            "axes across its own")
+    elif "towards" in s:
+        towards = _num(towards, f"{path}.towards") % 360.0
+    if angle == 0.0:
+        return {}
+    if "towards" not in s:
+        raise SpecError(f'{path}: {what} at an angle needs "towards", the axis '
+                        "its direction of travel is tilted towards")
+    return {"angle": angle, "towards": towards}
+
+
+def _across(s: dict, path: str) -> str:
+    """The polarization of the plane wave ``s`` whose other entries are checked: an axis, a sense of rotation,
+    or, for a wave that is tilted towards an angle in degrees, "p" or "s"."""
+    given, towards = s["polarization"], s.get("towards")
+    if towards is not None and not isinstance(towards, str):
+        if given in (("x", "y", "z") if s.get("angle", 0.0) else ("p", "s")):
+            raise SpecError(
+                f'{path}: with "towards" in degrees the polarization of a tilted wave is "p" (the '
+                'electric field in the plane of incidence), "s" (across it), "right" or "left"; '
+                "without a tilt it is an axis")
+    elif given in ("p", "s"):
+        if towards is None:
+            raise SpecError(f'{path}: the polarization "{given}" needs "towards", '
+                            "which gives the plane of incidence")
+        return towards if given == "p" else next(a for a in "xyz" if a not in (s["axis"], towards))
+    return given
+
+
+def _beam(s: dict, path: str) -> dict:
+    """The source "gaussian_beam" ``s`` of a description, checked and with its defaults."""
+    _keys(s, path, ("type", "axis", "direction", "center", "waist", "focus", "polarization", "angle",
+                    "towards", "uniform"), ("axis", "center", "waist", "polarization"))
+    src = {"type": "gaussian_beam", "axis": _choice(s["axis"], f"{path}.axis", "xyz"),
+           "direction": _choice(s.get("direction", "+"), f"{path}.direction", "+-"),
+           "center": _vec(s["center"], f"{path}.center"),
+           "waist": _num(s["waist"], f"{path}.waist", above=0.0),
+           "focus": _num(s.get("focus", 0.0), f"{path}.focus"),
+           "polarization": _choice(s["polarization"], f"{path}.polarization", "xyz")}
+    if src["polarization"] == src["axis"]:
+        raise SpecError(f"{path}: the polarization of a beam is across its axis")
+    if "towards" in s:
+        _choice(s["towards"], f"{path}.towards", "xyz")
+    src.update(_tilted_entry(s, path, src["axis"], "a beam"))
+    if "uniform" in s:
+        if _choice(s["uniform"], f"{path}.uniform", "xyz") in (src["axis"], src.get("towards")):
+            raise SpecError(f"{path}.uniform: a beam can only be the same along an axis that it does not "
+                            "travel along")
+        src["uniform"] = s["uniform"]
+    return src
 
 
 def normalize(spec: dict) -> dict:
@@ -896,8 +985,10 @@ def normalize(spec: dict) -> dict:
     for i, s in enumerate(spec.get("sources", []) or []):
         path = f"sources[{i}]"
         kind = _choice(s.get("type") if isinstance(s, dict) else None, f"{path}.type",
-                       ("plane_wave", "dipole"))
-        if kind == "plane_wave":
+                       ("plane_wave", "gaussian_beam", "dipole"))
+        if kind == "gaussian_beam":
+            src = _beam(s, path)
+        elif kind == "plane_wave":
             _keys(s, path, ("type", "axis", "direction", "position", "box", "polarization", "angle",
                             "towards"),
                   ("axis", "polarization"))
@@ -910,21 +1001,11 @@ def normalize(spec: dict) -> dict:
                    **({"position": _num(s["position"], f"{path}.position")} if "position" in s else
                       {"box": _box_entry(s["box"], f"{path}.box")}),
                    "polarization": _choice(s["polarization"], f"{path}.polarization",
-                                           ("x", "y", "z", *TURNS))}
+                                           ("x", "y", "z", "p", "s", *TURNS))}
             if src["polarization"] == src["axis"]:
                 raise SpecError(f"{path}: the polarization of a plane wave is across its axis")
-            angle = _num(s.get("angle", 0.0), f"{path}.angle")
-            if abs(angle) > ANGLE_MAX:
-                raise SpecError(f"{path}.angle: a plane wave may be tilted {ANGLE_MAX:g} degrees "
-                                f"from its axis at most, got {angle:g}")
-            if "towards" in s and _choice(s["towards"], f"{path}.towards", "xyz") == src["axis"]:
-                raise SpecError(f"{path}.towards: a plane wave is tilted towards one of the two "
-                                "axes across its own")
-            if angle != 0.0:               # a wave head on is written as it always was
-                if "towards" not in s:
-                    raise SpecError(f'{path}: a plane wave at an angle needs "towards", the axis '
-                                    "its direction of travel is tilted towards")
-                src.update(angle=angle, towards=s["towards"])
+            src.update(_tilted_entry(s, path, src["axis"], "a plane wave"))
+            src["polarization"] = _across(s, path)
         else:
             _keys(s, path, ("type", "center", "polarization"), ("center", "polarization"))
             src = {"type": kind, "center": _vec(s["center"], f"{path}.center"),
@@ -944,8 +1025,8 @@ def normalize(spec: dict) -> dict:
         out["resonances"] = _resonances(spec["resonances"], out)
     elif not out["ports"] and not out["sources"]:
         raise SpecError("nothing drives the simulation: add a port (a feed between two "
-                        "conductors), a source (plane_wave or dipole), or ask for the \"resonances\" or "
-                        "the \"modes\" of a cross-section")
+                        "conductors), a source (plane_wave, gaussian_beam or dipole), or ask for the "
+                        "\"resonances\" or the \"modes\" of a cross-section")
 
     out["monitors"] = []
     for i, m in enumerate(spec.get("monitors", []) or []):
@@ -1094,6 +1175,7 @@ def _for_elements(out: dict, msh: dict, run: dict) -> None:
     for wrong, what in (
             (any("ferrite" in p for p in used), "ferrites"),
             (dipoles, "a dipole source: drive the structure through a port"),
+            (any(s["type"] == "gaussian_beam" for s in out["sources"]), "a Gaussian beam"),
             (any("position" in s and any("pml" in sides[a] for a in "xyz" if a != s["axis"])
                  for s in out["sources"]),
              'a plane wave that starts from a plane in open space: give it a "box" around the objects'),
@@ -1478,6 +1560,13 @@ def _turning(s: dict) -> list:
     """
     if s["polarization"] not in TURNS:
         return [(s, 0.0)]
+    if not isinstance(s.get("towards", ""), str):
+        # the field in the plane of incidence, the one across it and the direction of travel are right-handed
+        # for a wave that goes to the high side, where the two axes across it and its own are (_tilt)
+        handed = (s["axis"] == "y") == (s["direction"] == "-")
+        return [({**s, "polarization": "p"}, 0.0),
+                ({**s, "polarization": "s"}, math.pi / 2 if handed == (s["polarization"] == "right")
+                 else -math.pi / 2)]
     w = "xyz".index(s["axis"])
     u, v = ("xyz"[(w + 1) % 3], "xyz"[(w + 2) % 3])[::1 if s["direction"] == "+" else -1]
     phase = {u: 0.0, v: math.pi / 2 if s["polarization"] == "right" else -math.pi / 2}
@@ -1491,16 +1580,20 @@ def _tilt(s: dict) -> dict:
     """The angles of the plane wave source of a description that arrives at an angle.
 
     A source tilts the direction of travel from the axis by ``angle_theta`` towards the first of
-    the two axes across it (``angle_phi`` 0) or the second (a quarter turn), and turns the whole
-    direction around for a wave that travels towards the low side; the description counts the
+    the two axes across it (``angle_phi`` 0), the second (a quarter turn) or a way in between, and turns
+    the whole direction around for a wave that travels towards the low side; the description counts the
     angle towards the high side of "towards" either way. ``pol_angle`` 0 is the electric field
     in the plane of incidence, a quarter turn the field across it.
     """
     theta = math.radians(s["angle"])
     first = [a for a in "xyz" if a != s["axis"]][0]
+    if isinstance(s["towards"], str):
+        phi, inside = 0.0 if s["towards"] == first else math.pi / 2, s["towards"]
+    else:
+        phi, inside = math.radians(s["towards"]), "p"
     return {"angle_theta": theta if s["direction"] == "+" else -theta,
-            "angle_phi": 0.0 if s["towards"] == first else math.pi / 2,
-            "pol_angle": 0.0 if s["polarization"] == s["towards"] else math.pi / 2,
+            "angle_phi": phi,
+            "pol_angle": 0.0 if s["polarization"] == inside else math.pi / 2,
             # one profile for the band; the solver holds the wave over it itself (openem.oblique)
             "num_freqs": 1}
 
@@ -1514,7 +1607,9 @@ def _tilted_pulse(s: dict, f_lo: float, f_hi: float, f0: float, spec: dict, note
     from openem import em
 
     theta = math.radians(s["angle"])
+    what = "a beam" if s["type"] == "gaussian_beam" else "a plane wave"
     keeps = ("It keeps its wave vector along the sides of the box" if "box" in s else
+             "It keeps its wave vector along the plane that it starts from" if what == "a beam" else
              "The cells keep one phase between them")
     unit = spec["frequency"]["unit"] if "frequency" in spec else "Hz"
     per, grazing = FREQUENCY[unit], oblique.grazing(f0, theta)
@@ -1527,7 +1622,7 @@ def _tilted_pulse(s: dict, f_lo: float, f_hi: float, f0: float, spec: dict, note
     except ValueError:
         reach = oblique.EDGE * (f0 - grazing) / oblique.REACH
         raise SpecError(
-            f"the band is too wide for a plane wave at {abs(s['angle']):g} degrees. {keeps} "
+            f"the band is too wide for {what} at {abs(s['angle']):g} degrees. {keeps} "
             "at every frequency, so the wave is steeper at lower "
             f"frequencies and runs along the surface at {grazing / per:.6g} "
             f"{unit}. Around the middle of this band, {f0 / per:.6g} {unit}, one run covers "
@@ -1536,11 +1631,89 @@ def _tilted_pulse(s: dict, f_lo: float, f_hi: float, f0: float, spec: dict, note
     if f_hi > f_lo:
         low, high = (math.degrees(float(oblique.angle(f, f0, theta))) for f in (f_lo, f_hi))
         notes.append(
-            f"plane wave: {s['angle']:g} degrees from {s['axis']} at {f0 / 1e9:.6g} GHz, the "
+            f"{what[2:]}: {s['angle']:g} degrees from {s['axis']} at {f0 / 1e9:.6g} GHz, the "
             f"middle of the band. {keeps}, so the angle changes "
             f"with the frequency: {low:.4g} degrees at {f_lo / 1e9:.6g} GHz and {high:.4g} "
             f"degrees at {f_hi / 1e9:.6g} GHz")
     return em.GaussianPulse(freq0=f0, fwidth=width)
+
+
+def _beam_source(s: dict, k: float, pulse):
+    """The beam ``s`` of a description as a source, with ``k`` um to its unit of length."""
+    from openem import em
+
+    w = "xyz".index(s["axis"])
+    plane = tuple(0 if d == w else em.inf for d in range(3))
+    # the source counts the two directions across the beam from the one it is tilted towards; without an
+    # angle that is any, and here the one in which the beam may have a width
+    towards = s.get("towards", next(a for a in "xyz" if a not in (s["axis"], s.get("uniform"))))
+    tilt = _tilt({**s, "angle": s.get("angle", 0.0), "towards": towards})
+    del tilt["num_freqs"]
+    ahead = s["focus"] * k * (-1 if s["direction"] == "+" else 1)        # counted towards the low side
+    wide = s["waist"] * k
+    return em.AstigmaticGaussianBeam(
+        center=tuple(x * k for x in s["center"]), size=plane, source_time=pulse, direction=s["direction"],
+        waist_sizes=(wide, UNIFORM * wide if "uniform" in s else wide), waist_distances=(ahead, ahead),
+        **tilt)
+
+
+def _beam_advice(s: dict, source, sim, spec: dict, d_lo, d_hi, f_lo: float) -> list:
+    """What to tell about the beam ``s``, whose source is ``source``: a waist too narrow for its formula, and
+    sides of the domain that cut it where it starts.
+
+    Raises:
+        SpecError: its plane lies outside the domain, or its waist is below half a wavelength.
+    """
+    from openem.scene.modes import _medium_at
+
+    w, unit, out = "xyz".index(s["axis"]), spec["unit"], []
+    at = np.array(s["center"])
+    if not d_lo[w] < at[w] < d_hi[w] or np.any(at < d_lo) or np.any(at > d_hi):
+        raise SpecError(f"the beam starts at {at.tolist()}, and the domain is "
+                        f"[{d_lo.tolist()} .. {d_hi.tolist()}]")
+    k = LENGTH[unit]
+    index = math.sqrt(max(complex(_medium_at(sim, source.center).eps_model(f_lo)).real, 1e-12))
+    length = C0 / f_lo / index / (k * 1e-6)
+    if s["waist"] < 0.5 * length:
+        raise SpecError(f"a beam with a waist of {s['waist']:g} {unit} is narrower than half of the longest "
+                        f"wavelength where it starts ({length:.4g} {unit}), and no such beam exists")
+    if s["waist"] < length:
+        out.append(f"beam: its waist of {s['waist']:g} {unit} is below the longest wavelength where it "
+                   f"starts ({length:.4g} {unit}). The field that is sent out is that of a wide beam, so "
+                   "further on it is not quite the beam of that formula")
+    reach = math.pi * s["waist"] ** 2 / length                     # of the narrow part, the Rayleigh length
+    spot = s["waist"] * math.hypot(1.0, s["focus"] / reach)
+    lost = 0.0
+    for d, a in enumerate("xyz"):
+        if d == w or a == s.get("uniform"):
+            continue
+        wide = spot / math.cos(math.radians(s["angle"])) if a == s.get("towards") else spot
+        for side, room in enumerate((at[d] - d_lo[d], d_hi[d] - at[d])):
+            # a wall through its middle leaves one half of it
+            if room > 1e-9 * wide or spec["boundaries"][a][side] in OPEN:
+                lost += 0.5 * math.erfc(math.sqrt(2) * room / wide)
+    if lost > BEAM_CUT:
+        out.append(f"beam: where it starts its field falls to 1/e at {spot:.4g} {unit} from its middle, and "
+                   f"{lost:.2g} of its power lies beyond the sides of the domain. Give the domain twice that "
+                   "distance on every side of the beam")
+    return out
+
+
+def _slowest(media, freq: float) -> float:
+    """The largest group index of ``media`` at ``freq``, 1 or more: how much longer than in vacuum a pulse
+    takes. Films have no inside. Metals and media at a resonance are left out: no wave gets ten wavelengths
+    far in them."""
+    from openem import em
+
+    out, near = [1.0], (0.99 * freq, freq, 1.01 * freq)
+    for m in media:
+        if isinstance(m, em.Medium2D):
+            continue
+        before, at, after = (np.array(m.eps_diagonal(f)) * np.array(m.mu_diagonal(f)) for f in near)
+        clear = (at.real > 0) & (np.abs(at.imag) < 0.1 * at.real)
+        out += [*((near[2] * np.sqrt(np.abs(after.real)) - near[0] * np.sqrt(np.abs(before.real)))[clear]
+                  / (near[2] - near[0]))]
+    return float(max(out))
 
 
 def _absorber_layers(tilted: dict | None, axis: str, f_lo: float, f0: float,
@@ -1898,6 +2071,10 @@ STRIP_CELLS_ACROSS = 3
 #: strip widths. Farther off (a probe in a waveguide, an element of an array of dipoles) it is a
 #: wire in open space, and the rule above does not apply.
 STRIP_REACH = 4.0
+#: A strip far from any conductor acts wider than drawn when the cells next to its plane are thick: a strip
+#: dipole then resonates 0.3 % low at once its width, 0.7 % at twice and 1.2 % at three and a half times.
+#: Beyond this many widths the description gets a warning.
+WIRE_BESIDE = 1.5
 #: Two free edges of metal sheets that lie closer together than the cells allow (the edge of a
 #: line above the edge of an opening in its ground plane) each keep a grid line on themselves.
 #: The description then gets a warning that asks for cells small enough to hold both, unless the
@@ -2066,7 +2243,7 @@ def _mesh_advice(spec: dict, lines: list, k: float, gaps: list = (), crowded: li
         flat = [d for d in range(3) if hi[d] - lo[d] == 0]
         if len(flat) == 1:
             sheets.append((o, flat[0], float(lo[flat[0]]), lo, hi))
-    out, told = [], set()
+    out, told, wires = [], set(), []
     for o, n, pos, lo, hi in sheets:
         name = o.get("name", "a metal sheet")
         inplane = [d for d in range(3) if d != n]
@@ -2082,10 +2259,11 @@ def _mesh_advice(spec: dict, lines: list, k: float, gaps: list = (), crowded: li
         for side, wall in enumerate(spec["boundaries"]["xyz"[n]]):
             if wall == "pec":
                 facing.append(float(lines[n][0 if side == 0 else -1]) / k)
-        if not facing or width <= 0:
+        if width <= 0:
             continue
-        other = min(facing, key=lambda q: abs(q - pos))
+        other = min(facing, key=lambda q: abs(q - pos), default=np.inf)
         if abs(other - pos) > STRIP_REACH * width:
+            wires.append((o, n, pos, lo, hi))
             continue
         x = np.asarray(lines[n]) / k
         i = int(np.argmin(np.abs(x - pos)))
@@ -2125,8 +2303,46 @@ def _mesh_advice(spec: dict, lines: list, k: float, gaps: list = (), crowded: li
                        f"{STRIP_CELLS_ACROSS} or more. Set mesh.min_cells to "
                        f"{{{json.dumps(name)}: {cells}}}.")
     return (out + _foil_advice(spec, lines, k) + _round_advice(spec, lines, k)
-            + _gap_advice(gaps, unit, k)
+            + _gap_advice(gaps, unit, k) + _wire_advice(spec, wires, lines, k, box)
             + (_edge_advice(spec, crowded, k, box, told, gaps) if crowded else []))
+
+
+def _wire_advice(spec: dict, wires: list, lines: list, k: float, box: tuple) -> list:
+    """What to set where the cells next to the plane of a narrow strip in open space are too thick for it: one
+    sentence a plane, for the narrowest strip there. ``wires``: object, normal axis, position, low, high."""
+    from openem.scene import meshing
+
+    unit, out = spec["unit"], []
+    lines = [np.asarray(x) / k for x in lines]
+    ends = np.asarray(box, dtype=np.float64) / k if len(box) else np.array([[x[0] for x in lines],
+                                                                            [x[-1] for x in lines]])
+    metals = [o for o in spec["objects"] if is_metal(o["material"], spec)]
+    boxes = [bounds(o) if o["shape"] == "box" else None for o in metals]
+    narrow = {}                                     # (axis, position) -> the narrowest strip of that plane
+    for o, n, pos, lo, hi in wires:
+        free = meshing._sheet_faces([m is o for m in metals].index(True), boxes)[1]
+        tol = 1e-9 * (ends[1] - ends[0])
+        widths = [float(hi[d] - lo[d]) for d in range(3)
+                  if all(free[d]) and lo[d] > ends[0][d] + tol[d] and hi[d] < ends[1][d] - tol[d]]
+        if widths and min(widths) < narrow.get((n, pos), (np.inf,))[0]:
+            narrow[n, pos] = (min(widths), o)
+    for (n, pos), (width, o) in narrow.items():
+        i = int(np.argmin(np.abs(lines[n] - pos)))
+        cell = float(np.max(np.diff(lines[n][max(i - 1, 0):i + 2])))
+        if cell <= WIRE_BESIDE * width:
+            continue
+        text = (f"mesh: {o.get('name', 'a metal strip')!r} is {width:.4g} {unit} wide, stands far from any "
+                f"conductor and has cells of {cell:.4g} {unit} next to it along {'xyz'[n]}, "
+                f"{cell / width:.2g} times its width. It acts wider than drawn: the resonance of a strip "
+                "dipole comes out 0.3 % low at once the width and 1.2 % low at three and a half times.")
+        if o.get("name"):                           # the two axes of its plane stay as they are
+            lo, hi = bounds(o)
+            step = np.minimum(np.minimum(hi - lo, ends[1] - ends[0]),
+                              spec["mesh"].get("max_step", {}).get(o["name"], np.inf))
+            step[n] = width / 2
+            text += f" Set mesh.max_step to {{{json.dumps(o['name'])}: {[float(f'{v:.3g}') for v in step]}}}."
+        out.append(text)
+    return out
 
 
 def _foil_advice(spec: dict, lines: list, k: float) -> list:
@@ -2865,8 +3081,9 @@ def build(spec: dict) -> Built:
                             f"[{d_lo.tolist()} .. {d_hi.tolist()}]")
 
     pulse = rf.default_source_time(freqs, ports=ports)
-    # a plane wave at an angle: the only source there is (normalize)
-    tilted = next((s for s in spec["sources"] if "angle" in s), None)
+    # a plane wave at an angle is the only source there is (normalize), of beams the steepest counts
+    tilted = max((s for s in spec["sources"] if "angle" in s), key=lambda s: abs(s["angle"]), default=None)
+    beams = [s for s in spec["sources"] if s["type"] == "gaussian_beam"]
     if tilted is not None:
         pulse = _tilted_pulse(tilted, f_lo, f_hi, f0, spec, notes)
     if any(s["polarization"] in TURNS for s in spec["sources"]):
@@ -2905,6 +3122,8 @@ def build(spec: dict) -> Built:
                                         **(_tilt(s) if "angle" in s else {
                                             "pol_angle": 0.0 if s["polarization"] == first
                                             else np.pi / 2})))
+        elif s["type"] == "gaussian_beam":
+            sources.append(_beam_source(s, k, late))
         else:
             sources.append(em.PointDipole(center=tuple(np.array(s["center"]) * k),
                                           polarization="E" + s["polarization"],
@@ -2916,7 +3135,8 @@ def build(spec: dict) -> Built:
     for d, a in enumerate("xyz"):
         low, high = spec["boundaries"][a]
         turns = spec["boundaries"].get("phase", {}).get(a, 0.0) / 360.0
-        if tilted is not None and a == tilted["towards"] and low == "periodic":
+        if (tilted is not None and low == "periodic" and a != tilted["axis"]
+                and (a == tilted["towards"] or not isinstance(tilted["towards"], str))):
             # the phase the wave has across the cell at the middle of the band, as Tidy3D
             # counts it
             turns = float(em.Boundary.bloch_from_source(
@@ -2924,6 +3144,7 @@ def build(spec: dict) -> Built:
                 medium=background if held is None else _medium(
                     _entered(tilted, held, spec, others, d_lo, d_hi), spec, (f_lo, f_hi))
             ).minus.bloch_vec)
+            turns = turns if abs(turns) > 1e-12 else 0.0                    # across the way it is tilted
         if turns:
             edges[a] = em.Boundary.bloch(bloch_vec=turns)
             notes.append(f"boundaries: the fields of two neighbouring cells along {a} differ in "
@@ -2948,7 +3169,7 @@ def build(spec: dict) -> Built:
                 starts, sorted(cell),
                 lambda f: (f"{f / FREQUENCY[unit]:.4g} {unit}" if in_hz
                            else f"a wavelength of {C0 / f / (k * 1e-6):.4g} {unit}"), fem))
-    if tilted is not None and held is None:
+    if tilted is not None and held is None and not beams:
         w = "xyz".index(tilted["axis"])
         inside = [called(i) for i, o in enumerate(spec["objects"])
                   if bounds(o)[0][w] < tilted["position"] < bounds(o)[1][w]
@@ -3053,6 +3274,9 @@ def build(spec: dict) -> Built:
         if tilted is not None:
             # longer by what the pulse is longer than the longest one of a wave head on
             time += max(0.0, _duration(pulse.fwidth) - _duration(0.1 * f0))
+        # and not before the whole pulse has crossed a wide domain, and back
+        slowest = _slowest([background, *(st.medium for st in structures)], f0)
+        time = max(time, _duration(pulse.fwidth) + 2 * float(np.linalg.norm(size)) * k * 1e-6 * slowest / C0)
         if port_ends:
             time += _duration(pulse.fwidth)
     # Metal is a staircase unless the mesh asks for the conformal treatment
@@ -3060,7 +3284,8 @@ def build(spec: dict) -> Built:
     # that would only add time steps.
     # what the solver is asked to hold over the whole band
     over_band = {key: [f_lo, f_hi] for key, wanted in (
-        (wideband.BAND, spec.get("loss") == "wideband"), (oblique.BAND, tilted is not None and held is None))
+        (wideband.BAND, spec.get("loss") == "wideband"),
+        (oblique.BAND, tilted is not None and not beams and held is None))
         if wanted}
     conformal = spec["mesh"]["conformal"]
     if conformal:
@@ -3078,6 +3303,8 @@ def build(spec: dict) -> Built:
                         grid_spec=em.GridSpec.uniform(dl=float(np.max(size)) * k / 10),
                         **({"attrs": {ATTRS_KEY: over_band}} if over_band else {}))
 
+    for s, source in zip(beams, sources if beams else ()):
+        warnings += _beam_advice(s, source, sim, spec, d_lo, d_hi, f_lo)
     elements = [_lumped(e, k) for e in spec.get("elements", ())]
     if fem:
         sim = sim.updated_copy(lumped_elements=elements, grid_spec=em.GridSpec.uniform(
@@ -3131,7 +3358,9 @@ def build(spec: dict) -> Built:
     try:
         sim = meshing.auto_grid(sim, msh["cells_per_wavelength"], freq_max=f_hi,
                                 grading=msh["grading"], min_cells=msh["min_cells"],
-                                extra_regions=regions, max_cells=msh["max_cells"],
+                                # the cells along an axis that gets one of them count below
+                                extra_regions=regions, max_cells=msh["max_cells"] * 10 ** (
+                                    4 if "one_cell" in msh else 0),
                                 edge_correction=msh["edge_correction"], gap_cells=gap_cells)
     except mesh.MeshError as exc:
         raise SpecError(f"mesh: {exc}") from exc
@@ -3145,6 +3374,11 @@ def build(spec: dict) -> Built:
     if "one_cell" in msh:
         _check_through(spec, center, size)
         sim = _equal_cells(sim, msh["one_cell"], center, size, k, 1)
+        cells = sim.grid.num_cells
+        if math.prod(cells) > msh["max_cells"]:
+            raise SpecError(f"mesh: the grid would have {' x '.join(str(n) for n in cells)} cells, more than "
+                            f"the limit of {msh['max_cells']:.3g}; use fewer cells per wavelength or a "
+                            "smaller domain")
     warnings += _across_a_period(sim, spec, ports)
     if spec["run"]["time"] == "auto" and "resonances" not in spec and "modes" not in spec:
         allowed = min(time, (MOST_STEPS - 2) * sim.dt)

@@ -31,6 +31,7 @@ function freqUnit(fmax) {
   for (const [scale, name] of [[1e12, "THz"], [1e9, "GHz"], [1e6, "MHz"], [1e3, "kHz"]]) if (fmax >= scale) return { scale, name };
   return { scale: 1, name: "Hz" };
 }
+const hertz = (f) => { const u = freqUnit(f); return `${num(f / u.scale, 3)} ${u.name}`; };
 function node(tag, attrs = {}, ...children) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -608,12 +609,14 @@ class Viewer {
           for (const sh of cutBox(lo, hi, a, b, n, this.pos, tol)) { this.path(g, sh); g.stroke(); }
         } else across(src.axis, src.position);
         if (d === n) continue;
-        // the way the wave travels: an arrow from the middle of its plane, tilted where it arrives at an angle
+        // the way the wave travels: an arrow from the middle of its plane or of the beam, tilted where it arrives at an angle
         const th = (src.angle || 0) * Math.PI / 180, along = (src.direction === "-" ? -1 : 1) * Math.cos(th);
-        const tilt = (ax) => (src.towards === AX[ax] ? Math.sin(th) : 0);
+        const turn = (src.towards * Math.PI) / 180, first = d === 0 ? 1 : 0;      // in degrees, or NaN for an axis
+        const tilt = (ax) => Math.sin(th) * (Number.isNaN(turn) ? +(src.towards === AX[ax])
+          : ax === first ? Math.cos(turn) : Math.sin(turn));
         const [du, dv] = d === a ? [along, tilt(b)] : [tilt(a), along];
-        const x0 = d === a ? this.X(start) : (this.X(dom[0]) + this.X(dom[1])) / 2;
-        const y0 = d === b ? this.Y(start) : (this.Y(dom[2]) + this.Y(dom[3])) / 2;
+        const [mu, mv] = src.type === "gaussian_beam" ? [src.center[a], src.center[b]] : [(dom[0] + dom[1]) / 2, (dom[2] + dom[3]) / 2];
+        const x0 = this.X(d === a ? start : mu), y0 = this.Y(d === b ? start : mv);
         arrow(x0, y0, du, dv);
       }
     }
@@ -1368,16 +1371,19 @@ function renderResults() {
   if (stt.state !== "done" || !d.results) return;
 
   const res = d.results, plots = node("div", { class: "plots" });
+  if (res.left) out.append(node("p", { class: "note bad", text: t("c.res.left", { part: num(100 * res.left, 2) }) }));
   if (res.freq || res.flux.length || (res.diffraction || []).length) out.append(node("p", { class: "note", text: t("c.res.chart.help") }));
   if (res.freq) {
     const fu = freqUnit(Math.max(...res.freq)), x = res.freq.map((f) => f / fu.scale), colors = ["--s1", "--s2", "--s3", "--s4"];
     const sFig = sFigure(res, x, fu);
     plots.append(sFig);
-    // the run ended before the structure had rung down: say by how much the curves may be off
+    // the run ended before the structure had rung down: say by how much the curves may be off, and where
     const caution = (fig, v) => {
       if (v.truncation > 1e-2) {
         fig.append(node("figcaption", { class: "bad",
-          text: t(v.decayed ? "c.res.tail.shutoff" : "c.res.tail", { err: num(v.truncation, 2) }) }));
+          text: t(v.sure ? "c.res.tail.low" : v.decayed ? "c.res.tail.shutoff" : "c.res.tail",
+            { err: num(v.truncation, 2), f: v.sure ? hertz(v.sure) : "",
+              low: v.lower ? hertz(v.lower[0]) : "", ns: v.lower ? num(1e9 * v.lower[1], 2) : "" }) }));
       }
     };
 
@@ -1421,10 +1427,12 @@ function renderResults() {
   if (res.incidence) {
     const inc = res.incidence, fu = freqUnit(Math.max(...inc.freq)), last = inc.freq.length - 1;
     const at = (k) => ({ a: num(inc.angle[k], 4), f: num(inc.freq[k] / fu.scale, 5) });
-    const lo = at(0), hi = at(last);
+    const lo = at(0), hi = at(last), others = [...AX].filter((a) => a !== inc.axis);
+    const towards = typeof inc.towards === "number"
+      ? t("c.res.azimuth", { deg: num(inc.towards, 4), first: others[0], second: others[1] }) : inc.towards;
     out.append(node("p", { class: "note", text: last > 0
-      ? t("c.res.incidence", { axis: inc.axis, towards: inc.towards, a0: lo.a, f0: lo.f, a1: hi.a, f1: hi.f, unit: fu.name })
-      : t("c.res.incidence.one", { axis: inc.axis, towards: inc.towards, a0: lo.a, f0: lo.f, unit: fu.name }) }));
+      ? t("c.res.incidence", { axis: inc.axis, towards, a0: lo.a, f0: lo.f, a1: hi.a, f1: hi.f, unit: fu.name })
+      : t("c.res.incidence.one", { axis: inc.axis, towards, a0: lo.a, f0: lo.f, unit: fu.name }) }));
   }
   for (const dd of res.diffraction || []) out.append(orders(dd));
   if (res.rings) out.append(rings(res.rings));

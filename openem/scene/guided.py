@@ -121,6 +121,7 @@ class Cut:
     cut: tuple | None = None     # the parts of edges and faces outside round or slanted conductors
     magnets: object = None       # the simulation with its conductors, when magnetic media reach the plane
     walls: tuple | None = ()     # what :func:`_lossy_walls` gives
+    dt: float | None = None      # the time step, for the modes of the solver in time (:func:`solve`)
 
     def eps(self, freq: float) -> tuple:
         """The permittivities at the positions of Eu, Ev and Ew."""
@@ -275,7 +276,11 @@ def _azimuth(phi: float, normal: int) -> float:
 def solve(this: Cut, spec, freq: float, direction: str = "+") -> waveguide.Modes:
     """The modes of a cross-section at one frequency (Hz), as ``spec`` (a ``ModeSpec``) orders
     them: over all its cells, also those behind a mirror plane, and with 1 W in the whole plane.
-    ``direction`` says which way along the waveguide they travel."""
+    ``direction`` says which way along the waveguide they travel.
+
+    The leapfrog takes a wave of the frequency ``f`` for one of ``sin(pi f dt) / (pi dt)``, which puts
+    the cut-off of a guide a little higher. With a time step ``this.dt`` the modes are those at that
+    frequency, and ``n_eff`` still counts in ``2 pi f / c``."""
     if spec.angle_rotation:
         raise NotImplementedError("ModeSpec.angle_rotation is not available: leave it False, and the "
                                   "tilted waveguide is solved on the plane as it lies")
@@ -294,14 +299,17 @@ def solve(this: Cut, spec, freq: float, direction: str = "+") -> waveguide.Modes
     theta, phi = float(spec.angle_theta), _azimuth(float(spec.angle_phi), s.normal)
     if theta < 0:
         theta, phi = -theta, phi + np.pi
+    counted = freq if this.dt is None else float(np.sin(np.pi * freq * this.dt) / (np.pi * this.dt))
     modes = waveguide.solve(
-        *this.lines, eps, freq, num_modes=int(spec.num_modes), target_index=spec.target_neff,
+        *this.lines, eps, counted, num_modes=int(spec.num_modes), target_index=spec.target_neff,
         symmetry=tuple(m or b for m, b in zip(s.mirror, s.below)), upper=s.above, pml=pml,
         pec=this.pec, cut=this.cut, mu=this.mu(freq),
         bend_radius=None if bend is None else float(bend) * UM,
         bend_axis=None if bend is None else place.index(int(spec.bend_axis)),
         angle_theta=theta, angle_phi=phi,
         direction=direction, group_index=group, deps_dfreq=slope, dmu_dfreq=slope_mu)
+    if this.dt is not None:
+        modes = replace(modes, freq=freq, n_eff=modes.n_eff * counted / freq)
     modes = _with_a_watt(this, _whole(modes, s), freq)
     modes = _picked(modes, _order(this, modes, spec)[0])
     pair = getattr(spec, "turned_pair", None)
@@ -772,6 +780,9 @@ def monitor_data(sim, grid, mon, raw, sampled):
 
     freqs = np.atleast_1d(np.asarray(mon.freqs, dtype=np.float64))
     this = cut(sim, grid, mon)
+    of_port = str(mon.name).startswith(NAME_PREFIX)
+    if of_port:
+        this = replace(this, dt=float(sim.dt))
     modes = over_frequencies(this, mon.mode_spec, freqs)
     amps = amplitudes(this, modes, backward(this, mon.mode_spec, freqs, modes), freqs, *plane_fields(this, raw, sampled), mon.conjugated_dot_product)
     for f, (freq, here) in enumerate(zip(freqs, modes)):
@@ -779,7 +790,7 @@ def monitor_data(sim, grid, mon, raw, sampled):
         if turn is not None:
             amps["+"][:, f] *= turn
             amps["-"][:, f] /= turn
-        if str(mon.name).startswith(NAME_PREFIX):       # of a wave port: what goes in comes out
+        if of_port:                                     # what goes in comes out
             for sign in "+-":
                 amps[sign][:, f] *= np.sqrt(_power_on_cells(this, here, float(freq)))
     kept = mon.store_fields_direction

@@ -28,6 +28,8 @@ from openem.fem import mesh as meshing
 from openem.fem import problem as equations
 from openem.fem.assembly import Layers
 from openem.fem.fields import Points
+from openem.fem.guide import MORE
+from openem.fem.sweep import over_a_band
 from openem.ports import LumpedPort
 from openem.scene import projection, waves, wideband
 from openem.waveports import WavePort
@@ -39,6 +41,8 @@ PROJECTED = 50
 PATCH = 0.2
 #: Solutions that a sweep over many frequencies begins with
 FIRST = 5
+#: Frequencies of a band at which the modes of wave ports are found at least
+GUIDED = 9
 #: With an element shorter than this part of the wavelength over 2 pi the potentials of
 #: :mod:`openem.fem.space` are used. They take a tenth more memory and the same time, lose no digits at low
 #: frequencies, and single precision suffices for the factors however small the elements are.
@@ -689,29 +693,48 @@ class _Ports:
         self.halved = [math.prod(2.0 if sign < 0 else 0.5 for a, sign in enumerate(sim.symmetry)
                                  if sign and a != ports[n].axis) for n in self.guides]
         self.lines = {ports[n].name: {} for n in self.guides}
+        self.least = None                             # modes to look for on each cross-section of a band
+        self.known, self.signs = {}, {}
 
     def __call__(self, freq: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """The unknowns for each driven port, with 1 V of source or 1 W of a wave that enters, the voltages of
         the lumped ports and the amplitudes of the waves that leave the others, each ``(ports, cases)``."""
-        problem, r = self.problem, self.resistances
+        problem, waves = self.problem, self.entering(freq)
         # the source is a current along the surface, so that the meshed part of a port has its part
-        sides = problem.sources(freq, self.flows, np.conj(self.sources(freq))[self.lumped], r)
+        sides = problem.sources(freq, self.flows, np.conj(self.sources(freq))[self.lumped], self.resistances)
         leaving = np.empty((len(self.guides), sides.shape[1]), dtype=np.complex128)
         if len(self.guides):
-            names, share = [self.ports[n].name for n in self.guides], self.shares[self.guides, None]
-            waves, modes, parts = np.conj(self.sources(freq))[self.guides] / share, [], []
-            rows = [[names.index(p.name) for p in on] for on in self.planes]
-            for on, section in zip(self.planes, self.sections):
-                modes.append(problem.guided(freq, section, max(p.mode_index + (p.polarization is not None)
-                                                               for p in on),
-                                            max(p.near_index or 0.0 for p in on)))
-                parts.append(np.array([self._taken(p, section, modes[-1], freq) for p in on]))
-            found, out = problem.fed(freq, modes, [p.T @ waves[n] for p, n in zip(parts, rows)], sides)
-            for n, part, each in zip(rows, parts, out):
-                leaving[n] = np.conj(part @ each) * share[n]
+            modes = self.modes(freq)
+            found, out = problem.fed(freq, [m for _, m, _ in modes], [p.T @ waves[n] for n, _, p in modes],
+                                     sides)
+            for (n, _, part), each in zip(modes, out):
+                leaving[n] = part @ each
         else:
             found = problem.solve(freq, sides)
-        return found, self.shares[self.lumped, None] * np.conj(self.flows.T @ found), leaving
+        return found, self.shares[self.lumped, None] * np.conj(self.flows.T @ found), self.left(leaving)
+
+    def entering(self, freq: float) -> np.ndarray:
+        """The waves that enter through the wave ports, as amplitudes at the whole cross-section and with the
+        time dependence of the fields, ``(wave ports, cases)``."""
+        return np.conj(self.sources(freq))[self.guides] / self.shares[self.guides, None]
+
+    def left(self, leaving: np.ndarray) -> np.ndarray:
+        """Waves that leave through the wave ports, from amplitudes like those of :meth:`entering`."""
+        return np.conj(leaving) * self.shares[self.guides, None]
+
+    def modes(self, freq: float) -> list[tuple]:
+        """For every cross-section the numbers of its wave ports, its modes, and how much of each of them is
+        in the waves of these ports, ``(ports, modes)``."""
+        if freq not in self.known:
+            names, out = [self.ports[n].name for n in self.guides], []
+            for on, section, least in zip(self.planes, self.sections, self.least or [0] * len(self.planes)):
+                modes = self.problem.guided(
+                    freq, section, max(least, *(p.mode_index + (p.polarization is not None) for p in on)),
+                    max(p.near_index or 0.0 for p in on))
+                out.append(([names.index(p.name) for p in on], modes,
+                            np.array([self._taken(p, section, modes, freq) for p in on])))
+            self.known[freq] = out
+        return self.known[freq]
 
     def _taken(self, port: WavePort, section, modes, freq: float) -> np.ndarray:
         """How much of each mode of its cross-section is in the wave of a port."""
@@ -730,7 +753,61 @@ class _Ports:
         if modes.line is not None:
             half = self.halved[[self.ports[n].name for n in self.guides].index(port.name)]
             self.lines[port.name][freq] = half * np.conj(modes.line[first])
-        return np.eye(len(modes.b))[first]
+        # the sign of a mode is that of its largest component, which may be another one further up the band
+        before = self.signs.setdefault(port.name, modes.currents[:, first])
+        return np.eye(len(modes.b))[first] * (1 if (before @ modes.fields[:, first]).real >= 0 else -1)
+
+    def small_answers(self, small, freqs) -> tuple[list, np.ndarray]:
+        """The voltages and the amplitudes at many frequencies from a few fields
+        (:class:`openem.fem.sweep.Small`), and what these leave of the sources at each."""
+        problem, flows, out, left = self.problem, small.times(self.flows), [], []
+        behind, count = self._small_guides(small, freqs), len(self.guides)
+        for n, f in enumerate(freqs):
+            k, matrix = problem.wave_number(f), small.matrix(f)
+            sides = problem.sources(f, flows, np.conj(self.sources(f)[self.lumped]), self.resistances)
+            if count:
+                waves, currents = self.entering(f), behind[n][:len(matrix), -count:]
+                matrix = matrix - 1j * k * ETA_0 * behind[n][:len(matrix), :-count]
+                sides = sides - 2j * k * ETA_0 * currents @ waves
+            y, rest = small.solve(matrix, sides)
+            first, leaving = len(matrix) - len(y), np.empty((0, y.shape[1]))
+            if count:
+                leaving = currents[first:].T @ y / 2 - behind[n][len(matrix):, -count:] @ waves
+            out.append((self.shares[self.lumped, None] * np.conj(flows[first:].T @ y), self.left(leaving)))
+            left.append(rest)
+        return out, np.array(left)
+
+    def _small_guides(self, small, freqs) -> list | np.ndarray:
+        """What the wave ports add to the small equation at ``freqs``: their part of the matrix and, beside
+        it, the products with the currents of their modes, and below these the products of the ports. It
+        changes smoothly with the frequency: a curve through a few at which the modes are known."""
+        from openem.rf import between
+        if not len(self.guides):
+            return [None] * len(freqs)
+        if self.least is None:
+            # as many modes at all frequencies as it takes at the highest one
+            self.known.clear()
+            self.least = [len(m.b) - 1 - MORE for _, m, _ in self.modes(float(np.max(freqs)))]
+            for n in np.linspace(0, len(freqs) - 1, GUIDED).round().astype(int):
+                self.modes(float(freqs[n]))
+        given, count = [], len(self.guides)
+        for f in sorted(self.known):
+            k, size = self.problem.wave_number(f), small.fields.shape[1]
+            out = np.zeros((len(small.probes.T) + size + count, size + count), dtype=np.complex128)
+            for ports, modes, part in self.known[f]:
+                matrix, currents = small.port(k, modes)
+                out[:len(matrix), :size] += matrix / (-1j * k * ETA_0)
+                out[:len(matrix), size + np.array(ports)] = currents @ part.T
+                out[len(matrix) + np.array(ports)[:, None], size + np.array(ports)] = part @ part.T
+            given.append(out)
+        given = np.array(given)
+        size = np.ones(given.shape[2])
+        size[:-count], size[-count:] = (np.abs(given[..., part]).max() for part in (
+            slice(None, -count), slice(-count, None)))
+        # a few sums of all these numbers say how they change
+        shape = given.shape[1:]
+        sums, each, parts = np.linalg.svd((given / size).reshape(len(given), -1), full_matrices=False)
+        return (between(sorted(self.known), sums * each, freqs) @ parts).reshape(len(freqs), *shape) * size
 
     def sources(self, freq: float) -> np.ndarray:
         """What drives every port in every case, ``(ports, cases)``."""
@@ -823,10 +900,11 @@ def run(sim, ports=None, freqs=None, drive=None, *, feeds: dict | None = None, d
         feeds, delays: With one of them the driven ports are driven at the same time, as
             :func:`openem.rf.solve_together` does it, and the result is an :class:`openem.rf.ActiveData`. The
             wave of a wave port has its feed at the plane of the port itself.
-        sweep: With ports: solve only at as many of ``freqs`` as it takes until two more solutions move no
-            S-parameter at any of them by more than this, and draw the curve through those
-            (:func:`openem.rf.between`). 1e-3 takes eight to fifteen for most bands. 0, the default, solves
-            at all.
+        sweep: With ports: solve only at as many of ``freqs`` as it takes until each of two more solutions
+            moves no S-parameter at any of them by more than this. The fields at the others are the best sums
+            of those that were found (:mod:`openem.fem.sweep`), or, where the sides of a cell have a phase
+            between them, the S-parameters are a curve through the solutions (:func:`openem.rf.between`).
+            1e-3 takes six to fifteen for most bands. 0, the default, solves at all.
         progress: Called as ``progress(number, freq)`` before each solution. What it raises ends the run.
         info: Is filled with the numbers of ``cells`` (tetrahedra), ``unknowns`` and ``solutions``.
         order: Order of the elements, 1 to 3; 2 by default.
@@ -895,11 +973,11 @@ def run(sim, ports=None, freqs=None, drive=None, *, feeds: dict | None = None, d
         # inside a conductor, where there is no element, the whole field is zero
         inner = ~wave.outside(every) & (fields_of.points.cell >= 0)
 
-    def solve_at(f: float) -> None:
+    def solve_at(f: float) -> np.ndarray | None:
         nonlocal text
         if progress is not None:
             progress(len(answers) + 1, f)
-        start = time.perf_counter()
+        start, found = time.perf_counter(), None
         if wave is None:
             found, *answers[f] = solve_ports(f)
             if f in shown:
@@ -916,6 +994,7 @@ def run(sim, ports=None, freqs=None, drive=None, *, feeds: dict | None = None, d
         text += (f"{f:.6g} Hz: {time.perf_counter() - start:.2f} s, factors in "
                  f"{'single' if solver.single else 'double'} precision, residual {solver.residual:.1e} after "
                  f"{solver.solves} solves\n")
+        return found
 
     def data_of(case: int) -> SimulationData:
         """The monitors of one driven port, or of the plane wave."""
@@ -925,15 +1004,21 @@ def run(sim, ports=None, freqs=None, drive=None, *, feeds: dict | None = None, d
         return SimulationData(simulation=sim, data=tuple(made), log=text)
     asked = asked if len(asked) else every_one
     if wave is None and sweep > 0:
-        for f in shown:
-            solve_at(float(f))
-        moved = _sweep(solve_at, answers, solve_ports, asked, sweep)
-        text += f"{len(answers)} solutions; the last one moved the S-parameters by {moved:.1e}\n"
+        solved = {float(f): solve_at(float(f)) for f in shown}
+        if problem.turns is None:
+            between, moved = over_a_band(solve_at, solve_ports, solved, asked, sweep)
+            solutions = len(answers)
+            answers.update((f, each) for f, each in between.items() if f not in answers)
+        else:
+            moved = _sweep(solve_at, answers, solve_ports, asked, sweep)
+            solutions = len(answers)
+        text += f"{solutions} solutions; the last one moved the S-parameters by {moved:.1e}\n"
     else:
         for f in every_one:
             solve_at(float(f))
+        solutions = len(answers)
     if info is not None:
-        info.update(cells=len(m.cells), unknowns=problem.size, solutions=len(answers))
+        info.update(cells=len(m.cells), unknowns=problem.size, solutions=solutions)
     if wave is not None:
         return data_of(0)
     return (_active_data if together else _port_data)(solve_ports, drive, asked, answers, data_of)

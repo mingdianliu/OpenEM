@@ -87,6 +87,33 @@ def _wire(lib, inside: bool, spec=None, frame: bool = False, short: float = 1.3)
         boundary_spec=lib.BoundarySpec(x=lib.Boundary(**at), y=pml, z=pml), **more)
 
 
+@pytest.mark.parametrize("inside, frame", [(True, False), (False, True)])
+def test_the_metal_tidy3d_adds_is_no_material(inside, frame, monkeypatch, tmp_path, add_on):
+    """Its averaging puts the frames of sources and absorbers, and the plate behind an absorber, into the
+    permittivity. They are not in the scene, nor in what is stored for a simulation without them."""
+    td = pytest.importorskip("tidy3d")
+    from openem.scene import build, media
+    monkeypatch.setenv("OPENEM_SUBPIXEL", "extras")
+    monkeypatch.setattr(media, "EPS_CACHE_DIR", tmp_path)
+    framed = _wire(td, inside)
+    if frame:                                 # smaller than the plane there: Tidy3D wants it off the layers
+        source = framed.sources[0].updated_copy(size=(0, 1.1, 0.9), frame=td.PECFrame())
+        framed = framed.updated_copy(sources=[source])
+    plain = media.without_frames(framed)
+    assert plain is not framed and media.without_frames(plain) is plain
+    scene = build.from_simulation(framed)
+    stored = {p: np.load(p)["eps"] for p in tmp_path.glob("*.npz")}
+    assert stored and min(e.real.min() for e in stored.values()) > 0.99
+    assert min(float(np.min(getattr(scene, f"eps_{c}"))) for c in ("ex", "ey", "ez")) > 0.99
+    # an entry of an old version, which had them, is asked for again
+    path, good = next(iter(stored.items()))
+    bad = good.copy()
+    bad[3, 3, 3] = -1e8
+    np.savez_compressed(path, eps=bad)
+    build.from_simulation(framed)
+    assert np.array_equal(np.load(path)["eps"], good)
+
+
 @pytest.mark.parametrize("own, inside", [(True, False), (True, True), (False, False), (False, True)])
 def test_a_mode_leaves(own, inside):
     import openem
@@ -206,6 +233,7 @@ def _rings(halves, band: bool = False, steps: int = 6000):
 def test_a_plane_gives_no_power_where_the_guide_changes(band, monkeypatch):
     """Nothing but the plane can take power here, or give any: the fields have to die out."""
     import openem
+    from openem.nb.backend import DivergenceError
     from openem.scene import oneway
 
     def late(sim) -> float:
@@ -216,7 +244,10 @@ def test_a_plane_gives_no_power_where_the_guide_changes(band, monkeypatch):
     narrower, wider = _rings([6] * 3 + [5] * 13, band), _rings([5] * 6 + [6] * 10, band)
     assert late(narrower) < 1e-3 and late(wider) < 2e-3
     monkeypatch.setattr(oneway, "_uneven", lambda *args: False)
-    assert late(wider) > 1e-2                       # the plane alone: it grows from here on
+    with pytest.raises(DivergenceError, match="exploded after the source stopped"):
+        late(wider)                                 # the plane alone: it grows from here on
+    monkeypatch.setenv("OPENEM_NB_ALLOW_NONFINITE", "1")
+    assert late(wider) > 1e-2
 
 
 def test_a_plane_over_a_band_that_gives_no_power():

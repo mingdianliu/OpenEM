@@ -11,6 +11,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from fem_exact import full_box, grating, sphere
+from fem_exact import missed as _missed
 
 from openem import em, fem
 from openem.fem import mesh, solve
@@ -25,19 +26,6 @@ PEC_WALLS = em.BoundarySpec.all_sides(em.PECBoundary())
 def _sim(size, structures=(), **more):
     more.setdefault("grid_spec", em.GridSpec.uniform(dl=max(size) / 20))
     return em.Simulation(size=size, structures=structures, run_time=1e-12, **more)
-
-
-def _missed(order: int, steps: float) -> tuple[float, float]:
-    """What theory expects of elements with so many of them to a wavelength: the relative error of a
-    resonance, and that of a field.
-
-    One element as long as h changes the phase of a wave by [p! / (2p)!]^2 (kh)^2p / (4p + 2) of it
-    (M. Ainsworth, SIAM J. Numer. Anal. 42, 553 (2004)); over edges of all directions the mean is this by
-    2p + 1. The field is a polynomial of degree p - 1 along an edge, which misses a wave by
-    (kh / 2)^p / (p! 2^(p - 1)) at the worst point (Chebyshev) and by 1 / sqrt(2) of it on average."""
-    p, kh = order, 2 * math.pi / steps
-    return ((math.factorial(p) / math.factorial(2 * p)) ** 2 * kh ** (2 * p) / (4 * p + 2) / (2 * p + 1),
-            (kh / 2) ** p / (math.factorial(p) * 2 ** (p - 1)) / math.sqrt(2))
 
 
 def _gmsh():
@@ -542,6 +530,67 @@ def test_a_line_between_two_ports():
             assert field == pytest.approx(np.conj(-v / (h * 1e-6)), rel=2e-3)
 
 
+def _cascade(freqs, layers, width, height, loads) -> np.ndarray:
+    """S-parameters ``(frequencies, 2, 2)`` of layers ``(permittivity, length)`` between two plates, one
+    behind the other, from the products of their chain matrices."""
+    chain = np.tile(np.eye(2, dtype=complex), (len(freqs), 1, 1))
+    for eps, length in layers:
+        n = math.sqrt(eps)
+        z, t = em.ETA_0 / n * height / width, 2 * np.pi * freqs / em.C_0 * n * length
+        chain = chain @ np.array([[np.cos(t), 1j * z * np.sin(t)], [1j * np.sin(t) / z, np.cos(t)]]
+                                 ).transpose(2, 0, 1)
+    (a, b), (c, d) = chain.transpose(1, 2, 0)
+    first, last = loads
+    back, forth = a * last + b, first * (c * last + d)
+    out = np.empty((len(freqs), 2, 2), dtype=complex)
+    out[:, 0, 0], out[:, 1, 1] = back - forth, b + d * first - a * last - c * first * last
+    out[:, 0, 1] = out[:, 1, 0] = 2 * math.sqrt(first * last)
+    return out / (back + forth)[:, None, None]
+
+
+@pytest.mark.parametrize("waves", [False, True], ids=["lumped ports", "wave ports"])
+@pytest.mark.parametrize("layers", [[(2.25, 180e3)], [
+    (2.25, 15e3), (3600, 363), (2.25, 29e3), (3600, 363), (2.25, 15e3)]], ids=["line", "resonator"])
+def test_a_band_from_a_few_solutions(layers, waves):
+    """A line of 5.5 wavelengths with the wrong impedance at both ends, and two mirrors with a resonance
+    between them, whose quality factor is 4,600 with the lumped ports and 1,300 with the others. The first
+    solutions are ten of its widths away or more, and say nothing of it. What is between the solutions is what
+    a solution there gives, as closely as ``sweep`` asks for. The reflection of the line turns eleven times
+    over the band, for which a curve takes two samples a turn at least: half of these have to do."""
+    _gmsh()
+    w, h, asked = 4e3, 2e3, 1e-3
+    loads = [em.ETA_0 / 1.5 * h / w] * 2 if waves else [50.0, 20.0]
+    length, at, things = sum(d for _, d in layers), 0.0, []
+    for eps, d in layers:
+        box = em.Box(size=(d, em.inf, em.inf), center=(at + (d - length) / 2, 0, 0))
+        things.append(em.Structure(geometry=box, medium=em.Medium(permittivity=eps)))
+        at += d
+    f, peak = np.linspace(1e9, 6.1e9, 511), 3e9
+    if len(layers) > 1:
+        fine = np.linspace(3.4e9, 3.5e9, 100_001)
+        peak = fine[np.argmax(np.abs(_cascade(fine, layers, w, h, loads)[:, 1, 0]))]
+        f = np.union1d(np.linspace(2.4e9, 4.4e9, 201), peak + np.arange(-2, 3) * 0.5e6)
+    sides = em.BoundarySpec(x=em.Boundary.pml() if waves else em.Boundary.pmc(), y=em.Boundary.pmc(),
+                            z=em.Boundary.pec())
+    sim = _sim((length, w, h), things, medium=em.Medium(permittivity=2.25), boundary_spec=sides)
+    ports = [LumpedPort(n, (x * length / 2, 0, 0), (0, w, h), 2, z) for n, x, z in zip("ab", (-1, 1), loads)]
+    if waves:
+        ports = [WavePort(p.name, p.center, p.size, "+-"[n]) for n, p in enumerate(ports)]
+    solved, info = [], {}
+    got = fem.run(sim, ports, f, order=3, sweep=asked, info=info,
+                  progress=lambda n, at: solved.append(at)).s
+    assert info["solutions"] == len(solved) <= 11
+    # where the exact solution has its peak, beside it, and between the solutions
+    between = np.searchsorted(f, (np.sort(solved)[1:] + np.sort(solved)[:-1]) / 2)
+    unseen = np.unique([0, *between, *np.searchsorted(f, peak) + np.arange(-2, 3), len(f) - 1])
+    there = fem.run(sim, ports, f[unseen], order=3, sweep=0).s
+    assert np.abs(got[unseen] - there).max() < asked
+    # the theory says the same of the amounts, at a frequency that is off by as much as that of a resonance
+    off = _missed(3, mesh.PER_WAVELENGTH[3])[0] * np.linspace(-1, 1, 21)
+    exact = np.abs([_cascade(f[unseen] * (1 + x), layers, w, h, loads) for x in off])
+    assert np.all((np.abs(there) > exact.min(axis=0) - asked) & (np.abs(there) < exact.max(axis=0) + asked))
+
+
 def test_a_coaxial_line_between_ring_ports():
     """Matched at one end, 20 ohm at the other, solved whole and as a quarter."""
     _gmsh()
@@ -766,7 +815,8 @@ def test_a_sphere_in_a_plane_wave(medium, eps, symmetry, recwarn):
     assert float(data["scattered"].flux[0]) == pytest.approx(exact, rel=0.02)
 
 
-def test_a_wave_at_an_angle_turns_with_the_frequency():
+@pytest.mark.parametrize("polarization, towards, azimuth", [("y", "y", 0), ("s", 120, 120)])
+def test_a_wave_at_an_angle_turns_with_the_frequency(polarization, towards, azimuth):
     """A conducting sphere in a description with a tilted wave, whose wave vector across the axis is the same
     at all frequencies: at each of them it travels where :func:`openem.farfield.arrival` says, and there and
     back the sphere scatters what its series says."""
@@ -777,8 +827,8 @@ def test_a_wave_at_an_angle_turns_with_the_frequency():
     d = {"unit": "mm", "solver": "fem", "frequency": {"min": 8, "max": 12, "points": 3},
          "objects": [{"name": "ball", "shape": "sphere", "center": [1, 2, 3], "radius": 5,
                       "material": "pec"}],
-         "sources": [{"type": "plane_wave", "axis": "x", "direction": "-", "polarization": "y", "box": "auto",
-                      "angle": 30, "towards": "y"}],
+         "sources": [{"type": "plane_wave", "axis": "x", "direction": "-", "polarization": polarization,
+                      "box": "auto", "angle": 30, "towards": towards}],
          "monitors": [{"name": "far", "type": "far_field", "frequencies": [8, 10, 12]}], "mesh": {"order": 3}}
     built = spec.build(d)
     data, (record,) = fem.run(built), built.far_fields
@@ -787,8 +837,9 @@ def test_a_wave_at_an_angle_turns_with_the_frequency():
         k = 2 * np.pi * freq / farfield.C0
         for name in ("scattering_m2", "radar_back_m2", "radar_forward_m2"):
             assert got[name] == pytest.approx(mie(k * 5e-3)[name] / k ** 2, rel=0.03), (freq, name)
-    way = [farfield.arrival(record["wave"], f)[0][1] for f in record["freqs"]]
-    assert way == pytest.approx([0.5 * 10 / f for f in (8, 10, 12)])
+    way = [farfield.arrival(record["wave"], f)[0][1:] for f in record["freqs"]]
+    across = np.array([np.cos(np.radians(azimuth)), np.sin(np.radians(azimuth))])
+    assert np.allclose(way, [0.5 * 10 / f * across for f in (8, 10, 12)])
 
 
 def _through(sim, freq, **more):
@@ -932,6 +983,35 @@ def test_a_film_with_two_resistances():
     assert back[0] == pytest.approx(share @ (1 - left) ** 2, abs=missed)
 
 
+@pytest.mark.parametrize("solver", ["fdtd", "fem"])
+def test_a_film_whose_charges_are_slow_to_follow(solver, tmp_path, monkeypatch):
+    """A description with a resistance and an inductance per square, as of graphene: the impedance
+    z = R + i w L across a line of 377 ohm lets |2z / (2z + 377)|^2 through and sends |377 / (2z + 377)|^2
+    back, by either solver. The share that gets through is 0.18 at the one frequency and 0.31 at the other."""
+    from openem.ui import studio
+    if solver == "fem":
+        _gmsh()
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    ohm, henry, f = 100.0, 2e-9, np.array([6e9, 12e9])
+    d = {"unit": "mm", "solver": solver, "frequency": {"min": 6, "max": 12, "points": 2, "unit": "GHz"},
+         "materials": {"film": {"sheet_resistance": ohm, "sheet_inductance": henry}},
+         "objects": [{"name": "film", "shape": "box", "center": [0, 0, 0], "size": [9, 9, 0],
+                      "material": "film"}],
+         "sources": [{"type": "plane_wave", "axis": "z", "direction": "-", "position": 6,
+                      "polarization": "x"}],
+         "monitors": [{"name": name, "type": "flux", "center": [0, 0, z], "size": [9, 9, 0]}
+                      for name, z in (("through", -6), ("back", 8))],
+         "domain": {"center": [0, 0, 0], "size": [3, 3, 24]},
+         "boundaries": {"x": "periodic", "y": "periodic", "z": "pml"},
+         "mesh": {"order": 3} if solver == "fem" else {"cells_per_wavelength": 40}}
+    studio.run(d, tmp_path)
+    found = {m["monitor"]: np.abs(m["value"]) for m in studio.results(tmp_path)["flux"]}
+    z = ohm + 2j * np.pi * f * henry
+    missed = 2 * _missed(3, mesh.PER_WAVELENGTH[3])[1] ** 2 if solver == "fem" else 3e-3
+    assert found["through"] == pytest.approx(np.abs(2 * z / (2 * z + em.ETA_0)) ** 2, abs=missed)
+    assert found["back"] == pytest.approx(np.abs(em.ETA_0 / (2 * z + em.ETA_0)) ** 2, abs=missed)
+
+
 @pytest.mark.parametrize("across", [True, False], ids=["across", "along"])
 def test_the_orders_of_a_grating(across):
     """Ridges on a half-space against the series of their modes. One of the orders just does not travel in
@@ -948,6 +1028,36 @@ def test_the_orders_of_a_grating(across):
         powers = [float(got.sel(orders_x=-n)[0]) for n in exact]
         assert powers == pytest.approx(list(exact.values()), abs=missed)
         assert flux[0] == pytest.approx(sum(exact.values()), abs=missed)
+
+
+@pytest.mark.parametrize("across", [False, True], ids=["along", "across"])
+@pytest.mark.parametrize("shape", ["sine", "rods"])
+def test_the_orders_of_published_gratings(shape, across):
+    """D. Maystre and E. Popov, "Integral Method for Gratings", in Gratings: Theory and Numeric Applications,
+    2nd edition (2014), tables 4.1 and 4.6: a conductor with a sinusoidal surface, and elliptic rods.
+
+    The facets are laid so that what counts most is as in the smooth shape: the first harmonic of a cosine
+    drawn with n straight pieces to a period is smaller by sinc(1/n)^2, and an ellipse with n corners by
+    sinc(2/n) in its area."""
+    _gmsh()
+    n = 24
+    if shape == "sine":                                     # the order -1 that returns
+        x, height = np.linspace(-0.6, 0.6, 2 * n + 1), 0.18 / 2 / np.sinc(1 / n) ** 2
+        outline = [*zip(x, height * np.cos(2 * np.pi * x / 0.6)), (0.6, -0.3), (-0.6, -0.3)]
+        period, angle, medium, side, order, printed = 0.6, 30, em.PEC, 0, 1, (0.4659, 0.9579)
+    else:                                                   # what goes straight on
+        turn, grown = 2 * np.pi * (np.arange(n) + 0.5) / n, np.sinc(2 / n) ** -0.5
+        outline = [*zip(0.3 * grown * np.cos(turn), 0.2 * grown * np.sin(turn))]
+        period, angle, side, order, printed = 0.8, 20, 1, 0, (0.2070, 0.8187)
+        medium = em.Medium(permittivity=1.4 ** 2)
+    body = em.Structure(geometry=em.PolySlab(vertices=outline, axis=1, slab_bounds=(-em.inf, em.inf)),
+                        medium=medium)
+    turned = 0 if across else np.pi / 2
+    found = _tilted([body], [em.C_0 / 0.6], (period, 0.2), (np.radians(angle), 0, turned))
+    missed = 2 * _missed(3, mesh.PER_WAVELENGTH[3])[1] ** 2
+    power = found[side][1].power.isel(f=0).sel(orders_x=order)
+    assert float(power.sum()) == pytest.approx(printed[across], abs=missed + 5e-5)   # with four digits
+    assert sum(float(o.power.sum()) for _, o in found) == pytest.approx(1, abs=missed)
 
 
 # --- descriptions ---------------------------------------------------------------------------------
@@ -1008,7 +1118,7 @@ def test_one_cell_of_an_array_that_steers_its_beam():
         d = {"unit": "mm", "solver": "fem", "frequency": {"min": 9, "max": 10, "points": 2, "unit": "GHz"},
              "objects": half, "ports": [{"name": f"p{n}", "center": [x, 0, 0], "size": [1, 1, 0],
                                          "voltage_axis": "y", "impedance": 70} for n, x in enumerate(at)],
-             "drive": "all", "domain": {"center": [0, 0, 0], "size": [10 * number, 16, 20]},
+             "drive": "all", "domain": {"center": [0, 0, 0], "size": [10 * number, 16, 10]},
              "mesh": {"order": 3}, "boundaries": {"x": "periodic", "y": "periodic", "phase": {"x": phase}}}
         return fem.run(d).s
     one, two = driven(1, 70)[:, 0, 0], driven(2, 140)

@@ -16,7 +16,8 @@ from typing import NamedTuple
 
 class _Machine(NamedTuple):
     """For n million unknowns ``memory + size * n ** grows`` bytes and
-    ``once * n + solutions * (each + work * n ** slows)`` seconds."""
+    ``once * n + solutions * (each + work * n ** slows)`` seconds. Where a whole band is made from them,
+    ``fields * n`` bytes and, for each solution, ``small * n`` seconds more."""
 
     memory: float
     size: float
@@ -25,16 +26,20 @@ class _Machine(NamedTuple):
     each: float
     work: float
     slows: float
+    small: float
+    fields: float
 
 
 #: One H800 with cuDSS, with 15 thousand to 2.8 million unknowns
-GPU = _Machine(memory=0.6e9, size=1.0e10, grows=1.15, once=5.0, each=0.3, work=1.5, slows=1.5)
+GPU = _Machine(memory=0.6e9, size=1.0e10, grows=1.15, once=5.0, each=0.3, work=1.5, slows=1.5,
+               small=1.5, fields=2.5e9)
 #: One core with the SuperLU of scipy, with 7 to 61 thousand unknowns
-CPU = _Machine(memory=0.2e9, size=1.6e11, grows=1.5, once=0.0, each=0.0, work=7.5e3, slows=2.0)
+CPU = _Machine(memory=0.2e9, size=1.6e11, grows=1.5, once=0.0, each=0.0, work=7.5e3, slows=2.0,
+               small=50.0, fields=2.5e9)
 #: Tetrahedra that Gmsh makes in a second from curved solids, with all that is done with them; from flat ones
 #: it makes several times as many
 MESHED = 20_000.0
-#: Solutions that the curve of a band usually takes (``sweep``)
+#: Solutions that a whole band takes at most, if nothing in it is very long or very narrow (``sweep``)
 SWEEP = 15
 
 
@@ -55,11 +60,14 @@ class Cost(NamedTuple):
     seconds: float
 
 
-def cost(cells: int, unknowns: int, solutions: int, gpu: bool = True, mesh: float = 0.0) -> Cost:
-    """The cost of ``solutions`` solutions with so many unknowns, on a mesh that takes ``mesh`` seconds."""
+def cost(cells: int, unknowns: int, solutions: int, gpu: bool = True, mesh: float = 0.0,
+         band: bool = False) -> Cost:
+    """The cost of ``solutions`` solutions with so many unknowns, on a mesh that takes ``mesh`` seconds.
+    With ``band`` the answers at other frequencies are made from them (:mod:`openem.fem.sweep`)."""
     on, n = GPU if gpu else CPU, unknowns / 1e6
-    return Cost(cells, unknowns, solutions, on.memory + on.size * n ** on.grows, mesh,
-                mesh + on.once * n + solutions * (on.each + on.work * n ** on.slows))
+    memory = on.memory + on.size * n ** on.grows + band * on.fields * n
+    return Cost(cells, unknowns, solutions, memory, mesh,
+                mesh + on.once * n + solutions * (on.each + on.work * n ** on.slows + band * on.small * n))
 
 
 def estimate(description, *, gpu: bool = True) -> Cost:
@@ -81,11 +89,11 @@ def estimate(description, *, gpu: bool = True) -> Cost:
     cells, unknowns, drawn = mesh.count(sim, band, ports=ports, **options)
     shown = np.unique(np.concatenate([np.empty(0), *(np.asarray(m.freqs, float) for m in built.sim.monitors
                                                      if hasattr(m, "freqs"))]))
-    asked = np.union1d(built.freqs, shown)
+    asked, band = np.union1d(built.freqs, shown), False
     if "resonances" in built.spec:                 # as many factors, not solutions
         solutions = SWEEP
     elif built.ports and built.fem["sweep"] > 0:
-        solutions = min(len(asked), SWEEP + len(shown))
+        solutions, band = min(len(asked), SWEEP + len(shown)), True
     else:
         solutions = len(asked)
-    return cost(cells, unknowns, solutions, gpu, drawn + cells / MESHED)
+    return cost(cells, unknowns, solutions, gpu, drawn + cells / MESHED, band)

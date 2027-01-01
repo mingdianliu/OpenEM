@@ -37,7 +37,7 @@ import pytest
 
 td = pytest.importorskip("tidy3d")
 
-from openem import rf  # noqa: E402
+from openem import ports, rf  # noqa: E402
 from openem.nb import backend  # noqa: E402
 from openem.ports import LumpedPort  # noqa: E402
 
@@ -151,6 +151,52 @@ def test_shorted_stub():
     f_low = FREQS < C0 / (4 * length * 1e-6)
     assert not np.any(f_low) or np.all(np.imag(data.z_in("p")[f_low]) > 0)
     assert np.all(np.abs(data.s[:, 0, 0]) <= 1.0 + 1e-6)
+
+
+def test_a_band_that_starts_low(monkeypatch, capsys):
+    """From 6 MHz to 60 GHz between two shorts, 6 and 10 mm away: a coil at the lowest frequency, where the
+    pulse has a ten-thousandth of its peak. What still rings when the run ends at the shutoff that a
+    description has by default is as large there as the pulse. The fit of the end of the record gives it."""
+    walls = [td.Structure(geometry=td.Box.from_bounds((-FAR, a, -FAR), (FAR, b, FAR)), medium=td.PECMedium())
+             for a, b in ((-FAR, -23.75 * DL), (39.75 * DL, FAR))]
+    sim = _line(structures=walls, run_time=2.0e-8).updated_copy(shutoff=1e-6)
+    band, r = np.geomspace(6e6, 60e9, 41), 50.0
+
+    def solved(freqs, **more):
+        data = rf.solve(sim, [_across("p", 0.0, r)], freqs, **more)
+        k, zd, avg = _discrete_line(freqs, float(data.sim_data["p"].simulation.dt), DL * 1e-6)
+        y = sum(1.0 / (1j * zd * np.tan(k * n * DL * 1e-6)) for n in (24, 40))
+        return data, np.abs(data.s[:, 0, 0] - (avg - r * y) / (avg + r * y))
+
+    data, off = solved(band, verbose=False)
+    with monkeypatch.context() as patch:
+        patch.setattr(rf, "WEAK", 0.0)
+        _, without = solved(band, verbose=False)
+    _report("low", err=off.max(), err_without=without.max(), estimate=data.truncation["p"])
+    assert off.max() < 1e-3 and without.max() > 0.1
+    assert off.max() < data.truncation["p"] < rf.TRUNCATION_NOTE and data.sure["p"] == band[0]
+    # at 600 Hz the rounding of the run counts, and the note says up to where
+    data, off = solved(np.r_[6e2, band], verbose=True)
+    _report("lower", err=off.max(), estimate=data.truncation["p"], sure=data.sure["p"])
+    assert off[0] < data.truncation["p"] and data.truncation["p"] > rf.TRUNCATION_NOTE
+    assert data.sure["p"] == band[0]
+    assert "below 0.006 GHz the S-parameters are not reliable" in capsys.readouterr().out
+
+
+def test_a_resonator_that_still_rings_is_said_to(capsys):
+    """A line between two shorts with a port of 5 kohm, which rings for long, in a band where the pulse is
+    strong: nothing is added to what was recorded, and the note is the one on the length of the run."""
+    walls = [td.Structure(geometry=td.Box.from_bounds((-FAR, a, -FAR), (FAR, b, FAR)), medium=td.PECMedium())
+             for a, b in ((-FAR, -23.75 * DL), (39.75 * DL, FAR))]
+    band = np.linspace(20e9, 60e9, 41)
+    data = rf.solve(_line(structures=walls, run_time=1.0e-9), [_across("p", 0.0, 5e3)], band)
+    t, v, t_half, v_step, v_bar, t_source = rf._record(data.sim_data["p"], data.ports, band, "p")
+    pulse = rf._source_transform(data.sim_data["p"].simulation, "p", t_source, band)
+    np.testing.assert_array_equal(data.s[:, :, 0], ports.s_column(v_bar, pulse, np.array([5e3]), 0).T)
+    assert data.truncation["p"] == ports.truncation_error(v_step, t_half, pulse, band, np.array([5e3]), 0)
+    assert data.truncation["p"] > rf.TRUNCATION_NOTE and np.isnan(data.sure["p"]) and not data.decayed["p"]
+    _report("rings", truncation=data.truncation["p"])
+    assert "Increase run_time" in capsys.readouterr().out
 
 
 def test_two_ports_on_a_line():

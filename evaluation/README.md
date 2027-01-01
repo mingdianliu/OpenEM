@@ -838,6 +838,17 @@ tasks are set from the default grid (the third rule under "Tasks"). The periodic
 strip, with cells of 1.25 mm normal to it, moves the transmittance at 6 GHz from 0.49 on the
 default grid to 0.47, away from the 0.53 of the reference run.
 
+The second row also holds for two references of the first eleven tasks, `dipole` and
+`monopole`. Their strips are 2 mm wide, and the cells next to the plane of the strip are 6.9 mm
+thick, so both resonances are 1.3 % low: with cells of 1 mm there the dipole goes from 0.9851 to
+0.9979 GHz and the monopole from 0.9859 to 0.9988 GHz. The builder now warns about such cells and
+names the entry of `mesh.max_step`. The two references were left as they are. The runs that are
+graded against them were made before this warning, and none of the 114 stored descriptions asks
+for thinner cells there: they ask for 20 to 25 cells per wavelength, the references for 30. Graded
+against the finer references, 25 of the 66 resonances of the dipole and 22 of the 60 of the
+monopole would fail where they pass now, by an error that the references share. The evaluation
+was not run again.
+
 The last row is behind two episodes of Opus 5.5 on the quarter-wave section, which left 3 mm
 of air beyond the ports, two cells on their grids: the one of the main table that only the
 wider tolerance passes (band edge 5.2 % low), and the unsolved one of the ablations that has

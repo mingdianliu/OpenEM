@@ -136,7 +136,8 @@ def _birdcage(name: str, radius: float, height: float, capacitance: float, ends,
     gaps hold capacitors in pF, but for the two in the middle of the strips ``ends``, which are ports. Around
     it stands a tube that is 100 mm wider and 100 mm longer. A strip at an angle to the grid is a staircase,
     so each capacitor is split into wires side by side, one a cell, and strips and rings are two cells thick,
-    so that the staircase has no holes. ``body`` lies in the coil; the domain is a cube of ``size``."""
+    so that the staircase has no holes. The coil of the pages is a surface, to which this one comes only as
+    the cells shrink. ``body`` lies in the coil; the domain is a cube of ``size``."""
     def tube(name, r, low, high):
         return {**sheet(name, circle(r + cell), low, [circle(r - cell)]), "range": [low, high]}
 
@@ -226,7 +227,12 @@ def mri_implant_heating(out, fine: float = 1.0, capacitance: float = 29.5) -> di
     with capacitors of 29.5 pF and ports of 540 V, a quarter of a period apart. Everything is turned here by
     19.5 degrees, so that the ports lie along the grid. That the coil is built like that of ``mri_coil`` and
     which strips hold the ports is read from the page's pictures and from its numbers of the faces."""
-    from validation import run as cases
+    import pathlib
+    import time
+
+    from openem import rf
+    from openem import spec as sp
+    from openem.nb import backend
 
     f0, turn, rho, sigma = 63.87e6, np.radians(19.5), 993.31 + 1.32 + 10, 0.47
     c, s = np.cos(turn), np.sin(turn)
@@ -234,26 +240,29 @@ def mri_implant_heating(out, fine: float = 1.0, capacitance: float = 29.5) -> di
         (-45, -210), (45, -210), (45, 210), (-45, 210))], -325), "range": [-325, 325], "material": "jelly"}
     description = _birdcage(
         "mri_implant_heating", 420, 975, capacitance, (6, 4), 7 / fine, 2200, fine=fine, body=[brick],
-        drive="all", materials={"jelly": {"permittivity": 80, "conductivity": sigma}},
-        max_step={"brick": 7 / fine})
-    far = em.FieldMonitor(center=(0, 0, 0), size=(5e5, 5e5, 0), freqs=[f0], name="cut")
-    built, data, seconds = cases.solve(description, out, monitors=[far])
-    runs = [data.sim_data[name]["cut"] for name in ("1", "2")]
-    first, second = (_for_volts(data, name, 540) for name in ("1", "2"))
+        drive={"together": [{"port": "1"}, {"port": "2", "phase": 90}]},
+        materials={"jelly": {"permittivity": 80, "conductivity": sigma}}, max_step={"brick": 7 / fine})
+    built = sp.build(description)
+    cut = em.FieldMonitor(center=(0, 0, 0), size=(5e5, 5e5, 0), freqs=[f0], name="cut")
+    backend.WORK_DIR, started = pathlib.Path(out) / "work", time.time()
+    data = rf.solve_together(built.sim.updated_copy(monitors=[cut]), built.ports, built.freqs,
+                             verbose=False, **built.feeds)
+    # an incident wave of 540 V at each of the two ports of 50 ohm
+    power = data.power_available()[int(np.argmin(np.abs(data.freqs - f0)))]
+    field, volts = data.sim_data["cut"], 1e6 * np.sqrt(2 * 540 ** 2 / 100 / power)
 
     def rate(x, y):
         """The SAR in W/kg at a point of the brick, in mm along its sides, in the middle of its height."""
         at = {"x": 1e3 * (c * x - s * y), "y": 1e3 * (s * x + c * y)}
-        # the second port is a quarter of a period ahead, which is -i where time runs as exp(-i w t)
-        e = [complex((first * getattr(runs[0], "E" + q) - 1j * second * getattr(runs[1], "E" + q))
-                     .isel(f=0, z=0).interp(**at)) for q in "xyz"]
+        e = [complex(volts * getattr(field, "E" + q).isel(f=0, z=0).interp(**at)) for q in "xyz"]
         return sigma * np.sum(np.abs(e) ** 2) / (2 * rho)
 
-    return _result(out, "mri_implant_heating", fine, built, seconds, {
+    return _result(out, "mri_implant_heating", fine, built, time.time() - started, {
         "SAR at the reference point, W/kg": rate(0, -188.25),
-        "SAR at the place of the rod, W/kg": rate(0, 188.25)}, {}, data)
+        "SAR at the place of the rod, W/kg": rate(0, 188.25)}, {}, None)
 
 
-SWEEP = {"mri_coil": [{"capacitance": c} for c in (26.0, 27.0, 28.0, 28.5, 29.0, 30.0)]}
+SWEEP = {"mri_coil": [{"capacitance": c} for c in (26.0, 27.0, 28.0, 28.5, 29.0, 30.0)],
+         "mri_implant_heating": [{"capacitance": c} for c in (29.5, 31.5)]}
 MODELS = ()
 MEASURES = (sar_wifi_antenna, sar_in_human_head, mri_coil, mri_implant_heating)

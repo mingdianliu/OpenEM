@@ -67,6 +67,9 @@ def preview(description: dict) -> dict:
         rep = meshing.describe(built.sim)
     boxes = {r["name"]: r for r in built.far_fields}
     sources = [dict(s) for s in d["sources"]]
+    for s in sources:
+        if s["type"] == "gaussian_beam":       # the plane that it starts from, as a plane wave has it
+            s["position"] = s["center"]["xyz".index(s["axis"])]
     if sources and "box" in sources[0]:            # where the builder put the box, within the domain
         ends = (np.asarray(b) / k for b in built.sim.bounds)
         lo, hi = np.clip(np.asarray(built.sim.sources[0].bounds) / k, *ends)
@@ -448,6 +451,7 @@ def run_built(built, folder, progress=lambda phase, step=None, steps=None: None)
             else:
                 progress(phase[0])
                 sims = {"": backend.run(built.sim, task_name="run", verbose=False)}
+                _say_what_is_left(folder, sims[""].left)
         except backend.DivergenceError as exc:
             raise RuntimeError(_diverged(built.sim)) from exc
         finally:
@@ -460,6 +464,19 @@ def run_built(built, folder, progress=lambda phase, step=None, steps=None: None)
     progress("saving")
     _monitor_data(built, sims, folder, ports)
     return out
+
+
+def _say_what_is_left(folder, left: float | None) -> None:
+    """Add to ``setup.json`` the part of its energy that the field still had when the time of the run was up,
+    with a warning; None adds nothing. A run with ports says it in terms of their S-parameters."""
+    from openem.shutoff import unfinished_note
+
+    if left is not None:
+        path = folder / "setup.json"
+        setup = json.loads(path.read_text()) if path.exists() else {"notes": [], "warnings": []}
+        setup["left"] = left
+        setup["warnings"].append(unfinished_note(left, "run.time"))
+        path.write_text(json.dumps(setup, indent=1))
 
 
 def _run_modes(built, folder, progress) -> dict:
@@ -563,12 +580,14 @@ def _ports(folder):
     return rf.load(path) if path.exists() else None
 
 
-def _end(data, name: str) -> tuple[float, float | None, bool]:
+def _end(data, name: str) -> tuple[float, float | None, bool, float]:
     """How the run that drove the port ``name`` ended: the part of the signal that was left, the
-    estimated error of the S-parameters, and whether it stopped because the field had decayed."""
+    estimated error of the S-parameters, whether it stopped because the field had decayed, and the
+    frequency from which on the S-parameters are good."""
     if _together(data):
-        return data.tail, _finite(data.truncation), bool(data.decayed)
-    return data.tail[name], _finite(data.truncation.get(name)), bool(data.decayed.get(name, False))
+        return data.tail, _finite(data.truncation), bool(data.decayed), data.sure
+    return (data.tail[name], _finite(data.truncation.get(name)), bool(data.decayed.get(name, False)),
+            data.sure.get(name, float("nan")))
 
 
 def _together(data) -> bool:
@@ -601,6 +620,9 @@ def results(folder) -> dict:
            "files": sorted(p.name for p in folder.iterdir()
                            if p.suffix in (".npz",) or p.name.startswith("result.s")),
            "fields": [], "flux": [], "far_fields": [], "diffraction": []}
+    setup = folder / "setup.json"
+    if setup.exists():
+        out["left"] = json.loads(setup.read_text()).get("left")
     tilted = next((src for src in out["description"]["sources"] if "angle" in src), None)
     if tilted is not None:
         from openem import oblique
@@ -626,7 +648,10 @@ def results(folder) -> dict:
                                  "phase": np.round(np.degrees(np.angle(s)), 3).tolist()})
             out["resonances"][inp] = rf.resonances(data.freqs, data.s_param(inp, inp))
             run = ", ".join(data.driven) if out["together"] else inp
-            out["voltage"][run] = dict(zip(("tail", "truncation", "decayed"), _end(data, inp)))
+            tail, error, decayed, sure = _end(data, inp)
+            lower = rf.lower_band(data.ports, data.freqs, sure)        # where the band below starts, seconds
+            out["voltage"][run] = {"tail": tail, "truncation": error, "decayed": decayed,
+                                   "sure": _finite(sure), "lower": lower and list(lower)}
             if not _has_voltage(data, inp):    # a wave port has neither a voltage nor an impedance
                 continue
             z = data.z_in(inp)
@@ -1013,7 +1038,7 @@ def overview(folder) -> dict:
                 "the driven ports were fed in one run: a reflection is the active one of a port and an "
                 "impedance the one it sees while the others are fed as well")
         for name in data.driven:
-            tail, error, decayed = _end(data, name)
+            tail, error, decayed, sure = _end(data, name)
             s = data.s_param(name, name)
             # the minimum between the samples, like the dips and the transmission below: two
             # runs whose minima lie within one step of the sweep still differ here
@@ -1028,7 +1053,8 @@ def overview(folder) -> dict:
                 z = data.z_in(name)
                 entry["lowest_reflection"]["input_impedance_ohm"] = [
                     float(np.interp(f_low, data.freqs, part)) for part in (z.real, z.imag)]
-            notes = [rf.truncation_note(float("nan") if error is None else error, decayed),
+            notes = [rf.truncation_note(float("nan") if error is None else error, decayed, sure,
+                                        rf.lower_band(data.ports, data.freqs, sure)),
                      rf.uneven_gap_note(data, name)]
             if any(notes):
                 entry["warning"] = ". ".join(filter(None, notes))

@@ -466,8 +466,11 @@ export class View3D {
       } else { plane = across(d, src.position); lines.loop(plane); }
       stroke(l0, { color: port, width: 2.2 });
       const l1 = lines.count, th = (src.angle || 0) * Math.PI / 180, way = axisVec(d, (src.direction === "-" ? -1 : 1) * Math.cos(th));
-      if (src.towards) way["xyz".indexOf(src.towards)] = Math.sin(th);
-      arrow(mix(plane[0], plane[2], 0.5), way.map((x) => 0.16 * x));
+      if (typeof src.towards === "number") {                 // in degrees, from the first axis across the wave
+        const turn = src.towards * Math.PI / 180, [u, v] = [0, 1, 2].filter((i) => i !== d);
+        way[u] = Math.sin(th) * Math.cos(turn); way[v] = Math.sin(th) * Math.sin(turn);
+      } else if (src.towards) way["xyz".indexOf(src.towards)] = Math.sin(th);
+      arrow(src.type === "gaussian_beam" ? to(src.center) : mix(plane[0], plane[2], 0.5), way.map((x) => 0.16 * x));
       stroke(l1, { color: port, width: 2.5 });
     }
 

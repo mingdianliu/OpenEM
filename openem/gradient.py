@@ -427,7 +427,8 @@ class Ports:
         if self.together:
             return {None: rf.attach(sim, self.ports, drive=names, source_time=pulse, delays=self.delays,
                                     feeds=self.feeds, freqs=self.freqs)}
-        return {name: rf.attach(sim, self.ports, drive=name, source_time=pulse) for name in names}
+        return {name: rf.attach(sim, self.ports, drive=name, source_time=pulse, freqs=self.freqs)
+                for name in names}
 
     def collect(self, datas: dict):
         from openem import rf

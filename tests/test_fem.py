@@ -8,7 +8,7 @@ import math
 
 import numpy as np
 import pytest
-from fem_exact import ball, box, full_box, skin, sphere
+from fem_exact import ball, box, full_box, missed, skin, sphere
 from scipy.optimize import brentq
 
 from openem.cpml import ETA_0
@@ -137,8 +137,8 @@ def test_gpu_and_numpy_agree(has_gpu, order, bend, layers):
 
 
 @pytest.mark.parametrize("bend", [0.0, 0.08], ids=["straight", "curved"])
-@pytest.mark.parametrize("order, sizes, limit", [(1, (4, 8), 0.17), (2, (3, 6), 0.021), (3, (2, 4), 0.005)])
-def test_a_given_wave(gpu, order, sizes, limit, bend):
+@pytest.mark.parametrize("order, sizes", [(1, (3, 6)), (2, (2, 4)), (3, (2, 3))])
+def test_a_given_wave(gpu, order, sizes, bend):
     """A plane wave in a medium with loss and permeability, given on the walls of a box: the field and
     its curl converge with the order of the elements."""
     k, eps, mu = 3.0, (2 + 0.3j) / 1.25, 1.25
@@ -154,16 +154,14 @@ def test_a_given_wave(gpu, order, sizes, limit, bend):
         electric, curl = Points(p.space, at).fields(p.solve(_freq(k), 0 * given, given))
         errors.append([_error(electric[0], wave.electric(k)(at)), _error(curl[0], wave.curl(k)(at))])
     assert np.all(_falls(np.array(errors), sizes) > order - 0.3)
-    assert errors[1][0] < limit
+    assert errors[1][0] < missed(order, 2 * np.pi * sizes[1] / k / abs(wave.index))[1]
 
 
-@pytest.mark.parametrize("order, sizes", [(1, (4, 8)), (2, (3, 6))])
+@pytest.mark.parametrize("order, sizes", [(1, (4, 8)), (2, (2, 4))])
 @pytest.mark.parametrize("potentials", [False, True], ids=["edges", "potentials"])
 def test_a_wave_between_sides_with_a_phase(gpu, potentials, order, sizes):
     """The wave of :func:`test_a_given_wave`, given at two sides of a box only: the other two pairs of sides
-    have the same unknowns, with the factor that it gains from one to the other. The field is a polynomial of
-    degree p - 1 along an edge of length h, and the best one misses a wave by (kh / 2)^p / (p! 2^(p - 1)) at
-    the worst point and by 1 / sqrt(2) of it on average."""
+    have the same unknowns, with the factor that it gains from one to the other."""
     k, index = 3.0, 2 ** 0.5
     wave = PlaneWave(np.array([1, 2, 2]) / 3, np.array([2, -2, 1]) / 3, index=index)
     at, errors = RNG.uniform(0.0, 1.0, (1000, 3)), []
@@ -182,8 +180,7 @@ def test_a_wave_between_sides_with_a_phase(gpu, potentials, order, sizes):
         electric, curl = Points(p.space, at).fields(p.solve(_freq(k), 0 * given, given), turns)
         errors.append([_error(electric[0], wave.electric(k)(at)), _error(curl[0], wave.curl(k)(at))])
     assert np.all(_falls(np.array(errors), sizes) > order - 0.3)
-    half = k * index / sizes[1] / 2
-    assert errors[1][0] < half ** order / (math.factorial(order) * 2 ** (order - 1)) / math.sqrt(2)
+    assert errors[1][0] < missed(order, 2 * np.pi * sizes[1] / k / index)[1]
 
 
 @pytest.mark.parametrize("order", [1, 2, 3])
@@ -226,8 +223,8 @@ def test_factors_change_to_double_precision(gpu):
     assert _error(found, wave.electric(1.0)(at)) < 1e-2
 
 
-@pytest.mark.parametrize("order, sizes, limit", [(1, (3, 6), 1.3e-2), (2, (3, 6), 2e-4), (3, (2, 4), 3e-5)])
-def test_resonances_of_a_box(gpu, order, sizes, limit):
+@pytest.mark.parametrize("order, sizes", [(1, (3, 6)), (2, (3, 5)), (3, (2, 3))])
+def test_resonances_of_a_box(gpu, order, sizes):
     """The wave numbers converge with twice the order of the elements, and no other modes appear."""
     size = np.array([1.0, 0.8, 0.6])
     counts = np.stack(np.meshgrid(*[np.arange(4)] * 3, indexing="ij"), axis=-1).reshape(-1, 3)
@@ -241,7 +238,7 @@ def test_resonances_of_a_box(gpu, order, sizes, limit):
                     gpu=gpu)
         freqs, *_ = p.resonances(_freq(0.95 * exact[0]), 4)
         errors.append(np.abs(np.sort(freqs.real) / _freq(exact) - 1))
-    assert errors[1].max() < limit
+    assert errors[1].max() < missed(order, 2 * np.pi * sizes[1] / exact[-1])[0]
     assert np.mean(_falls(np.array(errors), sizes)) > 2 * order - 0.7
 
 
@@ -295,6 +292,35 @@ def test_quality_factors(gpu):
     assert freq.real / _freq(k) - 1 == pytest.approx(-1 / (2 * exact), rel=0.05)
 
 
+def test_the_small_equation_is_the_large_one(gpu):
+    """Products of a few fields with the matrix at frequencies over a band of 1 to 10: in curved elements,
+    with a tensor that changes with the frequency, in matched layers, and on a surface."""
+    from openem.fem.sweep import Small
+    nodes, cells, walls = full_box((3, 3, 3), np.ones(3))
+    nodes = nodes + 0.05 * np.sin(np.pi * nodes) * np.sin(np.pi * nodes[:, [1, 2, 0]])
+    bodies = (nodes[cells[:, :4]].mean(axis=1)[:, 0] > 0.5).astype(int) + RNG.integers(0, 2, len(cells)) * 2
+
+    def turning(f):
+        out = np.diag([2.0, 3.0, 1.5 + 1j * _freq(1) / f]) + 0j
+        out[0, 1] = out[1, 0] = 0.3 / (1 - (f / _freq(3.3)) ** 2 - 0.1j)
+        return out
+    media = [VACUUM, (turning, lambda f: 1.3), (lambda f: 4.0, lambda f: 1 + 1j * _freq(1) / f), VACUUM]
+    low, high = _freq(1), _freq(10)
+    p = Problem(nodes, cells, bodies, media, conductors=walls[:20], gpu=gpu, matched=(1, 3),
+                layers=Layers(np.full(3, 0.3), np.full(3, 0.6), 0.4, 3.0), middle=math.sqrt(low * high),
+                surfaces=[Surface(walls[30:50], lambda f: 20 * (1 - 1j) * (f / low) ** 0.5)])
+    small = Small(p, low, high, RNG.uniform(0.5, 2, p.size))
+    fields = p.gather.T @ (RNG.normal(size=(p.size, 5)) + 1j * RNG.normal(size=(p.size, 5)))
+    for some in (fields[:, :2], fields[:, 1:4], fields[:, 4:]):           # one of them comes twice
+        small.add(some)
+    assert small.fields.shape[1] == 5
+    every = p.gather @ np.hstack([small.probes, small.fields]) / np.bincount(p.equations[p.free])[:, None]
+    for f in np.geomspace(low, high, 4):
+        product = p.pattern.product(p.matrix(f))(p.pattern.xp.asarray(every[:, 10:]))
+        exact = every.T @ (product if isinstance(product, np.ndarray) else product.get())
+        assert np.allclose(small.matrix(f), exact, rtol=0, atol=1e-9 * np.abs(exact).max())
+
+
 def test_corrections_make_up_for_poor_factors():
     """With factors that leave three of the unknowns wrong by more than themselves a plain correction by the
     residual goes astray. The best sum of the corrections is exact after one solve for each kind of error."""
@@ -315,7 +341,7 @@ def test_a_sphere(gpu, eps, mu):
     """What a sphere scatters, with the exact scattered field given on a larger sphere around it."""
     if not gpu and eps != 2.5 + 0.5j:
         pytest.skip("on a GPU only, to save time")
-    k, freq, errors, sizes = 4.0, _freq(4.0), [], (4, 6)
+    k, freq, errors, sizes = 4.0, _freq(4.0), [], (2, 4)
     at = RNG.normal(size=(1000, 3))
     at *= (RNG.uniform(0.02, 0.98, 1000) ** (1 / 3) / np.linalg.norm(at, axis=1))[:, None]
     if eps is None:
@@ -336,7 +362,7 @@ def test_a_sphere(gpu, eps, mu):
     # inside the sphere, where k is 6.3. The error falls with the square of n, and a little slower at first,
     # as the elements at the surface are bent the more the larger they are.
     assert np.all(errors[1] < np.array([1.6, 2.9]) / sizes[1] ** 2)
-    assert np.all(_falls(np.array(errors), sizes) > 1.0)
+    assert np.all(_falls(np.array(errors), sizes) > 1.5)
 
 
 def _guide(steps, size, media, body=None, *, order, gpu=False, keep=None):
@@ -354,9 +380,10 @@ def _guide(steps, size, media, body=None, *, order, gpu=False, keep=None):
     return p, [p.section(t, 2) for t in ends]
 
 
-@pytest.mark.parametrize("order, sizes, limit", [(1, (4, 8), 2e-2), (2, (3, 6), 2e-4), (3, (2, 4), 3e-5)])
-def test_modes_of_a_guide(order, sizes, limit):
-    """Two modes of a hollow guide, and the first of one that is half filled."""
+@pytest.mark.parametrize("order, sizes", [(1, (4, 8)), (2, (2, 4)), (3, (2, 4))])
+def test_modes_of_a_guide(order, sizes):
+    """Two modes of a hollow guide, and the first of one that is half filled. The elements change how fast the
+    field varies across the guide, kx, a little, and what is left along it, b, by (kx / b)^2 times as much."""
     k, a, b = 4.0, 2.0, 0.9
     exact = np.sqrt([k * k - (np.pi / a) ** 2, k * k - (2 * np.pi / a) ** 2])
 
@@ -375,7 +402,10 @@ def test_modes_of_a_guide(order, sizes, limit):
         count = len(found.b)
         assert np.allclose(found.fields.T @ found.currents, 2 * np.eye(count), atol=1e-8)
         assert found.fades()[-1] and not found.fades()[:2].any()
-    assert np.max(errors[1]) < limit
+    across = np.sqrt(np.append(k * k - exact ** 2, half ** 2 - k * k))         # the last one without filling
+    for kx, b, error in zip(across, [*exact, half], errors[1]):
+        # the edges of a plane are more often along x than those of a volume: 2.2 times as much at most
+        assert error < 2.2 * missed(order, 2 * np.pi * sizes[1] / kx)[0] * (kx / b) ** 2
     assert np.all(_falls(np.array(errors), sizes) > 2 * order - 1)
 
 
@@ -394,9 +424,10 @@ def test_the_wave_of_a_line_of_two_conductors():
     assert left[0].real > 10 * abs(left[1]) and abs(left[0].imag) < 1e-6 * left[0].real
 
 
-@pytest.mark.parametrize("order, n, limit", [(1, 6, 2e-2), (2, 4, 4e-4), (3, 2, 5e-4)])
-def test_a_slab_in_a_guide(gpu, order, n, limit):
-    """Reflection and transmission of a lossy slab between two cross-sections that take up what arrives."""
+@pytest.mark.parametrize("order, n", [(1, 6), (2, 3), (3, 2)])
+def test_a_slab_in_a_guide(gpu, order, n):
+    """Reflection and transmission of a lossy slab between two cross-sections that take up what arrives. They
+    are off by the error of the phase that the wave gains in the slab."""
     k, size, eps = 2.5, (2.0, 0.9, 2.4), 4 + 0.2j
     p, ends = _guide((2 * n, n, 3 * n), size, [VACUUM, (lambda f: eps, lambda f: 1.0)],
                      lambda x: np.abs(x[:, 2] - 1.2) < 0.4, order=order, gpu=gpu)
@@ -408,7 +439,8 @@ def test_a_slab_in_a_guide(gpu, order, n, limit):
     r, once = (outside - within) / (outside + within), np.exp(1j * within * 0.8)
     way = np.exp(2j * outside * 0.8) / (1 - r * r * once ** 2)
     back, through = r * (1 - once ** 2) * way, (1 - r * r) * once * way
-    assert np.abs(leaving - [[back, through], [through, back]]).max() < limit
+    late = missed(order, 2 * np.pi * n / abs(k * np.sqrt(eps)))[0] * abs(k * k * eps / within) * 0.8
+    assert np.abs(leaving - [[back, through], [through, back]]).max() < late
 
 
 def test_points_are_found_in_curved_elements():
@@ -441,3 +473,12 @@ def test_what_a_run_takes(unknowns, solutions, gpu, memory, seconds):
     """Runs that were measured, against the factor of two that the estimate claims."""
     expected = cost(unknowns // 6, unknowns, solutions, gpu)
     assert memory / 2 < expected.memory < 2 * memory and seconds / 2 < expected.seconds < 2 * seconds
+
+
+@pytest.mark.parametrize("unknowns, solutions, seconds", [
+    (833226, 13, 43.6), (1744772, 15, 110.2), (2256446, 19, 173.3)])
+def test_what_a_band_takes(unknowns, solutions, seconds):
+    """A band from a few solutions (``sweep``), which adds the work on the small equation."""
+    plain, band = (cost(unknowns // 6, unknowns, solutions, band=on) for on in (False, True))
+    assert plain.seconds < band.seconds and seconds / 1.5 < band.seconds < 1.5 * seconds
+    assert plain.memory < band.memory < 1.5 * plain.memory

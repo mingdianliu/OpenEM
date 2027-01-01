@@ -699,6 +699,10 @@ class _Model(comsol._Model):
     def _from_outside(self) -> None:
         """Nor any other wave."""
 
+    def _gaps(self, todo: dict) -> list:
+        """A port of HFSS is a flat sheet and goes around nothing."""
+        return []
+
     def _called(self, i: int) -> str:
         return self.owner.get(i) or self.kind[i]
 

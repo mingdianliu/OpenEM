@@ -2,24 +2,24 @@
  "case": "tutorial",
  "s": {
   "S11": {
-   "max_difference": 0.027457000837475314,
-   "rms_difference": 0.005329720807002175
+   "max_difference": 0.009356335101815954,
+   "rms_difference": 0.004268586288409491
   },
   "S21": {
-   "max_difference": 0.02627641356809247,
-   "rms_difference": 0.006196071362388661,
-   "through_db_difference": 0.14960821844124753,
-   "delay_difference_s": 2.441931086789481e-13,
-   "max_difference_without_delay": 0.02639218386522351,
+   "max_difference": 0.010460711065490413,
+   "rms_difference": 0.005316283077720424,
+   "through_db_difference": 0.05826782020891841,
+   "delay_difference_s": 2.430616632609051e-13,
+   "max_difference_without_delay": 0.0020486223015747165,
    "dip_hz": [
-    3673127511.6125627,
+    3677005574.500891,
     3675628479.026966
    ],
    "dip_db": [
-    -48.305600357636884,
+    -48.76853682751253,
     -48.136833508313195
    ],
-   "dip_relative_difference": 0.0006808822744368559
+   "dip_relative_difference": -0.0003745154708154619
   }
  },
  "resonance": {},
@@ -28,7 +28,7 @@
   "openems": 514176
  },
  "seconds": {
-  "openem": 4.56,
+  "openem": 3.8,
   "openems": 38.33
  }
 }

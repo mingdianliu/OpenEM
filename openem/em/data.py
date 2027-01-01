@@ -326,6 +326,9 @@ class SimulationData:
     simulation: object
     data: tuple
     log: str = ""
+    #: The part of its largest energy that the field still had when the time of the run was up; None for a run
+    #: that had decayed.
+    left: float | None = None
 
     def __getitem__(self, name: str):
         for item in self.data:

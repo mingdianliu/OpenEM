@@ -820,6 +820,20 @@ def pec_free_sim(sim: td.Simulation) -> td.Simulation:
     return sim2
 
 
+def without_frames(sim: td.Simulation) -> td.Simulation:
+    """``sim`` without the metal that Tidy3D adds on its own: the frame around a source that asks for one,
+    the frame around an ``InternalAbsorber`` and the plate behind it. Its permittivity has them, though
+    they are no structures of the simulation, and nothing that describes the structures tells of them.
+    They are no material here: :mod:`openem.scene.oneway` holds the field at zero there. The grid stays."""
+    framed = [getattr(src, "frame", None) is not None for src in sim.sources]
+    if is_own(sim) or not (any(framed) or getattr(sim, "internal_absorbers", None)):
+        return sim
+    sources = [src.updated_copy(frame=None) if has else src for src, has in zip(sim.sources, framed)]
+    out = sim.updated_copy(sources=sources, internal_absorbers=(), grid_spec=pinned_grid(sim))
+    _assert_same_grid(sim, out, "leaving out frames + from_grid")
+    return out
+
+
 def as_solved(sim: td.Simulation) -> td.Simulation:
     """The simulation whose permittivity the solver runs with: without its conductors, if it has any.
     Whoever asks for the permittivity a second time, to make D from E for instance, asks this one: next
@@ -863,7 +877,7 @@ def epsilon_in_box(sim: td.Simulation, box, coord_key: str, freq: float | None =
     Nothing is written to the disk cache: this serves simulations that are looked at once, such
     as the perturbed copies of a shape gradient.
     """
-    sim = mirror.complete(sim)
+    sim = without_frames(mirror.complete(sim))
     if own_averaging(sim, coord_key):
         from openem.scene import geometry as _geometry
         sub = sim.discretize(box)
@@ -907,7 +921,7 @@ def epsilon_complex(
         freq: required for lossy or dispersive materials. Passing None means infinite frequency,
             where σ contributes 0 (``Im ε = σ/(ω ε₀) → 0``), which loses the loss entirely.
     """
-    sim = mirror.complete(sim)
+    sim = without_frames(mirror.complete(sim))
     if own_averaging(sim, coord_key):
         from openem.scene import geometry as _geometry
         return _geometry.epsilon(sim, coord_key, freq, mix_key(sim))
@@ -915,7 +929,11 @@ def epsilon_complex(
     path = EPS_CACHE_DIR / f"{key}.npz" if EPS_CACHE_DIR is not None else None
     if path is not None and path.exists():
         with np.load(path) as z:
-            return z["eps"]
+            eps = z["eps"]
+        # Entries of old versions may hold the metal of a frame, which the key does not tell of: a
+        # simulation without a conductor does not take those, and its answer replaces them.
+        if has_pec(sim) or not np.any(eps.real <= PEC_EPS_THRESHOLD):
+            return eps
 
     lib = library(sim)
     box = lib.Box(center=(0, 0, 0), size=(lib.inf, lib.inf, lib.inf))

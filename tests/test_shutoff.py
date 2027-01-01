@@ -167,6 +167,16 @@ def test_the_field_of_a_charge_left_behind_does_not_keep_a_run_going():
         assert fired[-1] == stops
 
 
+def test_how_much_of_the_energy_was_left():
+    """Of a charge nothing is left, of a standing wave the most of its last checks; nothing is known of a
+    pulse that went by between two checks."""
+    for magnetic, left in ((lambda i: 1e-9, 2e-9), (lambda i: 0.5 * (i % 2), 1.0)):
+        pol = shutoff.default_policy(1e-5)
+        for i in range(1, 9):
+            pol.check(400 * i, 1.0, 1.0, np.array([float(i)]), magnetic(i))
+        assert pol.left(1600) == pytest.approx(left) and np.isnan(pol.left(1599))
+
+
 def test_a_run_waits_for_the_wave_to_reach_the_far_monitor(monkeypatch, tmp_path):
     """Two flux monitors in empty space, one beside the source and one 150 wavelengths on."""
     em = pytest.importorskip("openem.em")

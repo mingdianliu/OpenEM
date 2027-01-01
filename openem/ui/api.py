@@ -609,7 +609,8 @@ class Studio:
             if cells_there > self.nodes.max_cells:
                 return None, (f"{said(cells_there)} is above the limit of the compute nodes "
                               f"({said(self.nodes.max_cells)}): {coarser}")
-            return None, (f"this run would take about {on_node / 60:.0f} minutes on a compute "
+            much = "about" if "solver" in report else "up to"      # with FDTD the field may be gone sooner
+            return None, (f"this run would take {much} {on_node / 60:.0f} minutes on a compute "
                           f"node and {self.nodes.max_seconds / 60:g} minutes is the longest a "
                           "run may take there: use a coarser mesh or a shorter run time")
         if not fits:

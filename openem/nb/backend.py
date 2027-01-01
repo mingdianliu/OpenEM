@@ -32,6 +32,7 @@ import re
 import sys
 import time
 import warnings
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -52,7 +53,7 @@ RESULTS_DIR = pathlib.Path(_r) if _r else None
 CACHE_DIR = pathlib.Path(os.environ.get("OPENEM_CACHE_DIR", ".openem_cache"))
 
 from openem import colocate as colocate_mod
-from openem import knobs, normalize, serialize
+from openem import knobs, normalize, ports, serialize, shutoff, waveports
 from openem import flux as flux_mod
 from openem import grid as grid_mod
 from openem.grid import YEE_ON_EDGE
@@ -63,6 +64,7 @@ from openem.scene.kinds import is_a, is_own, library, name_of
 from openem.scene.sources import norm_source_time
 from openem.scene.unread import note
 from openem.units import C_UM
+from openem.waveform import share as pulse_share
 
 _LAST_QUEUE: dict = {}
 
@@ -518,14 +520,32 @@ def _run_fdtd(sim: "td.Simulation", work: pathlib.Path, verbose: bool):
     if not oursf.exists():                                 # more than OPENEM_OUT_MAX_GB
         raise RuntimeError(f"the solve produced no {oursf}")
     ours = np.load(oursf)
+    meta = json.loads(ours["__meta"].item())
     if verbose:
-        import json as _json
-        meta = _json.loads(ours["__meta"].item())
         print(f"[openem] done: {meta['steps_run']:,} steps, early stop {meta.get('stop') or 'none'}, "
               f"GPU {meta['wall']:.1f}s")
     # Assembly is left to build, which covers flux, field, mode, time-domain and projection monitors
     # alike.
-    return wavespeed.as_asked(asked, sim, build(sim, sc, ours))
+    data = wavespeed.as_asked(asked, sim, build(sim, sc, ours))
+    left = _left(sim, meta)
+    if left is None:
+        return data
+    warnings.warn(shutoff.unfinished_note(left), shutoff.Unfinished, stacklevel=2)
+    return replace(data, left=left) if is_own(data) else data
+
+
+def _left(sim, meta: dict) -> float | None:
+    """How much of its largest energy the field still had when the time of a run was up. None where the run
+    ended by itself or was to take all of its time (a shutoff of 0), where it is not known, where a source
+    never ends or nothing is recorded at a frequency, and with ports, which say by how much their own
+    results are off (:func:`openem.rf.truncation_note`)."""
+    if (meta.get("triggered") or not sim.shutoff
+            or any(name_of(s.source_time) == "ContinuousWave" for s in sim.sources)
+            or any(m.name.startswith((ports.NAME_PREFIX, waveports.NAME_PREFIX)) for m in sim.monitors)
+            or not any(hasattr(m, "freqs") for m in sim.monitors)):
+        return None
+    left = meta.get("left", float("nan"))                  # unknown in a file of an earlier version
+    return left if left > max(shutoff.LEFT, sim.shutoff) else None
 
 
 @scene_mod.media.cloud_emulation()
@@ -1401,10 +1421,13 @@ class DivergenceError(RuntimeError):
 #: the peak, a rise back to GROWTH_REBOUND times that trough counts as divergence. In a passive
 #: medium the total energy after the source stops only decays monotonically (residual PML reflection
 #: is of order 1e-4), and dropping three orders of magnitude then climbing three back has no
-#: physical explanation. EnergyDecay is the total of E and H, which does not oscillate at 2*omega,
-#: so the sampling phase cannot manufacture a false rebound.
+#: physical explanation once the source has stopped. While it is on there is one: in a structure far below a
+#: wavelength, such as a board from 1 MHz on, the energy is the square of what the source gives at that moment
+#: and passes through zero with it. That rebound is gone at the end, an instability is not: at least
+#: GROWTH_LASTS of it has to be left there.
 GROWTH_FLOOR = 1e-3
 GROWTH_REBOUND = 1e3
+GROWTH_LASTS = 0.1
 #: Physical ceiling on the mode amplitude in a pure mode-source scene: a mode source injects 1 W, so
 #: in a passive structure no mode can have |amp|^2 above 1. A factor of 10 margin is allowed, and N
 #: coherently superposed mode sources relax it by N^2. One diverging member measured |amp|^2 = 1.5e7.
@@ -1474,8 +1497,7 @@ def _refuse_energy_growth(ours) -> None:
        magnitude can only be an instability in the time stepping.
     B. **Decay to a trough and then rebound**, the backstop for a source that never stops or an
        unknown source_end: the trough falls below GROWTH_FLOOR of the peak and then climbs back to
-       GROWTH_REBOUND times the trough. EnergyDecay is the total of E and H, which does not
-       oscillate at 2*omega, so the sampling phase cannot manufacture a false rebound.
+       GROWTH_REBOUND times the trough, and at the end of the run GROWTH_LASTS of that is still there.
 
     Measured on one optimization: two members grew by a factor of e every 50 steps or so, taking over
     before the source had even stopped and climbing monotonically to 1e26 (rule A); another was
@@ -1506,13 +1528,13 @@ def _refuse_energy_growth(ours) -> None:
     why = None
     src_end = int(meta.get("source_end", -1))
     if src_end >= 0:
-        before = steps <= src_end
-        # At least three samples before the source stops are needed to speak of a peak: with only the
-        # one or two points at step 0, the energy is essentially zero (measured 3.8e-33 on one scene)
-        # and any later energy would read as an explosion. That case is left to rule B.
-        if int(before.sum()) >= 3 and (~before).any():
-            e_src = float(e[before].max())
-            hit = np.flatnonzero(~before & (e >= GROWTH_REBOUND * e_src))
+        # At least three samples are needed to speak of a peak: with only the one or two points at
+        # step 0, the energy is essentially zero (measured 3.8e-33 on one scene) and any later energy
+        # would read as an explosion. A source that stops before the third one has given all it has by then.
+        first = max(int((steps <= src_end).sum()), 3)
+        if first < len(e):
+            e_src = float(e[:first].max())
+            hit = np.flatnonzero((np.arange(len(e)) >= first) & (e >= GROWTH_REBOUND * e_src))
             if e_src > 0 and hit.size:
                 j = int(hit[0])
                 why = (f"the source finished injecting at step {src_end} with a prior total-energy "
@@ -1522,7 +1544,8 @@ def _refuse_energy_growth(ours) -> None:
         r = e / np.maximum.accumulate(e)          # relative to the running peak
         prev_min = np.concatenate(([r[0]], np.minimum.accumulate(r)[:-1]))   # trough up to the previous sample
         rebound = r / np.maximum(prev_min, 1e-300)
-        hit = np.flatnonzero((prev_min <= GROWTH_FLOOR) & (rebound >= GROWTH_REBOUND))
+        hit = np.flatnonzero((prev_min <= GROWTH_FLOOR) & (rebound >= GROWTH_REBOUND)
+                             & (r <= r[-1] / GROWTH_LASTS))
         if hit.size:
             j = int(hit[0])
             why = (f"at step {steps[j]} energy over running peak = {r[j]:.2e}, with a prior trough of "
@@ -1592,6 +1615,22 @@ def _power_of_a_box(sim, src) -> float:
     return float(np.prod(np.delete(high - low, src.injection_axis)))
 
 
+#: A pulse is strong where its spectrum is above this share of its largest.
+STRONG = 0.1
+
+
+def _amp2(amps, values: np.ndarray, sources, limit: float) -> float:
+    """The largest ``|amplitude|^2`` of modes. Where the pulse is weaker than :data:`STRONG`, that is over
+    what the pulse would have with this share: an amplitude is the field over the spectrum of the pulse, and
+    the little that still rings when a run ends may be many times the pulse at a frequency where that has
+    hardly anything, without any growth."""
+    size = np.abs(values) ** 2
+    if not float(np.nanmax(size)) > limit:
+        return float(np.nanmax(size))
+    strong = np.minimum(1.0, pulse_share(sources[0].source_time, np.asarray(amps.coords["f"])) / STRONG)
+    return float(np.nanmax(np.moveaxis(size, amps.dims.index("f"), -1) * strong ** 2))
+
+
 def _check_divergence(sd) -> None:
     if os.environ.get("OPENEM_NB_ALLOW_NONFINITE"):
         return
@@ -1612,7 +1651,7 @@ def _check_divergence(sd) -> None:
     _mode_only = bool(_srcs) and all(type(s_).__name__ == "ModeSource" for s_ in _srcs)
     amp2_limit = MODE_AMP2_MAX * len(_srcs) ** 2 if _mode_only else np.inf
     for d in sd.data:
-        if type(d).__name__ in ("FieldTimeData", "FluxTimeData"):
+        if type(d).__name__ in ("FieldTimeData", "FluxTimeData", "ModeTimeData"):
             # Time-domain data is a raw quantity, not normalized by the source spectrum, and in
             # Tidy3D's convention the E(t) of a point dipole is already of order 1e9 (one example
             # peaked at 2.5e9 and was once misjudged as divergent), so the 1e6 ceiling does not apply
@@ -1627,8 +1666,8 @@ def _check_divergence(sd) -> None:
                 continue
             if v.size and not np.all(np.isfinite(v)):
                 bad.append(f"{d.monitor.name}.{comp} (contains NaN/Inf)")
-            elif comp == "amps" and v.size and float(np.nanmax(np.abs(v))) ** 2 > amp2_limit:
-                bad.append(f"{d.monitor.name}.amps (|amp|^2 max {float(np.nanmax(np.abs(v))) ** 2:.2e} "
+            elif comp == "amps" and v.size and _amp2(a, v, _srcs, amp2_limit) > amp2_limit:
+                bad.append(f"{d.monitor.name}.amps (|amp|^2 max {_amp2(a, v, _srcs, amp2_limit):.2e} "
                            f"> {amp2_limit:g}, impossible in a passive structure fed 1 W by a mode source)")
             elif v.size and np.nanmax(np.abs(v)) > limit * (incident if comp == "flux" else 1.0):
                 bad.append(f"{d.monitor.name}.{comp} (max {np.nanmax(np.abs(v)):.2e})")

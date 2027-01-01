@@ -171,8 +171,9 @@ class Layers:
     depth: float
     strength: complex = 0.0
 
-    def __call__(self, points: np.ndarray) -> np.ndarray:
-        beyond = np.maximum(np.maximum(self.low - points, points - self.high), 0.0)
+    def __call__(self, points, xp=np):
+        low, high = xp.asarray(self.low), xp.asarray(self.high)
+        beyond = xp.maximum(xp.maximum(low - points, points - high), 0.0)
         return 1 + 1j * self.strength * (beyond / self.depth) ** 2
 
     def sources(self, of, k: float, curls, fields, xp=np) -> tuple:

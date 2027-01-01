@@ -162,10 +162,11 @@ The pieces behind the page also work on their own from Python:
   COMSOL model saved as "Model File for Java" into a description: bodies, materials, walls, ports and
   frequencies, with a report on what became of every feature. A feature that it cannot take over is an
   error, not a silent omission. So far it reads models with ports, periodic cells lit by a plane wave, a plane
-  wave that falls on a body, also on or in layers without end, and studies for eigenfrequencies, in three
-  dimensions, in a plane (one cell deep) or drawn in a plane and turned around an axis (a quarter of the turned
-  body). That is 64 of the 181 public RF and wave optics models as a whole (five of them, whose files give no
-  frequencies, need `--band`); finding faces needs `pip install gmsh`. Bodies that the file does not hold
+  wave that falls on a body, also on or in layers without end, a beam or a wave that comes in through an open
+  side, and studies for eigenfrequencies, in three dimensions, in a plane (one cell deep) or drawn in a plane
+  and turned around an axis (a quarter of the turned body). That is 64 of the 181 public RF and wave optics
+  models as a whole (five of them, whose files give no frequencies, need `--band`); finding faces needs `pip
+  install gmsh`. Bodies that the file does not hold
   (imported ones, parts of a library) or that the importer does not draw come from STEP files:
   `--shape imp1=body.step` for what one feature leaves, `--geometry all.step` for the whole geometry. COMSOL writes STEP files with its CAD
   Import Module, its Design Module or a LiveLink for a CAD program. Without those, `--geometry mesh.mphtxt` takes
@@ -201,6 +202,8 @@ The pieces behind the page also work on their own from Python:
   scattering, absorption and extinction cross-sections. The background may be any lossless medium. The
   wave may arrive at an angle, and the box may stand in layers: a substrate, a film or a conducting ground.
   A plane wave, here and on periodic structures, may also be circularly polarized.
+- **Gaussian beams** in a description: straight on or at an angle, with the waist anywhere along the beam, round
+  or the same all along one axis.
 - **Power absorbed in tissue** (`openem.sar`): the power per volume that a lossy body takes from the field, and
   the specific absorption rate averaged over a cube of a given mass, such as 1 g or 10 g. At the surface of
   a body the rule is simpler than that of IEC/IEEE 62704-1; the module says how.
@@ -466,10 +469,15 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   effective index of straight waveguides agrees to 6e-11 on the same grid and that of bent ones to
   3e-3 to 8e-3 at cells of 20 nm, and a waveguide that crosses the plane at an angle converges at
   first order.
-- **S-parameters at the low end of a very wide band** can be wrong without a warning, above all with
-  capacitors of a nanofarad and more or large inductors: in a band from 1 MHz to 10 GHz the pulse hardly
-  contains the lowest frequencies. Start the band at a few hundred megahertz and solve the lower frequencies
-  as a band of their own, or with `openem.fem`. A correction is in work.
+- **The low end of a very wide band.** In a band from 1 MHz to 10 GHz the pulse hardly contains the lowest
+  frequencies. OpenEM adds what the run did not record, estimates how far off the S-parameters are, and says
+  from which frequency on that is less than 0.01. It is an estimate, not a bound: in 4 of 13 cases held
+  against a longer run it was too low, by about a factor of 2. Below that frequency, solve a band of its own:
+  the note gives its start, its end and how long that run has to be at least. The note is too careful with
+  loads that discharge slowly: for 10 nF behind 50 ohm it says 100 MHz, while S is good from 5 MHz on. A
+  discharge that takes longer than some tens of microseconds cannot be told from the rounding of single
+  precision. The note also always comes where the pulse has less than 4e-5 of its largest spectrum, even when
+  S is right.
 - **Magnetic media** are refused where a part of the program takes the medium for a dielectric one:
   plane waves, beams and boxes of incident waves that start in them, far fields through them, layered
   media with a fixed angle, and gradients. A permeability that depends on the frequency and a ferrite

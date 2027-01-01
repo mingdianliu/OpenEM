@@ -13,11 +13,13 @@ gets the depth of one cell between walls that leave its field as it is."""
 from __future__ import annotations
 
 import cmath
+import copy
 import math
 import os
 
 import numpy as np
 
+from ..spec import ANGLE_MAX
 from . import bodies
 from .comsol_geometry import GeometryError, axisymmetric, building, listed
 from .comsol_selections import SelectionError, Selections
@@ -168,6 +170,8 @@ class _Model:
     flat = turned = False                # drawn in a plane, and turned around the axis of this plane
     cross = None                         # the step of the study that looks for the modes of a cross-section
     walls = ()                           # what the two sides along z of a plane model can be
+    entering = ()                        # the sides on which a field comes in: feature, name, faces, kind
+    narrow = ()                          # the names of the objects whose own shape asks for finer cells
 
     def __init__(self, model: Node, component: Node, geom: Node, geometries: list, report: Report,
                  band=None, numbers=None, shapes=None, folder=None):
@@ -325,6 +329,14 @@ class _Model:
         if self.turned and self.walls:
             self._quarter(out)
         self._modes_meant(out)
+        if self.narrow:
+            from openem import spec
+            try:
+                n = spec.build(out).sim.grid.num_cells
+                size = f"{math.prod(n) / 1e6:.2g} million cells ({n[0]} x {n[1]} x {n[2]})"
+            except ValueError as error:                      # too many, for one
+                size = f"no mesh yet: {error}"
+            self.report.remark(f"with the finer cells at {', '.join(map(repr, self.narrow))} the model has {size}")
         self.report.remark(
             "the mesh is a first guess: the settings of a mesh of tetrahedra say nothing about a grid. "
             "Refine it until the result stays"
@@ -373,7 +385,9 @@ class _Model:
             if along != 0:
                 raise NotImplementedError("the field of this plane model turns along z, which it cannot here")
             lit = (any(f.get("PortType") == "Periodic" for f in fed)
-                   or self.physics.features("PeriodicStructure"))
+                   or self.physics.features("PeriodicStructure")
+                   or any(str(f.get("IncidentField", "NoIncidentField")) in ("EField", "GaussianBeam")
+                          for f in self.physics.features("Scattering", "MatchedBoundaryCondition")))
             if lit or kind not in ("inplane", "outofplane") or self._property(
                     "BackgroundField", "SolveFor", "") == "scatteredField":
                 self.walls = ("periodic",)
@@ -862,7 +876,7 @@ class _Model:
                 self.on[k] = ("pec", None)                   # nothing said: a perfect conductor
         if self.flat and not self.turned:
             self.on.update(dict.fromkeys(self.built.plane.caps, (self.walls[0], None)))
-        self.fed, self.lights = [], []
+        self.fed, self.lights, self.entering = [], [], []
         for f in self.physics.features():
             self._feature(f)
         lost = [k for k in self.on if k not in near]
@@ -905,8 +919,7 @@ class _Model:
         faces = self._put(f, what, "open", None)
         enters = str(f.get("IncidentField", "NoIncidentField"))
         if faces and enters not in ("NoIncidentField", "none", "None"):
-            self.report.refused(what, f"a field that comes in through an open side, {enters}; "
-                                f"{self._told(2, faces)}")
+            self.entering.append((f, what, faces, enters))
         elif faces:
             self.report.changed(what, f"OpenEM's absorber begins there; {self._told(2, faces)}")
 
@@ -924,15 +937,23 @@ class _Model:
             self.report.refused(what, f"a symmetry plane of the type {kind}")
 
     def _on_Impedance(self, f, what):
-        self._foil(f, what, None)
+        """The surface of a metal that is not a part of the model. It has a field on one side only, so a face
+        between two domains stays open, whatever the selection says."""
+        near, chosen = self.shape.sides(), self._pick(what, f.selections.get(""), 2)
+        between = {k for k in chosen if sum(i not in self.metal for i in near.get(k, ())) > 1}
+        if between:
+            self.report.left_out(what, "a surface of a metal has the field on one side, and here it is "
+                                 f"solved on both, so the face stays open; {self._told(2, between)}")
+        if between != chosen or not chosen:
+            self._foil(f, what, None, chosen - between)
 
     def _on_TransitionBoundaryCondition(self, f, what):
-        self._foil(f, what, self.names(f.get("d", "0.01[mm]")).to(self.unit))
+        self._foil(f, what, self.names(f.get("d", "0.01[mm]")).to(self.unit),
+                   self._pick(what, f.selections.get(""), 2))
 
-    def _foil(self, f, what, thick):
+    def _foil(self, f, what, thick, faces):
         """Faces of a real metal, as the surface of a body or as a foil of this thickness. A layer that is far
         thinner than the wave in it is a film."""
-        faces = self._pick(what, f.selections.get(""), 2)
         if not faces:
             self.report.left_out(what, "it is on no face")
             return
@@ -1186,7 +1207,7 @@ class _Model:
             other = (self.high, self.low)[side][axis]
             self.monitors.append({"name": "transmitted", "type": "diffraction", "axis": name,
                                   "position": _round(other - 0.4 * sign * room), "direction": "+-"[side]})
-        told = f"at {wave['angle']:g} degrees towards {wave['towards']}" if "angle" in wave else "head on"
+        told = _tilted({"axis": name, **wave}) or "head on"
         self.report.converted(what, f"a plane wave along {'+-'[side]}{name}, {told}, its electric field "
                               f"{_pointing(wave)}, and the diffraction orders at the ends")
         if wave.get("angle") and self.band["max"] > self.band["min"]:
@@ -1201,9 +1222,9 @@ class _Model:
         tilt = self.names(f.get("alpha1_inc", "0")).to("deg").real
         around = self.names(f.get("alpha2_inc", "0")).to("deg").real % 360
         turns = round(around / 90)
-        if abs(around - 90 * turns) > 1e-6 and abs(tilt) > 1e-9:
-            raise _Refused(f"a plane of incidence at {around:g} degrees from x, and it has to hold x or y")
-        plane = turns % 2 if abs(around - 90 * turns) <= 1e-6 else 0
+        plane, names = turns % 2, "xy"
+        if abs(around - 90 * turns) > 1e-6:                  # the plane of incidence holds neither x nor y
+            plane, turns, names = 0, 0, "ps" if abs(tilt) > 1e-9 else "xy"
         tilt = _round(tilt if turns % 4 < 2 else -tilt)
         if kind == "LinearPol":
             if str(f.get("LinearPol", "TE")) not in ("TE", "TM"):
@@ -1211,6 +1232,9 @@ class _Model:
             field = plane if f.get("LinearPol", "TE") == "TM" else 1 - plane
         elif kind == "UserDefined" and f.get("InputType", "E") == "E" and f.get("Eampl") is not None:
             e = np.array([complex(self.names(t).number) for t in f.get("Eampl")])
+            if names == "ps":                         # the parts in the plane of incidence and across it
+                c, s = math.cos(math.radians(around)), math.sin(math.radians(around))
+                e[:2] = c * e[0] + s * e[1], c * e[1] - s * e[0]
             strong = np.abs(e) > 1e-9 * max(np.abs(e).max(), 1e-300)
             if strong[0] != strong[1]:
                 field = int(strong[1])
@@ -1226,8 +1250,10 @@ class _Model:
             field = "right"                                  # what the program takes unless it is told
         else:
             raise _Refused(f"a polarization of the type {kind}")
-        out = {"polarization": field if isinstance(field, str) else "xy"[field]}
-        return {**out, "angle": tilt, "towards": "xy"[plane]} if tilt else out
+        out = {"polarization": field if isinstance(field, str) else names[field]}
+        if tilt:
+            out |= {"angle": tilt, "towards": "xy"[plane] if names == "xy" else _round(around)}
+        return out
 
     def _incidence_in_a_plane(self, f: Node, side: int) -> dict:
         """The same in a plane model, whose ports lie across y. The angle counts as
@@ -1262,7 +1288,7 @@ class _Model:
             self.report.refused(what, str(e))
             return
         self.sources = [{"type": "plane_wave", **wave, "box": "auto"}]
-        told = f", at {wave['angle']:g} degrees towards {wave['towards']}," if "angle" in wave else ""
+        told = f", {_tilted(wave)}," if "angle" in wave else ""
         self.report.converted(what, f"a plane wave along {wave['direction']}{wave['axis']}{told} with its "
                               f"electric field {_pointing(wave)}, in a box around the objects")
         self.report.changed("its strength", "the results are shares of the power of the wave and "
@@ -1271,6 +1297,202 @@ class _Model:
             size = self.high - self.low
             self.monitors.append({"name": "field", "type": "field", "size": _clean([*size[:2], 0.0]),
                                   "center": _clean((self.low + self.high) / 2)})
+
+    def _from_a_side(self) -> None:
+        """A wave or a beam that comes in through an open side of the model."""
+        for f, what, faces, kind in self.entering:
+            told = self._told(2, faces)
+            try:
+                if len(self.entering) > 1 or self.sources:
+                    raise _Refused("beside another source")
+                if self.turned:
+                    raise _Refused("in a model that is turned around its axis")
+                if kind not in ("EField", "GaussianBeam"):
+                    raise _Refused("given in another way than by its electric field")
+                names = self._on_a_side(faces)
+                way = self._way_in(f, names)
+                axis = int(np.argmax(np.abs(way)))
+                side = int(way[axis] < 0)
+                low, high = bodies.extent(self.shape, 2, faces)
+                if abs((low, high)[side][axis] - (self.low, self.high)[side][axis]) > self.near:
+                    raise _Refused(f"from another side than {SIDES[2 * axis + side]}, which its direction "
+                                   "asks for")
+                if self.sides[2 * axis + side] != "pml":
+                    raise _Refused("on a side of the box that is not open")
+                room = 0.5 * self._wavelength(self.band["min"])      # for the source, and what comes back
+                start = (self.low, self.high)[side][axis] + (0.4 if side else -0.4) * room
+                source = (self._beam(f, faces, names, way, axis, start) if kind == "GaussianBeam" else
+                          self._wave_in(f, faces, names, way, axis, start))
+            except (_Refused, ExpressionError) as e:
+                self.report.refused(what, f"a field that comes in through an open side, {kind}: {e}; {told}")
+                continue
+            media = {self.kind[j] for k in faces for j in self.cells.near[k] if j in self.solved}
+            if len(media) == 1:
+                self.background = media.pop()
+            self.longer[2 * axis + side] = room
+            self.sources = [source]
+            self._count_at_the_sides(axis, side, room)
+            lean = (f", at {source['angle']:g} degrees towards {source['towards']}," if "angle" in source
+                    else "")
+            self.report.converted(what, f"a {source['type'].replace('_', ' ')} along {source['direction']}"
+                                  f"{source['axis']}{lean} with its electric field {_pointing(source)}; "
+                                  f"{told}")
+            self.report.changed("its strength", "the source carries one watt, so the fluxes are shares of "
+                                "its power")
+
+    def _on_a_side(self, faces) -> Names:
+        """The names of the model on faces: with the variables of the domains beside them, and where the faces
+        are flat with the normal that points out of the model."""
+        beside = {j for k in faces for j in self.cells.near[k] if j in self.solved}
+        more, tag = {}, self.physics.tag
+        for node in self.component.all("variable").values():
+            chosen = node.selections.get("")
+            if node.active and chosen and (chosen.items or chosen.named):
+                try:
+                    there = self.chosen.of(chosen, 3, set())
+                except SelectionError:                       # variables on faces or edges
+                    continue
+                if beside and beside <= there:
+                    more.update(node.settings)
+        low, high = bodies.extent(self.shape, 2, faces)
+        axis = bodies.flat_axis(low, high, self.near)
+        if axis is not None:
+            out = 1 if abs(low[axis] - self.high[axis]) < abs(low[axis] - self.low[axis]) else -1
+            more.update({f"{tag}.n{a}": str(out if d == axis else 0) for d, a in enumerate("xyz")})
+        media = {self.kind[j] for j in beside}
+        if len(media) == 1:
+            eps = self.materials.get(media.pop(), {}).get("permittivity", 1.0)
+            more[f"{tag}.k"] = f"{2 * math.pi * self.middle / C0 * math.sqrt(max(eps, 1e-12))!r}[1/m]"
+        return self.at(self.middle, **more)
+
+    def _way_in(self, f: Node, names: Names) -> np.ndarray:
+        """The direction in which a field that is given on a side travels, of length 1."""
+        tag = self.physics.tag
+        if "k1" in getattr(self.physics.all("prop").get("WaveVector"), "settings", {}):
+            given = self._property("WaveVector", "k1", None)
+        elif self.physics.type == "ElectromagneticWavesBeamEnvelopes":
+            given = [f"{tag}.k", "0", "0"]                   # what the program takes unless it is told
+        else:
+            given = f.get("kdir", [f"-{tag}.n{a}" for a in "xyz"])
+        way = np.array([names(t).number for t in _list(given)], dtype=complex)
+        size = np.linalg.norm(way)
+        if way.size != 3 or np.any(np.abs(way.imag) > 1e-9 * size) or not size:
+            raise _Refused("its direction is not one of three numbers")
+        return way.real / size
+
+    def _lengths(self, names: Names, texts) -> np.ndarray:
+        """Lengths in the unit of the drawing."""
+        m, out = self.names.within("1")(f"1[{self.unit}]").to("m"), []
+        for text in _list(texts):
+            v = names(text)
+            if v.number and not any(v.dim):
+                raise _Refused(f"the length {text!r} has no unit")
+            out.append(v.to("m") / m if v.number else 0.0)
+        return np.array(out, dtype=complex).real
+
+    def _beam(self, f: Node, faces, names: Names, way, axis: int, start: float) -> dict:
+        """A Gaussian beam that is given by its waist ``w0`` at the distance ``p0`` along the beam from a
+        point of reference, here from the plane at ``start`` across ``axis``."""
+        waist, ahead = self._lengths(names, [f.get("w0", "0"), f.get("p0", "0")])
+        if not waist > 0:
+            raise _Refused("a beam without a waist")
+        plane, across = self.flat, [d for d in range(3) if d != axis]
+        tilted = [d for d in across if abs(way[d]) > 1e-9]
+        if len(tilted) > 1 or plane and 2 in tilted:
+            raise _Refused("its direction is not in a plane of two of the axes")
+        at, point = self._reference(f, faces, names), np.zeros(3)
+        along = (start - at[axis]) / way[axis]               # from the point of reference to the plane
+        point = at + along * way
+        if any(not self.low[d] < point[d] < self.high[d] for d in tilted):
+            raise _Refused("its axis does not meet the side of the box")
+        out = {"type": "gaussian_beam", "axis": "xyz"[axis], "direction": "+" if way[axis] > 0 else "-",
+               "center": _clean(point), "waist": _round(waist), "focus": _round(ahead - along)}
+        if tilted:
+            lean = math.degrees(math.asin(way[tilted[0]]))
+            out.update(angle=_round(lean), towards="xyz"[tilted[0]])
+        given = f.get("Eg0NN" if f.get("inputQuantity") == "Power" else "Eg0", None)
+        out["polarization"] = self._across_the_way(names, given, axis, tilted)
+        if plane:
+            out["uniform"] = "z"
+        return out
+
+    def _reference(self, f: Node, faces, names: Names) -> np.ndarray:
+        """The point from which the place of the waist of a beam counts."""
+        nodes, plane = [g for g in f.features("ReferencePoint") if g.active], self.flat
+        middle = (self.low + self.high) / 2
+        if not nodes:                                        # the middle of the sides themselves
+            share = np.array([self.shape.faces[k]["measure"] for k in faces])
+            return share @ np.array([self.shape.faces[k]["center"] for k in faces]) / share.sum()
+        g = nodes[0]
+        if g.get("refPosDefinition") == "UserDefined":
+            at = self._lengths(names, g.get("refPos", ["0", "0", "0"]))
+        else:
+            chosen = sorted(self._pick(f"{f.tag} {g.tag}", g.selections.get(""), 1 if plane else 0))
+            drawn = self.built.plane.built.shape.corners if plane else self.shape.corners
+            if not chosen:
+                raise _Refused("its point of reference is not given")
+            at = np.mean([[*drawn[i][:2], 0.0] if plane else drawn[i] for i in chosen], axis=0)
+        return np.array([at[0], at[1], middle[2] if plane else at[2]])
+
+    def _wave_in(self, f: Node, faces, names: Names, way, axis: int, start: float) -> dict:
+        """The plane wave of an electric field that is the same all over a side."""
+        if abs(way[axis]) < 1 - 1e-9:
+            raise _Refused("a plane wave at an angle to the side that it comes in through")
+        low, high = bodies.extent(self.shape, 2, faces)
+        across = [d for d in range(3) if d != axis]
+        if any(low[d] > self.low[d] + self.near or high[d] < self.high[d] - self.near for d in across):
+            raise _Refused("through a part of a side only")
+        field = self._across_the_way(names, f.get("E0i"), axis, [])
+        if any(self.sides[2 * d + e] == "pml" for d in across for e in (0, 1)):
+            self.report.changed(f"{self.physics.tag} {f.name}", "the wave starts from the whole side, as in "
+                                "the model. Where the sides beside it are open it loses its edges, and "
+                                "further on it is not quite even")
+        return {"type": "plane_wave", "axis": "xyz"[axis], "direction": "+" if way[axis] > 0 else "-",
+                "position": _round(start), "polarization": field}
+
+    def _across_the_way(self, names: Names, given, axis: int, tilted: list) -> str:
+        """The axis of the polarization of a wave: the one across its direction that an electric field is
+        along, or the one it is tilted towards for a field in the plane of incidence."""
+        e = np.abs([complex(names(t).number) for t in _list(given or [])])
+        strong = {d for d, v in enumerate(e) if v > 1e-9 * e.max()} if e.size == 3 and e.max() > 0 else set()
+        level = {d for d in range(3) if d != axis and d not in tilted}
+        if tilted and strong and not strong & level:
+            return "xyz"[tilted[0]]
+        if len(strong) != 1 or not strong <= level:
+            raise _Refused("its electric field is not along one of the axes across it")
+        return "xyz"[strong.pop()]
+
+    def _count_at_the_sides(self, axis: int, side: int, room: float) -> None:
+        """Monitors for the power that leaves through each open side; through the side at which the wave comes
+        in it is counted behind the source."""
+        size, middle = self.high - self.low, (self.low + self.high) / 2
+        step = self._wavelength() / CELLS_PER_WAVELENGTH
+        for s, kind in enumerate(self.sides):
+            d, upper = divmod(s, 2)
+            if kind != "pml":
+                continue
+            out = 0.7 * room if (d, upper) == (axis, side) else -step
+            at, wide = middle.copy(), size.copy()
+            at[d], wide[d] = (self.low, self.high)[upper][d] + (out if upper else -out), 0.0
+            self.monitors.append({"name": "reflected" if out > 0 else f"through {SIDES[s]}", "type": "flux",
+                                  "center": _clean(at), "size": _clean(wide)})
+        if self.flat:
+            self.monitors.append({"name": "field", "type": "field", "center": _clean(middle),
+                                  "size": _clean([*size[:2], 0.0])})
+
+    def _watched(self) -> None:
+        """Count the power at ports that only listen, while a wave from outside drives the model."""
+        if self.driven:
+            self.report.refused(f"the port {self.driven[0]}", "it is excited beside a field that comes in "
+                                "through a side")
+        step = self._wavelength() / CELLS_PER_WAVELENGTH
+        for p in self.ports:
+            at = [min(max(c, lo + step), hi - step) if not wide else c for c, wide, lo, hi in
+                  zip(p["center"], p["size"], self.low, self.high)]
+            self.monitors.append({"name": p["name"], "type": "flux", "center": _clean(at), "size": p["size"]})
+            self.report.changed(f"the port {p['name']}", "it only listens, and a monitor in its place counts "
+                                "all the power there, whatever mode it is in")
+        self.ports, self.driven, self.guides = [], [], {}
 
     def _turned_wave(self, p: Node) -> dict:
         """Direction and polarization of a wave along x with its field along z that is turned around x (roll),
@@ -1284,12 +1506,21 @@ class _Model:
             step[v, u], step[u, v] = math.sin(a), -math.sin(a)
             turn = step @ turn
         along, field = turn[:, 0], turn[:, 2]
-        if min(np.abs(along).max(), np.abs(field).max()) < 1 - 1e-9:
-            raise _Refused("a wave from outside that does not run along x, y or z with its field along "
-                           "another of them")
-        axis = int(np.argmax(np.abs(along)))
-        return {"axis": "xyz"[axis], "direction": "+" if along[axis] > 0 else "-",
-                "polarization": "xyz"[int(np.argmax(np.abs(field)))]}
+        for axis in np.argsort(-np.round(np.abs(along), 9), kind="stable"):
+            out = {"axis": "xyz"[axis], "direction": "+" if along[axis] > 0 else "-"}
+            side = np.delete(along, axis)
+            sine = float(np.hypot(*side))
+            if sine < 1e-9 and np.abs(field).max() > 1 - 1e-9:
+                return {**out, "polarization": "xyz"[int(np.argmax(np.abs(field)))]}
+            angle = math.degrees(math.asin(min(sine, 1.0)))
+            if sine < 1e-9 or angle > ANGLE_MAX:
+                continue
+            across = abs(float(np.delete(field, axis) @ (-side[1], side[0]))) / sine
+            if min(across, abs(across - 1)) < 1e-9:
+                return {**out, "polarization": "ps"[across > 0.5], "angle": _round(angle),
+                        "towards": _round(math.degrees(math.atan2(side[1], side[0])) % 360)}
+        raise _Refused("a wave from outside whose field is neither in the plane that its direction makes "
+                       "with x, y or z nor across it")
 
     def _through_layers(self) -> dict:
         """The plane wave that the first of two physics sends through layers without the bodies. OpenEM has
@@ -1491,6 +1722,7 @@ class _Model:
         self.background = max(volume, key=volume.get)
         self._light()
         self._from_outside()
+        self._from_a_side()
         todo = {}                                            # cell -> (object, what it covers as well)
         skinless = []
         for i, name in kind.items():
@@ -1514,6 +1746,8 @@ class _Model:
             o = o or cells.mesh(i)
             rows.append((shape.domains[i]["measure"] + cells.volume(h), {
                 "name": self._called(i), **o, "material": kind[i]}))
+        for big, o in self._gaps(todo):
+            rows.insert(next((n for n, (v, _) in enumerate(rows) if v < big), len(rows)), (big, o))
         walls, flat = self._conductors()
         for big, inward, o, _ in walls:                      # before the body it goes around, or after it
             big = big * (1 - 1e-9 if inward else 1 + 1e-9)
@@ -1534,6 +1768,39 @@ class _Model:
             self.objects = [{"name": self.background, "shape": "box", "center": (self.low + self.high) / 2,
                              "size": self.high - self.low, "material": self.background}]
         self.objects = [_tidy(o) for o in self.objects]
+
+    def _gaps(self, todo: dict) -> list:
+        """``(volume, object)`` for the gap in a conductor that a port goes around as a strip. Where the model
+        has no space inside the strip, the conductors on both sides of it are one body with the gap."""
+        out = []
+        for f, what in self.fed:
+            faces = {k for k, (kind, g) in self.on.items() if g is f and kind == "port"}
+            if not faces or f.get("PortType") != "UserDefined":
+                continue
+            low, high = bodies.extent(self.shape, 2, faces)
+            if bodies.flat_axis(low, high, self.near) is not None:
+                continue
+            n = int(np.argmax([abs(self.number(t)) for t in f.get("ahPort", [0, 0, 0])]))
+            middle, long = float(low[n] + high[n]) / 2, float(high[n] - low[n])
+            for i in set.intersection(*(set(self.cells.near[k]) for k in faces)):
+                if i not in todo or not self._metal(self.kind[i]):
+                    continue
+                o, domain = copy.deepcopy(todo[i][0] or {}), self.shape.domains[i]
+                if o.get("shape") == "box":
+                    o["center"][n], o["size"][n] = middle, long
+                elif o.get("shape") == "cylinder" and o["axis"] == "xyz"[n]:
+                    o["center"][n], o["length"] = middle, long
+                elif o.get("shape") == "polygon" and o["axis"] == "xyz"[n]:
+                    o["range"] = [float(low[n]), float(high[n])]
+                else:
+                    self.report.refused(
+                        what, "a strip around a gap in a conductor that is not a straight rod along the "
+                        "voltage: draw its two ends as domains of their own")
+                    continue
+                ends = bodies.extent(self.shape, 2, domain["faces"])
+                share = long / float(ends[1][n] - ends[0][n])
+                out.append((share * domain["measure"], {"name": "gap", **o, "material": "air"}))
+        return out
 
     def _skin(self, domains) -> None:
         """Triangles for the faces of these cells. Bodies beside the domains were drawn apart and have them
@@ -1698,6 +1965,9 @@ class _Model:
                          "the first axis across the guide. The model may have it the other way round, which "
                          "turns the sign of its S-parameters")
             self.report.converted(what, f"{p['name']}; {told}")
+        if self.entering and self.sources and self.ports:
+            self._watched()
+            return
         if len(self.driven) > 1:
             self._together(turn)
         strong = [name for name, (f, *_) in turn.items() if {"V0", "Pin"} & set(f.settings)]
@@ -1881,10 +2151,15 @@ class _Model:
             low, high = bodies.extent(self.shape, 2, faces)
             if bodies.flat_axis(low, high, self.near) is None:
                 middle, half = (low + high) / 2, (high - low) / 2 / math.sqrt(2)
+                beside = [j for k in faces for j in self.cells.near[k] if j in self.solved]
+                filled = any(np.all(np.abs(np.array(self.shape.domains[j]["center"]) - middle) < self.near)
+                             and self.shape.domains[j]["measure"] < np.prod(high - low) for j in beside)
+                if not filled:                               # one body of metal, which goes through the gap
+                    self.objects.append({
+                        "name": f"gap of {self._port_name(f)}", "shape": "box", "center": _clean(middle),
+                        "size": _clean(high - low), "material": self.kind[beside[0]]})
                 half[axis] = (high[axis] - low[axis]) / 2
                 low, high = middle - half, middle + half
-                filled = any(j in self.solved for k in faces for j in self.cells.near[k] if np.all(
-                    np.abs(np.array(self.shape.domains[j]["center"]) - middle) < self.near))
                 self.report.changed(
                     what,
                     "a strip around a gap, as a source that fills the gap"
@@ -2100,7 +2375,7 @@ class _Model:
         """Objects that end at an open side go on through the absorber, and into the next cell where that side
         is periodic. Where a wave port is, the builder of the description sees to it."""
         for s, kind in enumerate(self.sides):
-            if kind not in ("pml", "periodic") or "wave" in self.flush[s]:
+            if kind not in ("pml", "periodic") or "wave" in self.flush[s] and self.ports:
                 continue
             axis, side = divmod(s, 2)
             at, more = (self.low, self.high)[side][axis], float(self.high[axis] - self.low[axis])
@@ -2136,13 +2411,16 @@ class _Model:
         for o in self.objects:
             eps = self.materials.get(o["material"], {}).get("permittivity", 1.0)
             if self._metal(o["material"]) and o["shape"] == "mesh" and o["name"] not in self.finer:
-                half = 2 * bodies.depth(o)                   # of a wire, its radius; of a plate, its thickness
-                if half < cell:                              # the grid has no line of its own inside it
-                    self.finer[o["name"]] = half = _round(half, 3)
-                    self.report.remark(f"the cells at {o['name']!r} are at most {half:g} {self.unit}, twice "
-                                       "its volume over its surface: larger ones would miss it")
-            if self._metal(o["material"]) or o["shape"] == "mesh" or eps < 1 or (
-                    "sheet_resistance" in self.materials.get(o["material"], {})):
+                step = bodies.depth(o)                       # half the radius of a wire, half of a plate
+                if 2 * step < cell:                          # the grid has no line of its own inside it
+                    self.finer[o["name"]] = step = _round(step, 3)
+                    self.narrow += (o["name"],)
+                    self.report.remark(f"the cells at {o['name']!r} are at most {step:g} {self.unit}, its volume "
+                                       "over its surface: four across a wire, two across a plate")
+            if "sheet_resistance" in self.materials.get(o["material"], {}):
+                self._cells_of_a_film(o, cell)
+                continue
+            if self._metal(o["material"]) or o["shape"] == "mesh" or eps < 1:
                 continue                     # below 1 a description has small cells of its own
             lam = self._wavelength() / math.sqrt(eps)
             size = _sizes(o)
@@ -2151,6 +2429,24 @@ class _Model:
                 thin[2] = 0  # nothing changes along the depth of a plane model
             if any(thin):
                 self.across[o["name"]] = thin
+
+    def _cells_of_a_film(self, o: dict, cell: float) -> None:
+        """Cells across the narrowest part of a film that ends inside the model: what flows along its edge has
+        half a cell more room on the grid than it is drawn with."""
+        size = _sizes(o)
+        axis = size.index(0.0)
+        plane = [d for d in range(3) if d != axis and not (self.flat and not self.turned and d == 2)]
+        if all(size[d] >= (self.high - self.low)[d] - self.near for d in plane) and o["shape"] == "box":
+            return                                           # without an edge
+        u, v = (size[d] / 2 for d in range(3) if d != axis)
+        outline = o["vertices"] if o["shape"] == "polygon" else [(-u, -v), (u, -v), (u, v), (-u, v)]
+        step = bodies.narrowest(outline, self.near) / CELLS_ACROSS
+        cell /= math.sqrt(self.materials.get(self.background, {}).get("permittivity", 1.0))
+        if step < cell:
+            self.finer[o["name"]] = [_round(step if d in plane else cell, 3) for d in range(3)]
+            self.narrow += (o["name"],)
+            self.report.remark(f"the cells at {o['name']!r} are at most {step:.3g} {self.unit}, {CELLS_ACROSS} "
+                               "across its narrowest part")
 
 
 class _Refused(Exception):
@@ -2234,7 +2530,19 @@ def _longer(o: dict, axis: int, side: int, at: float, more: float, near: float) 
 def _pointing(wave: dict) -> str:
     """Where the electric field of a plane wave of a description points, in a few words."""
     way = wave["polarization"]
-    return f"along {way}" if way in "xyz" else f"turning to the {way}"
+    return {"p": "in the plane of incidence", "s": "across the plane of incidence"}.get(
+        way, f"along {way}" if way in "xyz" else f"turning to the {way}")
+
+
+def _tilted(wave: dict) -> str:
+    """How a plane wave of a description arrives at an angle, in a few words; empty for one head on."""
+    if "angle" not in wave:
+        return ""
+    towards = wave["towards"]
+    if not isinstance(towards, str):
+        first, second = (a for a in "xyz" if a != wave["axis"])
+        towards = f"{towards:g} degrees from {first} to {second}"
+    return f"at {wave['angle']:g} degrees towards {towards}"
 
 
 def _clean(v) -> list:

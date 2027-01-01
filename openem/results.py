@@ -41,6 +41,7 @@ def result_meta(res) -> dict:
         "stop": getattr(res, "stop_reason", "") or "",
         "wall": float(getattr(res, "wall_seconds", 0.0)),
         "source_end": int(getattr(res, "source_end", -1)),
+        "left": float(getattr(res, "left", float("nan"))),
         "energy_trace": [[int(s), float(r)]
                          for s, r in (getattr(res, "energy_trace", None) or [])],
     }
@@ -61,6 +62,8 @@ class Result:
     energy_trace: list[tuple[int, float]] = field(default_factory=list)
     #: Step at which every source has finished injecting (shutoff.source_end_step); -1 if unknown
     source_end: int = -1
+    #: How much of its largest energy still moved at the end (shutoff.Policy.left); nan if unknown
+    left: float = float("nan")
     wall_seconds: float = 0.0
     #: Which criterion triggered early termination; empty string if none did
     stop_reason: str = ""

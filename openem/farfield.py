@@ -8,6 +8,11 @@ currents, ``J = n x H`` and ``M = -n x E``, whose radiation integrals give the f
 per in-plane axis, so one face costs ``directions x points`` operations instead of a loop over
 directions.
 
+The box belongs near the structure. A wave on the grid is a little slower than light, by an amount that
+depends on its direction, so the phase of the far field is off by more the farther out the faces are.
+Where the phase matters, the attribute
+``compensate_wave_speed`` (:mod:`openem.scene.wavespeed`) takes most of that away.
+
 A conducting wall that the structure stands on (a ground plane, written as a ``pec`` boundary) is
 handled by image theory: the face on the wall is left out, and the field of the mirrored currents
 is added. The same holds for a ``pmc`` wall with the opposite sign. The origin of the far field
@@ -787,7 +792,11 @@ def arrival(wave: dict, freq: float | None = None) -> tuple[np.ndarray, float]:
     sine = np.sin(np.radians(wave["angle"])) * (1.0 if freq is None else wave["middle_hz"] / freq)
     cosine = np.sqrt(1.0 - sine ** 2)
     way *= cosine
-    way["xyz".index(wave["towards"])] = sine
+    if isinstance(wave["towards"], str):
+        way["xyz".index(wave["towards"])] = sine
+    else:                                   # the azimuth from the first axis across the wave to the second
+        phi = np.radians(wave["towards"])
+        way[[d for d in range(3) if "xyz"[d] != wave["axis"]]] = sine * np.cos(phi), sine * np.sin(phi)
     return way, float(wave["w_per_m2"] / cosine)
 
 
@@ -809,7 +818,8 @@ def cross_sections(pat: Pattern, wave: dict, outflow: float | None = None,
         pat: The far field of what the object scatters.
         wave: ``axis`` ("x", "y" or "z") and ``direction`` ("+" or "-") of the wave, and the power
             ``w_per_m2`` that it carries through a square metre across the axis. For a wave at an angle
-            also ``angle`` in degrees, ``towards`` and ``middle_hz``, the frequency of that angle.
+            also ``angle`` in degrees, ``towards``, an axis or the azimuth in degrees from the first axis
+            across the wave to the second, and ``middle_hz``, the frequency of that angle.
             ``layers_absorb`` says that layers around the object take power out of the wave without it.
         outflow: The power in watts that the whole field, the wave included, carries out of a closed
             surface around the object. Layers that absorb in it would count as the object, so it is

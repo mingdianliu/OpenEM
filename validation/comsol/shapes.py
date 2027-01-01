@@ -65,15 +65,15 @@ def circuit(name, objects, ports, low, high, points, domain, *, fine, min_cells,
                      "min_cells": {k: many(v, fine) for k, v in min_cells.items()}}, **more}
 
 
-def guide(name, objects, ports, low, high, points, boundaries, *, fine, time, cells=20, conformal=False,
-           materials=None, domain=None, **mesh) -> dict:
+def guide(name, objects, ports, low, high, points, boundaries, *, fine, time, shutoff=1e-6, cells=20,
+           conformal=False, materials=None, domain=None, **mesh) -> dict:
     """A hollow guide in a block of metal, with wave ports at its ends."""
     return {"title": name, "unit": "mm",
             "frequency": {"min": low, "max": high, "unit": "GHz", "points": points},
             "materials": materials or {}, "objects": objects, "ports": ports, "drive": "all",
             "domain": {"padding": 0} if domain is None else {
                 "center": [(a + b) / 2 for a, b in domain], "size": [b - a for a, b in domain]},
-            "boundaries": dict(zip("xyz", boundaries)), "run": {"time": time},
+            "boundaries": dict(zip("xyz", boundaries)), "run": {"time": time, "shutoff": shutoff},
             "mesh": {"cells_per_wavelength": cells * fine, "conformal": conformal, **mesh}}
 
 

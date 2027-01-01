@@ -7,7 +7,8 @@
    round rod that touches grid lines has the loss of its current.
 2. **Closed forms.** Frequency and quality factor of a cylindrical and a spherical cavity and of a
    shorted coaxial section, with the losses at one frequency and over a band. The reactance of the
-   wall lowers a resonance by ``1 / (2 Q)``.
+   wall lowers a resonance by ``1 / (2 Q)``. Two rods with a gap of one cell resonate as without a
+   loss.
 3. Conductors on the grid keep the table they had; a wall across a periodic side is that of the
    same wall elsewhere; the two solvers agree (needs cupy), and a saved scene comes back whole.
 """
@@ -199,6 +200,34 @@ def test_the_wall_has_a_reactance():
     with_loss, perfect = _resonance(sim, f0)[0], _resonance(_cylinder(12, rs=0.05)[0], f0)[0]
     # a tenth of the resistance has a tenth of the shift
     assert with_loss / perfect - 1 == pytest.approx(-0.9 * 0.5 / q, rel=0.05)
+
+
+def _rods(f0: float, metal, cell: float = 1e3) -> em.Simulation:
+    """Two round rods in a tube with one cell between their flat ends. Each passes 2e-3 cells inside a
+    grid node, so the cut edges on its end are all but covered."""
+    ends = [em.Cylinder(center=(0, 0, s * 10.5 * cell), axis=2, radius=2.998 * cell, length=20 * cell) for s in (-1, 1)]
+    tube = em.Cylinder(axis=2, radius=6.7 * cell, length=em.inf)
+    return _simulation([(WALL, metal), (tube, em.Medium()), *((end, metal) for end in ends)], f0, cell,
+                       (18 * cell, 18 * cell, 21 * cell), (4.5 * cell, 0, 4 * cell), (-4.5 * cell, 0, -4 * cell),
+                       "Ex", periods=160.0)
+
+
+def test_a_gap_of_one_cell_between_round_rods():
+    """The faces across the gap at its rim are open, for the two ends lie on grid lines. They used to count as
+    covered like the edges on the ends, which for a metal with a loss made the gap a capacitor some hundred
+    times too large. Without a loss the two rods resonate at 3.874 GHz as a staircase."""
+    f0, found = 3.87e9, {}
+    for name, metal in (("perfect", em.PECMedium()), ("lossy", _metal(f0, 0.05))):
+        sim = _rods(f0, metal)
+        table = build.from_simulation(sim).conformal
+        i, j, k = np.unravel_index(table.face_cell, (18, 18, 21))
+        rod = np.hypot(i - 8.5, j - 8.5) < 5
+        assert np.any(rod & (k == 9) & (table.face_comp != 2))
+        assert not np.any(rod & (k == 10) & (table.face_comp != 2))
+        found[name], q = _resonance(sim, f0)
+        assert q < 0 or q > 500
+    assert found["perfect"] == pytest.approx(3.874e9, rel=5e-3)
+    assert found["lossy"] == pytest.approx(found["perfect"], rel=6e-3)
 
 
 # ------------------------------------------------------------ 3. everything around it

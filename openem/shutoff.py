@@ -177,6 +177,8 @@ class Policy:
     phasor: PhasorConvergence | None = None
     interval: int = 400
     reason: str = ""
+    #: The energy that still moves over the peak of the energy, at every check
+    moving: list[float] = field(default_factory=list)
 
     def check(
         self, step: int, e2_weighted: float, energy: float, flux: np.ndarray, magnetic: float | None = None
@@ -200,6 +202,7 @@ class Policy:
             tau, left = self.energy_decay.tau, self.energy_decay.ratio
             if magnetic is not None and self.energy_decay.peak > 0:
                 left = 2.0 * min(magnetic, energy - magnetic) / self.energy_decay.peak
+            self.moving.append(left)
         if (self.phasor is not None and np.size(flux) > 0
                 and self.phasor.update(step, flux, decay_tau=tau, left=left)):
             fired.append(
@@ -210,6 +213,14 @@ class Policy:
             self.reason = " + ".join(fired)
             return True
         return False
+
+    def left(self, source_end: int) -> float:
+        """How much of its largest energy still moved when the run ended: the most of the last four checks,
+        since a standing wave has all of it in one of its two fields twice in a period. It is nan where the
+        largest is not known: with fewer than four checks while the source was on, the pulse can have gone
+        by between two of them."""
+        seen = [] if self.energy_decay is None else self.energy_decay.abs_history
+        return max(self.moving[-4:]) if sum(step <= source_end for step, _ in seen) >= 4 else float("nan")
 
     def summary(self) -> str:
         parts = []
@@ -259,6 +270,22 @@ def pole_weights(am1: np.ndarray, b: np.ndarray, volume: np.ndarray, steps: int)
     size, rate = np.abs(b), np.abs(am1)
     moves = (size > 0) & (rate * steps > 1)
     return np.divide(rate, size, out=np.zeros(size.shape), where=moves) * volume
+
+
+#: With this part of its largest energy still in the domain, or more, a run has not been long enough: a field
+#: of a three hundredth of the largest one. It is also the shutoff that a simulation has by default.
+LEFT = 1e-5
+
+
+class Unfinished(UserWarning):
+    """The time of a run was up before its field had decayed."""
+
+
+def unfinished_note(left: float, entry: str = "run_time") -> str:
+    """What to say of a run that had the part ``left`` of its largest energy when its time was up. ``entry``
+    is what its author has to raise."""
+    return (f"the time was up before the field had decayed: {left:.2g} of its largest energy was still there, "
+            f"and the results at a frequency lack what it would have added. Raise {entry}")
 
 
 #: Once the source envelope drops below this fraction of its peak, injection counts as over.

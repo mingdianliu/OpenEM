@@ -5,11 +5,25 @@
 from __future__ import annotations
 
 import itertools
+import math
 
 import numpy as np
 from scipy.special import spherical_jn, spherical_yn
 
 from openem.fem.space import with_middles
+
+
+def missed(order: int, steps: float) -> tuple[float, float]:
+    """What theory expects of elements with so many of them to a wavelength: the relative error of a
+    resonance, and that of a field.
+
+    One element as long as h changes the phase of a wave by [p! / (2p)!]^2 (kh)^2p / (4p + 2) of it
+    (M. Ainsworth, SIAM J. Numer. Anal. 42, 553 (2004)); over edges of all directions the mean is this by
+    2p + 1. The field is a polynomial of degree p - 1 along an edge, which misses a wave by
+    (kh / 2)^p / (p! 2^(p - 1)) at the worst point (Chebyshev) and by 1 / sqrt(2) of it on average."""
+    p, kh = order, 2 * math.pi / steps
+    return ((math.factorial(p) / math.factorial(2 * p)) ** 2 * kh ** (2 * p) / (4 * p + 2) / (2 * p + 1),
+            (kh / 2) ** p / (math.factorial(p) * 2 ** (p - 1)) / math.sqrt(2))
 
 
 def box(n, size=(1.0, 1.0, 1.0)):

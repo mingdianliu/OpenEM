@@ -101,6 +101,19 @@ def straight(uv) -> np.ndarray:
     return uv[off > 1e-6 * np.linalg.norm(before, axis=1) * np.linalg.norm(after, axis=1)]
 
 
+def narrowest(uv, near: float) -> float:
+    """The least width of a flat shape: between two of its edges along one of the axes, or for a round or slanted
+    one its area over half of its rim, which is the width of a long strip and the radius of a disc."""
+    uv = straight(uv)
+    to = np.roll(uv, -1, axis=0)
+    out = 2 * abs(area(uv)) / np.linalg.norm(to - uv, axis=1).sum()
+    for d in (0, 1):
+        at = np.unique(uv[np.abs(to - uv)[:, d] <= near, d])
+        apart = np.diff(at)
+        out = min([out, *apart[apart > near]])
+    return float(out)
+
+
 def neat(x: float, near: float) -> float:
     """The number with the fewest digits within ``near`` of ``x``: 0.5 for 0.4999999998."""
     if abs(x) <= near:

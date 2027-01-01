@@ -4,6 +4,8 @@
 simulation it is turned into (needs Tidy3D)."""
 
 import copy
+import json
+import warnings
 
 import numpy as np
 import pytest
@@ -307,6 +309,79 @@ def test_sources_monitors_and_shapes():
     assert type(sim.boundary_spec.x.plus).__name__ == "Periodic"
 
 
+def test_the_light_has_time_to_cross_a_wide_domain():
+    """A cell of a few wavelengths gets a time by its frequencies, a long one that of the way there and back."""
+    d = cell()
+    short = sp.build(d).sim.run_time
+    assert short == pytest.approx(200 / 10e9)
+    d["domain"]["size"][2] = 4000                                          # of air, 133 wavelengths
+    d["sources"][0]["position"] = -1990
+    long = sp.build(d).sim.run_time
+    assert long > 2 * 4.0 / sp.C0 > short
+    # with the largest group index that a pulse meets: neither metal nor a film counts, and not a medium at
+    # its resonance
+    media = {"glass": ({"permittivity": 4}, 2), "magnetic": ({"permittivity": 2, "permeability": 8}, 4),
+             "metal": ({"conductivity": 5.8e7}, 1), "film": ({"sheet_resistance": 50}, 1),
+             "soaks": ({"permittivity": 9, "loss_tangent": 1}, 1)}
+    for name, (made_of, index) in media.items():
+        there = {**d, "materials": {name: made_of}, "objects": [
+            {"name": "body", "shape": "box", "center": [0, 0, 0], "size": [3, 3, 0 if name == "film" else 9],
+             "material": name}]}
+        light = 2 * np.linalg.norm(d["domain"]["size"]) * 1e-3 / sp.C0     # in air; the cell of above has 2
+        assert sp.build(there).sim.run_time - long == pytest.approx((index - 2) * light, rel=1e-3, abs=1e-15)
+
+
+def test_the_largest_group_index():
+    from openem import em
+    f = 3e14
+    line = em.Lorentz(eps_inf=2, coeffs=[(1.0, 2 * f, 1e9)])              # n^2 = 2 + 4 / (4 - (f / f0)^2)
+    n = np.sqrt(2 + 4 / 3)
+    assert sp._slowest([line, em.Medium(permittivity=2)], f) == pytest.approx(n + 4 / 9 / n, rel=1e-3)
+    assert sp._slowest([em.Lorentz(eps_inf=2, coeffs=[(1.0, f, 1e12)]), em.PEC, em.Drude(
+        eps_inf=1, coeffs=[(5 * f, 1e13)])], f) == 1
+
+
+def test_a_run_that_was_too_short_says_so(tmp_path, monkeypatch):
+    """A wave in a slab of index 6: with a short time by how much the field had not decayed, for a description
+    and for a simulation of one's own. A run that ends by itself is the same whatever time it was given."""
+    from openem import em, shutoff
+    from openem.ui import studio
+    d = {"unit": "mm", "frequency": {"min": 8, "max": 12, "points": 3, "unit": "GHz"},
+         "objects": [{"name": "slab", "shape": "box", "center": [0, 0, 0], "size": [2, 2, 4],
+                      "material": {"permittivity": 36}}],
+         "sources": [{"type": "plane_wave", "axis": "z", "direction": "+", "position": -9,
+                      "polarization": "x"}],
+         "monitors": [{"name": "behind", "type": "flux", "center": [0, 0, 9], "size": [2, 2, 0]}],
+         "domain": {"center": [0, 0, 0], "size": [2, 2, 24]},
+         "boundaries": {"x": "periodic", "y": "periodic", "z": "pml"}}
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path)
+    for time in (1.2e-9, "auto"):
+        folder = tmp_path / str(time)
+        folder.mkdir()
+        studio.run({**d, "run": {"time": time}}, folder)
+        said, left = studio.overview(folder)["setup"].get("warnings", []), studio.results(folder)["left"]
+        if time == "auto":
+            assert left is None and not any("decayed" in w for w in said)
+        else:
+            assert 1e-4 < left < 1 and any("Raise run.time" in w and f"{left:.2g}" in w for w in said)
+    sim = sp.build(d).sim
+    with pytest.warns(shutoff.Unfinished, match="Raise run_time") as record:
+        cut = backend.run(sim.updated_copy(run_time=1.2e-9), task_name="cut", verbose=False)
+    assert len(record) == 1 and cut.left == json.loads((tmp_path / "1.2e-09/setup.json").read_text())["left"]
+    once, twice = (backend.run(sim.updated_copy(run_time=t), task_name="whole", verbose=False)
+                   for t in (sim.run_time, 1.7 * sim.run_time))
+    assert once.left is None and np.array_equal(once["behind"].flux.values, twice["behind"].flux.values)
+    # of a source without an end, and of what is recorded in time, there is nothing to say
+    wave, = sim.sources
+    steady = wave.updated_copy(source_time=em.ContinuousWave(freq0=10e9, fwidth=2e9))
+    watch = em.FluxTimeMonitor(center=(0, 0, 9e3), size=(em.inf, em.inf, 0), name="behind")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        backend.run(sim.updated_copy(run_time=1.2e-9, sources=[steady]), task_name="steady", verbose=False)
+        backend.run(sim.updated_copy(run_time=1.2e-9, monitors=[watch]), task_name="watch", verbose=False)
+
+
 def test_a_plane_wave_at_an_angle_is_built():
     from openem import em
     from openem import oblique
@@ -515,6 +590,40 @@ def test_the_mesh_advice_leaves_a_probe_alone():
     assert not [w for w in sp.build(guide(6.0)).warnings if w.startswith("mesh:")]
     near = [w for w in sp.build(guide(1.5)).warnings if "thick along z" in w]
     assert len(near) == 1 and near[0].startswith("mesh: 'probe' is 1 mm wide")
+
+
+def test_the_mesh_advice_names_the_cells_beside_a_strip_in_open_space():
+    """A strip dipole in cells three times as thick as it is wide: one sentence for its two arms, which
+    stand in one plane, and the setting it names leaves nothing to say and the other two axes alone."""
+    arm = 69.45
+    d = {"unit": "mm", "frequency": {"min": 0.8, "max": 1.2, "unit": "GHz"},
+         "objects": [{"name": name, "shape": "box", "center": [0, 0, s * (arm / 2 + 1)], "size": [2, 0, arm],
+                      "material": "pec"} for name, s in (("upper", 1), ("lower", -1))],
+         "ports": [{"name": "feed", "center": [0, 0, 0], "size": [2, 0, 2], "voltage_axis": "z",
+                    "impedance": 50}],
+         "domain": {"padding": 80}, "mesh": {"cells_per_wavelength": 30, "min_cells": {
+             "upper": [2, 0, 0], "lower": [2, 0, 0]}}}
+    before = sp.build(d)
+    told = [w for w in before.warnings if "along y" in w]
+    assert len(told) == 1 and told[0].startswith("mesh: 'upper' is 2 mm wide, stands far from any conductor")
+    assert told[0].endswith('Set mesh.max_step to {"upper": [2.0, 1.0, 69.5]}.')
+    d["mesh"]["max_step"] = {"upper": [2.0, 1.0, 69.5]}
+    after = sp.build(d)
+    assert not [w for w in after.warnings if "along y" in w]
+    old, new = before.sim.grid.boundaries, after.sim.grid.boundaries
+    assert np.array_equal(old.x, new.x) and np.array_equal(old.z, new.z) and len(new.y) > len(old.y)
+    # a wide sheet, and a strip whose long sides are the ends of the domain, have no such edges
+    for size, periodic in (((60, 0, 60), False), ((60, 0, 2), True)):
+        sheet = {"unit": "mm", "frequency": {"min": 0.8, "max": 1.2, "unit": "GHz"},
+                 "objects": [{"name": "sheet", "shape": "box", "center": [0, 0, 0], "size": size,
+                              "material": "pec"}],
+                 "ports": [{"name": "feed", "center": [0, 20, 0], "size": [0, 30, 30], "voltage_axis": "y",
+                            "impedance": 50}],
+                 "domain": {"center": [0, 0, 0], "size": [160, 160, 2 if periodic else 160]},
+                 "boundaries": {"z": "periodic" if periodic else "pml"}}
+        if periodic:
+            sheet["ports"][0]["size"] = [0, 30, 2]
+        assert not [w for w in sp.build(sheet).warnings if "far from any conductor" in w]
 
 
 def test_the_mesh_advice_wants_a_ground_under_the_whole_strip():

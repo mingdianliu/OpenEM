@@ -364,6 +364,95 @@ def _plate_sim(td, nx=4, ny=60, nz=4, dl=250.0):
         medium=td.Medium(permittivity=1.0), subpixel=False)
 
 
+@pytest.mark.parametrize("every", (1, 7))
+def test_the_rest_of_a_record(every):
+    """Voltages that are sums of decaying exponentials, one of them without ringing: the transform of a record
+    and that of its rest give that of a record ten times as long."""
+    dt, f = 1e-13, np.r_[1e6, np.linspace(1e8, 2e10, 30)]
+    rate = np.r_[-2e10, np.array([-2e10, -6e9, -3e9]) + 2j * np.pi * np.array([5e9, 9e9, 15e9])]
+    size = np.array([[1.0, 0.5, 0.3j, 0.2], [0.1, 0.1, 0.6, 0.4 + 0.2j]])
+    t = np.arange(0, 210001, every) * dt
+    v = np.real(size @ np.exp(rate[:, None] * t))
+    whole = ports.sampled_average_transform(v, t, dt, f)
+    size = np.abs(whole).max()
+    v, t = v[:, :t.size // 10], t[:t.size // 10]
+    seen = ports.sampled_average_transform(v, t, dt, f)
+    assert np.abs(whole - seen).max() > 1e-3 * size
+    rate, amplitude, _, others = ports.foretold(v, t, dt, f, 0.0, 2e10)
+    wrong = np.abs(seen + ports.rest(rate, amplitude, t[-1], dt, f) - whole).max()
+    assert wrong < 2 * np.abs(others).max() + 1e-7 * size < 1e-5 * size
+    # with a tenth of the signal left there is a fit, but not one to trust
+    v, t = v[:, :t.size // 3], t[:t.size // 3]
+    rest = ports.rest(*ports.ringing(v, t, 0.0, 2e10), t[-1], dt, f)
+    assert np.abs(ports.sampled_average_transform(v, t, dt, f) + rest - whole).max() < 1e-3 * size
+    with pytest.raises(ValueError, match="still to come"):
+        ports.foretold(v, t, dt, f, 0.0, 2e10)
+    with pytest.raises(ValueError, match="too soon after the pulse"):
+        ports.ringing(v, t, t[-10], 2e10)
+
+
+def test_a_record_of_which_only_rounding_is_left():
+    """Nothing is added for noise at the end, which a fit would take for a slow decay; and the sum over the
+    steps to come is that of the exponentials themselves."""
+    dt, t, f = 1e-13, np.arange(6000) * 1e-13, np.array([1e6, 1e9, 1e10])
+    v = np.exp(-((t - 5e-11) / 1e-11) ** 2)[None] + 2e-8 * np.random.default_rng(0).standard_normal(t.size)
+    rate, amplitude, offset, off = ports.foretold(v, t, dt, f, 1.5e-10, 1e10)
+    assert rate.size == 0 and not off.any() and not offset.any()
+    assert not ports.rest(rate, amplitude, t[-1], dt, f).any()
+    rate, amplitude = np.array([-4e9 + 3e10j, -4e9 - 3e10j]), np.array([[0.5 + 0.1j], [0.5 - 0.1j]])
+    n = np.arange(3, 60000)
+    there = np.exp(np.outer(n * dt, rate)) @ amplitude
+    np.testing.assert_allclose(
+        ports.later(rate, amplitude, t[-1], dt, f, 3)[0],
+        ports.transform(there[:, 0].real, t[-1] + n * dt, f), rtol=1e-9)
+
+
+def test_the_sum_of_a_record_is_zero():
+    """After a pulse without a part at 0 Hz: the transform of a record at the low end of a band where the
+    pulse has a thousandth of its peak, from a record that was cut, one with rounding in it, and one that
+    goes on after its end with a discharge far below it."""
+    dt, f = 1e-13, np.geomspace(1e7, 2e10, 30)
+
+    def record(rate, size, n=60000):
+        """The pulse, and each exponential started by it, with the transform of both continued to the end."""
+        t = np.arange(n) * dt
+        s = (t - 8e-11) / 1e-11
+        pulse = np.where(t < 1.6e-10, -s * np.exp(-0.5 * s ** 2), 0.0)
+        rate, size = np.array(rate), np.array(size)
+        answer = (np.exp(np.outer(t, rate)) @ size).real * dt
+        long = 2 * n
+        v = pulse + np.fft.irfft(np.fft.rfft(pulse, long) * np.fft.rfft(answer, long), long)[:n]
+        turn = np.exp(2j * np.pi * f * dt)[:, None]
+        there = 1 + 0.5 * dt * ((1 / (1 - np.exp(rate * dt) / turn)) @ size
+                                + (1 / (1 - np.exp(rate.conj() * dt) / turn)) @ size)
+        return t, v, ports.sampled_average_transform(pulse, t, dt, f) * there
+
+    def off(v, n, balanced):
+        """How far the transform with its rest is off, over its largest value, and the estimate of that."""
+        rate, amplitude, offset, others = ports.foretold(v[:n], t[:n], dt, f, 1.6e-10, 2e10, balanced)
+        got = ports.sampled_average_transform(v[:n], t[:n], dt, f) + offset[0]
+        got = got + ports.rest(rate, amplitude, t[n - 1], dt, f)[0]
+        return np.abs(got - whole) / peak, 2 * np.abs(others).max(axis=(0, 1)) / peak
+
+    rings = [-5e9 + 2.3e10j, -4.5e9 + 7e10j, *(-1e10 * (1 + k) + 1.6e10j * k for k in range(1, 9))]
+    size = [3e9, 2e9] + [4e9] * 8
+    t, v, whole = record(rings, size)
+    peak = np.abs(whole).max()
+    assert np.abs(whole[0]) < 2e-3 * peak
+    noise = 2e-8 * np.abs(v).max() * np.random.default_rng(0).standard_normal(v.size)
+    for n in (5000, 6000):                                              # cut with half a hundredth of it left
+        free, held = off(v + noise, n, False)[0], off(v + noise, n, True)[0]
+        assert free[0] > 1e-5 and held[0] < 0.02 * free[0] and held.max() < 2e-4
+    n = 45000                                                           # and with nothing left
+    rounded = v + 3e-7 * peak * np.abs(v) / np.abs(v).sum()
+    assert off(rounded, n, False)[0][0] > 2.9e-7 and off(rounded, n, True)[0][0] < 1e-9
+    for tau in (5e-8, 5e-7):
+        t, v, whole = record([*rings, -1 / tau], [*size, 1 / tau])
+        (before, silent), (after, said) = off(v, n, False), off(v, n, True)
+        np.testing.assert_allclose(after, before, rtol=1e-9)
+        assert not silent.any() and np.all(said[:15] > after[:15]) and said[0] < 3 * after[0]
+
+
 def test_attach_adds_source_monitors_and_attrs():
     td = pytest.importorskip("tidy3d")
     from openem import rf
@@ -590,6 +679,24 @@ def test_a_run_that_diverged_is_an_error_and_not_a_set_of_zeros():
     error.ours = {"mon:flux": np.ones(3)}
     with pytest.raises(backend.DivergenceError, match="grew"):
         backend.failed_data(error, "run")
+
+
+def test_an_amplitude_where_the_pulse_is_weak_is_no_divergence():
+    """10 at a frequency where the pulse has a thousandth of its peak is a slow discharge, and 10 where it is
+    strong is not possible."""
+    import xarray as xr
+
+    import openem.em as em
+    from openem.nb import backend
+
+    pulse = em.GaussianPulse(freq0=5e9, fwidth=1e9)
+    weak = 5e9 - 1e9 * np.sqrt(2 * np.log(1e3))
+    source = em.ModeSource(size=(1, 1, 0), source_time=pulse, direction="+")
+    for size, most in (([[10.0, 1.0]], 1.0), ([[1.0, 10.0]], 100.0), ([[10.0, 10.0]], 100.0)):
+        amps = xr.DataArray(np.array(size), dims=("direction", "f"), coords={"f": [weak, 5e9]})
+        assert backend._amp2(amps, amps.values, [source], 10.0) == pytest.approx(most, rel=1e-6)
+    lost = xr.DataArray(np.array([[2e3, 1.0]]), dims=("direction", "f"), coords={"f": [weak, 5e9]})
+    assert backend._amp2(lost, lost.values, [source], 10.0) > 10.0
 
 
 def _tank_run(q_loaded, periods, f0=5e9, fw=1.5e9, r=50.0, per_period=200):
