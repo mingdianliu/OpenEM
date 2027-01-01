@@ -87,6 +87,8 @@ ports        lumped ports: a voltage source with a series resistance between two
              The size along voltage_axis is the gap between the two conductors and the port has
              to span it exactly, for example from the ground plane to the strip above it. The
              other two sizes may be 0 (a wire) or the width of the strip.
+             On a line that runs across the axes "turn": 30 turns the port by so many degrees
+             about its voltage axis (along z from x towards y); "size" is that before the turn.
              And wave ports: the cross-section of a waveguide or a cable, fed with one of its modes,
              {"name": "in", "type": "wave", "center": [x, y, z], "size": [sx, sy, 0],
               "direction": "+"}
@@ -624,7 +626,7 @@ def normalize(spec: dict) -> dict:
                                            ("lumped", "wave")) == "wave":
             out["ports"].append(_wave_port(p, path))
             continue
-        _keys(p, path, ("name", "type", "center", "size", "voltage_axis", "impedance"),
+        _keys(p, path, ("name", "type", "center", "size", "voltage_axis", "impedance", "turn"),
               ("name", "center", "size", "voltage_axis"))
         port = {"name": _name(p["name"], f"{path}.name"),
                 "center": _vec(p["center"], f"{path}.center"),
@@ -635,6 +637,8 @@ def normalize(spec: dict) -> dict:
             raise SpecError(f"{path}.size: the size along the voltage axis "
                             f"({port['voltage_axis']}) is the gap between the two conductors and "
                             "must be greater than 0")
+        if _num(p.get("turn", 0.0), f"{path}.turn"):
+            port["turn"] = float(p["turn"])
         out["ports"].append(port)
     pnames = [p["name"] for p in out["ports"]]
     if len(set(pnames)) != len(pnames):
@@ -1061,7 +1065,7 @@ def _port(p: dict, k: float):
              "size": tuple(np.array(p["size"]) * k), "impedance": p["impedance"]}
     if p.get("type") == "wave":
         return rf.WavePort(direction=p["direction"], mode_index=p["mode"], **place)
-    return rf.LumpedPort(voltage_axis="xyz".index(p["voltage_axis"]), **place)
+    return rf.LumpedPort(voltage_axis="xyz".index(p["voltage_axis"]), turn=p.get("turn", 0.0), **place)
 
 
 def _lumped(e: dict, k: float):
@@ -1800,9 +1804,14 @@ def _loose_ends(sim, flat: list, spec: dict, k: float) -> list:
                 continue
             if sample is None:
                 sample = media.pec_point_sample_sim(sim.updated_copy(structures=solid))
-            across = [[end] if a == d else c[a] + s[a] * (np.arange(9) - 4) / 9 if s[a] else [c[a]]
+            across = [[end] if a == d else s[a] * (np.arange(9) - 4) / 9 if s[a] else [0.0]
                       for a in range(3)]
-            on = media.in_conductor(sample, [v.ravel() * k for v in np.meshgrid(*across)]).mean()
+            points = [v.ravel() for v in np.meshgrid(*across)]
+            u, v = (d + 1) % 3, (d + 2) % 3
+            turn = np.radians(p.get("turn", 0.0))
+            points[u], points[v] = (points[u] * np.cos(turn) - points[v] * np.sin(turn) + c[u],
+                                    points[u] * np.sin(turn) + points[v] * np.cos(turn) + c[v])
+            on = media.in_conductor(sample, [x * k for x in points]).mean()
             if on > 0.9:
                 continue
             port = name.startswith("port")
@@ -2289,6 +2298,13 @@ def build(spec: dict) -> Built:
             regions.append(mesh.Region(c - s / 2, c + s / 2, snap=[d == p.axis for d in range(3)],
                                        name=f"{kind} {p.name}"))
             continue
+        if getattr(p, "is_turned", False):          # no line of the grid can lie on its sides
+            s, step = np.array(p.extent), np.full(3, np.inf)
+            step[list(p.across)] = min(p.size[d] for d in p.across if p.size[d] > 0) / 3
+            regions.append(mesh.Region(c - s / 2, c + s / 2, step=step, cells=1, name=f"{kind} {p.name}",
+                                       snap=[d == p.voltage_axis for d in range(3)]))
+            continue
+        s = np.array(getattr(p, "extent", p.size))
         cells = [2 if s[d] > 0 else 0 for d in range(3)]
         cells[p.voltage_axis] = 1
         regions.append(mesh.Region(c - s / 2, c + s / 2, cells=cells, name=f"{kind} {p.name}"))

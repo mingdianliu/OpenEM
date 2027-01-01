@@ -37,6 +37,10 @@ if TYPE_CHECKING:
 #: one measured is far below it), so going over it is almost always a configuration mistake.
 FIELD_MONITOR_MAX_BYTES = 24e9
 
+#: What a monitor may store more than its own box to have the other end of a periodic axis as well
+#: (:func:`stored_box`). Beyond it the last half cell of the period takes its values from one side.
+PERIOD_MAX_BYTES = 1e9
+
 #: Tolerance (in meters) for deciding whether a grid point falls inside the transverse range of a
 #: FluxMonitor. The floating-point representations a parent and a child monitor give for the same
 #: coordinate differ by about 5e-16, so 1e-12 is plenty.
@@ -86,6 +90,32 @@ def _monitor_box(mon, grid: Grid) -> tuple[tuple[int, int, int], tuple[int, int,
         origin.append(i0)
         box.append(max(i1 - i0 + 1, 1))
     return tuple(origin), tuple(box)                        # type: ignore[return-value]
+
+
+def stored_box(mon, grid: Grid, cell_bytes: int) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+    """The cell index box of a field monitor, ``cell_bytes`` of which are needed for one cell.
+
+    It is the one of :func:`_monitor_box`, but along a periodic axis whose end the monitor reaches
+    it is the whole period: half a cell from the end a component lies between the last sample and
+    the first one, and :func:`openem.colocate.with_neighbours` finds both only there.
+    """
+    origin, box = (list(v) for v in _monitor_box(mon, grid))
+    for ax, axis in enumerate(grid.axes):
+        if not axis.is_periodic or axis.n == 1 or box[ax] == axis.n:
+            continue
+        lo, hi = (float(b[ax]) * UM for b in mon.bounds)
+        tiny = 1e-9 * float(axis.edges[-1] - axis.edges[0])
+        # the first sample between two lines and the last one on a line
+        if lo < axis.centers[0] - tiny or hi > axis.edges[-2] + tiny:
+            wider = [axis.n if d == ax else n for d, n in enumerate(box)]
+            if cell_bytes * int(np.prod(wider)) <= PERIOD_MAX_BYTES:
+                origin[ax], box = 0, wider
+    return tuple(origin), tuple(box)                        # type: ignore[return-value]
+
+
+def field_bytes(mon) -> int:
+    """What a field monitor stores in every cell: six complex numbers at each frequency."""
+    return 6 * int(np.atleast_1d(np.asarray(mon.freqs)).size) * 2 * 8
 
 
 def _apodization(mon) -> tuple[float | None, float | None, float] | None:
@@ -157,17 +187,18 @@ def time_buffer_bytes(sim: td.Simulation, mon, grid: Grid, interval: int | None 
     beg, end, own, _ = _time_window(sim, mon)
     step = own if interval is None else int(interval)
     num_slots = (max(end - beg, 0) + step - 1) // step
-    _, box = _monitor_box(mon, grid)
-    return len(mon.fields) * num_slots * box[0] * box[1] * box[2] * 4
+    each = len(mon.fields) * num_slots * 4
+    _, box = stored_box(mon, grid, each)
+    return each * box[0] * box[1] * box[2]
 
 
 def field_time_monitor(sim: td.Simulation, mon, grid: Grid) -> FieldTimeMonitor:
     """``td.FieldTimeMonitor`` → :class:`FieldTimeMonitor`."""
     _refuse_monitor_extras(mon, allow_interval_space=True)
     beg, end, interval, num_slots = _time_window(sim, mon)
-    origin, box = _monitor_box(mon, grid)
     # Nfx, the density of the carriers in an AuxFieldTimeMonitor, belongs to Ex, and so on
     comps = tuple(COMPONENTS.index(str(f).replace("Nf", "E")) for f in mon.fields)
+    origin, box = stored_box(mon, grid, len(comps) * num_slots * 4)
 
     nbytes = len(comps) * num_slots * box[0] * box[1] * box[2] * 4
     if nbytes > TIME_BUFFER_LIMIT_BYTES:
@@ -195,14 +226,14 @@ def field_monitor(sim: td.Simulation, mon, grid: Grid) -> FieldMonitor:
     ``F[i-1]`` and ``F[i]``.
     """
     _refuse_monitor_extras(mon, allow_interval_space=True)
-    origin, box = _monitor_box(mon, grid)
+    origin, box = stored_box(mon, grid, field_bytes(mon))
     # Device memory guard: the device buffer is (6, nf, ni, nj, nk) of re+im float64. A monitor
     # with spatial downsampling is stored at full resolution (the subset is taken exactly at
     # write-back), so a large volume plus many frequency points blows up device memory here.
     # Better to show the user the arithmetic while building the scene than to let cupy throw an
     # opaque OOM.
     nf = int(np.atleast_1d(np.asarray(mon.freqs)).size)
-    nbytes = 6 * nf * int(np.prod(box)) * 2 * 8
+    nbytes = field_bytes(mon) * int(np.prod(box))
     if nbytes > FIELD_MONITOR_MAX_BYTES:
         raise NotImplementedError(
             f"the device buffer of FieldMonitor {mon.name} needs {nbytes / 1e9:.1f} GB "

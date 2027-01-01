@@ -47,6 +47,7 @@ import numpy as np
 
 from openem import ports as _core
 from openem import transient
+from openem.network import renormalize
 from openem.ports import LumpedPort  # noqa: F401  (part of this module's interface)
 from openem.scene.kinds import is_own, library, name_of
 from openem.units import UM
@@ -289,13 +290,13 @@ def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None,
         extra = ({"current_amplitude_definition": "density"}
                  if "current_amplitude_definition" in fields else {})
         sources.append(lib.UniformCurrentSource(
-            center=tuple(float(v) for v in p.center), size=tuple(float(v) for v in p.size),
+            center=tuple(float(v) for v in p.center), size=p.extent,
             polarization="E" + "xyz"[p.voltage_axis],
             source_time=_fed(_delayed(source_time, float(delays.get(name, 0.0))), feeds.get(name, 1)),
             name=_core.source_name(p.name), interpolate=True, **extra))
     for p in ports:
         monitors.append(lib.FieldTimeMonitor(
-            center=tuple(float(v) for v in p.center), size=tuple(float(v) for v in p.size),
+            center=tuple(float(v) for v in p.center), size=p.extent,
             fields=["E" + "xyz"[p.voltage_axis]], interval=1, colocate=False,
             name=_core.monitor_name(p.name)))
     attrs = dict(sim.attrs or {})
@@ -320,30 +321,36 @@ def _record_on_the_port_planes(sim, ports):
     (:func:`openem.ports.locate`), which need not be the plane it was drawn at: a grid keeps the
     faces of a thin conductor and has no line at its middle. The monitor of such a port is moved
     to that plane. Left where it was drawn, it would record the field between two planes, and
-    the voltage of the port could not be read."""
+    the voltage of the port could not be read. The monitor of a port that is turned
+    reaches to the next planes outside it, as its columns do."""
     from openem.grid import nearest_edge_index
 
     moved = {}
     lines = None
     for p in ports:
-        center = [float(v) for v in p.center]
+        center, size = [float(v) for v in p.center], list(p.extent)
         for d in range(3):
-            if d == int(p.voltage_axis) or float(p.size[d]) != 0.0:
+            if d == int(p.voltage_axis) or (float(p.size[d]) != 0.0 and not p.is_turned):
                 continue
             if lines is None:
                 lines = [np.asarray(getattr(sim.grid.boundaries, a), dtype=np.float64)
                          for a in "xyz"]
+            if p.is_turned:
+                near = np.searchsorted(lines[d], [center[d] - size[d] / 2, center[d] + size[d] / 2])
+                low, high = lines[d][max(int(near[0]) - 1, 0)], lines[d][min(int(near[1]), lines[d].size - 1)]
+                center[d], size[d] = float(low + high) / 2, float(high - low)
+                continue
             try:
                 at = float(lines[d][nearest_edge_index(lines[d] * UM, center[d] * UM)])
             except ValueError:
                 continue                    # outside the domain: locating the port says so
             if abs(at - center[d]) > 1e-6 * float(np.min(np.diff(lines[d]))):
                 center[d] = at
-        if center != [float(v) for v in p.center]:
-            moved[_core.monitor_name(p.name)] = tuple(center)
+        if center != [float(v) for v in p.center] or size != list(p.extent):
+            moved[_core.monitor_name(p.name)] = {"center": tuple(center), "size": tuple(size)}
     if not moved:
         return sim
-    return sim.updated_copy(monitors=[m.updated_copy(center=moved[m.name]) if m.name in moved
+    return sim.updated_copy(monitors=[m.updated_copy(**moved[m.name]) if m.name in moved
                                       else m for m in sim.monitors])
 
 
@@ -400,6 +407,9 @@ class PortData:
             by the largest over the whole run.
         incident: ``{driven wave port: (nf,)}`` power that entered the structure through the port in
             its run, in watts: the scale of the other monitors of that run.
+        line: ``{wave port: (nf,)}`` characteristic impedance of the line behind the port in ohm,
+            ``2 P / |I|^2`` with the power of its mode and the current that runs one way; only
+            where its plane has two conductors that do not touch.
         truncation: ``{driven port: float}`` estimate of the largest error in that column of
             ``s`` from ending the record before the structure has rung down
             (:func:`openem.ports.truncation_error`). The curves carry ripple of about this size.
@@ -420,6 +430,7 @@ class PortData:
     decayed: dict = field(default_factory=dict)
     sim_data: dict = field(default_factory=dict)
     incident: dict = field(default_factory=dict)
+    line: dict = field(default_factory=dict)
 
     @property
     def names(self) -> list[str]:
@@ -443,6 +454,32 @@ class PortData:
     def s_param(self, out: str, inp: str) -> np.ndarray:
         """``S[out, inp]`` over frequency."""
         return self.s[:, self.index(out), self.index(inp)]
+
+    def reference_impedance(self, name: str) -> np.ndarray:
+        """``(nf,)`` impedance in ohm that the S-parameters of port ``name`` refer to: that of a lumped
+        port, and of a wave port the characteristic impedance of its line (``line``)."""
+        if not self._is_wave(name):
+            return np.full(self.freqs.size, self.impedances[self.index(name)], dtype=np.complex128)
+        if name not in self.line:
+            raise ValueError(f"the plane of port '{name}' does not have two conductors that are apart, so "
+                             "its mode has no impedance of a line")
+        return self.line[name]
+
+    def s_referred_to(self, impedance: float | dict = 50.0) -> np.ndarray:
+        """``(nf, nport, nport)`` S-matrix for the reference impedance ``impedance`` in ohm: what a
+        measurement in a system of that impedance shows. One number for all ports, or ``{port
+        name: ohm}`` for some of them. Every port must have been driven."""
+        if np.any(np.isnan(self.s)):
+            raise ValueError("another reference impedance needs every port driven")
+        new = dict(impedance) if isinstance(impedance, dict) else dict.fromkeys(self.names, impedance)
+        unknown = sorted(set(new) - set(self.names))
+        if unknown:
+            raise ValueError(f"no ports {unknown}; the ports are {self.names}")
+        old = np.ones(self.s.shape[:2], dtype=np.complex128)
+        for name in new:
+            old[:, self.index(name)] = self.reference_impedance(name)
+        # a port that keeps its impedance goes from 1 to 1
+        return renormalize(self.s, old, [float(new.get(name, 1.0)) for name in self.names])
 
     def z_in(self, name: str) -> np.ndarray:
         """Impedance port ``name`` sees looking into the structure while it is driven and the
@@ -527,6 +564,7 @@ class PortData:
                 "port_axis": np.array([p.axis if w else p.voltage_axis
                                        for p, w in zip(self.ports, guides)], dtype=np.int64),
                 "port_impedance": self.impedances,
+                "port_turn": np.array([getattr(p, "turn", 0.0) for p in self.ports], dtype=np.float64),
                 "driven": np.array([self.index(name) for name in driven], dtype=np.int64)}
         if any(guides):
             # of every wave port: into the structure along the guide, and its mode; 0 if lumped
@@ -542,6 +580,8 @@ class PortData:
             data[f"tail_{k}"] = np.float64(self.tail[name])
             data[f"truncation_{k}"] = np.float64(self.truncation.get(name, np.nan))
             data[f"decayed_{k}"] = np.bool_(self.decayed.get(name, False))
+        for name, values in self.line.items():
+            data[f"line_{self.index(name)}"] = values
         with open(path, "wb") as fh:
             np.savez_compressed(fh, **data)
         return str(path)
@@ -551,14 +591,16 @@ class PortData:
         """Read a file written by :meth:`save`."""
         with np.load(path, allow_pickle=False) as z:
             guide = z["port_guide"] if "port_guide" in z.files else np.zeros((len(z["port_names"]), 2), int)
+            turns = z["port_turn"] if "port_turn" in z.files else np.zeros(len(z["port_names"]))
             ports = [LumpedPort(name=str(n), center=tuple(c), size=tuple(s), voltage_axis=int(a),
-                                impedance=float(r)) if not way else
+                                impedance=float(r), turn=float(turn)) if not way else
                      WavePort(name=str(n), center=tuple(c), size=tuple(s), direction="+" if way > 0 else "-",
                               mode_index=int(mode), impedance=float(r))
-                     for n, c, s, a, r, (way, mode) in zip(
+                     for n, c, s, a, r, turn, (way, mode) in zip(
                          z["port_names"], z["port_center"], z["port_size"], z["port_axis"],
-                         z["port_impedance"], guide)]
-            out = cls(ports=ports, freqs=z["freqs"], s=z["s"])
+                         z["port_impedance"], turns, guide)]
+            out = cls(ports=ports, freqs=z["freqs"], s=z["s"],
+                      line={p.name: z[f"line_{k}"] for k, p in enumerate(ports) if f"line_{k}" in z.files})
             for k in z["driven"]:
                 name = ports[int(k)].name
                 if f"incident_{k}" in z.files:
@@ -667,6 +709,7 @@ class ActiveData:
                 port_center=np.array([p.center for p in self.ports], dtype=np.float64),
                 port_size=np.array([p.size for p in self.ports], dtype=np.float64),
                 port_axis=np.array([p.voltage_axis for p in self.ports], dtype=np.int64),
+                port_turn=np.array([p.turn for p in self.ports], dtype=np.float64),
                 port_impedance=self.impedances, reflection=self.reflection, source=self.source,
                 v=self.v, i=self.i, t=self.voltage_time[0], vt=self.voltage_time[1],
                 tail=np.float64(self.tail), truncation=np.float64(self.truncation),
@@ -677,9 +720,10 @@ class ActiveData:
     def load(cls, path) -> "ActiveData":
         """Read a file written by :meth:`save`."""
         with np.load(path, allow_pickle=False) as z:
+            turns = z["port_turn"] if "port_turn" in z.files else np.zeros(len(z["port_names"]))
             ports = [LumpedPort(name=str(n), center=tuple(c), size=tuple(s), voltage_axis=int(a),
-                                impedance=float(r)) for n, c, s, a, r in zip(
-                z["port_names"], z["port_center"], z["port_size"], z["port_axis"], z["port_impedance"])]
+                                impedance=float(r), turn=float(turn)) for n, c, s, a, r, turn in zip(
+                z["port_names"], z["port_center"], z["port_size"], z["port_axis"], z["port_impedance"], turns)]
             return cls(ports=ports, freqs=z["freqs"], driven=[ports[k].name for k in z["together"]],
                        **{key: z[key] for key in ("reflection", "source", "v", "i")},
                        voltage_time=(z["t"], z["vt"]), tail=float(z["tail"]),
@@ -901,10 +945,15 @@ def _collect_waves(ports, freqs, sim_data: dict) -> PortData:
     """
     nf, n = freqs.size, len(ports)
     names = [p.name for p in ports]
+    first = next(iter(sim_data.values()))
     lumped = [k for k, p in enumerate(ports) if not isinstance(p, WavePort)]
     guides = [k for k in range(n) if k not in lumped]
     r = np.array([float(ports[k].impedance) for k in lumped])
     out = PortData(ports=ports, freqs=freqs, s=np.full((nf, n, n), np.nan, dtype=np.complex128))
+    for k in guides:
+        line = _waves.line_impedance(first, ports[k])
+        if line is not None:
+            out.line[names[k]] = line
     enter, leave = (np.zeros((nf, n, len(sim_data)), dtype=np.complex128) for _ in range(2))
     for run, (name, data) in enumerate(sim_data.items()):
         j, sim = names.index(name), data.simulation

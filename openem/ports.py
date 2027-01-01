@@ -70,6 +70,9 @@ class LumpedPort:
         voltage_axis: 0, 1 or 2. The voltage is the potential of the conductor at the high end of
             this axis minus that of the conductor at the low end.
         impedance: Port resistance in ohms, also the reference impedance of the S-parameters.
+        turn: Angle in degrees by which the port is turned about ``voltage_axis`` through its centre,
+            from the next axis in the order x, y, z, x towards the one after it. ``size`` is that
+            of the port before it is turned. For a line that runs across the axes.
     """
 
     name: str
@@ -77,6 +80,7 @@ class LumpedPort:
     size: tuple[float, float, float]
     voltage_axis: int
     impedance: float = 50.0
+    turn: float = 0.0
 
     def __post_init__(self) -> None:
         if not self.name or not isinstance(self.name, str):
@@ -95,6 +99,39 @@ class LumpedPort:
             raise ValueError(
                 f"port '{self.name}': impedance must be a positive number of ohms, got "
                 f"{self.impedance!r}")
+        if not np.isfinite(float(self.turn)):
+            raise ValueError(f"port '{self.name}': turn must be a number of degrees, got {self.turn!r}")
+
+    @property
+    def across(self) -> tuple[int, int]:
+        """The two axes across the voltage, in the order in which ``turn`` goes."""
+        return (self.voltage_axis + 1) % 3, (self.voltage_axis + 2) % 3
+
+    @property
+    def is_turned(self) -> bool:
+        """Whether the sides of the port lie across the axes: not after a right angle, nor those of a wire."""
+        return float(self.turn) % 90.0 != 0.0 and any(float(self.size[d]) > 0 for d in self.across)
+
+    @property
+    def outline(self) -> np.ndarray:
+        """The corners ``(4, 2)`` of the port over the axes ``across``."""
+        u, v = self.across
+        a, b = 0.5 * float(self.size[u]), 0.5 * float(self.size[v])
+        quarters, rest = divmod(float(self.turn), 90.0)
+        c, s = np.cos(np.radians(rest)), np.sin(np.radians(rest))
+        turned = np.array([(-a, -b), (a, -b), (a, b), (-a, b)]) @ np.array([(c, s), (-s, c)])
+        for _ in range(int(quarters) % 4):
+            turned = np.stack([-turned[:, 1], turned[:, 0]], axis=1)
+        return turned + [float(self.center[u]), float(self.center[v])]
+
+    @property
+    def extent(self) -> tuple[float, float, float]:
+        """The size of the box along the axes that holds the port, turned as it is."""
+        out = [float(s) for s in self.size]
+        if self.turn:
+            for d, size in zip(self.across, np.ptp(self.outline, axis=0)):
+                out[d] = float(size)
+        return tuple(out)
 
     def as_dict(self) -> dict:
         """Plain-data form, the one stored under ``sim.attrs``."""
@@ -102,7 +139,8 @@ class LumpedPort:
                 "center": [float(v) for v in self.center],
                 "size": [float(v) for v in self.size],
                 "voltage_axis": int(self.voltage_axis),
-                "impedance": float(self.impedance)}
+                "impedance": float(self.impedance),
+                **({"turn": float(self.turn)} if self.turn else {})}
 
     @classmethod
     def from_dict(cls, d: dict) -> "LumpedPort":
@@ -110,7 +148,7 @@ class LumpedPort:
                    center=tuple(float(v) for v in d["center"]),
                    size=tuple(float(v) for v in d["size"]),
                    voltage_axis=int(d["voltage_axis"]),
-                   impedance=float(d.get("impedance", 50.0)))
+                   impedance=float(d.get("impedance", 50.0)), turn=float(d.get("turn", 0.0)))
 
 
 @dataclass(frozen=True)
@@ -125,7 +163,8 @@ class PortCells:
         lo: First index of the box on each axis.
         n: Number of entries of the box on each axis.
         frac: ``n``-shaped array with the fraction of the port conductance each cell's column
-            carries. Constant along ``axis``; over one cross-section the fractions add up to 1.
+            carries. Constant along ``axis``; over one cross-section the fractions add up to 1. It
+            is 0 for the columns in the corners of the box that a turned port leaves out.
         area: ``n``-shaped array with the Yee dual area of each cell's column, in m^2.
         dl: ``(n[axis],)`` cell lengths along the voltage axis, in m.
     """
@@ -146,11 +185,14 @@ class PortCells:
     def slices(self) -> tuple[slice, slice, slice]:
         return tuple(slice(a, a + b) for a, b in zip(self.lo, self.n))
 
+    @property
+    def taken(self) -> np.ndarray:
+        """Which cells of the box belong to the port."""
+        return self.frac > 0
+
     def indices(self) -> np.ndarray:
-        """``(ncell, 3)`` cell indices in C order of the box."""
-        grids = np.meshgrid(*[np.arange(a, a + b) for a, b in zip(self.lo, self.n)],
-                            indexing="ij")
-        return np.stack([g.ravel() for g in grids], axis=1).astype(np.int32)
+        """``(ncell, 3)`` indices of the cells of the port in C order of the box."""
+        return (np.argwhere(self.taken) + self.lo).astype(np.int32)
 
     def voltage_weights(self) -> np.ndarray:
         """``n``-shaped weights ``w`` with ``V = sum(w * E)`` for E in V/m on the port cells."""
@@ -208,6 +250,65 @@ def _transverse_columns(axis_obj, lo: float, hi: float, what: str) -> tuple[int,
     return i0, w
 
 
+def _part_inside(points: np.ndarray, lo, hi) -> float:
+    """The area of the convex outline ``points`` ``(m, 2)`` inside the rectangle from ``lo`` to
+    ``hi``; of two points, the length of the line between them."""
+    for d in (0, 1):
+        for sign, limit in ((1.0, lo[d]), (-1.0, hi[d])):
+            kept = []
+            inner = sign * (points[:, d] - limit)
+            for k in range(len(points)):
+                j = (k + 1) % len(points)
+                if inner[k] >= 0:
+                    kept.append(points[k])
+                if (inner[k] < 0) != (inner[j] < 0):
+                    t = inner[k] / (inner[k] - inner[j])
+                    kept.append(points[k] + t * (points[j] - points[k]))
+            if not kept:
+                return 0.0
+            points = np.array(kept)
+    far = points[None, :] - points[:, None]
+    x, y = points.T
+    area = 0.5 * abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+    length = float(np.sqrt((far ** 2).sum(axis=-1)).max())
+    return area if area > 1e-9 * length ** 2 else length
+
+
+def _turned_columns(grid: Grid, port: LumpedPort) -> tuple[list, np.ndarray]:
+    """The columns of a port whose sides lie across the grid: the first edge index along the two
+    axes ``port.across`` and the weight of every column in the box from there on.
+
+    The weight is the part of the dual cell of a column inside the port. A block takes the columns
+    with half of it or more inside, whose lines therefore lie within the port as the conductors
+    it ends on do; a sheet the ones it passes through.
+    """
+    outline = port.outline * UM
+    sides = [float(port.size[d]) for d in port.across]
+    sheet = 0.0 in sides
+    if sheet:
+        outline = outline[[0, 2]]
+    first, bounds = [], []
+    for d, at in zip(port.across, outline.T):
+        axis = grid.axes[d]
+        centers = np.asarray(axis.centers, dtype=np.float64)
+        i0, i1 = np.searchsorted(centers, [at.min(), at.max()])
+        if i0 == 0 or i1 == axis.n:
+            raise ValueError(f"port '{port.name}', {'xyz'[d]} axis: the port touches the outer boundary of "
+                             "the domain")
+        first.append(int(i0))
+        bounds.append(np.stack([centers[i0 - 1:i1], centers[i0:i1 + 1]], axis=1))
+    weights = np.array([[_part_inside(outline, (a[0], b[0]), (a[1], b[1])) for b in bounds[1]]
+                        for a in bounds[0]])
+    if sheet:
+        enough = weights >= 0.1 * weights.max()
+    else:
+        enough = weights >= 0.5 * np.outer(*(np.diff(b, axis=1)[:, 0] for b in bounds))
+    if not enough.any():
+        raise ValueError(f"port '{port.name}': the port is narrower than one cell; give it zero size on that "
+                         "axis to make it a sheet, or refine the grid")
+    return first, np.where(enough, weights, 0.0)
+
+
 def locate(grid: Grid, port: LumpedPort) -> PortCells:
     """Snap ``port`` to ``grid`` and return the cells it occupies.
 
@@ -217,8 +318,8 @@ def locate(grid: Grid, port: LumpedPort) -> PortCells:
             size).
     """
     ax = int(port.voltage_axis)
-    lo_m = [(float(c) - 0.5 * float(s)) * UM for c, s in zip(port.center, port.size)]
-    hi_m = [(float(c) + 0.5 * float(s)) * UM for c, s in zip(port.center, port.size)]
+    lo_m = [(float(c) - 0.5 * float(s)) * UM for c, s in zip(port.center, port.extent)]
+    hi_m = [(float(c) + 0.5 * float(s)) * UM for c, s in zip(port.center, port.extent)]
     first = [0, 0, 0]
     count = [0, 0, 0]
     weights: list[np.ndarray] = [np.ones(1)] * 3
@@ -237,7 +338,7 @@ def locate(grid: Grid, port: LumpedPort) -> PortCells:
                         f"{what}: the gap is thinner than one cell; put at least one cell "
                         "between the two conductors")
                 first[d], count[d] = k0, k1 - k0
-            else:
+            elif not port.is_turned:
                 first[d], weights[d] = _transverse_columns(axis_obj, lo_m[d], hi_m[d], what)
                 count[d] = weights[d].size
         except ValueError as exc:
@@ -245,11 +346,17 @@ def locate(grid: Grid, port: LumpedPort) -> PortCells:
                 raise
             raise ValueError(f"{what}: {exc}") from exc
     t1, t2 = [d for d in range(3) if d != ax]
+    if port.is_turned:
+        corner, w = _turned_columns(grid, port)
+        for d, low, many in zip(port.across, corner, w.shape):
+            first[d], count[d] = low, many
+        w = np.expand_dims(w if port.across == (t1, t2) else w.T, ax)
     shape1 = [1, 1, 1]
     shape1[t1] = count[t1]
     shape2 = [1, 1, 1]
     shape2[t2] = count[t2]
-    w = weights[t1].reshape(shape1) * weights[t2].reshape(shape2)
+    if not port.is_turned:
+        w = weights[t1].reshape(shape1) * weights[t2].reshape(shape2)
     dual1 = np.asarray(grid.axes[t1].dl_dual, dtype=np.float64)[first[t1]:first[t1] + count[t1]]
     dual2 = np.asarray(grid.axes[t2].dl_dual, dtype=np.float64)[first[t2]:first[t2] + count[t2]]
     area = dual1.reshape(shape1) * dual2.reshape(shape2)
@@ -345,9 +452,9 @@ def terminal_report(grid: Grid, cells: PortCells, pec: dict | None) -> tuple[int
     if pec is None:
         pec = {key: np.empty(0, np.int64) for key in _E_KEYS}
     t1, t2 = [d for d in range(3) if d != ax]
-    i1, i2 = np.meshgrid(np.arange(cells.lo[t1], cells.lo[t1] + cells.n[t1]),
-                         np.arange(cells.lo[t2], cells.lo[t2] + cells.n[t2]), indexing="ij")
-    i1, i2 = i1.ravel().astype(np.int64), i2.ravel().astype(np.int64)
+    here = cells.indices()
+    here = here[here[:, ax] == cells.lo[ax]].astype(np.int64)
+    i1, i2 = here[:, t1], here[:, t2]
     counts = []
     for plane in (cells.lo[ax], cells.lo[ax] + cells.n[ax]):
         if (plane == 0 and walls[0]) or (plane == grid.shape[ax] and walls[1]):

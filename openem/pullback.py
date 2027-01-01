@@ -290,7 +290,7 @@ def of_field(sim, grid, item, name: str, slope: np.ndarray) -> list[Slope]:
     """``slope`` belongs to one component of ``FieldData``, over ``(x, y, z, f)``."""
     from openem.scene import monitors
 
-    start, box = monitors._monitor_box(item.monitor, grid)
+    start, box = monitors.stored_box(item.monitor, grid, monitors.field_bytes(item.monitor))
     source = colocate.sample_coords(grid, start, box, name)
     target = [np.asarray(getattr(item, name)[a].values, dtype=np.float64) * UM for a in "xyz"]
     ways = [np.conj(w) for w in _across_periods(sim, grid, start, source, target)]

@@ -82,6 +82,10 @@ def _check_symmetry(sim, ports) -> None:
                 raise NotImplementedError(
                     f"port '{port.name}' lies beside the symmetry plane across {'xyz'[d]}: only "
                     "ports with their middle on the plane are supported. Run without the symmetry")
+            if port.is_turned and d != int(port.voltage_axis):
+                raise NotImplementedError(
+                    f"port '{port.name}' is turned, and so not its own image in the symmetry plane across "
+                    f"{'xyz'[d]}. Run without the symmetry")
             if reflection_sign(int(port.voltage_axis), d, int(sym)) < 0:
                 raise ValueError(
                     f"port '{port.name}' has its voltage along {'xyz'[int(port.voltage_axis)]}, which the "
@@ -157,12 +161,11 @@ def apply(sim: td.Simulation, grid: Grid, mats, sigma: dict, the_plan: PortPlan,
             dipoles.append(PointDipole(
                 component=ax,
                 indices=cells.indices(),
-                coef=ports_core.source_coef(cells, port.impedance).ravel(),
+                coef=ports_core.source_coef(cells, port.impedance)[cells.taken],
                 waveform=pulse))
         if verbose:
             lo_hit, hi_hit = ports_core.terminal_report(grid, cells, mats.pec)
-            ncol = cells.frac[tuple(slice(0, 1) if d == ax else slice(None)
-                                    for d in range(3))].size
+            ncol = len(cells.indices()) // cells.n[ax]
             want = float(port.size[ax])
             got = cells.height / 1e-6
             note = "" if abs(got - want) <= 1e-6 * max(abs(want), 1.0) else \

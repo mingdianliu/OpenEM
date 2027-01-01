@@ -171,6 +171,15 @@ def waves(sim_data, port: WavePort) -> tuple[np.ndarray, np.ndarray]:
                                     dtype=np.complex128)) for d in (port.direction, there))
 
 
+def line_impedance(sim_data, port: WavePort) -> np.ndarray | None:
+    """The characteristic impedance of the line that ``port`` feeds over frequency, in ohm and with
+    the time dependence ``exp(+j w t)``; None where its guide is a single conductor or none."""
+    values = sim_data[monitor_name(port.name)].line_impedance
+    if values is None:
+        return None
+    return np.conj(np.asarray(values.sel(mode_index=int(port.mode_index)).values, dtype=np.complex128))
+
+
 def ringing(sim_data, ports, fwidth: float, part: float = 0.1, stretches: int = 5) -> tuple[float, float]:
     """How far the structure had rung down when the run ended: ``(tail, truncation)``, with the
     meaning they have in :class:`openem.rf.PortData`.

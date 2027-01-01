@@ -149,10 +149,18 @@ The pieces behind the page also work on their own from Python:
   They work beside lumped ports in one simulation. A guide may also feed an antenna from outside the domain:
   the far field then leaves out what runs inside the guide. `PortData.step_reflection` turns S-parameters
   into the reflection of a step and the impedance along the line, which shows where a connector or a bend
-  reflects, and `rf.between` gives a smooth curve between a few frequencies.
+  reflects, and `rf.between` gives a smooth curve between a few frequencies. The port of a line gives the
+  characteristic impedance of the line over frequency (`reference_impedance`), and `s_referred_to(50)` the
+  S-parameters that a measurement in a 50 ohm system shows.
 - **Networks** (`openem.network`): lines, resistors, inductors, capacitors and blocks with known S-parameters,
   from a simulation or a Touchstone file, joined at their nodes. A connector or a bend that was simulated can
   so be put at the end of a line that is too long to simulate.
+- **Models of other programs** (`openem.migrate`): `python -m openem.migrate model.java -o model.json` turns a
+  COMSOL model saved as "Model File for Java" into a description: bodies, materials, walls, ports and
+  frequencies, with a report on what became of every feature. A feature that it cannot take over is an
+  error, not a silent omission. So far it reads three-dimensional models with ports and a sweep over
+  frequencies, 32 of the 181 public RF and wave optics models as a whole; finding faces needs
+  `pip install gmsh`.
 - **Resonances** (`openem.resonance`): frequency and quality factor of the modes that still ring after the
   pulse, in cavities, photonic crystals and ring resonators.
 - **A mesher** (`openem.mesh`, `openem.scene.meshing`): grid lines on every interface, a given number of

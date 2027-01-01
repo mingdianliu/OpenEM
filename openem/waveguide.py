@@ -138,6 +138,24 @@ class Modes:
             out.append(np.sum(cells * intensity) ** 2 / np.sum(cells * intensity ** 2))
         return np.array(out)
 
+    def impedance(self, conductors: np.ndarray) -> np.ndarray:
+        """The impedance ``2 P / |I|^2`` of every mode in ohm, ``P`` the (complex) power it carries and
+        ``I`` the current that runs one way along the conductors and back in the others: the
+        characteristic impedance of a line of two conductors. ``conductors`` numbers them from 1
+        on the crossings of the grid lines, ``(nu, nv)``, all but the one that reaches the edge of
+        the plane, and is 0 elsewhere. As the fields, it goes with ``exp(-i w t)``."""
+        (_du, lu), (_dv, lv) = (_sizes(x, n, s) for x, n, s in _axes_of(self))
+        # Ampere's law around each crossing of two grid lines: in a conductor the current along w
+        around = (np.diff(self.H[1], axis=0, prepend=0.0) * lv[None, :, None]
+                  - np.diff(self.H[0], axis=1, prepend=0.0) * lu[:, None, None])
+        currents = np.stack([around[conductors == k].sum(axis=0)
+                             for k in np.unique(conductors[conductors > 0])])
+        one_way = 0.5 * (np.abs(currents).sum(axis=0) + np.abs(currents.sum(axis=0)))
+        area = _areas(self)
+        twice = (np.einsum("ij,ijm,ijm->m", area[0], self.E[0], self.H[1].conj())
+                 - np.einsum("ij,ijm,ijm->m", area[1], self.E[1], self.H[0].conj()))
+        return (twice if self.direction == "+" else -twice) / one_way ** 2
+
     def reversed(self) -> "Modes":
         """The same modes travelling the other way: transverse H and Ew change sign. That holds
         for a waveguide normal to the plane; at an angle, call :func:`solve` for the other

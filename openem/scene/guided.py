@@ -26,6 +26,7 @@ from dataclasses import dataclass, replace
 from typing import NamedTuple
 
 import numpy as np
+from scipy import ndimage
 
 from openem import waveguide
 from openem.cpml import C_0
@@ -572,6 +573,44 @@ def _power_on_cells(this: Cut, modes: waveguide.Modes, freq: float) -> np.ndarra
     return power * through_plane(this, modes, freq).real
 
 
+def _whole_mask(mask: np.ndarray, s: Section, component: int) -> np.ndarray:
+    """What ``mask`` says of the samples of E along (u, v, w)[component] with the part behind the
+    mirror planes put back, in the order of :func:`_whole`."""
+    names = ["xyz"[a] for a in (*s.axes, s.normal)]
+    for d, sign in enumerate(s.mirror):
+        if sign:
+            here = np.moveaxis(mask, d, 0)
+            back = (np.concatenate([np.zeros_like(here[:1]), here[:0:-1]])
+                    if YEE_ON_EDGE["E" + names[component]][s.axes[d]] else here[::-1])
+            mask = np.moveaxis(np.concatenate([back, here]), 0, d)
+    return mask
+
+
+def separate_conductors(this: Cut) -> np.ndarray | None:
+    """The conductors of the plane that do not reach its edge, numbered from 1 on the crossings of
+    the grid lines and 0 elsewhere; None where there are none. What reaches the edge is one
+    conductor with the wall that the modes have there: the ground of a line."""
+    if this.pec is None:
+        return None
+    eu, ev, ew = (_whole_mask(np.asarray(m, dtype=bool), this.section, c) for c, m in enumerate(this.pec))
+    # crossings at the even places, the edges between them at the odd ones
+    joined = np.zeros([2 * n for n in ew.shape], dtype=bool)
+    joined[::2, ::2], joined[1::2, ::2], joined[::2, 1::2] = ew, eu, ev
+    labels, count = ndimage.label(joined)
+    at_the_edge = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
+    labels = np.where(np.isin(labels, at_the_edge), 0, labels)[::2, ::2]
+    return labels if labels.any() else None
+
+
+def line_impedance(this: Cut, modes: waveguide.Modes) -> np.ndarray:
+    """The impedance of every mode as one of a line (:meth:`openem.waveguide.Modes.impedance`), NaN
+    on a plane without two conductors that are apart."""
+    labels = separate_conductors(this)
+    if labels is None:
+        return np.full(modes.num_modes, np.nan + 0j)
+    return modes.impedance(labels)
+
+
 # ------------------------------------------------------------------------------- results
 
 
@@ -584,6 +623,17 @@ def _over(freqs, modes: list, what: str):
         return None
     return data.ModeIndexDataArray(np.stack(values), dict(
         f=np.asarray(freqs, dtype=float), mode_index=np.arange(modes[0].num_modes)))
+
+
+def _impedances(this: Cut, modes: list, freqs):
+    """:func:`line_impedance` over (f, mode_index); None on a plane without two conductors."""
+    from openem.em import data
+
+    values = np.stack([line_impedance(this, m) for m in modes])
+    if not np.isfinite(values).any():
+        return None
+    return data.ModeIndexDataArray(values, dict(f=np.asarray(freqs, dtype=float),
+                                                mode_index=np.arange(modes[0].num_modes)))
 
 
 def monitor_data(sim, grid, mon, raw, sampled):
@@ -609,6 +659,7 @@ def monitor_data(sim, grid, mon, raw, sampled):
         amps=data.ModeAmpsDataArray(
             np.stack([amps[d].T for d in "+-"]),
             dict(direction=["+", "-"], f=freqs, mode_index=np.arange(modes[0].num_modes))),
+        line_impedance=_impedances(this, modes, freqs),
         **({} if kept is None else profiles(this, mon.mode_spec, modes, freqs, kept, mon.colocate)))
 
 
@@ -628,6 +679,7 @@ def solver_data(sim, grid, mon):
     return data.ModeSolverData(
         monitor=mon, n_complex=_over(freqs, modes, "n_eff"), n_group=_over(freqs, modes, "group_index"),
         te_fraction=data.ModeIndexDataArray(te, index), mode_area=data.ModeIndexDataArray(area, index),
+        line_impedance=_impedances(this, modes, freqs),
         **profiles(this, mon.mode_spec, modes, freqs, mon.direction, mon.colocate))
 
 

@@ -51,7 +51,7 @@ Homepage = "https://github.com/mingdianliu/OpenEM"
 packages = { find = { include = ["openem*"] } }
 
 [tool.setuptools.package-data]
-openem = ["kernels/*.cu", "ui/templates.json"]
+openem = ["kernels/*.cu", "ui/templates.json", "migrate/*.java"]
 
 [tool.ruff]
 line-length = 110

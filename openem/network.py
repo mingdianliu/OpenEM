@@ -131,6 +131,31 @@ def read_touchstone(path) -> tuple[np.ndarray, np.ndarray, float]:
     return table[:, 0] * UNITS[unit], s.transpose(0, 2, 1) if n == 2 else s, impedance
 
 
+def renormalize(s, old, new) -> np.ndarray:
+    """An S-matrix for other reference impedances.
+
+    Args:
+        s: ``(nf, nport, nport)``.
+        old, new: The impedances in ohm that it refers to and that it shall refer to: a number, one
+            for each port, or ``(nf, nport)``. They may be complex; the waves are then those of
+            Marks and Williams, "A general waveguide circuit theory", J. Res. NIST 97, 533 (1992).
+    """
+    s = np.asarray(s, dtype=np.complex128)
+    shape = s.shape[:2]
+    old, new = (np.broadcast_to(np.asarray(z, dtype=np.complex128), shape) for z in (old, new))
+    if np.any(old.real <= 0) or np.any(new.real <= 0):
+        raise ValueError("a reference impedance needs a positive real part")
+    # as waves of the voltage, v = V+ + V- and i = (V+ - V-) / z, at one port after the other
+    unit_old, unit_new = (np.abs(z) / np.sqrt(z.real) for z in (old, new))
+    waves = unit_old[:, :, None] * s / unit_old[:, None, :]
+    ratio = (new / old)[:, :, None]
+    one = np.eye(shape[1])
+    enter = (1.0 + ratio) * one + (1.0 - ratio) * waves
+    leave = (1.0 - ratio) * one + (1.0 + ratio) * waves
+    waves = np.swapaxes(np.linalg.solve(np.swapaxes(enter, 1, 2), np.swapaxes(leave, 1, 2)), 1, 2)
+    return waves * unit_new[:, None, :] / unit_new[:, :, None]
+
+
 class Network:
     """Lines, parts and blocks between nodes, which are made by naming them."""
 

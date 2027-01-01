@@ -182,6 +182,11 @@ class ModeData:
     ``"-"`` against it; the absolute square is the power. ``n_complex`` and ``n_group`` (where the
     mode specification asks for it) over ``(f, mode_index)``. The fields of the modes themselves,
     as in :class:`ModeSolverData`, where the monitor has a ``store_fields_direction``.
+
+    ``line_impedance`` over ``(f, mode_index)``, in ohm, on a plane with two conductors or more that
+    do not touch: ``2 P / |I|^2`` with the power of the mode and the current that runs one way, which
+    is the characteristic impedance of a line. A conductor that reaches the edge of the plane
+    counts as its ground.
     """
 
     monitor: object
@@ -194,6 +199,7 @@ class ModeData:
     Hx: xr.DataArray | None = None
     Hy: xr.DataArray | None = None
     Hz: xr.DataArray | None = None
+    line_impedance: xr.DataArray | None = None
 
     @property
     def n_eff(self) -> xr.DataArray:
@@ -224,7 +230,7 @@ class ModeSolverData:
     ``n_complex``, ``n_group`` (where the mode specification asks for it), ``te_fraction`` (the
     share of the first of the two axes across the waveguide in the transverse electric field) and
     ``mode_area`` (um^2) over ``(f, mode_index)``; the fields over ``(x, y, z, f, mode_index)``,
-    each mode with 1 W.
+    each mode with 1 W. ``line_impedance`` as in :class:`ModeData`.
     """
 
     monitor: object
@@ -238,6 +244,7 @@ class ModeSolverData:
     Hy: xr.DataArray
     Hz: xr.DataArray
     n_group: xr.DataArray | None = None
+    line_impedance: xr.DataArray | None = None
 
     n_eff = ModeData.n_eff
     k_eff = ModeData.k_eff
