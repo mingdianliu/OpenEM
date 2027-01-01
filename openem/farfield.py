@@ -26,7 +26,7 @@ from types import SimpleNamespace
 import numpy as np
 
 __all__ = ["ETA0", "Pattern", "PatternData", "angles", "beamwidth", "box", "far_field", "from_data",
-           "mirror", "near_field", "pattern", "pattern_data", "slopes_of_faces", "summary",
+           "lobes", "mirror", "near_field", "pattern", "pattern_data", "slopes_of_faces", "summary",
            "transform", "trapezoid_weights"]
 
 C0 = 299_792_458.0
@@ -321,10 +321,37 @@ class Pattern:
                 np.concatenate([d[:0:-1, j + 2 * q], d[:, j]]))
 
 
+def _closed(angle_deg: np.ndarray) -> bool:
+    """Whether a cut goes all the way around: its last direction is the first one again."""
+    return bool(np.isclose(abs(angle_deg[-1] - angle_deg[0]), 360.0))
+
+
+def _from_the_back(angle_deg: np.ndarray, values: np.ndarray) -> tuple:
+    """A cut all the way around, begun opposite to its maximum, so that the lobe there lies in one
+    piece; any other cut as it is. And the place of the maximum in it."""
+    if not _closed(angle_deg):
+        return angle_deg, values, int(np.argmax(values))
+    n, turn = values.size - 1, angle_deg[-1] - angle_deg[0]
+    at = int(np.argmax(values[:-1])) + np.arange(n + 1) - n // 2
+    return angle_deg[at % n] + turn * (at // n), values[at % n], n // 2
+
+
+def lobes(angle_deg: np.ndarray, values: np.ndarray) -> list[tuple[float, float]]:
+    """The lobes of a cut, the strongest first: ``(angle in degrees, value)`` of every maximum inside
+    it, and of one at its ends when it goes all the way around."""
+    angle_deg, values = np.asarray(angle_deg, dtype=float), np.asarray(values, dtype=float)
+    if _closed(angle_deg):
+        before, v, after = np.roll(values[:-1], 1), values[:-1], np.roll(values[:-1], -1)
+    else:
+        before, v, after = np.append(np.inf, values[:-1]), values, np.append(values[1:], np.inf)
+    top = np.flatnonzero((v > before) & (v >= after))
+    return sorted(((float(angle_deg[i]), float(values[i])) for i in top), key=lambda lobe: -lobe[1])
+
+
 def beamwidth(angle_deg: np.ndarray, values: np.ndarray, level: float = 0.5) -> float | None:
     """Width in degrees of the lobe around the maximum of a cut, between the points where it has
     fallen to ``level`` times the maximum; None when it does not fall that far on both sides."""
-    k = int(np.argmax(values))
+    angle_deg, values, k = _from_the_back(np.asarray(angle_deg, dtype=float), np.asarray(values))
     target = level * values[k]
     edges = []
     for step in (-1, 1):

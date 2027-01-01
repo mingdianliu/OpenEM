@@ -207,7 +207,7 @@ export class FieldMap {
       g.beginPath();
       if (sh.kind === "rect") g.rect(X(sh.u0), Y(sh.v1), (sh.u1 - sh.u0) * s, (sh.v1 - sh.v0) * s);
       else if (sh.kind === "circle") g.arc(X(sh.u), Y(sh.v), sh.r * s, 0, 2 * Math.PI);
-      else if (sh.kind === "poly") { sh.pts.forEach(([u, v], i) => (i ? g.lineTo(X(u), Y(v)) : g.moveTo(X(u), Y(v)))); g.closePath(); }
+      else if (sh.kind === "poly") for (const loop of sh.loops) { loop.forEach(([u, v], i) => (i ? g.lineTo(X(u), Y(v)) : g.moveTo(X(u), Y(v)))); g.closePath(); }
       else if (sh.kind === "line") { g.moveTo(X(sh.u0), Y(sh.v0)); g.lineTo(X(sh.u1), Y(sh.v1)); }
       else g.arc(X(sh.u), Y(sh.v), 2.5, 0, 2 * Math.PI);
     };

@@ -177,6 +177,14 @@ def _materials(sim: td.Simulation, grid) -> Materials:
     return Materials(eps, sigma, pec, disp, disp_mix, mod, tensor, conf)
 
 
+def _stores(sim) -> bool:
+    """Whether a lumped element of ``sim`` is more than a resistor."""
+    networks = [e.network for e in getattr(sim, "lumped_elements", ()) if hasattr(e, "network")]
+    # a network given by its admittance has neither of the two fields, and may hold energy
+    return any(getattr(n, "inductance", 0) is not None or getattr(n, "capacitance", 0) is not None
+               for n in networks)
+
+
 def _check_cut_edges(conf, disp, disp_mix) -> None:
     """Fail closed where the surface of a conductor cuts an edge that lies in a dispersive medium:
     the update of such an edge is scaled as a whole, its polarization current with it."""
@@ -352,6 +360,7 @@ def _build(sim: td.Simulation, magnetic_cells: list | None = None) -> Scene:
         dipoles=srcs.dipoles,
         mode_sources=srcs.mode_srcs,
         tilt=srcs.tilt,
+        stores=_stores(sim),
         flux_monitors=mons.flux,
         field_monitors=mons.field,
         field_time_monitors=mons.field_time,

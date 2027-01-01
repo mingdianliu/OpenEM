@@ -158,7 +158,8 @@ def _elements(lib) -> dict:
 
 @pytest.mark.parametrize("name", _elements(em))
 def test_elements_are_the_sheets_that_the_client_makes(name):
-    """The same boxes on the grid, with the same permittivity in them."""
+    """The same boxes on the grid, with the same permittivity in them. The client gives an inductor
+    without a resistance a small one; ours has none."""
     td = pytest.importorskip("tidy3d")
     ours, theirs = (_simulation(lib, [_elements(lib)[name]]).volumetric_structures for lib in (em, td))
     assert len(ours) == len(theirs)
@@ -169,7 +170,7 @@ def test_elements_are_the_sheets_that_the_client_makes(name):
             assert [type(m).__name__ == "PECMedium" for m in pair] in ([True] * 2, [False] * 2)
             if type(pair[0]).__name__ != "PECMedium":
                 values = [m.eps_model(FREQS) for m in pair]
-                np.testing.assert_allclose(*values, rtol=1e-6)
+                np.testing.assert_allclose(*values, rtol=1e-4, atol=0.01)
 
 
 @pytest.mark.parametrize("name", ["R", "without a width", "upright", "coaxial"])
@@ -336,3 +337,70 @@ def test_a_run_time_agrees_with_the_client_in_empty_space():
     td = pytest.importorskip("tidy3d")
     ours, theirs = (_simulation(lib, [], run_time=lib.RunTimeSpec(quality_factor=20)) for lib in (em, td))
     assert ours.num_time_steps == theirs.num_time_steps
+
+
+@pytest.mark.parametrize("engine", ["cpu", "gpu"])
+def test_a_run_counts_what_an_element_holds(engine):
+    """An inductor and a capacitor between two strips in a closed box without any loss. The energy goes
+    back and forth between them and the field, and the sum that decides on the end of a run stays."""
+    if engine == "gpu":
+        pytest.importorskip("cupy")
+        from openem import solver
+    else:
+        from openem import cpu_solver as solver
+    from openem import scene, shutoff
+
+    strips = [em.Structure(geometry=em.Box(center=(x, 0, 0), size=(3, 1.2, 0)), medium=em.PEC2D)
+              for x in (-2.1, 2.1)]
+    element = _element(em, em.RLCNetwork(inductance=5e-12, capacitance=2e-16), center=(0, 0, 0),
+                       size=(1.2, 1.1, 0))
+    pulse = em.GaussianPulse(freq0=F0, fwidth=F0 / 3)
+    sim = _simulation(
+        em, [element], size=(8, 6, 6), structures=strips, run_time=4e-12, shutoff=0,
+        sources=[em.PointDipole(center=(0, 0, 1.5), polarization="Ex", source_time=pulse)],
+        boundary_spec=em.BoundarySpec.all_sides(boundary=em.PECBoundary()))
+    sc = scene.from_simulation(sim)
+    rule = shutoff.default_policy(1e-12, interval=20)
+    seen, update = [], rule.energy_decay.update
+    rule.energy_decay.update = lambda step, energy: (seen.append((step, energy)), update(step, energy))[1]
+    solver.run(sc, policy=rule, use_shutoff=True)
+    step, energy = np.array(seen).T
+    after = energy[step > 2 * shutoff.source_end_step(sc)]
+    assert sc.stores and len(after) > 50
+    assert np.ptp(after) < 0.03 * after.mean(), np.ptp(after) / after.mean()
+
+
+@pytest.mark.parametrize("engine", ["cpu", "gpu"])
+def test_an_inductor_beside_a_capacitor_has_no_loss(engine, monkeypatch, tmp_path):
+    """Both across a strip line next to a port. Their admittance near the resonance, from what the port
+    sees through the line."""
+    if engine == "gpu":
+        pytest.importorskip("cupy")
+    pytest.importorskip("xarray")
+    from openem import rf
+    from openem.nb import backend
+
+    monkeypatch.setenv("OPENEM_ENGINE", engine)
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path)
+    mm, w0, quality = 1e3, 2 * np.pi * 5e9, 20
+    # two plates 1 mm apart, over 1 mm of their width
+    line, distance = em.ETA_0, 3 * mm
+    plates = [em.Structure(geometry=em.Box(center=(0, 0, s * mm), size=(em.inf, em.inf, mm)), medium=em.PEC)
+              for s in (-1, 1)]
+    tank = em.LinearLumpedElement(
+        center=(distance, 0, 0), size=(0, mm, mm), voltage_axis=2, name="tank", network=em.RLCNetwork(
+            inductance=line / quality / w0, capacitance=quality / (line * w0), network_topology="parallel"))
+    grid = em.GridSpec(grid_x=em.UniformGrid(dl=mm / 2), grid_y=em.UniformGrid(dl=mm / 8),
+                       grid_z=em.UniformGrid(dl=mm / 2))
+    sim = em.Simulation(
+        size=(10 * mm, mm, 2 * mm), run_time=2e-7, grid_spec=grid, shutoff=1e-8, structures=plates,
+        lumped_elements=[tank],
+        boundary_spec=em.BoundarySpec(x=em.Boundary.pml(), y=em.Boundary.periodic(), z=em.Boundary.pec()))
+    port = rf.LumpedPort(name="p", center=(0, 0, 0), size=(0, mm, mm), voltage_axis=2, impedance=line)
+    freqs = np.linspace(4.85e9, 5.15e9, 13)
+    s = rf.solve(sim, [port], freqs, task_name="tank", verbose=False).s[:, 0, 0]
+    ahead = 1 / ((1 - s) / (1 + s) / line - 1 / line)
+    turned = 1j * np.tan(2 * np.pi * freqs / em.C_0 * distance)
+    behind = line * (ahead - line * turned) / (line - ahead * turned)
+    admittance = line / behind - 1
+    np.testing.assert_allclose(admittance, line * np.conj(tank.admittance(freqs)), atol=0.003)

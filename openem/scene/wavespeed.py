@@ -168,7 +168,7 @@ def near_fields(sim: td.Simulation, mon, faces: list, datas: list) -> tuple:
 
 def as_asked(sim: td.Simulation, taken: td.Simulation, data):
     """The data of ``taken`` (:func:`for_the_solver`) as those of ``sim``."""
-    if taken is sim:
+    if _entry(taken, RECORDED) is None:
         return data
     monitors = {m.name: m for m in sim.monitors}
     return _changed(data, simulation=sim, data=tuple(

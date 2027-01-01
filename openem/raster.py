@@ -286,13 +286,14 @@ def sampled_fraction(vol: Volumes, inside, n: int = SAMPLES,
         inside: ``inside(x, y, z) -> bool array`` for arrays of equal shape.
 
     Returns:
-        ``(fraction, moment)``: ``(n,)`` fractions and ``(n, 3)`` first moments of the shape about
-        the centroid of the volume, in units of the half sizes of the volume. The moment points
-        from the outside of the shape to its inside, and is zero for a volume that is full or
-        empty.
+        ``(fraction, normal)``: ``(n,)`` fractions and ``(n, 3)`` vectors across the surface, from
+        the outside of the shape to its inside (not normalized); zero for a volume that is full or
+        empty. The vector is the slope of the linear function of the position that fits the shape
+        best over the volume: the first moment of the shape alone leans away from the component
+        axis, along which the volume spreads half as far (in variance) as across it.
     """
     frac = np.empty(vol.n)
-    mom = np.zeros((vol.n, 3))
+    normal = np.zeros((vol.n, 3))
     lo, hi = vol.bounds()
     scale = 0.5 * (hi - lo)
     for i0 in range(0, vol.n, chunk):
@@ -301,9 +302,12 @@ def sampled_fraction(vol: Volumes, inside, n: int = SAMPLES,
         hit = np.asarray(inside(pts[..., 0], pts[..., 1], pts[..., 2]), dtype=np.float64)
         frac[i0:i0 + chunk] = np.sum(w * hit, axis=1)
         rel = (pts - sub.center[:, None, :]) / scale[i0:i0 + chunk][:, None, :]
-        mom[i0:i0 + chunk] = (np.sum((w * hit)[..., None] * rel, axis=1)
-                              - frac[i0:i0 + chunk, None] * np.sum(w[..., None] * rel, axis=1))
-    return frac, mom
+        rel -= np.sum(w[..., None] * rel, axis=1, keepdims=True)
+        spread = np.einsum("cp,cpd,cpe->cde", w, rel, rel)
+        moment = np.sum((w * hit)[..., None] * rel, axis=1)
+        normal[i0:i0 + chunk] = (np.linalg.solve(spread, moment[..., None])[..., 0]
+                                 / scale[i0:i0 + chunk])
+    return frac, normal
 
 
 def halfspace_fraction(vol: Volumes, normal, offset) -> np.ndarray:

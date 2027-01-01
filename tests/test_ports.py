@@ -530,7 +530,7 @@ def test_port_voltage_is_read_from_the_port_cells():
         np.testing.assert_allclose(t, np.arange(nt) * sc.dt, rtol=1e-12)
         # a run that is not stopped early records this many samples; fewer means it stopped at
         # the shutoff level
-        assert rf._nominal_samples(psim, port.name) == spec.num_slots > nt
+        assert rf._nominal_samples(psim, ports.monitor_name(port.name)) == spec.num_slots > nt
 
 
 def test_collect_turns_a_recorded_run_into_s_parameters():
@@ -579,6 +579,17 @@ def test_collect_turns_a_recorded_run_into_s_parameters():
     cut = collected(int(src.source_time.offset / (2 * np.pi * src.source_time.fwidth) / sc.dt))
     assert cut.truncation["p"] > 0.1                # stopped at the peak of the pulse
     assert "Increase run_time" in rf.truncation_note(cut.truncation["p"], False)
+
+
+def test_a_run_that_diverged_is_an_error_and_not_a_set_of_zeros():
+    import openem.em as em
+    from openem.nb import backend
+
+    error = backend.DivergenceError("the energy grew")
+    error.sim = em.Simulation(size=(1, 1, 1), run_time=1e-13, grid_spec=em.GridSpec.uniform(dl=0.1))
+    error.ours = {"mon:flux": np.ones(3)}
+    with pytest.raises(backend.DivergenceError, match="grew"):
+        backend.failed_data(error, "run")
 
 
 def _tank_run(q_loaded, periods, f0=5e9, fw=1.5e9, r=50.0, per_period=200):

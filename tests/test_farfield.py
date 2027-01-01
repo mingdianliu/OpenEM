@@ -100,7 +100,22 @@ def test_directivity_and_power_of_a_short_dipole():
     assert peak["directivity"] == pytest.approx(1.5, rel=5e-3) and peak["theta_deg"] == 90.0
     angle, cut = pat.cut("xz")
     assert farfield.beamwidth(angle[angle >= 0], cut[angle >= 0]) == pytest.approx(90.0, abs=0.5)
+    assert farfield.beamwidth(angle, cut) == pytest.approx(90.0, abs=0.5)        # one of its two equal lobes
     assert np.allclose(pat.cut("xy")[1], 1.5, rtol=5e-3)
+
+
+@pytest.mark.parametrize("top", [0.0, 37.0, 180.0, -150.0])
+def test_a_lobe_anywhere_on_a_circle(top):
+    """cos^4 of half the angle from the top falls to one half at 2 acos(2^(-1/4)) from it; a small lobe
+    lies opposite to it."""
+    angle = np.linspace(-180, 180, 361)
+    from_top = (angle - top + 180) % 360 - 180
+    values = np.cos(np.radians(from_top) / 2) ** 4 + 0.1 * np.sin(np.radians(from_top) / 2) ** 40
+    want = 2 * np.degrees(2 * np.arccos(2 ** -0.25))
+    assert farfield.beamwidth(angle, values) == pytest.approx(want, abs=0.05)
+    first, second = farfield.lobes(angle, values)
+    assert (first[0] - top) % 360 == pytest.approx(0) and first[1] == pytest.approx(1)
+    assert (second[0] - top) % 360 == pytest.approx(180) and second[1] == pytest.approx(0.1)
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2])

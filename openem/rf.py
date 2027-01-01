@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Mingdian Liu
-"""Lumped ports for a simulation: drive a structure through a feed and read S-parameters.
+"""Ports for a simulation: drive a structure through a feed and read S-parameters.
 
     import numpy as np
     import openem
@@ -20,14 +20,19 @@ own impedance. :func:`solve_together` runs it once with several ports driven at 
 each after a delay of its own if wanted: the elements of an antenna array, steered or not. What
 a port sends back in such a run is its active reflection coefficient (:class:`ActiveData`).
 
-How a port is put on the grid, and how voltage and current follow from the field on its cells,
-is described in :mod:`openem.ports`. This module only adds the objects of the ports and turns
-the recorded voltages into S-parameters.
+A port is a :class:`LumpedPort`, a source with a resistance in a small gap between two conductors,
+or a :class:`WavePort`, the cross-section of a waveguide or a cable with one of its modes. One
+simulation may have both.
+
+How a lumped port is put on the grid, and how voltage and current follow from the field on its
+cells, is described in :mod:`openem.ports`; wave ports in :mod:`openem.waveports`. This module only
+adds the objects of the ports and turns what was recorded into S-parameters.
 
 **Normalization.** Frequency-domain monitor data of a port run are normalized to a source of
 1 V at every frequency, that is to an available power of ``1 / (8 R)`` watts at the driven port.
 With several ports driven at the same time it is the source of the first of them, in the order
-of the ports, that is 1 V.
+of the ports, that is 1 V. In a run driven through a wave port they belong to the power
+:meth:`PortData.power_available`, close to 1 W.
 
 **Convention.** S-parameters and impedances follow the engineering convention
 ``exp(+j 2 pi f t)`` (an inductor is ``+j w L``), the convention of Touchstone files. Field data
@@ -41,17 +46,28 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from openem import ports as _core
+from openem import transient
 from openem.ports import LumpedPort  # noqa: F401  (part of this module's interface)
-from openem.scene.kinds import library, name_of
+from openem.scene.kinds import is_own, library, name_of
 from openem.units import UM
+from openem import waveports as _waves
+from openem.waveports import WavePort
 
-__all__ = ["ActiveData", "LumpedPort", "PortData", "attach", "collect", "collect_together",
+__all__ = ["ActiveData", "LumpedPort", "PortData", "WavePort", "attach", "collect", "collect_together",
            "default_source_time", "resonances", "solve", "solve_together", "with_voltages"]
 
 
-def default_source_time(freqs, lib=None):
+#: With a wave port the edges of the band lie this many standard deviations from the middle of the
+#: pulse's spectrum, and not one. Below its cutoff a guide carries nothing away: what the pulse has
+#: there stays for long near the cutoff, and for ever in a part of the structure that resonates
+#: below it, such as a dielectric in a hollow guide.
+WAVE_PORT_EDGES = 2.0
+
+
+def default_source_time(freqs, lib=None, ports=()):
     """A Gaussian pulse that covers ``freqs``: centred on the band, with the band edges at one
-    standard deviation of its spectrum. ``lib`` is the module whose ``GaussianPulse`` is made, by
+    standard deviation of its spectrum, at :data:`WAVE_PORT_EDGES` if there is a wave port among
+    ``ports``. ``lib`` is the module whose ``GaussianPulse`` is made, by
     default :mod:`openem.em`. The functions of this module take either kind of pulse; a source of
     Tidy3D made by hand takes only its own: ``default_source_time(freqs, td)``."""
     if lib is None:
@@ -62,7 +78,8 @@ def default_source_time(freqs, lib=None):
     if not lo > 0:
         raise ValueError("frequencies must be positive")
     f0 = 0.5 * (lo + hi)
-    fwidth = max(0.5 * (hi - lo), 0.1 * f0)
+    edges = WAVE_PORT_EDGES if any(isinstance(p, WavePort) for p in ports) else 1.0
+    fwidth = max(0.5 * (hi - lo), 0.1 * f0) / edges
     return lib.GaussianPulse(freq0=f0, fwidth=fwidth)
 
 
@@ -145,7 +162,7 @@ def _delayed(source_time, delay: float):
                                     phase=phase + 2.0 * np.pi * freq0 * delay)
 
 
-def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None):
+def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None, freqs=None):
     """A copy of ``sim`` that carries ``ports``, with the ports of ``drive`` excited.
 
     The copy holds, besides what ``sim`` already has:
@@ -156,14 +173,18 @@ def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None)
     - one time monitor per port that records the field on the port cells: at every step, or
       every few steps when the record of every step would be too large (:func:`record_interval`).
 
+    Those are for the lumped ports. A wave port is a mode source, when it is driven, and a mode
+    monitor at ``freqs`` (:func:`openem.waveports.objects`).
+
     Args:
         sim: A simulation of :mod:`openem.em` or of Tidy3D, without sources of its own.
-        ports: The :class:`LumpedPort` objects, driven or not.
+        ports: The :class:`LumpedPort` and :class:`WavePort` objects, driven or not.
         drive: Name of the port to excite, or the names of the ports to excite in the same run;
             None terminates every port and adds no source.
         source_time: The pulse of the excitation. Required when ``drive`` is given.
         delays: ``{port name: seconds}`` by which the pulse of a driven port starts later than
             ``source_time``; the ports that are not named start with it.
+        freqs: Frequencies at which wave ports are read, in Hz; needed when there are any.
     """
 
     lib = library(sim)
@@ -185,9 +206,8 @@ def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None)
     # one driven port is stored the way it always was; several are stored in the order of ports
     driven = [n for n in names if n in driven]
     drive = None if not driven else (driven[0] if len(driven) == 1 else driven)
-    if any(str(getattr(s, "name", None) or "").startswith(_core.NAME_PREFIX)
-           for s in sim.sources) or any(str(m.name).startswith(_core.NAME_PREFIX)
-                                        for m in sim.monitors):
+    if any(str(getattr(o, "name", None) or "").startswith((_core.NAME_PREFIX, _waves.NAME_PREFIX))
+           for o in (*sim.sources, *sim.monitors)):
         raise ValueError("this simulation already carries ports; attach them to the original")
     if drive is not None and len(sim.sources):
         raise ValueError(
@@ -195,7 +215,24 @@ def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None)
             "normalizes by the port excitation")
     if drive is not None and source_time is None:
         raise ValueError("a driven port needs a source_time")
-    sources = list(sim.sources)
+    guides = [p for p in ports if isinstance(p, WavePort)]
+    if guides:
+        if not is_own(sim):
+            raise NotImplementedError("wave ports need a simulation made with openem.em")
+        if freqs is None:
+            raise ValueError("wave ports are read at given frequencies: name them with freqs")
+        if len(driven) > 1:
+            raise NotImplementedError("several ports driven in the same run have to be lumped ports")
+        freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
+    sources, monitors = list(sim.sources), list(sim.monitors)
+    for p in guides:
+        more = _waves.objects(sim, p, freqs, source_time if p.name in driven else None, lib)
+        sources += more[0]
+        monitors += more[1]
+    if any(p.name in driven for p in guides):
+        drive, driven = None, []                # every lumped port is terminated
+    ports = [p for p in ports if not isinstance(p, WavePort)]
+    names = [p.name for p in ports]
     for name in driven:
         p = ports[names.index(name)]
         # The source only names the pulse; the port sets its own amplitude on the grid. Newer
@@ -209,17 +246,17 @@ def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None)
             polarization="E" + "xyz"[p.voltage_axis],
             source_time=_delayed(source_time, float(delays.get(name, 0.0))),
             name=_core.source_name(p.name), interpolate=True, **extra))
-    monitors = list(sim.monitors)
     for p in ports:
         monitors.append(lib.FieldTimeMonitor(
             center=tuple(float(v) for v in p.center), size=tuple(float(v) for v in p.size),
             fields=["E" + "xyz"[p.voltage_axis]], interval=1, colocate=False,
             name=_core.monitor_name(p.name)))
     attrs = dict(sim.attrs or {})
-    spec = dict(attrs.get(_core.ATTRS_KEY) or {})
-    spec["ports"] = [p.as_dict() for p in ports]
-    spec["drive"] = drive
-    attrs[_core.ATTRS_KEY] = spec
+    if ports or not guides:
+        spec = dict(attrs.get(_core.ATTRS_KEY) or {})
+        spec["ports"] = [p.as_dict() for p in ports]
+        spec["drive"] = drive
+        attrs[_core.ATTRS_KEY] = spec
     out = sim.updated_copy(sources=sources, monitors=monitors, attrs=attrs,
                            normalize_index=0 if sources else None)
     out = _record_on_the_port_planes(out, ports)
@@ -306,13 +343,16 @@ class PortData:
         freqs: ``(nf,)`` frequencies in Hz.
         s: ``(nf, nport, nport)`` S-matrix; ``s[:, i, j]`` is the wave leaving port ``i`` over the
             wave entering port ``j``. Columns of ports that were not driven are NaN.
-        v: ``{driven port: (nport, nf)}`` port voltages per volt of source voltage.
+        v: ``{driven port: (nport, nf)}`` port voltages per volt of source voltage. A wave port has
+            no voltage: NaN in its rows, and no entry for a run driven through one.
         i: ``{driven port: (nport, nf)}`` currents the ports deliver to the structure, per volt of
             source voltage.
         voltage_time: ``{driven port: (t, (nport, nt))}`` port voltages in time, in volts, for a
             source pulse of unit amplitude.
         tail: ``{driven port: float}`` largest port voltage over the last 2 % of the run divided
             by the largest over the whole run.
+        incident: ``{driven wave port: (nf,)}`` power that entered the structure through the port in
+            its run, in watts: the scale of the other monitors of that run.
         truncation: ``{driven port: float}`` estimate of the largest error in that column of
             ``s`` from ending the record before the structure has rung down
             (:func:`openem.ports.truncation_error`). The curves carry ripple of about this size.
@@ -332,6 +372,7 @@ class PortData:
     truncation: dict = field(default_factory=dict)
     decayed: dict = field(default_factory=dict)
     sim_data: dict = field(default_factory=dict)
+    incident: dict = field(default_factory=dict)
 
     @property
     def names(self) -> list[str]:
@@ -341,8 +382,16 @@ class PortData:
     def impedances(self) -> np.ndarray:
         return np.array([float(p.impedance) for p in self.ports])
 
+    @property
+    def driven(self) -> list[str]:
+        """The ports that were driven, each in a run of its own."""
+        return list(self.tail)
+
     def index(self, name: str) -> int:
         return self.names.index(name)
+
+    def _is_wave(self, name: str) -> bool:
+        return isinstance(self.ports[self.index(name)], WavePort)
 
     def s_param(self, out: str, inp: str) -> np.ndarray:
         """``S[out, inp]`` over frequency."""
@@ -350,8 +399,12 @@ class PortData:
 
     def z_in(self, name: str) -> np.ndarray:
         """Impedance port ``name`` sees looking into the structure while it is driven and the
-        other ports are terminated."""
+        other ports are terminated. For a wave port it follows from its reflection and the
+        impedance it was given, which has to be that of its line to mean anything."""
         k = self.index(name)
+        if self._is_wave(name):
+            g = self.s_param(name, name)
+            return float(self.ports[k].impedance) * (1.0 + g) / (1.0 - g)
         return self.v[name][k] / self.i[name][k]
 
     def z_matrix(self) -> np.ndarray:
@@ -364,13 +417,34 @@ class PortData:
         g = np.abs(self.s_param(name, name))
         return (1.0 + g) / (1.0 - g)
 
-    def power_available(self, name: str) -> float:
-        """Available power of the source at port ``name`` for the 1 V normalization, in watts."""
+    def response(self, out: str, inp: str, times, signal) -> np.ndarray:
+        """The wave that leaves port ``out`` at ``times`` (s) when ``signal(t)`` enters port ``inp``:
+        :func:`openem.transient.response`, which also says what it asks of the frequencies."""
+        return transient.response(self.freqs, self.s_param(out, inp), times, signal)
+
+    def step_reflection(self, name: str, times, duration: float) -> tuple[np.ndarray, np.ndarray]:
+        """What a time-domain reflectometer shows at port ``name``: the voltage there at ``times`` (s) while a
+        step of 1 V that rises within ``duration`` enters, and the impedance it stands for, in ohms. The
+        impedance at a time is that of the line as far away as the step has come and back; it is NaN
+        until the step has begun."""
+        sent = transient.rise(times, duration)
+        back = self.response(name, name, times, lambda t: transient.rise(t, duration))
+        z = float(self.ports[self.index(name)].impedance)
+        begun = sent > 1e-2
+        return sent + back, np.where(begun, z * (sent + back) / np.where(begun, sent - back, 1.0), np.nan)
+
+    def power_available(self, name: str):
+        """Available power of the source at port ``name`` for the 1 V normalization, in watts. For a
+        wave port the power of the wave it sent in, ``(nf,)``."""
+        if self._is_wave(name):
+            return self.incident[name]
         return 1.0 / (8.0 * float(self.ports[self.index(name)].impedance))
 
     def power_accepted(self, name: str) -> np.ndarray:
         """Power port ``name`` delivers to the structure while driven, for the 1 V normalization."""
         k = self.index(name)
+        if self._is_wave(name):
+            return self.incident[name] * (1.0 - np.abs(self.s_param(name, name)) ** 2)
         return 0.5 * np.real(self.v[name][k] * np.conj(self.i[name][k]))
 
     def to_touchstone(self, path) -> str:
@@ -397,18 +471,27 @@ class PortData:
 
     def save(self, path) -> str:
         """Write the port quantities to one ``.npz`` file; the field data are not included."""
-        driven = list(self.v)
+        driven = self.driven
+        guides = [isinstance(p, WavePort) for p in self.ports]
         data = {"freqs": self.freqs, "s": self.s,
                 "port_names": np.array(self.names, dtype=np.str_),
                 "port_center": np.array([p.center for p in self.ports], dtype=np.float64),
                 "port_size": np.array([p.size for p in self.ports], dtype=np.float64),
-                "port_axis": np.array([p.voltage_axis for p in self.ports], dtype=np.int64),
+                "port_axis": np.array([p.axis if w else p.voltage_axis
+                                       for p, w in zip(self.ports, guides)], dtype=np.int64),
                 "port_impedance": self.impedances,
                 "driven": np.array([self.index(name) for name in driven], dtype=np.int64)}
+        if any(guides):
+            # of every wave port: into the structure along the guide, and its mode; 0 if lumped
+            data["port_guide"] = np.array([(1 if p.direction == "+" else -1, p.mode_index) if w else (0, 0)
+                                           for p, w in zip(self.ports, guides)], dtype=np.int64)
         for name in driven:
             k = self.index(name)
-            data[f"v_{k}"], data[f"i_{k}"] = self.v[name], self.i[name]
-            data[f"t_{k}"], data[f"vt_{k}"] = self.voltage_time[name]
+            if name in self.incident:
+                data[f"incident_{k}"] = self.incident[name]
+            if name in self.v:
+                data[f"v_{k}"], data[f"i_{k}"] = self.v[name], self.i[name]
+                data[f"t_{k}"], data[f"vt_{k}"] = self.voltage_time[name]
             data[f"tail_{k}"] = np.float64(self.tail[name])
             data[f"truncation_{k}"] = np.float64(self.truncation.get(name, np.nan))
             data[f"decayed_{k}"] = np.bool_(self.decayed.get(name, False))
@@ -420,15 +503,22 @@ class PortData:
     def load(cls, path) -> "PortData":
         """Read a file written by :meth:`save`."""
         with np.load(path, allow_pickle=False) as z:
+            guide = z["port_guide"] if "port_guide" in z.files else np.zeros((len(z["port_names"]), 2), int)
             ports = [LumpedPort(name=str(n), center=tuple(c), size=tuple(s), voltage_axis=int(a),
-                                impedance=float(r))
-                     for n, c, s, a, r in zip(z["port_names"], z["port_center"], z["port_size"],
-                                              z["port_axis"], z["port_impedance"])]
+                                impedance=float(r)) if not way else
+                     WavePort(name=str(n), center=tuple(c), size=tuple(s), direction="+" if way > 0 else "-",
+                              mode_index=int(mode), impedance=float(r))
+                     for n, c, s, a, r, (way, mode) in zip(
+                         z["port_names"], z["port_center"], z["port_size"], z["port_axis"],
+                         z["port_impedance"], guide)]
             out = cls(ports=ports, freqs=z["freqs"], s=z["s"])
             for k in z["driven"]:
                 name = ports[int(k)].name
-                out.v[name], out.i[name] = z[f"v_{k}"], z[f"i_{k}"]
-                out.voltage_time[name] = (z[f"t_{k}"], z[f"vt_{k}"])
+                if f"incident_{k}" in z.files:
+                    out.incident[name] = z[f"incident_{k}"]
+                if f"v_{k}" in z.files:
+                    out.v[name], out.i[name] = z[f"v_{k}"], z[f"i_{k}"]
+                    out.voltage_time[name] = (z[f"t_{k}"], z[f"vt_{k}"])
                 out.tail[name] = float(z[f"tail_{k}"])
                 # files written before these two were recorded
                 out.truncation[name] = (float(z[f"truncation_{k}"])
@@ -581,9 +671,9 @@ def truncation_note(error: float, decayed: bool) -> str | None:
             f"off by up to about {error:.2g}. Increase run_time")
 
 
-def _nominal_samples(sim, port_name: str) -> int:
-    """Number of samples the monitor of a port records when the run is not stopped early."""
-    mon = next(m for m in sim.monitors if m.name == _core.monitor_name(port_name))
+def _nominal_samples(sim, monitor: str) -> int:
+    """Number of samples a time monitor records when the run is not stopped early."""
+    mon = next(m for m in sim.monitors if m.name == monitor)
     beg, end = (int(v) for v in mon.time_inds(np.asarray(sim.tmesh)))
     step = int(mon.interval)
     return (max(end - beg, 0) + step - 1) // step
@@ -612,6 +702,8 @@ def _record(data, ports, freqs, run: str) -> tuple:
             f"port run '{run}': the port voltage has to be recorded from t = 0 at a whole "
             f"number of steps (got t[0] = {t[0]!r}, step {t[1] - t[0]!r}, dt = {dt!r})")
     v = np.stack([s_[1] for s_ in series])                              # (nport, nt)
+    if not v.any():                         # what a run that diverged comes back with, see failed_data
+        raise RuntimeError(f"port run '{run}' has no voltage at any port: the run has failed")
     if every == 1:
         t_half = t[:-1] + 0.5 * dt
         v_step = _core.half_step_average(v)
@@ -650,9 +742,71 @@ def _tail(v: np.ndarray) -> float:
     return float(np.max(np.abs(v[:, -ntail:]))) / peak if peak > 0 else 0.0
 
 
+def _collect_waves(ports, freqs, sim_data: dict) -> PortData:
+    """:func:`collect` where some of the ports are wave ports.
+
+    Every port has a wave that enters the structure and one that leaves it, both as amplitudes
+    whose square is a power: a mode amplitude, or what voltage and source of a lumped port
+    amount to (``V / sqrt(2 R)`` leaves it, ``Vs / sqrt(8 R)`` enters). Where every port was driven
+    the matrix is the one that takes all the entering waves of all runs to the leaving ones, so
+    what an absorber behind a port sends back counts as the wave entering there that it is.
+    """
+    nf, n = freqs.size, len(ports)
+    names = [p.name for p in ports]
+    lumped = [k for k, p in enumerate(ports) if not isinstance(p, WavePort)]
+    guides = [k for k in range(n) if k not in lumped]
+    r = np.array([float(ports[k].impedance) for k in lumped])
+    out = PortData(ports=ports, freqs=freqs, s=np.full((nf, n, n), np.nan, dtype=np.complex128))
+    enter, leave = (np.zeros((nf, n, len(sim_data)), dtype=np.complex128) for _ in range(2))
+    for run, (name, data) in enumerate(sim_data.items()):
+        j, sim = names.index(name), data.simulation
+        by_wave = j in guides
+        for k in guides:
+            enter[:, k, run], leave[:, k, run] = _waves.waves(data, ports[k])
+        tails, errors = zip(_waves.ringing(data, [ports[k] for k in guides], _width(sim)))
+        record = _waves.power_name(ports[guides[0]].name)
+        out.decayed[name] = bool(data[record].flux.size < _nominal_samples(sim, record))
+        if lumped:
+            t, v, t_half, v_step, v_bar, t_source = _record(data, [ports[k] for k in lumped], freqs, name)
+            pulse = next(s for s in sim.sources if s.name == (
+                _waves.source_name(name) if by_wave else _core.source_name(name)))
+            vs = np.real(np.asarray(pulse.source_time.amp_time(t_source))).astype(np.float64)
+            volts = v_bar / _core.transform(vs, t_source, freqs)[None, :]               # per volt
+            leave[:, lumped, run] = (volts / np.sqrt(2.0 * r)[:, None]).T
+            tails += (_tail(v),)
+            if not by_wave:
+                here = lumped.index(j)
+                enter[:, j, run] = 1.0 / np.sqrt(8.0 * r[here])
+                leave[:, j, run] -= enter[:, j, run]
+                whole = np.full((n, nf), np.nan, dtype=np.complex128)
+                cur = whole.copy()
+                whole[lumped] = volts
+                cur[lumped] = ((np.arange(r.size) == here)[:, None] - volts) / r[:, None]
+                out.v[name], out.i[name], out.voltage_time[name] = whole, cur, (t, v)
+        if by_wave:
+            out.incident[name] = np.abs(enter[:, j, run]) ** 2
+        out.tail[name], out.truncation[name] = max(tails), max(errors)
+        out.sim_data[name] = data
+    if set(sim_data) == set(names):
+        out.s = np.linalg.solve(np.swapaxes(enter, 1, 2), np.swapaxes(leave, 1, 2)).swapaxes(1, 2)
+    else:
+        for run, name in enumerate(sim_data):
+            j = names.index(name)
+            out.s[:, :, j] = leave[:, :, run] / enter[:, j, run][:, None]
+    return out
+
+
+def _width(sim) -> float:
+    """``fwidth`` of the pulse that drives ``sim``; that of its centre where it has none."""
+    pulse = sim.sources[0].source_time
+    return float(getattr(pulse, "fwidth", None) or getattr(pulse, "freq0", None) or 1.0 / float(sim.run_time))
+
+
 def collect(ports, freqs, sim_data: dict) -> PortData:
     """Turn the ``{driven port: SimulationData}`` of port runs into a :class:`PortData`."""
     ports = list(ports)
+    if any(isinstance(p, WavePort) for p in ports):
+        return _collect_waves(ports, np.atleast_1d(np.asarray(freqs, dtype=np.float64)), sim_data)
     names = [p.name for p in ports]
     freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
     r = np.array([float(p.impedance) for p in ports])
@@ -671,7 +825,7 @@ def collect(ports, freqs, sim_data: dict) -> PortData:
         out.voltage_time[name] = (t, v)
         out.tail[name] = _tail(v)
         out.truncation[name] = _core.truncation_error(v_step, t_half, vs_hat, freqs, r, j)
-        out.decayed[name] = bool(t.size < _nominal_samples(sim, name))
+        out.decayed[name] = bool(t.size < _nominal_samples(sim, _core.monitor_name(name)))
         out.sim_data[name] = data
     return out
 
@@ -700,7 +854,7 @@ def solve(sim, ports, freqs, drive=None, source_time=None, task_name: str = "por
 
     Args:
         sim: A simulation without sources, of :mod:`openem.em` or of Tidy3D.
-        ports: The :class:`LumpedPort` objects.
+        ports: The :class:`LumpedPort` and :class:`WavePort` objects.
         freqs: Frequencies of the S-parameters, in Hz.
         drive: Names of the ports to drive (a name or a list); by default all of them.
         source_time: The excitation pulse; by default :func:`default_source_time` of ``freqs``.
@@ -716,19 +870,19 @@ def solve(sim, ports, freqs, drive=None, source_time=None, task_name: str = "por
             raise ValueError(f"the driven port '{name}' is not among the ports {names}")
     freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
     if source_time is None:
-        source_time = default_source_time(freqs, library(sim))
+        source_time = default_source_time(freqs, library(sim), ports)
     if run is None:
         from openem.nb import backend
         run = backend.run
     datas = {}
     for name in todo:
-        datas[name] = run(attach(sim, ports, drive=name, source_time=source_time),
+        datas[name] = run(attach(sim, ports, drive=name, source_time=source_time, freqs=freqs),
                           task_name=f"{task_name}-{name}", verbose=verbose)
     out = collect(ports, freqs, datas)
     if verbose:
         for name, data in datas.items():
-            step = int(next(m.interval for m in data.simulation.monitors
-                            if m.name == _core.monitor_name(name)))
+            step = max((int(m.interval) for m in data.simulation.monitors
+                        if m.name in {_core.monitor_name(p.name) for p in ports}), default=1)
             if step > 1:
                 print(f"[openem] port '{name}': a long run; the port voltages were recorded "
                       f"every {step} steps")
@@ -765,7 +919,8 @@ def collect_together(ports, freqs, data) -> ActiveData:
     return ActiveData(ports=ports, freqs=freqs, driven=driven, reflection=reflection,
                       source=source, v=v_bar / reference[None, :], i=cur / reference[None, :],
                       voltage_time=(t, v), tail=_tail(v),
-                      decayed=bool(t.size < _nominal_samples(sim, names[0])), sim_data=data)
+                      decayed=bool(t.size < _nominal_samples(sim, _core.monitor_name(names[0]))),
+                      sim_data=data)
 
 
 def solve_together(sim, ports, freqs, drive=None, delays: dict | None = None, source_time=None,

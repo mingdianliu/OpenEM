@@ -44,11 +44,12 @@ from openem.model import (
 #: conductors whose surfaces do not follow the grid (Conformal); from 14 on, the modulation of the
 #: conductivity and several frequencies of it, the poles beside a full tensor medium, and
 #: nonlinear media (Nonlinearity), the time of a plane wave with a fixed angle (Tilt) and the
-#: incident wave of a TFSF box as a column of cells (ColumnWave).
-#: Reading accepts 1..14, writing is always the newest version. The bloch_k of an old npz
+#: incident wave of a TFSF box as a column of cells (ColumnWave); from 15 on, whether lumped
+#: elements hold energy.
+#: Reading accepts 1..15, writing is always the newest version. The bloch_k of an old npz
 #: reads as all zeros: those could only ever be k=0 scenes (k≠0 already failed closed on the
 #: extraction side in v8 and earlier).
-FORMAT_VERSION = 14
+FORMAT_VERSION = 15
 
 _PML_FIELDS = ("a_E", "b_E", "inv_kappa_E", "a_H", "b_H", "inv_kappa_H")
 _DMIX_FIELDS = ("comp", "cell", "p_ofs", "pa", "pb", "q_ofs", "qa", "qb",
@@ -798,6 +799,7 @@ def save(sc: Scene, path: str | pathlib.Path) -> pathlib.Path:
         "shutoff": np.array(sc.shutoff),
         "symmetry": np.array(sc.symmetry),
         "bloch_k": np.array(sc.bloch_k, dtype=np.float64),
+        "stores": np.array(sc.stores),
         **({} if sc.tilt is None else {f"tilt_{f}": np.asarray(getattr(sc.tilt, f))
                                        for f in _TILT_FIELDS}),
     }
@@ -847,6 +849,7 @@ def load(path: str | pathlib.Path) -> Scene:
         symmetry=tuple(int(v) for v in z["symmetry"]) if "symmetry" in z else (0, 0, 0),
         bloch_k=(tuple(float(v) for v in z["bloch_k"])
                  if "bloch_k" in z else (0.0, 0.0, 0.0)),
+        stores=bool(z["stores"]) if "stores" in z else False,
         tilt=(Tilt(axis=int(z["tilt_axis"]), amp_e=z["tilt_amp_e"], amp_h=z["tilt_amp_h"],
                    **{f: tuple(float(v) for v in z[f"tilt_{f}"]) for f in ("shift", "origin")})
               if "tilt_axis" in z else None),

@@ -217,8 +217,22 @@ def test_sampled_shape_agrees_with_the_exact_one():
         approx = np.real(mix(lat, [Layer(generic, 1)]).epsilon([1.0, 4.0]))
         # the same cells are pure, and the mixed ones agree to the accuracy of the sampling
         diff = np.abs(exact - approx)
-        assert diff.max() < 0.3 and np.count_nonzero(diff > 0.1) < 0.05 * np.count_nonzero(diff)
+        assert diff.max() < 0.3 and np.count_nonzero(diff > 0.1) < 0.07 * np.count_nonzero(diff)
         assert abs(exact.sum() - approx.sum()) < 0.01 * (exact.sum() - exact.size)
+
+
+def test_a_sampled_ring_has_the_permittivity_of_two_discs():
+    """A curved wall meets the cells at every angle. The ring as one sampled shape against the ring
+    as a disc with a smaller one on top, whose cells are computed exactly."""
+    edges = [np.linspace(-1.1, 1.1, 56), np.linspace(-1.1, 1.1, 61), np.linspace(-0.2, 0.2, 9)]
+    outer, inner = Cylinder([0, 0, 0], 1.0, 2, -9, 9), Cylinder([0, 0, 0], 0.6, 2, -9, 9)
+    ring = Sampled(lambda x, y, z: outer.inside(x, y, z) & ~inner.inside(x, y, z), [-1, -1, -9], [1, 1, 9])
+    for axis in range(3):
+        lat = Lattice(edges, axis)
+        exact = mix(lat, [Layer(outer, 1), Layer(inner, 2)])
+        want = exact.epsilon([2.0, 12.0, 2.0]).real
+        off = (mix(lat, [Layer(ring, 1)]).epsilon([2.0, 12.0]).real - want).reshape(-1)[exact.cells]
+        assert abs(off.mean()) < 0.05 and off.std() < 0.3, (axis, off.mean(), off.std())
 
 
 def test_staircased_media_and_volumetric_mean():

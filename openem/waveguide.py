@@ -189,7 +189,7 @@ def _swap(a: np.ndarray) -> np.ndarray:
 def solve(u, v, eps, freq: float, *, num_modes: int = 1, target_index: float | None = None,
           symmetry: tuple = (0, 0), pml: tuple = (0, 0), bend_radius: float | None = None,
           bend_axis: int | None = None, angle_theta: float = 0.0, angle_phi: float = 0.0,
-          direction: str = "+", pec=None, group_index: bool = False, deps_dfreq=None) -> Modes:
+          direction: str = "+", pec=None, cut=None, group_index: bool = False, deps_dfreq=None) -> Modes:
     """The modes of a cross-section.
 
     Args:
@@ -220,6 +220,10 @@ def solve(u, v, eps, freq: float, *, num_modes: int = 1, target_index: float | N
         direction: "+" for modes travelling towards +w, "-" towards -w.
         pec: Where E is zero because the edge lies in a perfect conductor: three boolean arrays
             like ``eps``, or None. The permittivity there is not read.
+        cut: For conductors whose surfaces do not follow the grid, the parts that lie outside them
+            (:mod:`openem.scene.conformal`): ``(edges, faces)`` with three arrays like ``eps``
+            each, for the edges of Eu, Ev and Ew and for the faces of Hu, Hv and Hw; 1 where nothing
+            is cut. The E returned on a cut edge is the average over the whole of it.
         group_index: Also compute ``c / (group velocity)``.
         deps_dfreq: Derivative of ``eps`` with respect to the frequency (1/Hz), three arrays, for
             the group index of dispersive materials.
@@ -238,7 +242,7 @@ def solve(u, v, eps, freq: float, *, num_modes: int = 1, target_index: float | N
         raise ValueError(f"num_modes must be at least 1, got {num_modes}")
 
     def plane_at(f, permittivity):
-        return _plane(u, v, permittivity, pec, f, symmetry, pml, bend_radius, bend_axis,
+        return _plane(u, v, permittivity, pec, cut, f, symmetry, pml, bend_radius, bend_axis,
                       angle_theta, angle_phi)
 
     plane = plane_at(freq, eps)
@@ -291,13 +295,16 @@ class _Axis(NamedTuple):
 
 class _Plane(NamedTuple):
     """The cross-section: the two axes, the permittivities (flat, 1 in conductors), which E are
-    alive, and the direction ``(a, b, c)`` of the waveguide, with ``c`` as arrays over (u line or
-    centre, v line or centre): ``c["lc"]`` is on the lines of u and the centres of v."""
+    alive, the parts of their edges and of the faces of H outside conductors, and the direction
+    ``(a, b, c)`` of the waveguide, with ``c`` as arrays over (u line or centre, v line or centre):
+    ``c["lc"]`` is on the lines of u and the centres of v."""
 
     u: _Axis
     v: _Axis
     eps: tuple
     live: tuple
+    edge: tuple
+    face: tuple
     k0: float
     a: float
     b: float
@@ -389,7 +396,7 @@ def _axis(name: str, lines, k0: float, symmetry: int, npml: int, index: tuple) -
                  at_line[:-1], at_centre, d_line, d_centre)
 
 
-def _plane(u, v, eps, pec, freq, symmetry, pml, bend_radius, bend_axis, theta, phi) -> _Plane:
+def _plane(u, v, eps, pec, cut, freq, symmetry, pml, bend_radius, bend_axis, theta, phi) -> _Plane:
     if not (np.isfinite(freq) and freq > 0.0):
         raise ValueError(f"the frequency must be positive, got {freq}")
     shape = (np.size(u) - 1, np.size(v) - 1)
@@ -403,6 +410,17 @@ def _plane(u, v, eps, pec, freq, symmetry, pml, bend_radius, bend_axis, theta, p
         if len(pec) != 3 or any(part.shape != shape or part.dtype != bool for part in pec):
             raise ValueError(f"pec has to be three boolean arrays of the shape {shape}")
         live = [~part for part in pec]
+    edge, face = [[np.asarray(part, dtype=float) for part in parts]
+                  for parts in (cut or [[np.ones(shape)] * 3] * 2)]
+    if any(part.shape != shape or not np.all(part[alive] > 0.0)
+           for part, alive in zip(edge + face, live + [np.ones(shape, dtype=bool)] * 3)):
+        raise ValueError(f"cut has to be twice three arrays of the shape {shape}, above 0 where E is "
+                         "not in a conductor")
+    edge = [np.where(alive, part, 1.0) for part, alive in zip(edge, live)]
+    if cut is not None and theta:
+        raise NotImplementedError("a waveguide at an angle to its plane takes conductors in steps along "
+                                  "the grid, not cut ones: turn the structure so that it runs along an axis, "
+                                  "or leave the conformal treatment out")
     # the walls on the first lines; those on the last lines carry no sample
     if shape[0] > 1 and symmetry[0] != 1:
         live[1][0, :] = live[2][0, :] = False
@@ -453,7 +471,8 @@ def _plane(u, v, eps, pec, freq, symmetry, pml, bend_radius, bend_axis, theta, p
         raise ValueError("a waveguide at an angle has no mirror symmetry along the axis it leans "
                          "to: solve the whole plane")
     return _Plane(*axes, tuple(part.ravel() for part in eps), tuple(part.ravel() for part in live),
-                  k0, a, b, {key: part.ravel() for key, part in c.items()})
+                  tuple(part.ravel() for part in edge), tuple(part.ravel() for part in face), k0, a, b,
+                  {key: part.ravel() for key, part in c.items()})
 
 
 def _highest_index(plane: _Plane) -> float:
@@ -476,7 +495,9 @@ class _Operators(NamedTuple):
         n E = eh h - i ee x      n h = he x - i hh h      E = alive x
         Hw = -i hw x             Dw = i dw h              Ew = dw_to_ew Dw
 
-    ``ee`` and ``hh`` are None unless the waveguide is at an angle."""
+    ``ee`` and ``hh`` are None unless the waveguide is at an angle. Where a conductor cuts an edge,
+    the curl of H counts by the part outside, which is a permittivity divided by it; where it cuts
+    a face, Faraday's law holds over the part outside, which is a permeability of that size."""
 
     eh: sp.csr_matrix
     he: sp.csr_matrix
@@ -489,7 +510,9 @@ class _Operators(NamedTuple):
 
 
 def _operators(plane: _Plane) -> _Operators:
-    ax_u, ax_v, (eps_u, eps_v, eps_w), c = plane.u, plane.v, plane.eps, plane.c
+    ax_u, ax_v, c = plane.u, plane.v, plane.c
+    eps_u, eps_v, eps_w = (eps / part for eps, part in zip(plane.eps, plane.edge))
+    mu_u, mu_v, mu_w = plane.face
     one_u, one_v = sp.identity(ax_u.n), sp.identity(ax_v.n)
     du_f, du_b = (sp.kron(m, one_v, "csr") for m in (ax_u.forward, ax_u.backward))
     dv_f, dv_b = (sp.kron(one_u, m, "csr") for m in (ax_v.forward, ax_v.backward))
@@ -532,8 +555,9 @@ def _operators(plane: _Plane) -> _Operators:
         hh = sp.vstack([du_b @ tilt_h - b * mean_v @ curl_h,
                         dv_b @ tilt_h + a * mean_u @ curl_h], "csr")
         c = {**c, "cc": c_h}
-    eh = sp.vstack([du_f, dv_f], "csr") @ along + sp.bmat([[None, diag(c["cl"])],
-                                                           [-diag(c["lc"]), None]], "csr")
+    curl_e = diag(1.0 / mu_w) @ curl_e
+    eh = sp.vstack([du_f, dv_f], "csr") @ along + sp.bmat([[None, diag(c["cl"] * mu_v)],
+                                                           [-diag(c["lc"] * mu_u), None]], "csr")
     he = (-sp.vstack([du_b, dv_b], "csr") @ diag(c["cc"]) @ curl_e
           + sp.bmat([[None, -diag(own_v)], [diag(own_u), None]], "csr"))
     return _Operators(eh.tocsr(), he.tocsr(), ee, hh, alive, curl_e, curl_h,

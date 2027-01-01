@@ -12,7 +12,8 @@ the modes into the forms that the three users need:
 - a mode solver monitor, or a mode solve on its own: indices and profiles.
 
 The permittivity is the one the time stepping gets (:func:`openem.scene.media.epsilon_complex`)
-and so are the conducting edges, so the modes belong to the same grid as the fields.
+and so are the conducting edges and those that a round conductor cuts
+(:mod:`openem.scene.conformal`), so the modes belong to the same grid as the fields.
 
 The transverse axes are ``(u, v) = (normal + 1, normal + 2)`` in cyclic order throughout; a mode
 specification counts them in the order x, y, z, which is the other way round for a plane normal
@@ -31,8 +32,10 @@ from openem.cpml import C_0
 from openem.flux import FLAT_AXIS_M
 from openem.em.mode import SORT_KEYS
 from openem.grid import YEE_ON_EDGE, cyclic_axes, normal_axis
-from openem.scene import media
-from openem.scene._util import COORD_KEYS, plane_index
+from openem.scene import conformal, media
+from openem.scene._util import COORD_KEYS, E_KEYS, plane_index
+from openem.scene.poles import is_pec_like
+from openem.waveports import NAME_PREFIX
 from openem.scene.kinds import name_of
 from openem.units import UM
 
@@ -104,6 +107,7 @@ class Cut:
     lines: tuple
     pec: tuple | None
     fixed: tuple | None          # the permittivities, where they do not depend on the frequency
+    cut: tuple | None = None     # the parts of edges and faces outside round or slanted conductors
 
     def eps(self, freq: float) -> tuple:
         """The permittivities at the positions of Eu, Ev and Ew."""
@@ -141,16 +145,39 @@ def cut(sim, grid, box) -> Cut:
         raise NotImplementedError("the plane of a mode crosses a FullyAnisotropicMedium, whose modes "
                                   "OpenEM's mode solver does not work out: it takes media whose axes "
                                   "are those of the grid (AnisotropicMedium)")
-    pec = None
+    if is_pec_like(sim.medium):
+        raise NotImplementedError("the background of the simulation is a conductor. Make the conductor a "
+                                  "structure, a box around the waveguide, and list the openings in it "
+                                  "after it")
+    pec = parts = None
     if media.has_pec(sim):
-        copy = media.pec_point_sample_sim(sim)
-        pec = tuple(s.turn(media.conducting(copy, COORD_KEYS[a])[s.index])
-                    for a in (*s.axes, s.normal))
-        sim = media.pec_free_sim(sim)
-    out = Cut(sim, grid, s, lines, pec, None)
+        copy, free = media.pec_point_sample_sim(sim), media.pec_free_sim(sim)
+        pec, parts = _conductors(sim, copy, free, grid, s)
+        sim = free
+    out = Cut(sim, grid, s, lines, pec, None, parts)
     if media.is_freq_independent(sim):
         out.fixed = out.eps(media.reference_freq(sim) or 1e14)
     return out
+
+
+def _conductors(sim, copy, free, grid, s: Section) -> tuple:
+    """Which E of the plane are in a conductor, and with the conformal treatment the parts of the
+    edges and faces outside: as the scene has them, whose guide this is. ``copy`` is the simulation
+    for the staircase, ``free`` the one without conductors, for the permittivities."""
+    near = [(0, n) for n in grid.shape]
+    near[s.normal] = (max(s.at - 1, 0), min(s.at + 2, grid.shape[s.normal]))
+    surfaces = None if media.has_tensor(sim) else conformal.cut(sim, near)
+    if surfaces is None:
+        masks = media.conducting_edges(copy)
+        return tuple(s.turn(masks[a][s.index]) for a in (*s.axes, s.normal)), None
+    masks = [surfaces.take(a, media.conducting(copy, COORD_KEYS[a])) for a in range(3)]
+    freq = media.reference_freq(free) or 1e14
+    table = surfaces.table(sim, {key: np.real(media.epsilon_complex(free, COORD_KEYS[a], freq))
+                                 for a, key in enumerate(E_KEYS)})
+    here = tuple(slice(*c) for _, c in sorted(zip(s.axes, s.cells)))
+    return (tuple(s.turn(masks[a][s.index]) for a in (*s.axes, s.normal)),
+            tuple(tuple(s.turn(part[a][here]) for a in (*s.axes, s.normal))
+                  for part in conformal.on_plane(table, grid.shape, s.normal, s.at)))
 
 
 def source_profile(this: Cut, spec, index: int, freq: float, direction: str = "+"
@@ -209,7 +236,7 @@ def solve(this: Cut, spec, freq: float, direction: str = "+") -> waveguide.Modes
         theta, phi = -theta, phi + np.pi
     modes = waveguide.solve(
         *this.lines, eps, freq, num_modes=int(spec.num_modes), target_index=spec.target_neff,
-        symmetry=s.mirror, pml=pml, pec=this.pec,
+        symmetry=s.mirror, pml=pml, pec=this.pec, cut=this.cut,
         bend_radius=None if bend is None else float(bend) * UM,
         bend_axis=None if bend is None else place.index(int(spec.bend_axis)),
         angle_theta=theta, angle_phi=phi,
@@ -526,6 +553,25 @@ def amplitudes(this: Cut, modes: list, back: list, freqs, e: np.ndarray, h: np.n
     return out
 
 
+def to_the_plane(this: Cut, modes: waveguide.Modes, freq: float, at: float) -> np.ndarray | None:
+    """By how much the amplitude of each mode, travelling along the normal axis, turns from the grid
+    line where the fields are compared to the plane itself, at ``at`` um; None where they are one."""
+    x = this.grid.axes[this.section.normal]
+    off = at * UM - x.edges[this.section.at]
+    if x.n == 1 or abs(off) < 1e-6 * float(np.min(x.dl)):
+        return None
+    return np.exp(2j * np.pi * freq / C_0 * modes.n_eff * np.cos(modes.angle_theta) * off)
+
+
+def _power_on_cells(this: Cut, modes: waveguide.Modes, freq: float) -> np.ndarray:
+    """What each mode carries on the Yee cells, in W: the product of E and H where the solver has
+    them, which is what it conserves. A flux monitor reads 1 W of these modes (:func:`_flux`);
+    with the edges of a conductor in the plane the two differ by some percent."""
+    alone = (_picked(modes, [m]) for m in range(modes.num_modes))
+    power = np.array([waveguide.overlap(one, one.E, one.H)[0, 0].real for one in alone]) / UM ** 2
+    return power * through_plane(this, modes, freq).real
+
+
 # ------------------------------------------------------------------------------- results
 
 
@@ -549,6 +595,14 @@ def monitor_data(sim, grid, mon, raw, sampled):
     this = cut(sim, grid, mon)
     modes = over_frequencies(this, mon.mode_spec, freqs)
     amps = amplitudes(this, modes, backward(this, mon.mode_spec, freqs, modes), freqs, *plane_fields(this, raw, sampled), mon.conjugated_dot_product)
+    for f, (freq, here) in enumerate(zip(freqs, modes)):
+        turn = to_the_plane(this, here, float(freq), mon.center[this.section.normal])
+        if turn is not None:
+            amps["+"][:, f] *= turn
+            amps["-"][:, f] /= turn
+        if str(mon.name).startswith(NAME_PREFIX):       # of a wave port: what goes in comes out
+            for sign in "+-":
+                amps[sign][:, f] *= np.sqrt(_power_on_cells(this, here, float(freq)))
     kept = mon.store_fields_direction
     return data.ModeData(
         monitor=mon, n_complex=_over(freqs, modes, "n_eff"), n_group=_over(freqs, modes, "group_index"),

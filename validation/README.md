@@ -217,7 +217,7 @@ transforms to frequency and to the far field are independent.
 | Coupled lines on two boards | 8 | 0.017 to 0.053 | level of S21 within 0.08 dB, null of the coupling within 0.3 % |
 | Low-pass filter, three meshes | 3 | 0.026 to 0.064 | notch of S21 within 0.01 %, best match within 0.05 % |
 | Branch-line coupler, three meshes | 3 | 0.014 to 0.025 | best match within 0.11 %, notch of the isolated port within 0.12 % |
-| Line through a via, two meshes and a round via | 3 | 0.055 to 0.059 | level of S21 within 0.03 dB up to 10 GHz (the next section) |
+| Line through a square via, two meshes | 2 | 0.055 and 0.059 | level of S21 within 0.03 dB up to 10 GHz (the next section) |
 
 The difference is that of the complex S-parameter, the largest over the band and over the
 entries of the matrix; 0.01 is −40 dB.
@@ -303,11 +303,16 @@ than they are.
 |---|---|---|---|---|---|
 | Square | 0.2 mm | 0.034 | 0.059 | 0.014 | +0.64 ps |
 | Square | 0.1 mm | 0.039 | 0.055 | 0.009 | +0.60 ps |
-| Round | 0.1 mm | 0.026 | 0.055 | 0.008 | +0.60 ps |
 
 As for the lines of the section before, most of the difference in the transmission is the fixed
 delay of the ports. The level of S21 agrees within 0.03 dB up to 10 GHz; its largest difference,
 0.09 to 0.18 dB, is at 17 to 20 GHz.
+
+With a round via the two solvers no longer draw the same conductor: openEMS holds the edges of
+the grid whose middle lies in the metal, and OpenEM closes the steps that these edges make (the
+section on walls in steps). That adds 680 edges to the 2,768 of the round via with cells of
+0.1 mm, and the S-parameters are then 0.24 and 0.30 apart. With the same edges as openEMS they
+were 0.026 and 0.055 apart, as for the square via.
 
 **The balance of power.** Nothing in this model absorbs power but the two ports. What they do
 not get back, `1 − |S11|² − |S21|²` of the power available from the source, has to leave the
@@ -348,25 +353,22 @@ leaves the straight line as well. A lumped port stands for a feed of that size, 
 radiation and with the power its sheet takes; it is not a reference plane without size. OpenEM
 does not have ports that launch the mode of a line yet.
 
-**A round via.** OpenEM draws a round conductor in the steps of the grid, and so does openEMS.
-The same transition with a round via 0.6 mm across converges slowly. In the static limit a
-square post acts as a round one whose radius is 0.59 times its side (Balanis), so a square via
-of 0.508 mm stands for this round one:
+**A round via.** OpenEM draws a round conductor in the steps of the grid, with the steps closed
+(below). The same transition with a round via 0.6 mm across, beside a square one: in the static
+limit a square post acts as a round one whose radius is 0.59 times its side (Balanis), so a
+square via of 0.508 mm stands for this round one:
 
 | Cells around the via | 0.1 mm | 0.05 mm | 0.025 mm |
 |---|---|---|---|
-| Round via, 0.6 mm across: S11 at 10 / 20 GHz | −28.58 / −13.82 dB | −24.50 / −9.99 dB | −23.23 / −8.80 dB |
-| Largest difference to its finest mesh, S11 / S21 | 0.162 / 0.181 | 0.047 / 0.052 | |
+| Round via, 0.6 mm across: S11 at 10 / 20 GHz | −21.12 / −7.54 dB | −21.78 / −7.82 dB | −22.03 / −7.90 dB |
+| Largest difference to its finest mesh, S11 / S21 | 0.019 / 0.023 | 0.004 / 0.005 | |
 | Square via of 0.508 mm: S11 at 10 / 20 GHz | −21.70 / −7.92 dB | −22.16 / −8.07 dB | −22.38 / −8.13 dB |
 | Largest difference to its finest mesh, S11 / S21 | 0.012 / 0.014 | 0.004 / 0.004 | |
-| Round via against the square one at 0.025 mm, S11 / S21 | 0.190 / 0.215 | 0.077 / 0.088 | 0.030 / 0.036 |
+| Round via against the square one at 0.025 mm, S11 / S21 | 0.029 / 0.035 | 0.015 / 0.017 | 0.011 / 0.012 |
 
-The square via is settled within 0.014 at 0.1 mm. The round one is still 0.05 from its own
-finest mesh at 0.05 mm, and it moves towards the square one, by a factor of 2.5 for every
-halving of the cells. The two solvers agree on the stepped round via as well as on the square
-one (the table above), so the second solver does not show this: the steps are the same in both.
-As long as OpenEM draws curved conductors in steps, a round via is better drawn as a square
-post of 0.85 times its diameter.
+The round via settles as fast as the square one, and the two stay 0.012 apart: the rule of 0.59
+is one for a long post. With the steps open, as they were drawn at first, the round via was
+0.16 and 0.18 from its own finest mesh at 0.1 mm and still 0.05 at 0.05 mm.
 
 ## Conductors of a real metal
 
@@ -423,22 +425,35 @@ cavity 10 mm high (9.56 GHz), whose magnetic field runs around the axis and whos
 takes 45 % of the loss, and the TE111 mode of a cavity 30 mm high (8.86 GHz), where 71 % of the
 loss is that of the magnetic field along the axis on the side wall.
 
-| Mode | Metal | Cells across the diameter | Quality factor | Closed form | Error | With the first rule alone | Resonance against the closed form |
+| Mode | Metal | Cells across the diameter | Quality factor | Closed form | Error | Without the share of the steps | Resonance against the closed form |
 |---|---|---|---|---|---|---|---|
-| TM010 | 10⁵ S/m | 30 | 335.2 | 335.1 | +0.04 % | +8.27 % | −2.51 % |
-| | | 60 | 334.5 | | −0.18 % | +8.02 % | −1.08 % |
-| | | 120 | 334.8 | | −0.11 % | | −0.51 % |
-| | copper | 30 | 8070.0 | 8070.9 | −0.01 % | | −2.51 % |
-| TE111 | 10⁵ S/m | 30 | 520.0 | 523.9 | −0.75 % | −15.53 % | −2.27 % |
-| | | 60 | 522.0 | | −0.38 % | −15.20 % | −1.50 % |
+| TM010 | 10⁵ S/m | 30 | 332.5 | 335.1 | −0.78 % | +7.56 % | +0.49 % |
+| | | 60 | 334.0 | | −0.35 % | +7.96 % | +0.31 % |
+| | | 120 | 334.0 | | −0.33 % | | +0.07 % |
+| | copper | 30 | 8004.0 | 8070.9 | −0.83 % | | +0.49 % |
+| TE111 | 10⁵ S/m | 30 | 522.8 | 523.9 | −0.21 % | −15.08 % | −1.31 % |
+| | | 60 | 523.3 | | −0.11 % | −15.12 % | −0.64 % |
+
+**The steps are closed.** An edge of the grid is conducting by what lies at its middle. On a wall
+that does not run along the grid some edges then stick out of the conductor like hairs. The
+charge on them counts, but no current can run from one to the next, so the magnetic field
+reaches past them: the wall is in one place for the electric field and up to a cell further out
+for the magnetic one. So a face of the grid with three conducting edges gets its fourth when an
+end of that edge lies outside the conductors (`conducting_edges` in `openem/scene/media.py`).
+Where both of its ends lie on a conductor it stays free: that is how the closed end of a slot
+one cell wide looks. A wall along the grid on a grid line is not touched by this. One that lies
+between two grid lines is drawn on the nearer of the two, half a cell off at most. Before this
+rule the resonance of the TM010 cavity was 2.51 %, 1.08 % and 0.51 % low on the three meshes, and
+that of the TE111 cavity 2.27 % and 1.50 %.
 
 Two rules make the loss of such a wall right:
 
 - **A step is not a second wall.** Every field component is sampled at its own place. Where the
-  wall crosses a cell, the edges that point into the wall conduct, and an H component there has
+  wall crosses a cell, the edges that point into the wall conduct, and an H component can have
   three conducting edges around it: the wall and two edges that end in it. Counting each of
-  them, as the model did at first, gave the TM010 cavity a quality factor 19 %, 14 % and 9 % too
-  low with 30, 60 and 120 cells across. The four edges are now taken as two pairs, and a pair
+  them, as the model did at first (with the steps still open), gave the TM010 cavity a quality
+  factor 19 %, 14 % and 9 % too low with 30, 60 and 120 cells across. The four edges are now
+  taken as two pairs, and a pair
   of conducting edges beside a conducting edge of the other pair is the inside of the
   conductor and counts for nothing. The walls of the cases above lie on the grid, and their
   loss is the same to the last digit under both ways of counting.
@@ -451,15 +466,17 @@ Two rules make the loss of such a wall right:
   of a straight wall drawn in steps, a difference equation in one variable that
   `surface.steps_loss` solves for the slope of the wall (a slope of 1:2 gives 4/√5 − 1). The
   terms beside the side of a cylinder along a grid axis are divided by these factors. The
-  column "with the first rule alone" is the same run without this division.
+  column "without the share of the steps" is the same run without this division.
 
 Three things to know:
 
-- **The resonance comes out low**, by 2.5 % with 30 cells across and 0.5 % with 120. The steps
-  act as a wall about 0.4 cell farther out. That is the shape of the wall on the grid and not
-  its loss, and a perfect conductor shows it as well; the coaxial line below shows where it
-  comes from. The description builder warns about a round cavity in metal and names the number
-  of cells that brings the shift to 1 %.
+- **The resonance still comes out low where the currents run around the cavity**, as in the
+  TE111 mode: by 1.3 % with 30 cells across and 0.6 % with 60. For such currents the steps act as
+  a wall up to 0.3 cell farther out. For currents along the axis, as in the TM010 mode, the wall
+  is where it is drawn within a tenth of a cell. That is the shape of the wall on the grid and not
+  its loss, and a perfect conductor shows it as well. The description builder warns about a round
+  cavity in metal and names the number of cells that brings the shift to 1 %;
+  `mesh.conformal` takes it away.
 - **Only cylinders along a grid axis are known to be round**, as a rod, a hole or the dielectric
   of a coaxial line. A sphere, a cone or a slanted side of a polygon is counted by the first
   rule alone: on a surface that takes every direction, between 17 % too little and 27 % too
@@ -478,38 +495,37 @@ quality factor the attenuation once more.
 
 | Cells across the hole × the rod | 36 × 16 | 72 × 32 |
 |---|---|---|
-| Attenuation at 4 / 6 / 8 GHz, against the closed form (0.0303 Np/m) | −5.5 / −5.0 / −4.4 % | −2.9 / −2.4 / −1.8 % |
-| The same with the first rule alone | −21.4 / −21.0 / −20.5 % | −19.2 / −18.8 / −18.3 % |
-| Resonance of the section (half a wavelength at the speed of light: 5.9958 GHz) | 5.7647 GHz, −3.86 % | 5.8582 GHz, −2.30 % |
-| Quality factor of the section (smooth line: 85.98) | 91.33, +6.23 % | 88.85, +3.35 % |
+| Attenuation at 4 / 6 / 8 GHz, against the closed form (0.0303 Np/m) | −3.3 / −2.9 / −2.3 % | −0.7 / −0.3 / +0.3 % |
+| The same without the share of the steps | −18.9 / −18.6 / −18.1 % | −17.2 / −16.9 / −16.4 % |
+| Resonance of the section (half a wavelength at the speed of light: 5.9958 GHz) | 5.9926 GHz, −0.05 % | 5.9924 GHz, −0.06 % |
+| Quality factor of the section (smooth line: 85.98) | 89.20, +3.74 % | 86.81, +0.97 % |
 
-These differences belong to the line as the grid draws it and not to its loss. Every field
-component is sampled at its own place. The electric field across the line ends on the edges
-that lie in the metal. The magnetic field is kept out where the edges along the line lie in the
-metal, and on a stepped wall those end up to a cell short of the others, so the magnetic field
-reaches a little into the steps. The line has more inductance, hardly more capacitance, a
-higher impedance and a slower wave. The static fields of the cross section on the grid of the
-run give all of this (`conductors.line_static`), and with the surface loss of the scene the
-attenuation:
+What is left belongs to the line as the grid draws it and not to its loss. With the steps closed
+the electric and the magnetic field see the same conductors: the wave has the speed of light, and
+the resonance is that of half a wavelength but for the cells along the line. The static fields of
+the cross section on the grid of the run say the same (`conductors.line_static`), and with the
+surface loss of the scene they give the attenuation:
 
 | From the static fields on the grid of the run | 36 × 16 | 72 × 32 |
 |---|---|---|
-| Inductance / capacitance, against the smooth line | +7.8 % / +0.3 % | +4.2 % / +0.4 % |
-| Impedance (smooth line: 50.01 Ω) | 51.85 Ω, +3.7 % | 50.93 Ω, +1.8 % |
-| Speed of the wave | 0.9620 c | 0.9776 c |
-| Loss of the rod / of the hole, against smooth ones | −3.7 % / +0.4 % | −2.3 % / +0.3 % |
-| Attenuation, against the closed form | −5.9 % | −3.3 % |
-| Resonance of the section: the solver against this | −0.003 % | −0.003 % |
-| Quality factor of the section: the solver against this | −0.01 % | −0.02 % |
+| Inductance / capacitance, against the smooth line | −0.3 % / +0.3 % | −0.4 % / +0.4 % |
+| Impedance (smooth line: 50.01 Ω) | 49.88 Ω, −0.3 % | 49.79 Ω, −0.4 % |
+| Speed of the wave | 1.0000 c | 1.0000 c |
+| Loss of the rod / of the hole, against smooth ones | −6.9 % / +2.9 % | −2.7 % / +1.1 % |
+| Attenuation, against the closed form | −3.7 % | −1.1 % |
+| Resonance of the section: the solver against this | +0.002 % | −0.002 % |
+| Quality factor of the section: the solver against this | +0.00 % | −0.08 % |
 
-The solver gives what the static fields say within 0.003 % in the resonance and 0.02 % in the
-quality factor. Its attenuation in the first table is theirs at low frequency (−5.8 % and −3.2 %
-when carried to zero frequency) and rises over the band as the wave slows down on its 20 cells
-per wavelength along the line. Of the 5.9 %, 3.6 % is the impedance: the same loss per ampere
-takes less from a wave that carries its power at a higher impedance. The rest is the rod. The
-hole, 36 and 72 cells across, loses what a smooth one does within 0.5 %. The rod, 16 and 32
-cells across, loses 3.7 % and 2.3 % less: so small a circle is a few steps, and each of them
-takes the share of a long straight wall only roughly. Both parts fall as the cells do.
+The solver gives what the static fields say within 0.002 % in the resonance and 0.08 % in the
+quality factor. Its attenuation in the first table is theirs at low frequency and rises over the
+band as the wave slows down on its 20 cells per wavelength along the line. The error in the loss
+is that of the rod: a circle of 16 or 32 cells is a few steps, and each of them takes the share of
+a long straight wall only roughly. It falls as the cells do.
+
+With the steps open, as they were drawn at first, the magnetic field reached a little into them.
+The line then had 7.8 % and 4.2 % more inductance and hardly more capacitance, so an impedance
+3.7 % and 1.8 % too high and a wave 3.8 % and 2.2 % too slow, and the attenuation came out 5.0 %
+and 2.4 % low at 6 GHz.
 
 **A strip.** The 50 Ω line of the first table with its strip and its ground plane of copper, at
 5.5 GHz (19.3 mΩ). The attenuation along the line, less that of the same line of perfect
@@ -893,7 +909,7 @@ section above; and the 50 Ω line of 35 µm copper foil with 12 × 6 cells:
   within 0.02 % of the closed form.
 - **The waveguide is within 0.8 % from 8 to 12 GHz**, where one resistance is 12 % too high at
   the low end and 9 % too low at the high end.
-- **The coaxial line keeps the 5 % of its round walls**, which the grid draws in steps (above):
+- **The coaxial line keeps the 3 % of its round walls**, which the grid draws in steps (above):
   the surface impedance changes nothing about them.
 - **The line of foil follows the root of the frequency on its faces and on its rims.** The rule
   on the static field, with the resistance of each frequency, is off by nearly the same amount
@@ -1240,7 +1256,7 @@ python -m validation.published show validation/results/published   # the tables,
 
 The files are in `results/published/`: `<case>/` for the sixty-four runs, `scripts/<tutorial>/`
 for the six scripts, `openems/<case>/` and `crosscheck/<case>.json` for the fourteen runs on the
-same grid. A run takes 3.0 to 159 seconds on one NVIDIA H800, the finest sphere 329 seconds,
+same grid. A run takes 2 to 155 seconds on one NVIDIA H800, the finest sphere 369 seconds,
 and all of them together forty minutes.
 
 The descriptions of the tutorials have the dimensions of the scripts (openEMS is under the GPL,
@@ -1260,14 +1276,14 @@ solvers on the same grid (the coarsest but one for the horn, the coarsest for th
 |---|---|---|---|---|
 | `Simple_Patch_Antenna.py`: a patch fed through its board | dip of S11 | 2.4338 GHz | 2.4421, 2.4596, 2.4600, 2.4601 GHz | 2.4421 / 2.4420 GHz |
 | | directivity at that dip | 6.81 dBi | 6.75, 6.78, 6.79, 6.79 dBi | within 0.012 dB at eight frequencies |
-| `Horn_Antenna.py`: a pyramidal horn fed by a pin in its waveguide | directivity at 15 GHz | 16.87 dBi | 16.85, 16.80, 17.09, 17.14 dBi | 16.80 / 16.76 dBi |
-| | dip of S11 | 10.550 GHz | 10.515, 10.556, 10.695, 10.748 GHz | 10.556 / 10.574 GHz |
+| `Horn_Antenna.py`: a pyramidal horn fed by a pin in its waveguide | directivity at 15 GHz | 16.87 dBi | 17.07, 17.12, 17.18, 17.21 dBi | 17.12 / 16.76 dBi |
+| | dip of S11 | 10.550 GHz | 10.569, 10.687, 10.774, 10.802 GHz | 10.687 / 10.574 GHz |
 | `RadarUWBTutorial.py`: a planar monopole for 3 to 5 GHz | lower end of the band with S11 below −10 dB | 3.072 GHz | 3.085, 3.059, 3.072, 3.072 GHz | |
 | | directivity at 4 GHz | 3.04 dBi | 3.01, 3.02, 3.01, 3.01 dBi | 3.01 / 2.99 dBi |
 | | realized gain at 4 GHz | 2.96 dBi | 2.94, 2.95, 2.95, 2.95 dBi | |
 | `MSL_NotchFilter.py`: a microstrip line with an open stub | notch of S21 | 3.6723 GHz | 3.6731, 3.6796, 3.6795 GHz | 3.6731 / 3.6756 GHz |
-| `StripLine2MSL.py`: a stripline through a via to a microstrip line | level of S21 up to 10 GHz, largest difference from the script | | 0.090, 0.070 dB | |
-| `RCS_Sphere.py`: a conducting sphere in a plane wave | backscatter from 50 MHz to 1 GHz against the Mie series, largest error / rms | 3.01 / 1.00 dB | 2.38 / 1.07, 0.89 / 0.44, 0.40 / 0.20 dB | |
+| `StripLine2MSL.py`: a stripline through a via to a microstrip line | level of S21 up to 10 GHz, largest difference from the script | | 0.089, 0.069 dB | |
+| `RCS_Sphere.py`: a conducting sphere in a plane wave | backscatter from 50 MHz to 1 GHz against the Mie series, largest error / rms | 3.01 / 1.00 dB | 3.10 / 1.05, 1.21 / 0.45, 0.59 / 0.21 dB | |
 
 | Cells per wavelength, and cells | 1st mesh | 2nd | 3rd | 4th |
 |---|---|---|---|---|
@@ -1279,20 +1295,21 @@ solvers on the same grid (the coarsest but one for the horn, the coarsest for th
 | Sphere | 20, 1.16 million | 40, 6.43 million | 80, 41.06 million | |
 
 On the same grid the complex S-parameters of the two solvers differ by 0.002 to 0.076 and their
-magnitudes by 0.002 to 0.024, over the band and over the entries of the matrix:
+magnitudes by 0.002 to 0.024, over the band and over the entries of the matrix. The horn is the
+exception, whose walls the two draw differently (below the table):
 
 | Case | Cells | S-parameters, largest difference | Of their magnitudes | Notch or dip, OpenEM / openEMS | Directivity |
 |---|---|---|---|---|---|
 | Patch | 413,712 | 0.0031 | 0.0031 | 2.4421 / 2.4420 GHz | within 0.012 dB |
-| Horn | 2,962,080 | 0.0429 | 0.0153 | 10.5563 / 10.5744 GHz | within 0.11 dB |
+| Horn | 2,962,080 | 0.1174 | 0.1173 | 10.6866 / 10.5744 GHz | within 0.39 dB |
 | Monopole | 794,880 | 0.0039 | 0.0022 | 4.7074 / 4.7028 GHz | within 0.023 dB |
 | Notch filter | 514,176 | 0.0275 | 0.0235 | 3.6731 / 3.6756 GHz | |
-| Transition | 484,848 | 0.0315 | 0.0112 | | |
+| Transition | 484,848 | 0.0314 | 0.0112 | | |
 | Edge-fed patch of Tidy3D, perfect conductors | 1,072,500 | 0.0239 | 0.0060 | 35.1986 / 35.1963 GHz | within 0.013 dB |
 | Hybrid filter of Tidy3D, perfect conductors | 2,314,088 | 0.0471 | 0.0131 | 5.1001 / 5.0991 GHz | |
 | Coupled-line filter of Tidy3D, as published | 807,840 | 0.0748 | 0.0147 | 7.0030 / 7.0120 GHz | |
 | Coupled-line filter of Tidy3D, optimized | 835,380 | 0.0759 | 0.0160 | 5.6245 / 5.6258 GHz | |
-| Circularly polarized patch of Tidy3D | 4,225,296 | 0.0016 | 0.0015 | 2.4217 / 2.4207 GHz | within 0.009 dB |
+| Circularly polarized patch of Tidy3D | 4,225,296 | 0.0020 | 0.0016 | 2.4216 / 2.4207 GHz | within 0.009 dB |
 | Coplanar line of Tidy3D without vias, perfect conductors | 467,712 | 0.0300 | 0.0162 | 71.6559 / 71.5849 GHz | |
 | The same line with its fence of vias | 589,680 | 0.0251 | 0.0137 | 14.2599 / 14.2525 GHz | |
 | The same line as it was built | 434,484 | 0.0200 | 0.0145 | 36.1058 / 36.1063 GHz | |
@@ -1304,17 +1321,21 @@ the phase of each reflection is 1.3 ps, and with it taken out 0.019 and 0.023 ar
 the fixed delay at the ports of the section on the same models.
 
 Each solver can list the edges of the grid on which it holds the field at zero (the end of
-this section). Leaving aside the outer faces of the grid, which are conducting walls or the
-backs of the absorbing layers in both, the two lists are the same, edge for edge, in thirteen
-of the fourteen cases: from 1,612 edges for the patch to 106,055 for the circularly polarized
-one. On the grid of the horn they differ in two places. OpenEM holds 408 edges that the model
-given to openEMS leaves to the air, the metal edges at the corners of the pieces of air that
-trim the flare (below). And openEMS holds a ring of 200 upright edges around the inside of the
-flare whose middle lies 0.43 µm outside the wall, in cells of 744 µm, where OpenEM asks at the
-middle.
+this section). In eleven of the fourteen cases every conductor is flat and lies along the grid,
+and leaving aside the outer faces of the grid, which are conducting walls or the backs of the
+absorbing layers in both, the two lists are the same, edge for edge. The other three have walls
+across the grid, whose steps OpenEM closes (the section on walls in steps) and openEMS leaves
+open. That adds 67 edges at the cut corners of the circularly polarized patch and 188 at the
+round via of the transition, and 20,480 along the flare of the horn, to the 183,622 that are
+there without it. With the steps of the horn open the two solvers were 0.043 apart, their dips
+at 10.556 and 10.574 GHz and their directivities within 0.11 dB. The rest of that came from two
+places where the lists differed already: 408 edges at the corners of the pieces of air that
+trim the flare (below), which OpenEM holds and the model given to openEMS leaves to the air, and
+a ring of 200 upright edges around the inside of the flare, whose middle lies 0.43 µm outside
+the wall, in cells of 744 µm, which openEMS holds and OpenEM does not.
 
-What is left between a script and OpenEM is then a matter of the mesh and of the ports and
-absorbers the script chooses, not of the solver.
+What is left between a script and OpenEM is then a matter of the mesh, of how it draws a wall
+across the grid, and of the ports and absorbers the script chooses, not of the solver.
 
 - **Patch.** OpenEM's dip settles at 2.4601 GHz; from 40 cells per wavelength on it moves by
   less than 0.03 %. The script asks for cells of a twentieth of the wavelength in air, 5 mm,
@@ -1322,23 +1343,23 @@ absorbers the script chooses, not of the solver.
   changed to a fortieth and a sixtieth (`results/published/script_mesh_40/` and
   `script_mesh_60/`; the limit of time steps is raised with it) its dip is 2.4547 and
   2.4550 GHz, 0.22 % and 0.21 % below OpenEM's, and its directivity 6.78 dBi.
-- **Horn.** At 15 and 20 cells per wavelength (the script asks for 20) the directivity is
-  within 0.08 dB of the script's; the two finer meshes give 0.22 and 0.27 dB more than the
-  script. The dip of the reflection, which the pin and the wall behind it set, moves by 2.2 %
-  over the four meshes and has not settled: the last step is still 0.5 %.
+- **Horn.** The directivity is 0.20 to 0.34 dB above the script's on the four meshes, and the dip
+  of the reflection, which the pin and the wall behind it set, 0.2 % to 2.4 %. Both still rise:
+  the dip by 1.1 %, 0.8 % and 0.3 % from mesh to mesh, the directivity by 0.03 dB in the last
+  step. The script uses 20 cells per wavelength and leaves the steps of the flare open.
 - **Monopole.** The curve of S11 differs from the script's by 0.034 to 0.038 on all four
   meshes, the directivity by less than 0.04 dB and the realized gain by less than 0.03 dB. The
   end of the band is read from a curve with a point every 12.8 MHz, 0.42 %.
 - **Notch filter.** The notch is 0.02 % to 0.20 % above the script's; the magnitude of S21
   differs from the script's by 0.024, 0.020 and 0.017 and that of S11 by 0.047, 0.033 and 0.030.
 - **Transition.** The magnitude of S21 differs from the script's by 0.010 and 0.008 and that of
-  S11 by 0.028 and 0.019, from 0 to 10 GHz. A stripline has a plane on either side, so its end
+  S11 by 0.030 and 0.017, from 0 to 10 GHz. A stripline has a plane on either side, so its end
   takes two lumped ports, from the lower plane to the strip and from the strip to the upper
   plane; driven against each other they are the port of the stripline
   (`tutorials.stripline_port`).
 - **Sphere.** The error against the Mie series falls by more than half each time the cell is
-  halved. Around the sphere at 500 MHz the largest error is 1.29, 0.61 and 0.30 dB (the
-  script: 1.16 dB), and the total scattered power is within 21 %, 8.1 % and 3.8 % of the
+  halved. Around the sphere at 500 MHz the largest error is 0.58, 0.27 and 0.14 dB (the
+  script: 1.16 dB), and the total scattered power is within 13 %, 4.7 % and 2.5 % of the
   series. What little of the incident wave leaves its box is taken off with a second run
   without the sphere, so each mesh is two runs.
 
@@ -1415,9 +1436,9 @@ about 0.5 dB.
 | | Cells | Dip of S11 | Highest S11 from 2.2 to 3 GHz | Lowest axial ratios towards the normal | Highest between them | Axial ratio below 3 dB | Right-handed gain towards the normal | Main lobe at 2.6 GHz in xz, in yz |
 |---|---|---|---|---|---|---|---|---|
 | Page | | 2.42 GHz, −31.5 dB | −10.3 dB | 0.85 dB at 2.46 GHz, 0.65 dB at 2.82 GHz | 2.25 dB | 2.36 to 2.92 GHz | 7.75 to 8.70 dBi | 5.4°, −10.8° |
-| OpenEM, 20 cells per wavelength | 4.23 million | 2.422 GHz, −25.0 dB | −10.0 dB | 0.62 dB at 2.432 GHz, 0.47 dB at 2.840 GHz | 2.69 dB | 2.322 to 2.927 GHz | 7.88 to 8.72 dBi | 4.6°, −11.6° |
-| 30 | 10.75 million | 2.417 GHz, −25.7 dB | −10.1 dB | 0.73 dB at 2.443 GHz, 0.49 dB at 2.838 GHz | 2.57 dB | 2.332 to 2.925 GHz | 7.90 to 8.73 dBi | 4.7°, −11.4° |
-| 40 | 22.01 million | 2.418 GHz, −26.5 dB | −10.1 dB | 0.78 dB at 2.449 GHz, 0.55 dB at 2.836 GHz | 2.51 dB | 2.338 to 2.924 GHz | 7.91 to 8.74 dBi | 4.8°, −11.4° |
+| OpenEM, 20 cells per wavelength | 4.23 million | 2.422 GHz, −25.0 dB | −10.0 dB | 0.64 dB at 2.432 GHz, 0.49 dB at 2.840 GHz | 2.70 dB | 2.323 to 2.928 GHz | 7.89 to 8.72 dBi | 4.6°, −11.5° |
+| 30 | 10.75 million | 2.417 GHz, −25.7 dB | −10.1 dB | 0.73 dB at 2.443 GHz, 0.50 dB at 2.838 GHz | 2.57 dB | 2.332 to 2.925 GHz | 7.90 to 8.73 dBi | 4.7°, −11.4° |
+| 40 | 22.01 million | 2.418 GHz, −26.5 dB | −10.1 dB | 0.79 dB at 2.449 GHz, 0.56 dB at 2.836 GHz | 2.51 dB | 2.338 to 2.924 GHz | 7.91 to 8.74 dBi | 4.8°, −11.4° |
 
 The antenna is right-handed here as on the page; the left-handed gain towards the normal is at
 most 0.91 dBi. Against the readings of the page, on all three meshes: the right-handed gain at
@@ -1434,7 +1455,7 @@ reflection at the two ends of the band is −13.3 to −14.4 dB at 2.2 GHz and �
 at 3 GHz, where the page has −14.5 and −10.3 dB.
 
 The three meshes close in more slowly than those of the other examples: the lowest axial
-ratios still move by up to 0.11 dB from one mesh to the next. The patch with its cut corners is
+ratios still move by up to 0.10 dB from one mesh to the next. The patch with its cut corners is
 a polygon, and a polygon has a height in the description format. It is one cell of the board,
 0.25, 0.17 and 0.125 mm on the three meshes where the page has 20 µm, so the antenna itself
 changes a little with the mesh. Two more things are drawn differently from the page. Its pins
@@ -1443,7 +1464,7 @@ like a wire of a quarter of its width in radius, with a rectangular pad of the s
 its port is a coaxial one in a hole of the ground, where here a lumped port spans a gap of
 1 mm at the foot of the feed pin.
 
-On the coarsest grid openEMS gives the same curves: S11 apart by 0.0016, dips at 2.4217 and
+On the coarsest grid openEMS gives the same curves: S11 apart by 0.0020, dips at 2.4216 and
 2.4207 GHz, directivities within 0.009 dB at eight frequencies from 2.2 to 2.375 GHz. What
 differs from the page is therefore in how the antenna is drawn and meshed here, not in how
 OpenEM solves it.
@@ -1524,24 +1545,24 @@ The board that was built:
 | 30 | 1.04 million | 35.79 (−12.3), 38.94 (−15.5) | −0.07, −0.12, −0.63, −4.15 dB |
 | 40 | 1.77 million | 35.81 (−12.2), 38.96 (−15.5) | −0.07, −0.12, −0.66, −4.18 dB |
 | 60 | 4.28 million | 35.82 (−12.3), 38.98 (−15.5) | −0.07, −0.13, −0.67, −4.24 dB |
-| Sheets, round vias in steps, 20 | 0.44 million | 35.41 (−13.1), 38.51 (−14.6) | −0.11, −0.20, −0.79, −4.42 dB |
-| 30 | 0.89 million | 35.70 (−13.7), 38.77 (−13.8) | −0.11, −0.20, −0.78, −4.53 dB |
-| 40 | 1.54 million | 35.71 (−13.7), 38.80 (−13.8) | −0.11, −0.20, −0.78, −4.52 dB |
-| 60 | 3.76 million | 35.77 (−13.8), 38.84 (−13.5) | −0.11, −0.21, −0.77, −4.59 dB |
+| Sheets, round vias in steps, 20 | 0.44 million | 36.12 (−14.3), 39.20 (−12.9) | −0.11, −0.20, −0.72, −5.49 dB |
+| 30 | 0.89 million | 36.09 (−14.3), 39.15 (−12.9) | −0.11, −0.20, −0.73, −5.34 dB |
+| 40 | 1.54 million | 36.05 (−14.2), 39.12 (−12.9) | −0.11, −0.20, −0.74, −5.27 dB |
+| 60 | 3.76 million | 36.02 (−14.3), 39.09 (−13.0) | −0.11, −0.20, −0.75, −5.19 dB |
 | Sheets, square posts, perfect conductors, 20 | 0.43 million | 36.11 (−19.2), 39.21 (−17.7) | −0.02, −0.06, −0.46, −4.95 dB |
 | 30 | 0.87 million | 36.08 (−19.0), 39.18 (−17.5) | −0.02, −0.06, −0.47, −4.86 dB |
 
 Both notches of the page are there in every row. On the finest mesh of each series of copper
-they are above the page's by 1.31 % and 1.16 % with sheets and square posts, by 0.77 % and
-0.87 % with blocks, and by 0.63 % and 0.53 % with round vias in steps; above the finite
-elements of the paper by 0.92 % and 0.80 %, by 0.37 % and 0.51 %, and by 0.24 % and 0.17 %.
-The first two series move by less than 0.06 % in their last step; the round vias still move
-by 0.17 % and 0.12 %, and by up to 1.04 % over their four meshes, where the square posts
-move by at most 0.20 %. At 10 and 20 GHz the level is within 0.04 dB of the page's with sheets and 0.04 to
+they are above the page's by 1.31 % and 1.16 % with sheets, and the same with round vias as with
+the square posts that stand for them, within 0.02 %; with blocks they are 0.77 % and 0.87 %
+above. Above the finite elements of the paper they are 0.92 % and 0.80 % with sheets, and 0.37 %
+and 0.51 % with blocks. The last step of a series moves them by less than 0.06 % with square
+posts and by 0.08 % with round vias, and the whole series by at most 0.20 % and 0.28 %.
+At 10 and 20 GHz the level is within 0.04 dB of the page's with sheets and 0.04 to
 0.06 dB above it with blocks. At 37 GHz, on the slope between the two notches, it follows
 where the notches lie. The measured curve has more loss than any of the solvers, a shoulder
 where they have the first notch, and its second notch at 38.67 GHz, where the page's solver
-has 38.64, the finite elements 38.78 and OpenEM 38.84 to 39.09 GHz.
+has 38.64, the finite elements 38.78 and OpenEM 38.98 to 39.09 GHz.
 
 Up to 30 GHz, below the resonances of the side grounds, the curves are compared point by
 point, at the points of the curve of the paper (`python -m validation.published paper`, with
@@ -1654,18 +1675,44 @@ upright edges of the eleven posts of the built board and the edges of its ground
 ### What is not here
 
 Of the sixteen tutorials of openEMS, ten are not run. `Rect_Waveguide.py`, `Circ_Waveguide.py`
-and `Conical_Horn_Antenna.py` are driven and measured by ports that launch a waveguide mode,
-and OpenEM's ports are lumped. `Bent_Patch_Antenna.py` and `CylindricalWave_CC.py` are on a
+and `Conical_Horn_Antenna.py` are driven and measured by ports that launch a waveguide mode;
+OpenEM has such ports now, and the three are still to be run. `Bent_Patch_Antenna.py` and `CylindricalWave_CC.py` are on a
 cylindrical grid. `Dipole_SAR.py` and `MRI_Loop_Coil.py` want the power absorbed in tissue, and
 the coil lumped capacitors. `Helical_Antenna.py` is a wire along a curve, which the description
 format does not have. `CRLH_Extraction.py` takes the circuit of a cell from line ports with
 shifted reference planes. `Parallel_Plate_Waveguide.py` only shows a field.
 
-Of the microwave examples of Tidy3D, the differential stripline is solved by mode ports alone,
-and the varactor-tuned patch needs lumped capacitors, which a description cannot hold yet. Of
+Of the microwave examples of Tidy3D, the differential stripline, which is solved by mode ports
+alone, and the varactor-tuned patch, which needs lumped capacitors, are still to be run. Of
 the coplanar line, the measured curve and the finite-element curve of the paper are read from
 the two files of the page's notebook, which are not kept here. The sphere was not repeated in
 openEMS on OpenEM's grid.
+
+## Structures from the public pages of COMSOL
+
+`comsol/` holds 82 structures that the public application gallery of COMSOL Multiphysics describes:
+filters, couplers and dividers, antennas and arrays, waveguides, boards and lines, gratings,
+frequency-selective screens, bodies in a plane wave, guided modes, thin layers, lenses and bent
+guides. The models are written for OpenEM from the dimensions and materials on those pages; nothing
+of the pages themselves is kept here. What OpenEM gives is set beside the numbers that a page prints
+in its text or that can be read off its plots.
+
+```bash
+python -m validation.commercial list                       # the cases, each on several meshes
+python -m validation.commercial run results filter_name    # those whose label begins with filter_name
+python -m validation.commercial show results               # the tables, from the result files
+```
+
+`comsol.PUBLISHED` has the numbers of the pages and `comsol.page(name)` the address of each. The curves
+that are read off the plots are not kept here; `show` takes them from a folder of your own.
+
+Seventy-three of the structures have been held against their pages so far. The results agree for 45 of
+them: frequencies within 0.5 %, gain and scattering within about 0.3 dB, or a mean difference of no more
+than 0.03 along a curve of |S|. For 25 more the curves have the same shape and the difference is larger.
+Part of that comes from the page, whose own mesh is coarse or whose plot can only be read to a percent,
+and part from OpenEM's mesh at round or very thin metal. Two do not agree yet, the Wilkinson divider and
+the horn with two ridges, and one page has only pictures. These comparisons are work in progress: no
+result files are kept in `results/`, and a structure being here does not mean that it is confirmed.
 
 ## References
 

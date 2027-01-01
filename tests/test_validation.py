@@ -428,15 +428,15 @@ def test_the_coaxial_line_as_the_grid_draws_it(monkeypatch):
     rs = float(conductors.surface_resistance(5.8e7, 6e9))
     line = run._coax_static(description, rs)
     assert line["impedance_closed_form_ohm"] == pytest.approx(50.0085, rel=1e-5)
-    assert line["impedance_ohm"] == pytest.approx(51.851, rel=2e-4)
-    assert line["speed_over_c"] == pytest.approx(0.9620, abs=2e-4)
-    # the steps add inductance and hardly any capacitance
-    assert line["inductance_ratio"] == pytest.approx(1.0778, abs=3e-4)
+    assert line["impedance_ohm"] == pytest.approx(49.881, rel=2e-4)
+    # both fields see the same conductors, whose steps are closed: the speed of light
+    assert line["speed_over_c"] == pytest.approx(1.0, abs=1e-6)
+    assert line["inductance_ratio"] == pytest.approx(0.9974, abs=3e-4)
     assert line["capacitance_ratio"] == pytest.approx(1.0026, abs=3e-4)
-    # the rod loses less than a smooth one and the hole what a smooth one does
-    assert line["resistance_inner_ratio"] == pytest.approx(0.9627, abs=5e-4)
-    assert line["resistance_outer_ratio"] == pytest.approx(1.0045, abs=5e-4)
-    assert line["alpha_relative_error"] == pytest.approx(-0.0593, abs=3e-4)
+    # the rod loses less than a smooth one and the hole more
+    assert line["resistance_inner_ratio"] == pytest.approx(0.9312, abs=5e-4)
+    assert line["resistance_outer_ratio"] == pytest.approx(1.0294, abs=5e-4)
+    assert line["alpha_relative_error"] == pytest.approx(-0.0366, abs=3e-4)
 
     # the section between two walls: half a wavelength at the middle of the band, and a run
     # that lasts until the mode is gone

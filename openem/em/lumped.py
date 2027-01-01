@@ -27,9 +27,10 @@ from openem.em.medium import Medium
 from openem.em.refinement import MeshOverrideStructure
 from openem.em.sheet import PEC2D, Medium2D
 
-#: An inductance without a resistance gets one in series that damps its current at this part of its
-#: plasma frequency as a sheet, ``sqrt(l / (w L eps0))``: a constant current must end some time.
-LOSS = 1e-6
+#: An inductance alone would be a double pole at 0, which no sum of single poles stands for. It gets a
+#: capacitance in series, so large that the two resonate at this part of its plasma frequency as a
+#: sheet of 1 um, ``sqrt(l / (w L eps0))``: 2 kHz for 1 nH on a square.
+SLOW = 1e-9
 
 
 # --- networks --------------------------------------------------------------------------------
@@ -67,12 +68,12 @@ class Network(Component):
                 raise ValueError("the current of a network must not grow without end under a constant "
                                  "voltage: at least one of the first two coefficients b must differ "
                                  "from 0")
-            # an inductor, 1 / (L s^2) = 1 / (L s (s + loss)) for a small loss
+            # an inductor and the rest at low frequencies, strength / s^2 + steady / s
             strength = scale * over[0] / rest[0]
-            loss = LOSS * math.sqrt(strength)
             first = [c[1] if len(c) > 1 else 0.0 for c in (over, rest)]
             steady = scale * (first[0] * rest[0] - over[0] * first[1]) / rest[0] ** 2
-            poles += [(0, (strength / loss + steady) / 2), (-loss, -strength / loss / 2)]
+            slow = SLOW * math.sqrt(strength)
+            poles.append((-1j * slow, (steady + 1j * strength / slow) / 2))
         roots = _roots(under)
         slope = np.polynomial.polynomial.polyder(under)
         for p in roots[roots != 0] if poles else roots:

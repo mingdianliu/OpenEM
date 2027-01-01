@@ -7,7 +7,7 @@ tidy3d."""
 import numpy as np
 import pytest
 from scipy.optimize import brentq
-from scipy.special import jv, jvp, kv, kvp, yv, yvp
+from scipy.special import jn_zeros, jnp_zeros, jv, jvp, kv, kvp, yv, yvp
 
 from openem.waveguide import Modes, overlap, solve
 
@@ -131,6 +131,48 @@ def test_hollow_metal_guide(phi):
     assert np.all(order(errors) > 1.85)
     # a conductor inside the plane is the same as the wall of the plane
     np.testing.assert_allclose(hollow(10, phi, conductor=2)[0], errors[0], atol=1e-11)
+
+
+def round_guide(cells, treated):
+    """The cut-off wave numbers of TE11, TM01 and TE21 of a round guide, over the exact ones, with its wall
+    cut out of the cells (the surface straight from one grid line to the next) or in steps."""
+    radius = 1.0
+    step = radius / cells
+    u = v = np.arange(-cells - 2, cells + 3) * step + 0.31 * step      # the middle on no grid line
+
+    def inside(low, across):
+        """The part of a cell from ``low`` on that lies in the guide, along a line ``across`` from its
+        middle."""
+        half = np.sqrt(np.maximum(radius ** 2 - across ** 2, 0.0))
+        return np.clip(np.minimum(low + step, half) - np.maximum(low, -half), 0.0, None) / step
+
+    x, y = np.meshgrid(u[:-1], v[:-1], indexing="ij")
+    along = np.stack([inside(x, y), inside(y, x), 1.0 * (np.hypot(x, y) < radius)])
+    area = np.mean([inside(x, y + t * step) for t in (np.arange(500) + 0.5) / 500], axis=0)
+    faces = np.stack([along[1], along[0], area])
+    eps = [np.ones(along.shape[1:])] * 3
+    k = 4.0
+    exact = np.array([jnp_zeros(1, 1)[0], jn_zeros(0, 1)[0], jnp_zeros(2, 1)[0]])
+    if treated:
+        how = {"pec": list(along == 0), "cut": (along, np.where(faces > 0, np.maximum(faces, 1e-3), 1.0))}
+    else:
+        how = {"pec": list(along < 0.5)}
+    modes = solve(u, v, eps, k * C0 / (2 * np.pi), num_modes=5, **how)
+    kc = k * np.sqrt(1 - modes.n_eff.real ** 2)
+    return np.array([kc[np.argmin(abs(kc - w))] / w - 1 for w in exact]), modes
+
+
+def test_a_round_guide_with_its_wall_cut():
+    """Exact: the zeros of the Bessel functions and their derivatives."""
+    errors = [round_guide(cells, True)[0] for cells in (8, 16, 32)]
+    assert np.all(np.abs(errors[1]) < 1.2e-3)
+    assert np.all(order(errors[:2]) > 1.9) and np.all(order(errors[1:]) > 1.9)
+    assert np.all(np.abs(round_guide(16, False)[0]) > 0.05)            # as the wall lies half a cell off
+    modes = round_guide(16, True)[1]
+    np.testing.assert_allclose(overlap(modes, modes.E, modes.H), np.eye(modes.num_modes), atol=1e-6)
+    with pytest.raises(NotImplementedError, match="at an angle"):
+        flat = [np.ones((4, 4))] * 3
+        solve(np.arange(5.0), np.arange(5.0), flat, C0, cut=(flat, flat), angle_theta=0.1)
 
 
 def test_cut_off():

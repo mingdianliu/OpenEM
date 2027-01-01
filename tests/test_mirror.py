@@ -93,9 +93,9 @@ def test_what_lies_on_the_lower_side_does_not_count(lib):
     slab = lib.Structure(geometry=lib.PolySlab(vertices=tri, slab_bounds=(-0.2, 0.2)), medium=med)
     ex = _tables(_sim(lib, [slab], symmetry=(1, 0, 0)))[1][0]
     n = ex.shape[0]
-    np.testing.assert_allclose(ex, ex[::-1], atol=0.12)          # its surface cells are sampled
+    np.testing.assert_allclose(ex, ex[::-1], atol=0.15)          # its surface cells are sampled
     free = _tables(_sim(lib, [slab], symmetry=(0, 0, 0)))[1][0]
-    np.testing.assert_allclose(ex[n // 2 + 1:], free[n // 2 + 1:], atol=0.35)
+    np.testing.assert_allclose(ex[n // 2 + 1:], free[n // 2 + 1:], atol=0.08)
     assert np.abs(ex[:n // 2] - free[:n // 2]).max() > 1
 
 

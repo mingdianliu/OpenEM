@@ -44,8 +44,8 @@ steps (every E component is sampled at its own place):
   whose two edges both conduct is the two walls of a gap one cell wide, and counts twice, only
   while the other pair is free. With a conducting edge in the other pair the place of H itself
   lies in the conductor, whose surface passes between it and the one free edge: the pair is
-  then the inside of the conductor and counts for nothing. Half of the H components along a
-  round wall are of this kind, and their pairs would otherwise add up to a second wall.
+  then the inside of the conductor and counts for nothing. Such H components are found beside
+  the steps of a wall, and their pairs would otherwise add up to a second wall.
 - The steps have more area than the wall they stand for and carry the same current. Along a
   wall whose normal has the components ``n1`` and ``n2`` across the axis it is parallel to,
   an H that runs along that axis is the same on every step and sees ``|n1| + |n2|`` times
@@ -272,8 +272,9 @@ def _step_weight(lines: list, c: int, cross: int, walls) -> np.ndarray | float:
     multiplied by: 1, or less the surplus of the steps where that wall is a round one.
 
     The wall is round where the side of one of the cylinders ``walls`` passes between the two
-    edges of the pair, which lie on the grid lines along ``cross`` before and after H_c. Its
-    normal is taken at the place of H_c.
+    edges of the pair, which lie on the grid lines along ``cross`` before and after H_c, or within
+    half a cell of one of them: that far in front of the side an edge may conduct that closes the
+    steps (:func:`openem.scene.media.conducting_edges`). Its normal is taken at the place of H_c.
 
     Args:
         lines: per axis the grid lines that bound the cells of the box.
@@ -307,12 +308,11 @@ def _step_weight(lines: list, c: int, cross: int, walls) -> np.ndarray | float:
         def squared(a_values):
             return offset(s, a_values[s]) ** 2 + offset(t, a_values[t]) ** 2
 
-        # where the two edges lie, less the radius: of opposite signs, or one of them on the
-        # side itself (the masks then say on which side of it that edge was taken to be)
-        before = squared([lines[a][:-1] if a == cross else at[a] for a in range(3)]) - radius ** 2
-        after = squared([lines[a][1:] if a == cross else at[a] for a in range(3)]) - radius ** 2
-        on_it = 1e-9 * radius ** 2
-        between = (before * after <= 0) | (np.minimum(np.abs(before), np.abs(after)) <= on_it)
+        # how far outside the two edges lie
+        before = np.sqrt(squared([lines[a][:-1] if a == cross else at[a] for a in range(3)])) - radius
+        after = np.sqrt(squared([lines[a][1:] if a == cross else at[a] for a in range(3)])) - radius
+        half = 0.5 * np.maximum(*(_along(np.diff(lines[a])[keep[a]], a) for a in (s, t)))
+        between = (before * after <= 0) | (np.minimum(np.abs(before), np.abs(after)) <= 1.000001 * half)
         r = np.sqrt(squared(at))
         n1 = np.abs(offset(s, at[s])) / np.maximum(r, 1e-300)
         n2 = np.abs(offset(t, at[t])) / np.maximum(r, 1e-300)

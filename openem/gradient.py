@@ -416,6 +416,9 @@ class Ports:
         from openem import rf
         from openem.scene.kinds import library
 
+        if any(isinstance(p, rf.WavePort) for p in self.ports):
+            raise NotImplementedError("gradients are those of lumped ports: with a mode source and mode "
+                                      "monitors in place of wave ports the same structure has them")
         pulse = self.source_time or rf.default_source_time(self.freqs, library(sim))
         names = ([p.name for p in self.ports] if self.drive is None
                  else [self.drive] if isinstance(self.drive, str) else list(self.drive))

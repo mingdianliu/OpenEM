@@ -98,7 +98,12 @@ def pulse_width(f_lo: float, f_hi: float, theta0: float) -> float:
     """
     f0 = 0.5 * (float(f_lo) + float(f_hi))
     half = 0.5 * (float(f_hi) - float(f_lo))
-    most = (f0 - grazing(f0, theta0)) / REACH
+    room = f0 - grazing(f0, theta0)
+    # :func:`corrections` looks a tenth of the way from grazing to the band, where the spectrum of a
+    # pulse without a constant part is down by the frequency as well; this counts for a narrow band
+    below = 0.9 * room + 0.1 * half
+    least = np.sqrt(2.0 * np.log((1.0 - below / f0) / SPECTRUM_LEFT))
+    most = min(room / REACH, below / (1.005 * least))
     if half > EDGE * most:
         raise ValueError(
             f"the band is too wide for a plane wave at {np.degrees(abs(theta0)):.4g} degrees: "
@@ -106,7 +111,7 @@ def pulse_width(f_lo: float, f_hi: float, theta0: float) -> float:
             f"{grazing(f0, theta0) / f0:.3f} of the centre frequency, and the band may reach "
             f"{EDGE / REACH * (1 - abs(np.sin(theta0))):.3f} of the centre frequency to either "
             f"side of it at most; it reaches {half / f0:.3f}")
-    return min(max(half, 0.1 * f0), most)
+    return float(min(max(half, 0.1 * f0), most))
 
 
 def factors(f, f0: float, sines, index: float, pol: str, dz_h: float, dz_e: float = 0.0,

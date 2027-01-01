@@ -171,7 +171,7 @@ def test_halfspace_fraction_is_exact():
             assert abs(got[i] - ref) < 6e-3, (axis, i, got[i], ref)
 
 
-def test_sampled_fraction_and_its_moment():
+def test_sampled_fraction_and_its_normal():
     rng = np.random.default_rng(7)
     for axis in range(3):
         vol = _random_volumes(rng, 400, axis)
@@ -184,14 +184,19 @@ def test_sampled_fraction_and_its_moment():
             return ((x - c[:, 0:1]) * nrm[:, 0:1] + (y - c[:, 1:2]) * nrm[:, 1:2]
                     + (z - c[:, 2:3]) * nrm[:, 2:3]) <= cut[:, None]
 
-        frac, mom = raster.sampled_fraction(vol, inside, chunk=10 ** 9)
+        frac, normal = raster.sampled_fraction(vol, inside, chunk=10 ** 9)
         exact = raster.halfspace_fraction(vol, nrm, cut)
         err = np.abs(frac - exact)
         assert err.max() < 0.05 and err.mean() < 0.012, (err.max(), err.mean())
         part = (exact > 0.05) & (exact < 0.95)
-        # the first moment points into the shape: against the outward normal
-        lo, hi = vol.bounds()
-        assert np.all(np.sum(mom * nrm * 0.5 * (hi - lo), axis=1)[part] < 0)
+        # it points into the shape, against the outward normal, and hardly favours an axis: the
+        # squared cosines, which weigh the two means of the permittivity, are off by 0.03 on average
+        # (by 0.15 along the component axis if the first moment is taken for the normal)
+        assert np.all(np.sum(normal * nrm, axis=1)[part] < 0)
+        cos2 = normal ** 2 / np.sum(normal ** 2, axis=1, keepdims=True).clip(1e-300)
+        off = (cos2 - nrm ** 2)[part]
+        assert np.abs(off.mean(axis=0)).max() < 0.04, off.mean(axis=0)
+        assert off.std() < 0.08, off.std()
     # flat faces along the axes are not rounded the same way on every slice
     vol = _random_volumes(rng, 400, 2)
     f, _ = raster.sampled_fraction(vol, lambda x, y, z: z <= 0.02)

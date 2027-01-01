@@ -347,6 +347,7 @@ def of_modes(sim, grid, item, slope: np.ndarray) -> list[Slope]:
     h = np.zeros_like(e)
     for f, (freq, here, there) in enumerate(zip(freqs, modes, backward)):
         parts = guided.through_plane(this, here, float(freq))
+        turn = guided.to_the_plane(this, here, float(freq), item.monitor.center[s.normal])
         for m in np.flatnonzero(np.any(slope[:, f] != 0.0, axis=0)):
             for d, (all_of, part) in enumerate(((here, parts[m]), (there, parts[m].conj()))):
                 if slope[d, f, m] == 0.0:
@@ -361,6 +362,8 @@ def of_modes(sim, grid, item, slope: np.ndarray) -> list[Slope]:
                     share = 0.5 / np.sum(area[0] * em[0] * hm[1] - area[1] * em[1] * hm[0])
                     em, hm = em.conj(), hm.conj()
                 scale = slope[d, f, m] * np.conj(share / power)
+                if turn is not None:
+                    scale *= np.conj(turn[m] if d == 0 else 1.0 / turn[m])
                 e[0, ..., f] += scale * area[0] * hm[1]
                 e[1, ..., f] -= scale * area[1] * hm[0]
                 h[1, ..., f] += scale / np.conj(part) * area[0] * em[0]

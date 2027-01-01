@@ -217,7 +217,9 @@ class SheetPart(Geometry):
 def on_the_grid(structures: list, background, lines: list, periodic: list) -> list:
     """The structures with every sheet replaced by what stands for it on the grid: moved to the
     nearest grid line across its normal, with a medium for the layer of cells around it. Where the
-    media next to it change along the sheet, it is taken apart.
+    media next to it change along the sheet, it is taken apart. What lies on or in a conductor is
+    left out: there is no field along it there, as at the two ends of a resistor that stands
+    between two plates.
 
     Args:
         structures: Each one over those before it. Those before a sheet are what it lies in.
@@ -225,7 +227,7 @@ def on_the_grid(structures: list, background, lines: list, periodic: list) -> li
         lines: The grid lines along x, y and z.
         periodic: Whether each axis repeats itself.
     """
-    from openem.scene.media import moved                 # it is made for these objects itself
+    from openem.scene.media import is_pec_like, moved    # made for these objects as well
     out = []
     for place, st in enumerate(structures):
         if not isinstance(st.medium, Medium2D):
@@ -248,11 +250,13 @@ def on_the_grid(structures: list, background, lines: list, periodic: list) -> li
         sides = _sides(part, lines)
         alone = len(sides) == 1
         for below, above in sides:
+            beside = media[max(below, 0)], media[max(above, 0)]
+            if any(is_pec_like(medium) for medium in beside):
+                continue
             shape = moved(st.geometry, axis, position) if alone else None
             out.append(st.updated_copy(
                 geometry=shape or part.updated_copy(below=below, above=above),
-                medium=st.medium.volumetric_equivalent(
-                    axis, (media[max(below, 0)], media[max(above, 0)]), cells)))
+                medium=st.medium.volumetric_equivalent(axis, beside, cells)))
     return out
 
 

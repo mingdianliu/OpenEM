@@ -106,6 +106,8 @@ def test_the_far_field_of_a_dipole(lib):
 def test_nothing_changes_without_it(lib):
     sim = column(lib, {})
     assert wavespeed.for_the_solver(sim) is sim
+    # nor when the scene is built from a copy, as for a medium the averaging does not take
+    assert wavespeed.as_asked(sim, sim.updated_copy(subpixel=False), "the data") == "the data"
 
 
 def test_what_it_does_not_work_with(lib):

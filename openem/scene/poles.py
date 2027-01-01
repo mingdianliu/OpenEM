@@ -173,7 +173,8 @@ def split_dc_pole(pr, dt: float) -> tuple[list, float]:
     scale = 1.0 / dt
     for a, c in pr.poles:
         q, r = complex(a), complex(c)
-        if abs(q) <= DC_POLE_RTOL * scale:
+        # far above a slow pole eps - 1 is 2 Re(c) / s + 2 Re(c a) / s^2: an inductor has no first part
+        if abs(q) <= DC_POLE_RTOL * scale and abs((r * q).real) <= DC_POLE_RTOL * scale * abs(r.real):
             sigma += 2.0 * r.real * cpml.EPSILON_0
         else:
             keep.append((q, r))

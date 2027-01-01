@@ -18,6 +18,7 @@ import numpy as np
 from openem import knobs, waveform
 from openem.scene import balls, mirror, poles as _poles
 from openem.scene._util import COORD_KEYS, E_KEYS, yee_coords
+from openem.scene.boundaries import PERIODIC, boundary_types
 from openem.scene.kinds import is_a, is_own, library, name_of
 from openem.scene.unread import note
 from openem.scene.cache import atomic_write, cache_root, hash_data_arrays
@@ -389,8 +390,9 @@ def surface_margins(sim: td.Simulation) -> tuple[float, float, float]:
 def with_thickness(geometry, margins):
     """``geometry`` with a thickness of four ``margins`` along an axis where it has none: a box
     without a size, a cylinder or a polygon slab without a length, and the same in the parts of a
-    group. The points that :func:`conducting` asks lie beside the plane of a sheet, and with this
-    they lie in the sheet. Any other geometry is returned as it is."""
+    group, in the two shapes of an operation and in a shape that is turned, moved or scaled. The
+    points that :func:`conducting` asks lie beside the plane of a sheet, and with this they lie in
+    the sheet. Any other geometry is returned as it is."""
     kind = name_of(geometry)
     if kind == "Box" and not all(geometry.size):
         return geometry.updated_copy(
@@ -405,7 +407,21 @@ def with_thickness(geometry, margins):
         parts = tuple(with_thickness(g, margins) for g in geometry.geometries)
         if any(new is not old for new, old in zip(parts, geometry.geometries)):
             return geometry.updated_copy(geometries=parts)
+    if kind == "ClipOperation":
+        first, second = (with_thickness(g, margins) for g in (geometry.geometry_a, geometry.geometry_b))
+        if first is not geometry.geometry_a or second is not geometry.geometry_b:
+            return geometry.updated_copy(geometry_a=first, geometry_b=second)
+    if kind == "Transformed":
+        least = np.linalg.svd(np.asarray(geometry.transform)[:3, :3], compute_uv=False).min()
+        base = with_thickness(geometry.geometry, (max(margins) / least,) * 3)
+        if base is not geometry.geometry:
+            return geometry.updated_copy(geometry=base)
     return geometry
+
+
+def _flat_along(geometry) -> bool:
+    lo, hi = geometry.bounds
+    return any(b == a for a, b in zip(lo, hi))
 
 
 def with_round_surface_out(geometry, margins):
@@ -516,6 +532,10 @@ def pec_point_sample_sim(sim: td.Simulation, marked: bool = False) -> td.Simulat
         geometry, medium = with_thickness(st.geometry, margins), st.medium
         if not is_pec_like(medium):
             geometry = with_round_surface_out(geometry, margins)
+        elif _flat_along(geometry):
+            raise NotImplementedError(
+                f"structure {place}{f' ({st.name})' if st.name else ''}: a conductor without a "
+                f"thickness in the form of a {name_of(st.geometry)}. Give it a small thickness")
         elif marked:
             medium = lib.Medium(permittivity=CONDUCTOR_MARK + place)
         elif is_lossy_metal(medium):
@@ -646,23 +666,125 @@ def conducting(sim_mask: td.Simulation, coord_key: str, freq: float | None = Non
     return out
 
 
+def conducting_edges(sim_mask: td.Simulation, freq: float | None = None) -> list[np.ndarray]:
+    """:func:`conducting` for the three components of E, with the walls in steps closed.
+
+    An edge of the grid is conducting by what lies at its middle. On a wall that is not along the
+    grid some edges then end outside the conductor, like hairs. The charge on them counts, but no
+    current can run from one to the next: the capacitance is that of a larger conductor than the
+    inductance, and a wave along the wall is too slow (by 9 % in a round coaxial line with 21
+    cells across it). So a face of the grid with three conducting edges gets its fourth, when an
+    end of that one lies outside the conductors. Where both ends lie on or in a conductor the edge
+    stays as it is: the closed end of a slit with a width of one cell looks the same but for that.
+    """
+    masks = [conducting(sim_mask, key, freq) for key in COORD_KEYS]
+    cells = _conductor_cells(sim_mask)
+    if cells is None:
+        return masks
+    ends = boundary_types(sim_mask)
+    walls = [[kind == "PECBoundary" for kind in pair] for pair in ends]
+    seen = [m.copy() for m in masks]                 # with the conducting walls of the domain
+    for a in range(3):
+        for b in ((a + 1) % 3, (a + 2) % 3):
+            if walls[b][0]:
+                seen[a][_layer(b, 0)] = True
+
+    def further(a, b):
+        """The edges along ``a`` one cell further along ``b``. Those on the far side of the domain
+        have no place in the arrays: a conducting wall, or what the layer before them is."""
+        out = _shifted(seen[a], b, wrap=ends[b][0] in PERIODIC)
+        if ends[b][0] not in PERIODIC:
+            out[_layer(b, -1)] = True if walls[b][1] else seen[a][_layer(b, -1)]
+        return out
+
+    found = [np.zeros_like(m) for m in masks]
+    for n in range(3):                              # the faces across n
+        for a, b in (((n + 1) % 3, (n + 2) % 3), ((n + 2) % 3, (n + 1) % 3)):
+            # the two edges along a of every face, and its edges along b
+            here, there = seen[a], further(a, b)
+            sides = seen[b] & further(b, a)
+            found[a] |= sides & there & ~here
+            found[a] |= _shifted(sides & here & ~there, b, -1, wrap=ends[b][0] in PERIODIC)
+    lines = [np.asarray(getattr(sim_mask.grid.boundaries, a), dtype=float) for a in "xyz"]
+    for a, new in enumerate(found):
+        index = np.array(np.nonzero(new))
+        inside = np.ones(index.shape[1], dtype=bool)
+        for end in (0, 1):
+            at = index.copy()
+            at[a] += end
+            held = in_conductor(sim_mask, [lines[d][at[d]] for d in range(3)])
+            for d in range(3):
+                for wall, place in zip(walls[d], (0, lines[d].size - 1)):
+                    held |= wall & (at[d] == place)
+            inside &= held
+        masks[a][tuple(index[:, ~inside])] = True
+    return masks
+
+
+def _layer(axis: int, place: int) -> tuple:
+    """The index of one layer across ``axis`` in an array of the grid."""
+    return tuple(place if d == axis else slice(None) for d in range(3))
+
+
+def _shifted(values: np.ndarray, axis: int, by: int = 1, fill=0, wrap=False) -> np.ndarray:
+    """``values`` read one cell further along ``axis``, or one cell back with ``by`` -1; past the end
+    ``fill``, or with ``wrap`` what is at the other end."""
+    if wrap:
+        return np.roll(values, -by, axis)
+    out = np.full_like(values, fill)
+    to, of = [slice(None)] * values.ndim, [slice(None)] * values.ndim
+    to[axis], of[axis] = (slice(0, -1), slice(1, None))[::by]
+    out[tuple(to)] = values[tuple(of)]
+    return out
+
+
+def in_conductor(sim_mask: td.Simulation, points: list) -> np.ndarray:
+    """Whether points of the grid lie in a conductor or on one, asked beside them as
+    :func:`conducting` does for the field components."""
+    out = np.zeros(points[0].size, dtype=bool)
+    if not out.size:
+        return out
+    order = list(sim_mask.scene.sorted_structures)
+    for signs in itertools.product((-1.0, 1.0), repeat=3):
+        moved = [p + sign * m for p, sign, m in zip(points, signs, surface_margins(sim_mask))]
+        left = ~out
+        for st in reversed(order):
+            here = left & np.asarray(st.geometry.inside(*moved), dtype=bool)
+            left &= ~here
+            if is_pec_like(st.medium):
+                out |= here
+    return out
+
+
 def conductors_at(sim: td.Simulation, pec: dict, freq: float | None = None) -> dict:
     """For the conducting field components ``pec`` (flat indices per key of ``E_KEYS``), the
     place in ``sim.structures`` of the conductor each belongs to, and -1 where none of the
     conducting structures has it. Asked as in :func:`conducting`; where conductors meet, the
     component belongs to the one that is listed last, as a point that two structures cover does.
+    An edge that only closes a face (:func:`conducting_edges`) belongs to the conductor of the
+    edges beside it.
     """
     cells = _conductor_cells(sim)
     if cells is None:
         return {key: np.full(pec[key].size, -1, dtype=np.int64) for key in E_KEYS}
     copy = pec_point_sample_sim(sim, marked=True)
     shape = tuple(int(n) for n in sim.grid.num_cells)
-    out = {}
-    for coord_key, key in zip(COORD_KEYS, E_KEYS):
+    places = []
+    for coord_key in COORD_KEYS:
         place = np.full(tuple(hi - lo for lo, hi in cells), -1, dtype=np.int64)
         for eps in _beside(copy, coord_key, freq, cells):
             marks = np.where(eps >= CONDUCTOR_MARK - 0.5, np.rint(eps - CONDUCTOR_MARK), -1.0)
             np.maximum(place, marks.astype(np.int64), out=place)
+        places.append(place)
+    out = {}
+    for a, key in enumerate(E_KEYS):
+        beside = np.full_like(places[a], -1)
+        for b in ((a + 1) % 3, (a + 2) % 3):        # the other edges of the four faces at an edge
+            side = np.maximum(places[b], _shifted(places[b], a, fill=-1))
+            for other in (_shifted(places[a], b, 1, -1), side, _shifted(places[a], b, -1, -1),
+                          _shifted(side, b, -1, -1)):
+                np.maximum(beside, other, out=beside)
+        place = np.where(places[a] < 0, beside, places[a])
         index = np.unravel_index(pec[key], shape)
         out[key] = place[tuple(i - lo for i, (lo, _) in zip(index, cells))]
     return out
@@ -1132,10 +1254,9 @@ def take_conductors(sim: td.Simulation, eps: dict, sigma: dict, freq: float | No
     ``cut``)."""
     copy = pec_point_sample_sim(sim)
     pec = {}
-    for i, key in enumerate(E_KEYS):
-        mask = conducting(copy, COORD_KEYS[i], freq)
-        if cut is not None:
-            mask = cut.take(i, mask)
+    masks = (conducting_edges(copy, freq) if cut is None
+             else [cut.take(i, conducting(copy, COORD_KEYS[i], freq)) for i in range(3)])
+    for key, mask in zip(E_KEYS, masks):
         eps[key] = np.where(mask, 1.0, eps[key])
         if sigma[key] is not None:
             sigma[key] = np.where(mask, 0.0, sigma[key])

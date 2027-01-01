@@ -8,6 +8,10 @@
                              and the decay constant tau is fitted from it
 - :class:`PhasorConvergence` extrapolates "how much is still going to change" from tau and
                              stops once that is below the target tolerance
+
+In a scene with inductors or capacitors as lumped elements the first two also count what the poles
+of the media hold (:func:`pole_weights`), and the first one weights ``|E|^2`` with the permittivity:
+the energy comes back out of the elements long after the field around them has gone.
 """
 
 from __future__ import annotations
@@ -222,6 +226,24 @@ def default_policy(tidy3d_shutoff: float, interval: int = 400) -> Policy:
                 if tidy3d_shutoff > 0 else None),
         interval=interval,
     )
+
+
+def pole_weights(am1: np.ndarray, b: np.ndarray, volume: np.ndarray, steps: int) -> np.ndarray:
+    """What the poles of a medium hold, in the terms of the sum ``eps |E|^2 V`` of the field: the
+    weight of the ``|p|^2`` of every pole (:class:`openem.model.Dispersion`) in a run of ``steps``.
+
+    A pole at ``a`` with the residue ``c`` follows ``dp/dt = a p + c E``, and p and its conjugate
+    are the polarization. They carry the current of a branch ``x = p / c`` whose conductivity is
+    ``eps0 c a / (s - a)``, and such a branch holds ``eps0 |c a| |x|^2 / 2`` per volume: for a series
+    of L and C it is their ``L I^2 / 2 + C V^2 / 2``, for an inductor ``L I^2 / 2``. The two of a pair
+    together are ``eps0 |a / c| |p|^2``, and ``|a / c| = |A - 1| / (2 |B|)`` with the coefficients of a
+    step.
+
+    A pole that does not get through a radian in the whole run is left out: what it holds is a steady
+    current, as that of an inductor between two conductors, which would never end."""
+    size, rate = np.abs(b), np.abs(am1)
+    moves = (size > 0) & (rate * steps > 1)
+    return np.divide(rate, size, out=np.zeros(size.shape), where=moves) * volume
 
 
 #: Once the source envelope drops below this fraction of its peak, injection counts as over.

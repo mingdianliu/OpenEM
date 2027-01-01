@@ -349,6 +349,7 @@
  "c.stat.runs": "运行次数（每个激励端口一次）",
  "c.leg.metal": "导体",
  "c.leg.port": "端口",
+ "c.leg.element": "集总元件",
  "c.leg.source": "激励源",
  "c.leg.monitor": "监视器",
  "c.leg.pml": "吸收层",

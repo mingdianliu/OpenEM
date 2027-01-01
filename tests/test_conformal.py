@@ -22,7 +22,7 @@ import pytest
 
 td = pytest.importorskip("tidy3d")
 
-from openem import cpu_solver, serialize  # noqa: E402
+from openem import cpu_solver, rf, serialize  # noqa: E402
 from openem import spec as sp  # noqa: E402
 from openem.ports import ATTRS_KEY, CONFORMAL  # noqa: E402
 from openem.scene import build, conformal  # noqa: E402
@@ -237,6 +237,29 @@ def test_a_round_cavity_resonates_where_it_should():
     # nothing leaves a closed cavity, and nothing may be added: the field keeps its size
     half = v.size // 2
     assert np.abs(v[half:]).max() < 1.5 * np.abs(v[:half]).max()
+
+
+def test_very_small_faces_do_not_grow():
+    """A port in the middle of a hollow sphere, in cells of a third of a millimetre that make the time step
+    short. The round wall leaves faces of a millionth of a cell, which a short step does not raise; the
+    rounding on them made the field grow to 1e19 within these steps."""
+    def box(name, size, material):
+        return {"name": name, "shape": "box", "center": [0, 0, 0], "size": size, "material": material}
+
+    b = sp.build({
+        "unit": "mm", "frequency": {"min": 2, "max": 5, "unit": "GHz", "points": 8},
+        "objects": [box("block", [120] * 3, "pec"),
+                    {"name": "cavity", "shape": "sphere", "center": [0.3, -0.9, -0.51], "radius": 14.94,
+                     "material": "air"}, box("thin", [8, 8, 0.4], "air")],
+        "ports": [{"name": "p", "center": [0, 0, 0], "size": [3, 3, 0], "voltage_axis": "x"}],
+        "domain": {"center": [0, 0, 0], "size": [40] * 3}, "boundaries": dict.fromkeys("xyz", "pec"),
+        "mesh": {"cells_per_wavelength": 20, "conformal": True,
+                 "max_step": {"cavity": 2.7, "thin": [2.7, 2.7, 0.1]}}})
+    sim = rf.attach(b.sim, b.ports, "p", rf.default_source_time(b.freqs, ports=b.ports))
+    sc = build.from_simulation(sim)
+    assert sc.conformal.face_part.min() >= conformal.LEAST
+    fields = cpu_solver.run(sc, num_steps=10_000, use_shutoff=False, verbose=False, return_fields=True).fields
+    assert max(np.abs(np.asarray(fields[k])).max() for k in ("Ex", "Ey", "Ez")) < 10.0
 
 
 # ------------------------------------------------------------ 4. both solvers, and saving

@@ -393,7 +393,30 @@ crystal = em.material_library["LiNbO3"].medium(optical_axis=2)   # 单轴晶体�
 ```
 
 没有收的材料，用 `em.Lorentz`、`em.Drude`、`em.Sellmeier` 或 `em.PoleResidue` 自己写；只知道某个频率上的 n 和 k，
-用 `em.medium_from_nk`。
+用 `em.medium_from_nk`：介电常数的实部不小于 1 时得到 `Medium`，小于 1 时（金属）得到 `Drude`，有增益或者几乎没有损耗时得到 `Lorentz`。
+
+金属层的界面默认按阶梯处理，界面会移到最近的网格线上。界面平行于网格的薄金属层，可以让它也参加平均，层厚就
+不会差半格：
+
+```python
+sim = sim.updated_copy(subpixel=em.SubpixelSpec(metal=em.VolumetricAveraging()))
+```
+
+### 怎么求谐振频率和 Q 值
+
+放一个点源和两三个记录时间信号的点，脉冲过后场还在振荡，从这段信号里找：
+
+```python
+from openem import resonance
+
+ring = em.FieldTimeMonitor(center=(0.3, 0.1, 0), size=(0, 0, 0), fields=("Ez",), start=3 / fwidth, name="ring")
+# ... 仿真里写 shutoff=0，让它跑满 run_time
+signal = data["ring"].Ez
+found = resonance.find(signal.t.values, [signal.values.ravel()], (0.9 * f0, 1.1 * f0))
+print(found.freq, found.q, found.amplitude, found.error)
+```
+
+信号取两三个不在对称面上的点，免得正好落在某个模式的零点上。
 
 ### 几何参数的梯度，能用差分校验吗
 

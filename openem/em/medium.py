@@ -279,6 +279,10 @@ class AnisotropicMedium(AbstractMedium):
     def eps_diagonal(self, frequency) -> tuple:
         return tuple(m.eps_model(frequency) for m in self.components.values())
 
+    def eps_comp(self, row: int, col: int, frequency):
+        """Of one of the three media only: another may be in its resonance at this frequency."""
+        return list(self.components.values())[row].eps_diagonal(frequency)[0] if row == col else 0j
+
 
 @component
 class CustomAnisotropicMedium(AnisotropicMedium):

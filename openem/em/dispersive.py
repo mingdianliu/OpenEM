@@ -178,6 +178,17 @@ class Drude(DispersiveMedium):
             out += [(0, c), (-g, -c)]
         return out
 
+    @classmethod
+    def from_nk(cls, n: float, k: float, freq: float, **fields) -> "Drude":
+        """Free charges alone that give the refractive index ``n + i k`` at the frequency ``freq``
+        (Hz). The real part of the permittivity must be below 1 there, and the imaginary part
+        positive."""
+        chi = complex(n, k) ** 2 - 1
+        if not (chi.real < 0 < chi.imag):
+            raise ValueError(f"free charges alone do not give the index {n} + {k}i: use medium_from_nk")
+        damping = freq * chi.imag / -chi.real
+        return cls(coeffs=[(math.sqrt(-chi.real * (freq ** 2 + damping ** 2)), damping)], **fields)
+
 
 @component
 class Debye(DispersiveMedium):
@@ -232,9 +243,30 @@ class Sellmeier(DispersiveMedium):
         return cls(coeffs=[(a * (1 - c / wavelength ** 2), c)], **fields)
 
 
-def medium_from_nk(n: float, k: float, freq: float, **fields) -> Medium | Lorentz:
-    """A medium with the refractive index ``n + i k`` at the frequency ``freq`` (Hz): a
-    :class:`Medium` when the real part of its permittivity is at least 1, or else a
-    :class:`Lorentz` one."""
-    kind = Medium if n ** 2 - k ** 2 >= 1 else Lorentz
-    return kind.from_nk(n=n, k=k, freq=freq, **fields)
+#: Damping over frequency below which charges count as free of collisions in :func:`medium_from_nk`.
+#: The two poles of :class:`Drude` then cancel too well for single precision.
+FREE = 1e-3
+
+
+def medium_from_nk(n: float, k: float, freq: float, **fields) -> Medium | Drude | Lorentz:
+    """A medium with the refractive index ``n + i k`` at the frequency ``freq`` (Hz).
+
+    It is a :class:`Medium` when the real part of its permittivity is at least 1, and a
+    :class:`Drude` one below. Almost without loss that is a :class:`Lorentz` one whose resonance
+    lies far below ``freq``, which is the same there. :meth:`Lorentz.from_nk` gives the index as
+    well, but by a resonance close to ``freq`` that may be sharp and ring for long after a pulse: it
+    is taken with gain only, which free charges do not have.
+    """
+    eps = complex(n, k) ** 2
+    if eps.real >= 1:
+        return Medium.from_nk(n=n, k=k, freq=freq, **fields)
+    if eps.imag < 0:
+        return Lorentz.from_nk(n=n, k=k, freq=freq, **fields)
+    chi = eps - 1
+    if chi.imag >= -FREE * chi.real:
+        return Drude.from_nk(n=n, k=k, freq=freq, **fields)
+    # chi (f0^2 - f^2 - 2 i f d) = strength f0^2, solved for the strength and d
+    low = FREE * freq
+    damping = chi.imag / chi.real * (low ** 2 - freq ** 2) / (2 * freq) + 0.0
+    strength = (chi.real * (low ** 2 - freq ** 2) + 2 * freq * damping * chi.imag) / low ** 2
+    return Lorentz(coeffs=[(strength, low, damping)], **fields)

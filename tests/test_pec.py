@@ -149,7 +149,7 @@ def test_pec_mask_is_yee_point_sampling():
         boundary_spec=td.BoundarySpec.all_sides(boundary=td.Periodic()),
         subpixel=False)
     sc = scene_mod.from_simulation(sim)
-    for comp, idx in (("Ex", sc.pec_ex), ("Ey", sc.pec_ey), ("Ez", sc.pec_ez)):
+    for comp, idx in _marked(sim):
         g = sim.grid.yee.grid_dict[comp]
         x, y, z = (np.asarray(getattr(g, ax), dtype=np.float64)[: n]
                    for ax, n in zip("xyz", sc.shape))
@@ -224,6 +224,16 @@ def _post_sim(geometry, media_of=None, corners=(POST_LO, POST_HI)) -> "td.Simula
     return sim
 
 
+def _marked(sim):
+    """The components that are conducting by what lies at their places, before the steps of a round
+    surface are closed."""
+    from openem.scene import media
+
+    copy = media.pec_point_sample_sim(sim)
+    return [(comp, np.flatnonzero(media.conducting(copy, key).ravel()))
+            for comp, key in zip(("Ex", "Ey", "Ez"), media.COORD_KEYS)]
+
+
 def _positions(sim, sc, comp):
     g = sim.grid.yee.grid_dict[comp]
     return [np.asarray(getattr(g, ax), dtype=np.float64)[:n] for ax, n in zip("xyz", sc.shape)]
@@ -273,7 +283,7 @@ def test_the_components_on_the_ends_of_a_round_or_polygonal_conductor_are_conduc
     sim = _post_sim(geometry)
     sc = scene_mod.from_simulation(sim)
     lo, hi = POST_Y - POST_HALF, POST_Y + POST_HALF
-    for comp, idx in (("Ex", sc.pec_ex), ("Ey", sc.pec_ey), ("Ez", sc.pec_ez)):
+    for comp, idx in _marked(sim):
         x, y, z = _positions(sim, sc, comp)
         inside = (section(x[:, None, None], z[None, None, :])
                   & _within(y, lo, hi)[None, :, None])
@@ -296,7 +306,7 @@ def test_a_round_conductor_holds_the_lines_where_it_touches_the_grid_lines_aroun
                     corners=(lo, hi))
     sc = scene_mod.from_simulation(sim)
     counts = {}
-    for comp, idx in (("Ex", sc.pec_ex), ("Ey", sc.pec_ey), ("Ez", sc.pec_ez)):
+    for comp, idx in _marked(sim):
         x, y, z = _positions(sim, sc, comp)
         from_axis = (x - c[0])[:, None] ** 2 + (y - c[1])[None, :] ** 2
         inside = ((from_axis <= (POST_HALF + 1e-6) ** 2)[:, :, None]
@@ -323,7 +333,7 @@ def test_a_round_opening_holds_the_lines_where_it_touches_the_grid_lines_around_
     sim = _post_sim([block, opening], [td.PECMedium(), td.Medium()], corners=(lo, hi))
     sc = scene_mod.from_simulation(sim)
     free = {}
-    for comp, idx in (("Ex", sc.pec_ex), ("Ey", sc.pec_ey), ("Ez", sc.pec_ez)):
+    for comp, idx in _marked(sim):
         x, y, z = _positions(sim, sc, comp)
         in_block = (_within(x, lo[0] - step[0], hi[0] + step[0])[:, None, None]
                     & _within(y, lo[1] - step[1], hi[1] + step[1])[None, :, None]
@@ -411,7 +421,7 @@ def test_an_opening_that_a_later_structure_cuts_into_a_conductor_is_open(cutter)
     right across the opening, and nothing went through."""
     sim, (low, high), section = _plate_with_a_hole(cutter)
     sc = scene_mod.from_simulation(sim)
-    for comp, idx in (("Ex", sc.pec_ex), ("Ey", sc.pec_ey), ("Ez", sc.pec_ez)):
+    for comp, idx in _marked(sim):
         x, y, z = _positions(sim, sc, comp)
         in_plate = np.broadcast_to(_within(y, low, high)[None, :, None], sc.shape)
         free = np.broadcast_to(section(x[:, None, None], z[None, None, :]), sc.shape)
@@ -490,3 +500,127 @@ def test_every_component_on_the_faces_of_two_lossy_metals_has_its_metal():
     for key in ("ex", "ey", "ez"):
         assert pec[key].size > 6 * 7 * 7
         assert set(np.unique(owner[key])) == {0, 1}, key
+
+
+def _hollow_guide(hole, cell: float, inner=()):
+    """An opening through a block of metal, 12 mm long and up to 6 mm wide, on cubes of ``cell`` mm."""
+    from openem import em
+
+    metal = em.PECMedium()
+    return em.Simulation(
+        size=(6e3, 6e3, 12e3), grid_spec=em.GridSpec.uniform(dl=cell * 1e3), run_time=1e-12,
+        structures=[em.Structure(geometry=em.Box(center=(0, 0, 0), size=(1e6, 1e6, 1e6)), medium=metal),
+                    em.Structure(geometry=hole, medium=em.Medium()),
+                    *(em.Structure(geometry=g, medium=metal) for g in inner)])
+
+
+@pytest.mark.parametrize("cell", [0.35, 0.2, 0.1])
+def test_a_wave_in_a_round_coaxial_line_has_the_speed_of_light(cell):
+    """The mode without a cut-off has the index 1 in vacuum for conductors of every form, also in
+    steps, unless edges stick out of the conductors that no current can leave."""
+    from openem import em, waveguide
+    from openem.scene import boundaries, guided
+
+    def rod(radius):
+        return em.Cylinder(center=(0, 0, 0), radius=radius * 1e3, length=1e6, axis=2)
+
+    sim = _hollow_guide(rod(2.0), cell, [rod(0.86)])
+    cut = guided.cut(sim, boundaries.build_grid(sim), em.Box(center=(0, 0, 0), size=(6e3, 6e3, 0)))
+    modes = waveguide.solve(*cut.lines, cut.eps(5e9), 5e9, num_modes=1, pec=cut.pec, target_index=1.0)
+    assert modes.n_eff[0] == pytest.approx(1.0, abs=1e-6)
+
+
+def test_closing_a_wall_in_steps_leaves_a_slit_as_long_as_it_is():
+    """A slit of one cell that ends between two grid lines along it, and a blind one that ends on a
+    line: the conducting edges are those at their middles, and no edge across the slit closes it."""
+    from openem import em
+    from openem.scene import media
+
+    sim = _hollow_guide(em.Box(center=(0, 0.1e3, 0), size=(4e3, 0.2e3, 1e6)), 0.2)
+    copy = media.pec_point_sample_sim(sim)
+    marked = [media.conducting(copy, key) for key in media.COORD_KEYS]
+    for closed, plain in zip(media.conducting_edges(copy), marked):
+        np.testing.assert_array_equal(closed, plain)
+
+
+def test_steps_are_closed_across_a_periodic_side():
+    """A rod on the side of a periodic cell, drawn from both sides, has the conducting edges of a rod
+    in the middle of the cell."""
+    from openem import em
+    from openem.scene import media
+
+    def edges(*places):
+        sim = em.Simulation(
+            size=(4, 4, 1), grid_spec=em.GridSpec.uniform(dl=0.25), run_time=1e-12,
+            boundary_spec=em.BoundarySpec.all_sides(boundary=em.Periodic()),
+            structures=[em.Structure(geometry=em.Cylinder(center=(x, 0, 0), radius=1.3, length=9, axis=2),
+                                     medium=em.PECMedium()) for x in places])
+        copy = media.pec_point_sample_sim(sim)
+        plain = sum(int(media.conducting(copy, key).sum()) for key in media.COORD_KEYS)
+        return media.conducting_edges(copy), plain
+
+    (middle, plain), (side, _) = edges(0), edges(-2, 2)
+    assert sum(int(m.sum()) for m in middle) > plain
+    for one, other in zip(middle, side):
+        np.testing.assert_array_equal(np.roll(one, 8, axis=0), other)
+
+
+@pytest.mark.parametrize("kind", ["pec", "pmc", "pml"])
+def test_steps_are_closed_up_to_the_sides_of_the_domain(kind):
+    """Each half of a rod beside a side of the domain, and the whole rod in the layers at its ends, have
+    the conducting edges of a rod in the middle of the domain."""
+    from openem import em
+    from openem.scene import media
+
+    def edges(x):
+        side = getattr(em.Boundary, kind)()
+        sim = em.Simulation(
+            size=(4, 4, 1), grid_spec=em.GridSpec.uniform(dl=0.25), run_time=1e-12,
+            boundary_spec=em.BoundarySpec(x=side, y=side, z=side),
+            structures=[em.Structure(geometry=em.Cylinder(center=(x, 0, 0), radius=1.3, length=99, axis=2),
+                                     medium=em.PECMedium())])
+        first = np.searchsorted(np.asarray(sim.grid.boundaries.x), -2 - 1e-9)         # behind the absorber
+        return [m[first:first + 16] for m in media.conducting_edges(media.pec_point_sample_sim(sim))]
+
+    for a, (whole, low, high) in enumerate(zip(edges(0), edges(-2), edges(2))):
+        ends, side = (0 if a == 2 else 1), (0 if a == 0 else 1)          # the edges in a wall need no closing
+        layers = whole.shape[2]
+        np.testing.assert_array_equal(whole[:, :, ends:], np.repeat(whole[:, :, 2:3], layers - ends, axis=2))
+        np.testing.assert_array_equal(whole[8 + side:, :, ends:], low[side:8, :, ends:])
+        np.testing.assert_array_equal(whole[:8, :, ends:], high[8:, :, ends:])
+
+
+def test_a_gap_of_one_cell_before_a_conducting_wall_stays_open():
+    """A block that ends one cell before the walls of the domain, with a groove in it that is as long."""
+    from openem import em
+    from openem.scene import media
+
+    block = em.Box(center=(0, 0, 0), size=(3.5, 3.5, 0.5))
+    groove = em.Box(center=(0.125, 0, 0), size=(0.25, 9, 9))
+    sim = em.Simulation(
+        size=(4, 4, 1), grid_spec=em.GridSpec.uniform(dl=0.25), run_time=1e-12,
+        boundary_spec=em.BoundarySpec.all_sides(boundary=em.PECBoundary()),
+        structures=[em.Structure(geometry=block, medium=em.PECMedium()),
+                    em.Structure(geometry=groove, medium=em.Medium())])
+    copy = media.pec_point_sample_sim(sim)
+    for closed, key in zip(media.conducting_edges(copy), media.COORD_KEYS):
+        np.testing.assert_array_equal(closed, media.conducting(copy, key))
+
+
+@pytest.mark.parametrize("beyond, line", [(0.0, 0), (0.3, 0), (0.7, 1), (1.0, 1)])
+def test_a_flat_wall_between_two_grid_lines_is_at_the_nearest_one(beyond, line):
+    """The edges along the wall of a block that ends at a part of a cell beyond a grid line: the
+    outermost conducting ones lie on the line nearest to the wall, and no edge sticks out of it."""
+    from openem import em
+    from openem.scene import media
+
+    cell, n = 0.25, 16
+    block = em.Box.from_bounds((-9, -9, -9), ((2 + beyond) * cell, 9, 9))
+    sim = em.Simulation(
+        size=(n * cell, 1, 1), grid_spec=em.GridSpec.uniform(dl=cell), run_time=1e-12,
+        structures=[em.Structure(geometry=block, medium=em.PECMedium())])
+    ex, ey, ez = media.conducting_edges(media.pec_point_sample_sim(sim))
+    wall = np.searchsorted(np.asarray(sim.grid.boundaries.x), (2 + line) * cell - 1e-9)
+    for along in (ey, ez):
+        assert along[:wall + 1].all() and not along[wall + 1:].any()
+    assert ex[:wall].all() and not ex[wall:].any()

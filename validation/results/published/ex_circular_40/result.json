@@ -13,616 +13,616 @@
  ],
  "time_steps": 262826,
  "warnings": [],
- "seconds": 125.92,
- "resonance_hz": 2417539576.84969,
- "s11_db": -26.458370059515467,
+ "seconds": 117.32,
+ "resonance_hz": 2417545389.814793,
+ "s11_db": -26.47072460755943,
  "s11_ends_db": [
-  -14.379924062171758,
-  -10.131401508125382
+  -14.385414297514023,
+  -10.131604485836847
  ],
- "s11_max_db": -10.131401508125382,
+ "s11_max_db": -10.131604485836847,
  "axial_ratio_minima": [
   [
-   2448893857.061663,
-   0.7846827027654055
+   2448976183.7995663,
+   0.786517492643775
   ],
   [
-   2835833492.7468934,
-   0.5546543576543954
+   2835837076.2780666,
+   0.5551779184471249
   ]
  ],
  "axial_ratio_hump": [
   2650000000.0,
-  2.5089656067350856
+  2.507722823839849
  ],
  "axial_ratio_ends_db": [
-  7.834249088785558,
-  6.197426558507507
+  7.836590515367661,
+  6.1961629496092065
  ],
  "axial_ratio_below_3db_hz": [
-  2337758760.5282545,
-  2923939290.6062307
+  2337838881.082973,
+  2923964665.9895287
  ],
  "gain_right_dbi": {
-  "2.2": 8.385431452661342,
-  "2.5": 8.737585060492695,
-  "2.6": 8.68880609182778,
-  "2.8": 8.230534898385917,
-  "3.0": 7.905878335688823
+  "2.2": 8.385168277689715,
+  "2.5": 8.7380504077895,
+  "2.6": 8.689444422158823,
+  "2.8": 8.23078500700838,
+  "3.0": 7.906520442935766
  },
  "gain_right_range_dbi": [
-  7.905878335688823,
-  8.741213346001777
+  7.906520442935766,
+  8.741712124975031
  ],
- "gain_left_max_dbi": 0.9060896302292833,
+ "gain_left_max_dbi": 0.9081007703707837,
  "radiation_efficiency_range": [
-  0.9889342395339298,
-  0.99413504417147
+  0.9889369985192351,
+  0.9941351608568231
  ],
  "centre_hz": 2600000000.0,
- "lobe_xz_deg": 4.7827325953076665,
- "lobe_yz_deg": -11.358003933536853,
+ "lobe_xz_deg": 4.782580265670777,
+ "lobe_yz_deg": -11.353812954335325,
  "far_field": [
   {
    "frequency_hz": 2200000000.0,
-   "directivity_dbi": 9.148632412182586,
+   "directivity_dbi": 9.148653601255814,
    "peak_theta_deg": 3.0,
    "peak_phi_deg": 290.99999999999994,
-   "radiated_power_w": 0.0023821546052241066,
-   "front_to_back_db": 16.547277516550672,
+   "radiated_power_w": 0.0023822751837966273,
+   "front_to_back_db": 16.547663823871606,
    "beamwidth_deg": {
-    "xz": 60.577026421446064,
-    "yz": 64.50718286894251,
-    "xy": 53.251190996535115
+    "xz": 60.57581225676681,
+    "yz": 64.50869811919263,
+    "xy": 53.24741475623529
    },
-   "radiation_efficiency": 0.9889342395339298,
-   "gain_dbi": 9.100306548002024,
-   "total_efficiency": 0.9528618420896426,
-   "realized_gain_dbi": 8.938931769376392
+   "radiation_efficiency": 0.9889369985192351,
+   "gain_dbi": 9.100339853254209,
+   "total_efficiency": 0.9529100735186509,
+   "realized_gain_dbi": 8.939172781643629
   },
   {
    "frequency_hz": 2225000000.0,
-   "directivity_dbi": 9.134208011323192,
+   "directivity_dbi": 9.134282233418322,
    "peak_theta_deg": 3.0,
    "peak_phi_deg": 294.0,
-   "radiated_power_w": 0.002388768565330473,
-   "front_to_back_db": 16.461598159124488,
+   "radiated_power_w": 0.0023888671883107847,
+   "front_to_back_db": 16.46194589089398,
    "beamwidth_deg": {
-    "xz": 60.57059822849811,
-    "yz": 64.59138530725394,
-    "xy": 56.72132525435205
+    "xz": 60.569099130458376,
+    "yz": 64.5933185269889,
+    "xy": 56.7148250744155
    },
-   "radiation_efficiency": 0.989101417292827,
-   "gain_dbi": 9.086616253002736,
-   "total_efficiency": 0.9555074261321891,
-   "realized_gain_dbi": 8.936548678406705
+   "radiation_efficiency": 0.9891036517457714,
+   "gain_dbi": 9.086700286118969,
+   "total_efficiency": 0.9555468753243139,
+   "realized_gain_dbi": 8.936802200131831
   },
   {
    "frequency_hz": 2250000000.0,
-   "directivity_dbi": 9.098434687800111,
+   "directivity_dbi": 9.098512352595339,
    "peak_theta_deg": 6.0,
    "peak_phi_deg": 299.99999999999994,
-   "radiated_power_w": 0.0024012418043727665,
-   "front_to_back_db": 16.500774583578426,
+   "radiated_power_w": 0.002401317540537603,
+   "front_to_back_db": 16.501074902520482,
    "beamwidth_deg": {
-    "xz": 60.662943956873036,
-    "yz": 64.9671212601296,
-    "xy": 61.20609834101032
+    "xz": 60.66094244206974,
+    "yz": 64.96858775283657,
+    "xy": 61.19493600611105
    },
-   "radiation_efficiency": 0.989647441283601,
-   "gain_dbi": 9.053239749178841,
-   "total_efficiency": 0.9604967217491066,
-   "realized_gain_dbi": 8.923393556990115
+   "radiation_efficiency": 0.9896489985473598,
+   "gain_dbi": 9.053324247827186,
+   "total_efficiency": 0.9605270162150412,
+   "realized_gain_dbi": 8.923608197910402
   },
   {
    "frequency_hz": 2275000000.0,
-   "directivity_dbi": 9.068020353024195,
+   "directivity_dbi": 9.068153244148322,
    "peak_theta_deg": 6.0,
    "peak_phi_deg": 303.0,
-   "radiated_power_w": 0.0024167784168106655,
-   "front_to_back_db": 16.50502340676697,
+   "radiated_power_w": 0.002416834466737868,
+   "front_to_back_db": 16.50527359328577,
    "beamwidth_deg": {
-    "xz": 60.596229090742504,
-    "yz": 65.54393093961959,
-    "xy": 66.37763992434981
+    "xz": 60.59334098688052,
+    "yz": 65.54510536405466,
+    "xy": 66.36226924569786
    },
-   "radiation_efficiency": 0.990297126176666,
-   "gain_dbi": 9.025675540399359,
-   "total_efficiency": 0.9667113667242662,
-   "realized_gain_dbi": 8.920988604191557
+   "radiation_efficiency": 0.9902983644006665,
+   "gain_dbi": 9.025813861747407,
+   "total_efficiency": 0.9667337866951472,
+   "realized_gain_dbi": 8.921222215727859
   },
   {
    "frequency_hz": 2300000000.0,
-   "directivity_dbi": 9.041466200812062,
+   "directivity_dbi": 9.041575258620348,
    "peak_theta_deg": 9.0,
    "peak_phi_deg": 306.0,
-   "radiated_power_w": 0.002432587485518184,
-   "front_to_back_db": 16.735446722659198,
+   "radiated_power_w": 0.0024326288752994788,
+   "front_to_back_db": 16.735662885062226,
    "beamwidth_deg": {
-    "xz": 60.36098813990734,
-    "yz": 66.0813654302076,
-    "xy": null
+    "xz": 60.35799085664851,
+    "yz": 66.08332328154056,
+    "xy": 71.22141689822502
    },
-   "radiation_efficiency": 0.9907628796726483,
-   "gain_dbi": 9.00116346845094,
-   "total_efficiency": 0.9730349942072737,
-   "realized_gain_dbi": 8.92275079586791
+   "radiation_efficiency": 0.9907642566551466,
+   "gain_dbi": 9.001278562168498,
+   "total_efficiency": 0.9730515501197915,
+   "realized_gain_dbi": 8.92293374701327
   },
   {
    "frequency_hz": 2325000000.0,
-   "directivity_dbi": 9.03309935512256,
+   "directivity_dbi": 9.033245980595868,
    "peak_theta_deg": 9.0,
    "peak_phi_deg": 308.99999999999994,
-   "radiated_power_w": 0.002446686208460894,
-   "front_to_back_db": 16.836484863876947,
+   "radiated_power_w": 0.0024467176761847884,
+   "front_to_back_db": 16.836651810447602,
    "beamwidth_deg": {
-    "xz": 60.00113187615783,
-    "yz": 66.59693199418804,
-    "xy": null
+    "xz": 59.99805930065,
+    "yz": 66.59846161280134,
+    "xy": 75.65256581175652
    },
-   "radiation_efficiency": 0.9909497216082644,
-   "gain_dbi": 8.993615555050754,
-   "total_efficiency": 0.9786744833843576,
-   "realized_gain_dbi": 8.939482007802942
+   "radiation_efficiency": 0.9909514089359236,
+   "gain_dbi": 8.993769575414557,
+   "total_efficiency": 0.9786870704739153,
+   "realized_gain_dbi": 8.939684489114711
   },
   {
    "frequency_hz": 2350000000.0,
-   "directivity_dbi": 9.034156179461329,
+   "directivity_dbi": 9.034318806247096,
    "peak_theta_deg": 9.0,
    "peak_phi_deg": 308.99999999999994,
-   "radiated_power_w": 0.002458105308066871,
-   "front_to_back_db": 16.840893613854202,
+   "radiated_power_w": 0.002458130258535049,
+   "front_to_back_db": 16.84100468541719,
    "beamwidth_deg": {
-    "xz": 59.40556367854242,
-    "yz": 66.98942921385498,
-    "xy": null
+    "xz": 59.402453753224464,
+    "yz": 66.99088211642795,
+    "xy": 80.17704589799393
    },
-   "radiation_efficiency": 0.9909851204147134,
-   "gain_dbi": 8.994827515733892,
-   "total_efficiency": 0.9832421232267484,
-   "realized_gain_dbi": 8.960760938996584
+   "radiation_efficiency": 0.9909869107391635,
+   "gain_dbi": 8.994997988523712,
+   "total_efficiency": 0.9832521034140196,
+   "realized_gain_dbi": 8.960967647684058
   },
   {
    "frequency_hz": 2375000000.0,
-   "directivity_dbi": 9.048121285807374,
+   "directivity_dbi": 9.048222496496322,
    "peak_theta_deg": 12.0,
    "peak_phi_deg": 308.99999999999994,
-   "radiated_power_w": 0.0024665483042553516,
-   "front_to_back_db": 17.131831882640686,
+   "radiated_power_w": 0.002466568960792675,
+   "front_to_back_db": 17.13194223940843,
    "beamwidth_deg": {
-    "xz": 58.59769492307616,
-    "yz": 67.20788081308484,
-    "xy": null
+    "xz": 58.59490374005645,
+    "yz": 67.20932147212895,
+    "xy": 94.22173125878396
    },
-   "radiation_efficiency": 0.9910826239738555,
-   "gain_dbi": 9.009219905737172,
-   "total_efficiency": 0.9866193217021406,
-   "realized_gain_dbi": 8.989617449029408
+   "radiation_efficiency": 0.9910841402239082,
+   "gain_dbi": 9.009327760660529,
+   "total_efficiency": 0.9866275843170701,
+   "realized_gain_dbi": 8.989755030312011
   },
   {
    "frequency_hz": 2400000000.0,
-   "directivity_dbi": 9.078290397633438,
+   "directivity_dbi": 9.07839822330724,
    "peak_theta_deg": 12.0,
    "peak_phi_deg": 308.99999999999994,
-   "radiated_power_w": 0.0024718574514696933,
-   "front_to_back_db": 17.16486789134251,
+   "radiated_power_w": 0.00247187562436536,
+   "front_to_back_db": 17.164929981265324,
    "beamwidth_deg": {
-    "xz": 57.75461227049078,
-    "yz": 67.19792049833653,
-    "xy": null
+    "xz": 57.75204832377801,
+    "yz": 67.20050144149711,
+    "xy": 75.68449083849782
    },
-   "radiation_efficiency": 0.9913656413060276,
-   "gain_dbi": 9.040629028398655,
-   "total_efficiency": 0.9887429805878772,
-   "realized_gain_dbi": 9.029124530804323
+   "radiation_efficiency": 0.9913666464547013,
+   "gain_dbi": 9.040741257395338,
+   "total_efficiency": 0.9887502497461439,
+   "realized_gain_dbi": 9.029264285339117
   },
   {
    "frequency_hz": 2425000000.0,
-   "directivity_dbi": 9.11603305400244,
+   "directivity_dbi": 9.116130680224028,
    "peak_theta_deg": 12.0,
    "peak_phi_deg": 306.0,
-   "radiated_power_w": 0.002473684912060153,
-   "front_to_back_db": 17.045501242059103,
+   "radiated_power_w": 0.002473702573564536,
+   "front_to_back_db": 17.045500789750236,
    "beamwidth_deg": {
-    "xz": 56.881494710625745,
-    "yz": 66.94593691627514,
-    "xy": null
+    "xz": 56.87914037286977,
+    "yz": 66.94861633423741,
+    "xy": 70.11440553988479
    },
-   "radiation_efficiency": 0.9917850279469544,
-   "gain_dbi": 9.080208532663054,
-   "total_efficiency": 0.9894739648240611,
-   "realized_gain_dbi": 9.070076768764649
+   "radiation_efficiency": 0.9917855943453606,
+   "gain_dbi": 9.08030863909583,
+   "total_efficiency": 0.9894810294258144,
+   "realized_gain_dbi": 9.07020540243782
   },
   {
    "frequency_hz": 2450000000.0,
-   "directivity_dbi": 9.160656778057126,
+   "directivity_dbi": 9.160759552911854,
    "peak_theta_deg": 12.0,
    "peak_phi_deg": 306.0,
-   "radiated_power_w": 0.0024715463025076993,
-   "front_to_back_db": 17.10993437801086,
+   "radiated_power_w": 0.002471565532993939,
+   "front_to_back_db": 17.109887179761884,
    "beamwidth_deg": {
-    "xz": 56.00249918626104,
-    "yz": 66.52810125478447,
-    "xy": null
+    "xz": 56.00033265771055,
+    "yz": 66.53059275264525,
+    "xy": 65.92787129902285
    },
-   "radiation_efficiency": 0.9921759827630923,
-   "gain_dbi": 9.126543878272834,
-   "total_efficiency": 0.9886185210030797,
-   "realized_gain_dbi": 9.110944201777812
+   "radiation_efficiency": 0.9921764190160566,
+   "gain_dbi": 9.126648562690148,
+   "total_efficiency": 0.9886262131975756,
+   "realized_gain_dbi": 9.111080767873103
   },
   {
    "frequency_hz": 2475000000.0,
-   "directivity_dbi": 9.20920741759149,
+   "directivity_dbi": 9.209316495987865,
    "peak_theta_deg": 12.0,
    "peak_phi_deg": 306.0,
-   "radiated_power_w": 0.002465122061724215,
-   "front_to_back_db": 17.186132982331763,
+   "radiated_power_w": 0.002465144525386599,
+   "front_to_back_db": 17.186040188783373,
    "beamwidth_deg": {
-    "xz": 55.13386861706452,
-    "yz": 65.99395843907227,
-    "xy": null
+    "xz": 55.13186988968875,
+    "yz": 65.99652128455486,
+    "xy": 62.60096518195843
    },
-   "radiation_efficiency": 0.9923933367565699,
-   "gain_dbi": 9.176045813782965,
-   "total_efficiency": 0.9860488246896859,
-   "realized_gain_dbi": 9.148191615363968
+   "radiation_efficiency": 0.9923939506848172,
+   "gain_dbi": 9.17615757887178,
+   "total_efficiency": 0.9860578101546397,
+   "realized_gain_dbi": 9.148340269083278
   },
   {
    "frequency_hz": 2500000000.0,
-   "directivity_dbi": 9.260677934683635,
+   "directivity_dbi": 9.260780550195232,
    "peak_theta_deg": 12.0,
    "peak_phi_deg": 303.0,
-   "radiated_power_w": 0.0024545017596015375,
-   "front_to_back_db": 17.121471096748458,
+   "radiated_power_w": 0.0024545282478866566,
+   "front_to_back_db": 17.121319461953988,
    "beamwidth_deg": {
-    "xz": 54.29913291820425,
-    "yz": 65.35317537420846,
-    "xy": null
+    "xz": 54.29733561020578,
+    "yz": 65.35582746182486,
+    "xy": 59.73706343148922
    },
-   "radiation_efficiency": 0.9924170897854989,
-   "gain_dbi": 9.227620278428537,
-   "total_efficiency": 0.981800703840615,
-   "realized_gain_dbi": 9.180911325725948
+   "radiation_efficiency": 0.9924179732262558,
+   "gain_dbi": 9.227726759988785,
+   "total_efficiency": 0.9818112991546626,
+   "realized_gain_dbi": 9.181060808810344
   },
   {
    "frequency_hz": 2525000000.0,
-   "directivity_dbi": 9.31156782885636,
+   "directivity_dbi": 9.311667233248663,
    "peak_theta_deg": 12.0,
    "peak_phi_deg": 299.99999999999994,
-   "radiated_power_w": 0.002440152301059706,
-   "front_to_back_db": 17.0771887541019,
+   "radiated_power_w": 0.002440182761416811,
+   "front_to_back_db": 17.07698043768876,
    "beamwidth_deg": {
-    "xz": 53.50705404412878,
-    "yz": 64.61080951544571,
-    "xy": null
+    "xz": 53.50543109969492,
+    "yz": 64.6148112395827,
+    "xy": 57.638245332824454
    },
-   "radiation_efficiency": 0.9923561970483314,
-   "gain_dbi": 9.278243689976536,
-   "total_efficiency": 0.9760609204238824,
-   "realized_gain_dbi": 9.206337077021704
+   "radiation_efficiency": 0.9923571813262948,
+   "gain_dbi": 9.278347401957964,
+   "total_efficiency": 0.9760731045667244,
+   "realized_gain_dbi": 9.206490693941788
   },
   {
    "frequency_hz": 2550000000.0,
-   "directivity_dbi": 9.359737936805878,
+   "directivity_dbi": 9.35985273844927,
    "peak_theta_deg": 12.0,
    "peak_phi_deg": 299.99999999999994,
-   "radiated_power_w": 0.002422650268855969,
-   "front_to_back_db": 17.18539685977754,
+   "radiated_power_w": 0.002422684271811485,
+   "front_to_back_db": 17.18514611283187,
    "beamwidth_deg": {
-    "xz": 52.79409955564844,
-    "yz": 63.73545165091989,
-    "xy": null
+    "xz": 52.79256686422121,
+    "yz": 63.739157884038505,
+    "xy": 55.93275463993854
    },
-   "radiation_efficiency": 0.9923602306474686,
-   "gain_dbi": 9.326431450521891,
-   "total_efficiency": 0.9690601075423876,
-   "realized_gain_dbi": 9.223245093942836
+   "radiation_efficiency": 0.9923610293830523,
+   "gain_dbi": 9.32654974773379,
+   "total_efficiency": 0.9690737087245939,
+   "realized_gain_dbi": 9.223420850287395
   },
   {
    "frequency_hz": 2575000000.0,
-   "directivity_dbi": 9.402478606517741,
+   "directivity_dbi": 9.402601092659829,
    "peak_theta_deg": 12.0,
    "peak_phi_deg": 297.0,
-   "radiated_power_w": 0.0024024380322068585,
-   "front_to_back_db": 17.17356808776536,
+   "radiated_power_w": 0.002402475220166265,
+   "front_to_back_db": 17.173250556891183,
    "beamwidth_deg": {
-    "xz": 52.14163493928224,
-    "yz": 62.830884215988895,
-    "xy": null
+    "xz": 52.1401634322831,
+    "yz": 62.834632521404686,
+    "xy": 54.60251180500194
    },
-   "radiation_efficiency": 0.9925119745663228,
-   "gain_dbi": 9.369836158417936,
-   "total_efficiency": 0.9609752128827433,
-   "realized_gain_dbi": 9.229600463982809
+   "radiation_efficiency": 0.9925124001397126,
+   "gain_dbi": 9.369960506745468,
+   "total_efficiency": 0.9609900880665059,
+   "realized_gain_dbi": 9.229790175170242
   },
   {
    "frequency_hz": 2600000000.0,
-   "directivity_dbi": 9.434978161459735,
+   "directivity_dbi": 9.435118591306665,
    "peak_theta_deg": 12.0,
    "peak_phi_deg": 294.0,
-   "radiated_power_w": 0.002379861557922027,
-   "front_to_back_db": 17.187876070246816,
+   "radiated_power_w": 0.0023799016154765445,
+   "front_to_back_db": 17.1874807376707,
    "beamwidth_deg": {
-    "xz": 51.55784941901251,
-    "yz": 61.89636731476594,
-    "xy": 53.697667333388154
+    "xz": 51.55642305254177,
+    "yz": 61.90017139750986,
+    "xy": 53.69724635709889
    },
-   "radiation_efficiency": 0.9927777583296433,
-   "gain_dbi": 9.4034985504065,
-   "total_efficiency": 0.9519446231688109,
-   "realized_gain_dbi": 9.221095013458733
+   "radiation_efficiency": 0.9927778570506671,
+   "gain_dbi": 9.403639412112357,
+   "total_efficiency": 0.9519606461906178,
+   "realized_gain_dbi": 9.221308542635406
   },
   {
    "frequency_hz": 2625000000.0,
-   "directivity_dbi": 9.458238095341486,
+   "directivity_dbi": 9.458328192331635,
    "peak_theta_deg": 14.999999999999998,
    "peak_phi_deg": 290.99999999999994,
-   "radiated_power_w": 0.0023555161086150802,
-   "front_to_back_db": 17.656077721354578,
+   "radiated_power_w": 0.0023555582150396512,
+   "front_to_back_db": 17.65557067556965,
    "beamwidth_deg": {
-    "xz": 51.045482416651865,
-    "yz": 61.020843025466355,
-    "xy": 53.177319432463264
+    "xz": 51.044108856080044,
+    "yz": 61.024138329206224,
+    "xy": 53.17715863640262
    },
-   "radiation_efficiency": 0.9930427274454945,
-   "gain_dbi": 9.427917447310296,
-   "total_efficiency": 0.9422064434460321,
-   "realized_gain_dbi": 9.19969879446433
+   "radiation_efficiency": 0.9930427452199606,
+   "gain_dbi": 9.428007622034789,
+   "total_efficiency": 0.9422232860158605,
+   "realized_gain_dbi": 9.199866523801534
   },
   {
    "frequency_hz": 2650000000.0,
-   "directivity_dbi": 9.464039011538645,
+   "directivity_dbi": 9.46418897036869,
    "peak_theta_deg": 14.999999999999998,
    "peak_phi_deg": 290.99999999999994,
-   "radiated_power_w": 0.0023306379745656855,
-   "front_to_back_db": 17.8975055831145,
+   "radiated_power_w": 0.002330680200358634,
+   "front_to_back_db": 17.89692052364143,
    "beamwidth_deg": {
-    "xz": 50.59942232742377,
-    "yz": 60.172763215504936,
-    "xy": 52.93821998898795
+    "xz": 50.59813827922477,
+    "yz": 60.17692242083357,
+    "xy": 52.93825585243121
    },
-   "radiation_efficiency": 0.9931975825297664,
-   "gain_dbi": 9.434395549529636,
-   "total_efficiency": 0.9322551898262742,
-   "realized_gain_dbi": 9.15938710893446
+   "radiation_efficiency": 0.9931977888919148,
+   "gain_dbi": 9.434546410717223,
+   "total_efficiency": 0.9322720801434536,
+   "realized_gain_dbi": 9.159615751210621
   },
   {
    "frequency_hz": 2675000000.0,
-   "directivity_dbi": 9.43846762541758,
+   "directivity_dbi": 9.438688127985559,
    "peak_theta_deg": 14.999999999999998,
    "peak_phi_deg": 290.99999999999994,
-   "radiated_power_w": 0.00230716670111784,
-   "front_to_back_db": 18.154546074152993,
+   "radiated_power_w": 0.0023072059935448194,
+   "front_to_back_db": 18.1539127323572,
    "beamwidth_deg": {
-    "xz": 50.20619984441362,
-    "yz": 59.450969842225874,
-    "xy": 52.98220868097849
+    "xz": 50.205065927966416,
+    "yz": 59.454572352091404,
+    "xy": 52.98237992765934
    },
-   "radiation_efficiency": 0.9932138618092005,
-   "gain_dbi": 9.40889534706237,
-   "total_efficiency": 0.9228666804471359,
-   "realized_gain_dbi": 9.089857288676479
+   "radiation_efficiency": 0.9932143577244557,
+   "gain_dbi": 9.409118018077782,
+   "total_efficiency": 0.9228823974179278,
+   "realized_gain_dbi": 9.090151753558937
   },
   {
    "frequency_hz": 2700000000.0,
-   "directivity_dbi": 9.376157638770358,
+   "directivity_dbi": 9.376445573611862,
    "peak_theta_deg": 14.999999999999998,
    "peak_phi_deg": 290.99999999999994,
-   "radiated_power_w": 0.0022872772456231046,
-   "front_to_back_db": 18.400695865926586,
+   "radiated_power_w": 0.0022873102839664097,
+   "front_to_back_db": 18.40007427750877,
    "beamwidth_deg": {
-    "xz": 49.847273130286275,
-    "yz": 59.095669064089186,
-    "xy": 53.333604073047354
+    "xz": 49.84635414927392,
+    "yz": 59.098340477571625,
+    "xy": 53.33384308541969
    },
-   "radiation_efficiency": 0.9931597980421993,
-   "gain_dbi": 9.34634895377968,
-   "total_efficiency": 0.9149108982492419,
-   "realized_gain_dbi": 8.989945647381157
+   "radiation_efficiency": 0.9931604385628189,
+   "gain_dbi": 9.34663968952474,
+   "total_efficiency": 0.9149241135865639,
+   "realized_gain_dbi": 8.990296312993888
   },
   {
    "frequency_hz": 2725000000.0,
-   "directivity_dbi": 9.278244562726778,
+   "directivity_dbi": 9.278575872825224,
    "peak_theta_deg": 14.999999999999998,
    "peak_phi_deg": 290.99999999999994,
-   "radiated_power_w": 0.002272547359590397,
-   "front_to_back_db": 18.59332272158677,
+   "radiated_power_w": 0.0022725719173306664,
+   "front_to_back_db": 18.592792535435173,
    "beamwidth_deg": {
-    "xz": 49.51557384725011,
-    "yz": 59.30220919582599,
-    "xy": 53.978604965287275
+    "xz": 49.51483643801525,
+    "yz": 59.30356621771705,
+    "xy": 53.97886027145785
    },
-   "radiation_efficiency": 0.9931513271411847,
-   "gain_dbi": 9.248398835547484,
-   "total_efficiency": 0.9090189438361589,
-   "realized_gain_dbi": 8.863973902292793
+   "radiation_efficiency": 0.993151817345711,
+   "gain_dbi": 9.248732289257505,
+   "total_efficiency": 0.9090287669322665,
+   "realized_gain_dbi": 8.86435214313359
   },
   {
    "frequency_hz": 2750000000.0,
-   "directivity_dbi": 9.157728358941167,
+   "directivity_dbi": 9.15806064827508,
    "peak_theta_deg": 14.999999999999998,
    "peak_phi_deg": 294.0,
-   "radiated_power_w": 0.0022632309633828125,
-   "front_to_back_db": 18.89993776706791,
+   "radiated_power_w": 0.002263246937137471,
+   "front_to_back_db": 18.89953466420952,
    "beamwidth_deg": {
-    "xz": 49.22227974405742,
-    "yz": 60.22531831727706,
-    "xy": null
+    "xz": 49.22175553683806,
+    "yz": 60.22522419988047,
+    "xy": 54.89114148074253
    },
-   "radiation_efficiency": 0.9932742748613897,
-   "gain_dbi": 9.128420235752296,
-   "total_efficiency": 0.905292385353125,
-   "realized_gain_dbi": 8.725617033174919
+   "radiation_efficiency": 0.9932743765366678,
+   "gain_dbi": 9.128752969646298,
+   "total_efficiency": 0.9052987748549883,
+   "realized_gain_dbi": 8.725979974656731
   },
   {
    "frequency_hz": 2775000000.0,
-   "directivity_dbi": 9.03515432348695,
+   "directivity_dbi": 9.035427260731431,
    "peak_theta_deg": 14.999999999999998,
    "peak_phi_deg": 297.0,
-   "radiated_power_w": 0.0022581213684397384,
-   "front_to_back_db": 19.13007196293776,
+   "radiated_power_w": 0.00225813072666383,
+   "front_to_back_db": 19.129804612489508,
    "beamwidth_deg": {
-    "xz": 48.96041922199522,
-    "yz": 61.85978996415295,
-    "xy": null
+    "xz": 48.96004372235872,
+    "yz": 61.85834016078058,
+    "xy": 56.145813737451704
    },
-   "radiation_efficiency": 0.9935291642609761,
-   "gain_dbi": 9.006960523518622,
-   "total_efficiency": 0.9032485473758953,
-   "realized_gain_dbi": 8.59322704147415
+   "radiation_efficiency": 0.9935288689683874,
+   "gain_dbi": 9.00723216997099,
+   "total_efficiency": 0.9032522906655319,
+   "realized_gain_dbi": 8.59351797693927
   },
   {
    "frequency_hz": 2800000000.0,
-   "directivity_dbi": 8.936648144598545,
+   "directivity_dbi": 8.93683026556571,
    "peak_theta_deg": 12.0,
    "peak_phi_deg": 299.99999999999994,
-   "radiated_power_w": 0.0022551655449382876,
-   "front_to_back_db": 18.389412463400134,
+   "radiated_power_w": 0.0022551711159592004,
+   "front_to_back_db": 18.389271197022936,
    "beamwidth_deg": {
-    "xz": 48.75510630160994,
-    "yz": 63.96369497712496,
-    "xy": null
+    "xz": 48.75477440831668,
+    "yz": 63.962582942480196,
+    "xy": 57.59776299833766
    },
-   "radiation_efficiency": 0.9938312162057965,
-   "gain_dbi": 8.909774482589924,
-   "total_efficiency": 0.902066217975315,
-   "realized_gain_dbi": 8.489032334272212
+   "radiation_efficiency": 0.9938307635026633,
+   "gain_dbi": 8.909954625288403,
+   "total_efficiency": 0.9020684463836801,
+   "realized_gain_dbi": 8.489225183767303
   },
   {
    "frequency_hz": 2825000000.0,
-   "directivity_dbi": 8.889083833870675,
+   "directivity_dbi": 8.889159113257953,
    "peak_theta_deg": 12.0,
    "peak_phi_deg": 303.0,
-   "radiated_power_w": 0.0022525229967155897,
-   "front_to_back_db": 18.44471029116626,
+   "radiated_power_w": 0.002252526815125539,
+   "front_to_back_db": 18.444563193328165,
    "beamwidth_deg": {
-    "xz": 48.63622129930274,
-    "yz": 65.87498483206977,
-    "xy": null
+    "xz": 48.635813965346294,
+    "yz": 65.87533428032168,
+    "xy": 59.34875410554031
    },
-   "radiation_efficiency": 0.9940612556323077,
-   "gain_dbi": 8.86321530524241,
-   "total_efficiency": 0.9010091986862359,
-   "realized_gain_dbi": 8.436376082376956
+   "radiation_efficiency": 0.9940609816902356,
+   "gain_dbi": 8.863289387806594,
+   "total_efficiency": 0.9010107260502156,
+   "realized_gain_dbi": 8.436458723788807
   },
   {
    "frequency_hz": 2850000000.0,
-   "directivity_dbi": 8.882886977109099,
+   "directivity_dbi": 8.882898356552083,
    "peak_theta_deg": 12.0,
    "peak_phi_deg": 306.0,
-   "radiated_power_w": 0.0022494556841737524,
-   "front_to_back_db": 18.51852715102259,
+   "radiated_power_w": 0.0022494579878117476,
+   "front_to_back_db": 18.518315039126698,
    "beamwidth_deg": {
-    "xz": 48.62503598464458,
-    "yz": 66.49934784612344,
-    "xy": null
+    "xz": 48.62444330795459,
+    "yz": 66.5019405101333,
+    "xy": 61.33197637579502
    },
-   "radiation_efficiency": 0.99413504417147,
-   "gain_dbi": 8.857340810567552,
-   "total_efficiency": 0.8997822736695009,
-   "realized_gain_dbi": 8.424261307243299
+   "radiation_efficiency": 0.9941351608568231,
+   "gain_dbi": 8.857352699758202,
+   "total_efficiency": 0.8997831951246991,
+   "realized_gain_dbi": 8.424277134236704
   },
   {
    "frequency_hz": 2875000000.0,
-   "directivity_dbi": 8.908800847961151,
+   "directivity_dbi": 8.908804058051006,
    "peak_theta_deg": 12.0,
    "peak_phi_deg": 306.0,
-   "radiated_power_w": 0.002246505049093237,
-   "front_to_back_db": 18.44214118902734,
+   "radiated_power_w": 0.0022465046526877544,
+   "front_to_back_db": 18.44182504669412,
    "beamwidth_deg": {
-    "xz": 48.72234336324165,
-    "yz": 66.18768286364238,
-    "xy": null
+    "xz": 48.72147564772021,
+    "yz": 66.19149436248193,
+    "xy": 63.688229102176194
    },
-   "radiation_efficiency": 0.9940519610649564,
-   "gain_dbi": 8.88289171219564,
-   "total_efficiency": 0.8986020196372948,
-   "realized_gain_dbi": 8.44447475145206
+   "radiation_efficiency": 0.9940524133230522,
+   "gain_dbi": 8.882896898169637,
+   "total_efficiency": 0.8986018610751018,
+   "realized_gain_dbi": 8.444477195210546
   },
   {
    "frequency_hz": 2900000000.0,
-   "directivity_dbi": 8.953748474318107,
+   "directivity_dbi": 8.95380565931455,
    "peak_theta_deg": 12.0,
    "peak_phi_deg": 306.0,
-   "radiated_power_w": 0.0022448328352085815,
-   "front_to_back_db": 18.42559110335028,
+   "radiated_power_w": 0.0022448287023903463,
+   "front_to_back_db": 18.425185521353416,
    "beamwidth_deg": {
-    "xz": 48.90208394241265,
-    "yz": 65.17614949915824,
-    "xy": null
+    "xz": 48.90087313160738,
+    "yz": 65.18021945696559,
+    "xy": 66.3003556995684
    },
-   "radiation_efficiency": 0.9938951230053813,
-   "gain_dbi": 8.927154069769408,
-   "total_efficiency": 0.8979331340834326,
-   "realized_gain_dbi": 8.486188449233909
+   "radiation_efficiency": 0.9938956262884597,
+   "gain_dbi": 8.92721345392151,
+   "total_efficiency": 0.8979314809561385,
+   "realized_gain_dbi": 8.486237638704901
   },
   {
    "frequency_hz": 2925000000.0,
-   "directivity_dbi": 9.003858578799637,
+   "directivity_dbi": 9.004015488344123,
    "peak_theta_deg": 12.0,
    "peak_phi_deg": 306.0,
-   "radiated_power_w": 0.0022451140595604255,
-   "front_to_back_db": 18.467107078082748,
+   "radiated_power_w": 0.00224510706531513,
+   "front_to_back_db": 18.466661757624436,
    "beamwidth_deg": {
-    "xz": 49.113668463285094,
-    "yz": 63.88332128194648,
-    "xy": null
+    "xz": 49.112066881754615,
+    "yz": 63.88646779819159,
+    "xy": 69.13898148856731
    },
-   "radiation_efficiency": 0.9937790450580843,
-   "gain_dbi": 8.976756928014618,
-   "total_efficiency": 0.8980456238241702,
-   "realized_gain_dbi": 8.536842587697153
+   "radiation_efficiency": 0.9937792894309039,
+   "gain_dbi": 8.976914905500259,
+   "total_efficiency": 0.898042826126052,
+   "realized_gain_dbi": 8.536985967564359
   },
   {
    "frequency_hz": 2950000000.0,
-   "directivity_dbi": 9.056689214848067,
+   "directivity_dbi": 9.056964768307138,
    "peak_theta_deg": 14.999999999999998,
    "peak_phi_deg": 306.0,
-   "radiated_power_w": 0.002246646285940917,
-   "front_to_back_db": 19.553840229350318,
+   "radiated_power_w": 0.0022466399637011323,
+   "front_to_back_db": 19.553357701670592,
    "beamwidth_deg": {
-    "xz": 49.29447679142484,
-    "yz": 62.5482889905418,
-    "xy": null
+    "xz": 49.2924567197405,
+    "yz": 62.55059321519359,
+    "xy": 72.18628560831553
    },
-   "radiation_efficiency": 0.9937730142131406,
-   "gain_dbi": 9.029561208399375,
-   "total_efficiency": 0.8986585143763668,
-   "realized_gain_dbi": 8.592636148909438
+   "radiation_efficiency": 0.9937728927666608,
+   "gain_dbi": 9.029836231118141,
+   "total_efficiency": 0.8986559854804529,
+   "realized_gain_dbi": 8.592899480962174
   },
   {
    "frequency_hz": 2975000000.0,
-   "directivity_dbi": 9.095795771675286,
+   "directivity_dbi": 9.096196112610869,
    "peak_theta_deg": 14.999999999999998,
    "peak_phi_deg": 306.0,
-   "radiated_power_w": 0.0022472020296135623,
-   "front_to_back_db": 19.649684637328004,
+   "radiated_power_w": 0.002247201726691691,
+   "front_to_back_db": 19.64926246440553,
    "beamwidth_deg": {
-    "xz": 49.42769821316968,
-    "yz": 61.330127898856944,
-    "xy": null
+    "xz": 49.42509327332594,
+    "yz": 61.33124276789094,
+    "xy": 75.4796639046383
    },
-   "radiation_efficiency": 0.993850668469109,
-   "gain_dbi": 9.069007113315212,
-   "total_efficiency": 0.8988808118454249,
-   "realized_gain_dbi": 8.632816869325035
+   "radiation_efficiency": 0.9938503595325069,
+   "gain_dbi": 9.069406104254396,
+   "total_efficiency": 0.8988806906766764,
+   "realized_gain_dbi": 8.633216624833477
   },
   {
    "frequency_hz": 3000000000.0,
-   "directivity_dbi": 9.116245913973405,
+   "directivity_dbi": 9.116751536720285,
    "peak_theta_deg": 14.999999999999998,
    "peak_phi_deg": 306.0,
-   "radiated_power_w": 0.0022436925958134626,
-   "front_to_back_db": 19.7410469713352,
+   "radiated_power_w": 0.002243703484898569,
+   "front_to_back_db": 19.740715895437063,
    "beamwidth_deg": {
-    "xz": 49.454799933891906,
-    "yz": 60.32735734704687,
-    "xy": null
+    "xz": 49.45165439989232,
+    "yz": 60.32770063840864,
+    "xy": 79.11335604179095
    },
-   "radiation_efficiency": 0.9939054273527279,
-   "gain_dbi": 9.089696535281968,
-   "total_efficiency": 0.8974770383253851,
-   "realized_gain_dbi": 8.646479374987877
+   "radiation_efficiency": 0.9939052600547362,
+   "gain_dbi": 9.090201427007578,
+   "total_efficiency": 0.8974813939594275,
+   "realized_gain_dbi": 8.647006074856051
   }
  ],
  "published": {

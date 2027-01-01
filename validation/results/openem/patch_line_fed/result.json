@@ -4,7 +4,7 @@
  "options": {},
  "cells": 384300,
  "time_steps": 46470,
- "seconds": 1.47,
+ "seconds": 1.23,
  "resonance_hz": 7591821867.456286,
  "far_field": [
   {
@@ -17,7 +17,7 @@
    "beamwidth_deg": {
     "xz": 100.32411942758841,
     "yz": 73.61664790159394,
-    "xy": null
+    "xy": 75.0727818092821
    },
    "radiation_efficiency": 0.9974250017693618,
    "gain_dbi": 7.43059719759647,

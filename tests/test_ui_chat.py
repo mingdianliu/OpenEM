@@ -276,10 +276,36 @@ def write_results(description, folder, progress=lambda phase: None):
     return {"cells": 1234, "time_steps": 4000, "seconds": 0.01}
 
 
+def test_a_guide_has_scattering_but_no_impedance(tmp_path):
+    """Two wave ports and a lumped one: the results of a guide are relative to its mode, so it has no
+    input impedance and no voltage."""
+    f = np.linspace(8e9, 12e9, 41)
+    guide = [rf.WavePort(name, (0, 0, z), (22860, 10160, 0), way) for name, z, way in
+             (("in", -15e3, "+"), ("out", 15e3, "-"))]
+    data = rf.PortData(ports=[*guide, rf.LumpedPort("probe", (0, 0, 0), (0, 1e3, 0), 1, 50.0)], freqs=f,
+                       s=np.full((41, 3, 3), 0.5 + 0j))
+    for name in ("in", "probe"):
+        data.tail[name], data.truncation[name], data.decayed[name] = 1e-5, 2e-4, True
+    data.v["probe"], data.i["probe"] = np.ones((3, 41), complex), np.full((3, 41), 0.01 + 0j)
+    data.voltage_time["probe"] = (np.arange(10) * 1e-12, np.zeros((3, 10)))
+    data.save(tmp_path / "ports.npz")
+    (tmp_path / "description.json").write_text(json.dumps({**sp.normalize(patch()), "sources": []}))
+    res = studio.results(tmp_path)
+    assert [p["wave"] for p in res["ports"]] == [True, True, False] and res["driven"] == ["in", "probe"]
+    assert {(c["out"], c["in"]) for c in res["s"]} == {(o, i) for o in ("in", "out", "probe")
+                                                      for i in ("in", "probe")}
+    assert list(res["z_in"]) == ["probe"] and "t" in res["voltage"]["probe"]
+    assert res["voltage"]["in"] == {"tail": 1e-5, "truncation": 2e-4, "decayed": True}
+    assert studio.curve(tmp_path, "vswr", "in", points=3)["vswr"] == [3.0, 3.0, 3.0]
+    with pytest.raises(ValueError, match="in.*wave port"):
+        studio.curve(tmp_path, "impedance", "in")
+
+
 def test_results_are_read_back(tmp_path):
     write_results(patch(), tmp_path)
     res = studio.results(tmp_path)
-    assert res["driven"] == ["feed"] and res["ports"] == [{"name": "feed", "impedance": 50.0}]
+    assert res["driven"] == ["feed"] and res["ports"] == [
+        {"name": "feed", "impedance": 50.0, "wave": False}]
     assert len(res["freq"]) == 381 and res["files"] == ["ports.npz", "result.s1p"]
     curve = res["s"][0]
     assert (curve["out"], curve["in"]) == ("feed", "feed") and min(curve["db"]) < -25
@@ -298,7 +324,7 @@ def test_results_are_read_back(tmp_path):
     assert "warning" not in over["driven"]["feed"]
     assert over["driven"]["feed"]["run_ended_by"] == "field decay to the shutoff level"
     assert over["driven"]["feed"]["s_error_from_ending_early"] == 4e-3
-    assert over["ports"] == [{"name": "feed", "impedance_ohm": 50.0, "driven": True}]
+    assert over["ports"] == [{"name": "feed", "impedance_ohm": 50.0, "type": "lumped", "driven": True}]
 
     c = studio.curve(tmp_path, "s_db", "feed", f_min=7e9, f_max=8e9, points=11)
     assert c["frequency_hz"][0] == 7e9 and len(c["s_db"]) == 11 and min(c["s_db"]) < -20

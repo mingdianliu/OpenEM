@@ -54,7 +54,7 @@ from openem import knobs, normalize, serialize
 from openem import flux as flux_mod
 from openem import grid as grid_mod
 from openem.grid import YEE_ON_EDGE
-from openem.model import COMPONENTS
+from openem.model import COMPONENTS, MODE_PLANE_SUFFIX
 from openem import scene as scene_mod
 from openem.scene import derived, mode_ahead, poles as _poles, wavespeed
 from openem.scene.kinds import is_a, is_own, library, name_of
@@ -857,8 +857,11 @@ def _snap_thin_axis_target(t_m, srcax, edges_m):
 def _by_way_of(sim, sc, mon):
     """The edges of the grid when the colocated fields of ``mon`` are to follow those of Tidy3D
     (:func:`openem.colocate.interp_to`); an object of OpenEM has the value nearest to the truth,
-    straight from where the component is known."""
-    if is_own(sim) or not getattr(mon, "colocate", False):
+    straight from where the component is known. So has the plane of a mode monitor: the modes that
+    the fields there are compared with come with what one interpolation along the normal does to E
+    and to H, and a second one of H would be missing in the amplitudes (1.2 % of the power for a
+    plane half way between two lines and .22 rad per cell, 5.8 % for .49 rad)."""
+    if is_own(sim) or not getattr(mon, "colocate", False) or str(mon.name).endswith(MODE_PLANE_SUFFIX):
         return None
     return [a.edges for a in sc.grid.axes]
 
@@ -1511,11 +1514,14 @@ def failed_data(exc, tag=""):
     optimizer then discards that design on its own rather than taking an exploded value seriously;
     one -69 dB value had stood as the "best" for nine generations.
 
-    Set OPENEM_NB_DIVERGED_RAISE=1 to restore raising. The in-job assembly path
-    (simdata.DIVERGENCE) has no ours in hand and still raises.
+    This is for the optimizations in notebooks that are written for the client. A simulation of
+    :mod:`openem.em` raises: there nobody expects zeros for a run that failed. So does any other with
+    OPENEM_NB_DIVERGED_RAISE=1, and the in-job assembly path (simdata.DIVERGENCE), which has no ours
+    in hand.
     """
     ours = getattr(exc, "ours", None)
-    if os.environ.get("OPENEM_NB_DIVERGED_RAISE") == "1" or ours is None:
+    own = is_own(getattr(exc, "sim", None))
+    if os.environ.get("OPENEM_NB_DIVERGED_RAISE") == "1" or ours is None or own:
         raise exc
     keys = getattr(ours, "files", None)
     if keys is None:

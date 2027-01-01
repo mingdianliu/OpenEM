@@ -1418,6 +1418,10 @@ class Scene:
     #: The time that goes with a plane wave of a fixed angle; ``None`` for the ordinary one.
     tilt: Tilt | None = None
 
+    #: Whether lumped elements in the scene hold energy (inductors, capacitors): a run goes on until
+    #: that has decayed as well (:mod:`openem.shutoff`).
+    stores: bool = False
+
     sources: list[PlaneWaveSource] = field(default_factory=list)
     tfsf_sources: list[TFSFSource] = field(default_factory=list)
     dipoles: list[PointDipole] = field(default_factory=list)

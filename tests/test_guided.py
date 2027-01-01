@@ -206,6 +206,16 @@ def test_a_run_carries_the_mode_from_the_source_to_the_monitor(monkeypatch):
     np.testing.assert_allclose(alone.n_complex.values, data["amps"].n_complex.values, rtol=1e-10)
 
 
+def test_a_background_that_conducts_is_refused():
+    sim = em.Simulation(
+        size=(1, 1, 1), medium=em.PECMedium(), run_time=1e-13, grid_spec=em.GridSpec.uniform(dl=0.1),
+        structures=[em.Structure(geometry=em.Box(size=(0.6, 0.4, em.inf)), medium=em.Medium())])
+    solver = em.ModeSolver(simulation=sim, plane=em.Box(size=(1, 1, 0)), mode_spec=em.ModeSpec(),
+                           freqs=[6e14])
+    with pytest.raises(NotImplementedError, match="background of the simulation is a conductor"):
+        solver.solve()
+
+
 # --- the order of the modes, fewer frequencies, and what a monitor keeps ---------------------------
 
 BAND = np.linspace(1.8e14, 2.1e14, 7)

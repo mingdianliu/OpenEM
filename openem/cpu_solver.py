@@ -954,6 +954,8 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
     vols = [np.asarray(v, dtype=np.float64).astype(F32) for v in sc.grid.yee_dual_volumes()]
     eps32 = [np.asarray(a, dtype=np.float64).astype(F32)
              for a in (sc.eps_ex, sc.eps_ey, sc.eps_ez)]
+    held = [(t, shutoff_mod.pole_weights(t.am1, t.b, vols[c].reshape(-1)[t.cells][t.owner], n_total))
+            for c, t in poles.items()] if sc.stores else []
     trace: list = []
 
     w1 = np.empty((nx, ny, nz), kind)
@@ -1129,6 +1131,9 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
         """The three early-termination criteria on the state after ``step`` steps."""
         m_e2 = sum(_sum2(v, a) for v, a in zip(vols, e))
         w_e = sum(_sum2(v * ep, a) for v, ep, a in zip(vols, eps32, e))
+        if sc.stores:
+            w_e += sum(float(np.sum(w * np.abs(t.p) ** 2, dtype=np.float64)) for t, w in held)
+            m_e2 = w_e
         w_h = sum(_sum2(v, a) for v, a in zip(vols, h))
         m_u = 0.5 * (cpml.EPSILON_0 * w_e + cpml.MU_0 * w_h)
         if planes and not cplx:            # as solver._run_bloch: complex runs go without it

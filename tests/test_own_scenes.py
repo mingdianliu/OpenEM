@@ -326,11 +326,12 @@ def resistors(lib):
 
 
 def networks(lib):
-    """Circuits whose reactances are some ten ohms at 200 THz, one inside the block."""
-    values = dict(resistance=40, inductance=2e-14, capacitance=1e-17)
+    """Circuits whose reactances are some ten ohms at 200 THz, one inside the block. No inductance
+    stands alone in a branch: the client gives such a one a small loss, which OpenEM leaves out."""
+    values = dict(resistance=40, capacitance=1e-17)
     return _simulation(lib, lumped_elements=[
         lib.LinearLumpedElement(center=(0.06, 0, 0.12), size=(0.2, 0.3, 0), voltage_axis=1, name="a",
-                                network=lib.RLCNetwork(**values)),
+                                network=lib.RLCNetwork(inductance=2e-14, **values)),
         lib.LinearLumpedElement(center=(0.4, 0.31, -0.5), size=(0, 0.2, 0.4), voltage_axis=2, name="b",
                                 network=lib.RLCNetwork(network_topology="parallel", **values))])
 

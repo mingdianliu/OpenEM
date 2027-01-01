@@ -121,6 +121,98 @@ def _sheet_faces(k: int, boxes: list) -> tuple[list, list] | None:
     return snap, edge
 
 
+def _without_joints(faces: tuple, lo, hi, odd: list) -> tuple:
+    """The result of :func:`_sheet_faces` for the sheet ``[lo, hi]`` without the faces beyond which
+    one of the sheets of another outline ``odd`` carries on (a line that runs into a taper)."""
+    n = next(d for d in range(3) if hi[d] == lo[d])
+    near = 1e-6 * max(hi[d] - lo[d] for d in range(3))
+    shapes = [(shape, True) for shape in odd if shape is not None]
+    out = []
+    for part in faces:
+        out.append(list(part))
+        for d in (d for d in range(3) if d != n):
+            t = 3 - n - d
+            free = list(part[d])
+            for side in (0, 1):
+                points = np.empty((3, 3))
+                points[:, n] = lo[n]
+                points[:, d] = (lo[d] - near, hi[d] + near)[side]
+                points[:, t] = lo[t] + (hi[t] - lo[t]) * np.array([0.1, 0.5, 0.9])
+                free[side] = free[side] and not _in_metal(points, shapes, n)
+            out[-1][d] = tuple(free)
+    return tuple(out)
+
+
+def _outlines(geometry) -> list:
+    """The outlines ``[(u, v), ...]`` of the polygons a shape is made of."""
+    if is_a(geometry, "PolySlab"):
+        return [np.asarray(geometry.vertices, dtype=np.float64)]
+    if is_a(geometry, "ClipOperation"):
+        return _outlines(geometry.geometry_a) + _outlines(geometry.geometry_b)
+    return []
+
+
+def _flat_axis(geometry) -> int | None:
+    lo, hi = geometry.bounds
+    flat = [d for d in range(3) if hi[d] == lo[d]]
+    return flat[0] if len(flat) == 1 else None
+
+
+def _sides_of(geometry, n: int) -> list:
+    """The sides of a flat shape across axis ``n`` that run along a grid axis and have the shape on
+    one side of them only, as ``(d, position, side, points)``: the side is a line of constant
+    ``d``, ``side`` is +1 when the shape lies above it, and ``points`` are three points along the
+    side, a little beyond it."""
+    lo, hi = geometry.bounds
+    near = 1e-6 * max(hi[d] - lo[d] for d in range(3))
+    axes = [d for d in range(3) if d != n]
+    out = []
+    for outline in _outlines(geometry):
+        for p, q in zip(outline, np.roll(outline, -1, axis=0)):
+            along = np.abs(q - p) > near
+            if along.sum() != 1:
+                continue                                   # a slanted side, or a doubled point
+            i = int(np.argmin(along))
+            points = np.empty((2, 3, 3))
+            points[..., n] = lo[n]
+            points[..., axes[1 - i]] = p[1 - i] + (q[1 - i] - p[1 - i]) * np.array([0.1, 0.5, 0.9])
+            points[0, :, axes[i]], points[1, :, axes[i]] = p[i] - near, p[i] + near
+            below, above = (np.asarray(geometry.inside(*part.T)) for part in points)
+            if above.all() and not below.any():
+                out.append((axes[i], float(p[i]), +1, points[0]))
+            elif below.all() and not above.any():
+                out.append((axes[i], float(p[i]), -1, points[1]))
+    return out
+
+
+def _flat_ends(geometry) -> tuple:
+    """Per axis whether the low and the high end of a body take a grid line. Those of a surface of
+    triangles do where the surface has a flat face there, and not where a round or a slanted side
+    only comes that far: a line at such a point gains nothing, and beside the edge of something
+    else it makes cells that are far too small."""
+    if not is_a(geometry, "TriangleMesh"):
+        return ((True, True),) * 3
+    corners = np.asarray(geometry.triangles, dtype=np.float64).reshape(-1, 3, 3)
+    ends = np.array(geometry.bounds, dtype=np.float64)
+    near = 1e-9 * float((ends[1] - ends[0]).max())
+    return tuple(tuple(bool((np.abs(corners[:, :, d] - end) <= near).all(axis=1).any())
+                       for end in ends[:, d]) for d in range(3))
+
+
+def _in_metal(points: np.ndarray, shapes: list, n: int) -> bool:
+    """Whether all ``points``, in a plane across axis ``n``, lie in a conductor. ``shapes`` holds
+    ``(geometry, whether it conducts)``, each one over those before it."""
+    metal = np.zeros(len(points), dtype=bool)
+    for shape, conducts in shapes:
+        lo, hi = shape.bounds
+        near = 1e-9 * max(1.0, abs(lo[n]), abs(hi[n]))
+        if lo[n] - near <= points[0, n] <= hi[n] + near:
+            at = points.copy()
+            at[:, n] = np.clip(at[:, n], lo[n], hi[n])
+            metal[np.asarray(shape.inside(*at.T))] = conducts
+    return bool(metal.all())
+
+
 def _gaps(boxes: list, sheets: dict) -> list:
     """The gaps between two conducting sheets that lie in one plane and face each other with
     free edges, as ``(axis across the gap, low edge, high edge, low corner, high corner, k, m)``
@@ -231,7 +323,8 @@ def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float 
         min_cells: least number of cells across a structure, by structure name: one number for
             all axes or one per axis (0 asks for nothing).
         edge_correction: apply the one-third rule at the free edges of perfectly conducting
-            sheets (boxes without thickness along one axis).
+            sheets: boxes without thickness along one axis, and polygons without thickness at
+            those of their sides that run along a grid axis.
         gap_cells: number of cells across a gap between two such sheets of one plane, at least
             2; the first and the last of them hold the two edges where the reach of an edge in
             such a cell puts them (:func:`openem.mesh.gap_cell`), which is a third of their
@@ -255,16 +348,38 @@ def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float 
     boxes = [tuple(np.asarray(b, dtype=np.float64) for b in st.geometry.bounds)
              if n is None and is_a(st.geometry, "Box") else None
              for st, n in zip(sim.structures, index)]
-    out, sheets = [], {}
+    # conducting sheets of another outline than a rectangle
+    odd = [st.geometry if n is None and boxes[k] is None and _flat_axis(st.geometry) is not None
+           else None for k, (st, n) in enumerate(zip(sim.structures, index))]
+    shapes = [(st.geometry, n is None) for st, n in zip(sim.structures, index)] if any(odd) else []
+    out, sheets, sides = [], {}, []
     for k, (st, n) in enumerate(zip(sim.structures, index)):
         lo, hi = st.geometry.bounds
         step = None if n is None else C_UM / (freq_max * n * cells_per_wavelength)
         faces = None
         if edge_correction and boxes[k] is not None and is_pec_like(st.medium):
             faces = _sheet_faces(k, boxes)
+            if faces is not None and any(odd):
+                faces = _without_joints(faces, lo, hi, odd)
         if faces is not None:
             sheets[k] = faces
-        snap, edge = faces if faces is not None else (True, False)
+        snap, edge = faces if faces is not None else (_flat_ends(st.geometry), False)
+        if odd[k] is not None:
+            # a line in its plane, and at its straight sides; none at the ends of a slanted or a
+            # round one
+            flat = _flat_axis(st.geometry)
+            snap, edge = tuple(d == flat for d in range(3)), False
+            thin = edge_correction and is_pec_like(st.medium)
+            for d, at, side, beyond in _sides_of(st.geometry, flat):
+                if _in_metal(beyond, shapes, flat):
+                    continue                               # the metal goes on there
+                low, high = list(lo), list(hi)
+                (low if side > 0 else high)[d] = at
+                face = [(False, False)] * 3
+                face[d] = (side > 0, side < 0)
+                sides.append(mesh.Region(low, high, snap=face, conductor=True,
+                                         edge=face if thin else False,
+                                         name=st.name or f"structures[{k}]"))
         out.append(mesh.Region(lo, hi, step=step, cells=min_cells.get(st.name, 0), snap=snap,
                                conductor=n is None, edge=edge,
                                name=st.name or f"structures[{k}]"))
@@ -278,7 +393,7 @@ def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float 
         out.append(mesh.Region(gap["lo"], gap["hi"], step=step, snap=False,
                                edge_cell=(gap["axis"], gap["cell"], gap["inset"]),
                                name="gap between {} and {}".format(*gap["between"])))
-    return out
+    return out + sides
 
 
 def _bridged(d: int, lo, hi, bridges: list) -> bool:
@@ -286,7 +401,7 @@ def _bridged(d: int, lo, hi, bridges: list) -> bool:
     the gap ``[lo, hi]`` across axis ``d`` to the other."""
     tol = 1e-6 * (hi[d] - lo[d])
     for r in bridges:
-        if abs(r.lo[d] - lo[d]) <= tol and abs(r.hi[d] - hi[d]) <= tol \
+        if r.step is None and abs(r.lo[d] - lo[d]) <= tol and abs(r.hi[d] - hi[d]) <= tol \
                 and all(r.lo[t] <= hi[t] and r.hi[t] >= lo[t] for t in range(3) if t != d):
             return True
     return False

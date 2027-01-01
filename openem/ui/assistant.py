@@ -452,7 +452,8 @@ def result_tools(folder, plot=None) -> tuple[list, dict]:
         _tool("get_overview",
               "The summary of the run: ports, frequency range, the dips of each reflection "
               "coefficient with their -10 dB bands, the lowest reflection and the input "
-              "impedance there, and the monitors, with the directivity, gain, efficiency and "
+              "impedance there (of a lumped port; a wave port has none), and the monitors, with the "
+              "directivity, gain, efficiency and "
               "beamwidths of every far_field monitor.", {}),
         _tool("get_curve",
               "Values of one port quantity at evenly spaced frequencies of a range.",

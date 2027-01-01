@@ -81,10 +81,19 @@ def test_gain_must_be_asked_for():
 
 
 def test_a_medium_from_its_index():
-    for n, k in ((1.5, 0.1), (0.2, 3.0), (0.2, 0.0), (0.05, 11.0)):
+    for n, k, kind in ((1.5, 0.1, em.Medium), (0.2, 3.0, em.Drude), (0.05, 11.0, em.Drude),
+                       (0.2, 0.0, em.Lorentz), (0.0, 3.0, em.Lorentz), (1e-4, 3.0, em.Lorentz)):
         medium = em.medium_from_nk(n=n, k=k, freq=2e14)
-        assert medium.eps_model(2e14) == pytest.approx(complex(n, k) ** 2, rel=1e-12)
-        assert isinstance(medium, em.Medium if n**2 - k**2 >= 1 else em.Lorentz)
+        assert isinstance(medium, kind)
+        assert medium.eps_model(2e14) == pytest.approx(complex(n, k) ** 2, rel=1e-9)
+        if kind is not em.Medium:            # below 1 it goes as that of free charges, all over the band
+            for other in (1.5e14, 2.5e14):
+                assert medium.eps_model(other) - 1 == pytest.approx(
+                    (medium.eps_model(2e14) - 1) * (2e14 / other) ** 2, rel=0.1)
+    gain = em.medium_from_nk(n=0.2, k=-3.0, freq=2e14, allow_gain=True)
+    assert gain.eps_model(2e14) == pytest.approx(complex(0.2, -3) ** 2, rel=1e-9)
+    with pytest.raises(ValueError, match="free charges"):
+        em.Drude.from_nk(n=1.5, k=0.1, freq=2e14)
 
 
 def test_a_band_that_the_sources_leave():

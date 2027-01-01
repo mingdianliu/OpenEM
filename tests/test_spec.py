@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from openem import spec as sp
+from openem.nb import backend
 from openem.scene import waves
 
 
@@ -100,6 +101,8 @@ def _broken(change):
     (lambda d: d.update(boundaries={"x": "open"}), "boundaries.x[0] must be one of"),
     (lambda d: d.update(boundaries={"x": ["periodic", "pml"]}), "periodic on both sides"),
     (lambda d: d["mesh"].update(min_cells={"board": 3}), "not among the named objects"),
+    (lambda d: d["mesh"].update(min_cells=3), "mesh.min_cells goes by objects"),
+    (lambda d: d["mesh"].update(max_step=0.1), "mesh.max_step goes by objects"),
     (lambda d: d["mesh"].update(cells_per_wavelength=2), "at least 4"),
     (lambda d: d["mesh"].update(edge_correction="yes"), "edge_correction must be true or false"),
     (lambda d: d["mesh"].update(gap_cells=1), 'gap_cells must be "auto" or a whole number'),
@@ -529,8 +532,8 @@ def test_the_mesh_advice_counts_the_cells_across_a_round_cavity():
 
     round_ = [w for w in sp.build(cavity()).warnings if "round cavity" in w]
     assert len(round_) == 1 and round_[0].startswith("mesh: 'cavity' is a round cavity in metal")
-    assert round_[0].endswith('Set mesh.min_cells to {"cavity": [76, 76, 0]} to bring that to 1 %.')
-    assert not [w for w in sp.build(cavity([76, 76, 0])).warnings if "round cavity" in w]
+    assert round_[0].endswith('or mesh.min_cells to {"cavity": [60, 60, 0]} to bring that to 1 %.')
+    assert not [w for w in sp.build(cavity([60, 60, 0])).warnings if "round cavity" in w]
     # the same cylinder in a block of a dielectric is no cavity
     assert not [w for w in sp.build(cavity(material="fill")).warnings if "round cavity" in w]
 
@@ -763,54 +766,85 @@ def test_a_port_at_the_middle_of_a_thin_conductor_is_read_on_the_plane_it_is_tak
     assert tuple(monitor.center) == tuple(float(v) for v in b.ports[0].center)
 
 
-def test_a_face_on_a_block_of_metal_gets_a_sheet():
-    """A cavity cut into a block of metal: its floor and its ceiling are surfaces of the metal,
-    and the points of the grid on them would belong to the cavity, which is listed later."""
-    from openem import em
+def test_the_walls_of_a_cavity_are_conducting_where_they_are_drawn():
+    """A round cavity cut into a block of metal that is taller: its floor, its ceiling and no edge
+    between the two are conducting."""
+    from openem.scene import media
 
-    def cavity(block_height, shape="cylinder", more=()):
-        hole = ({"name": "cavity", "shape": "cylinder", "center": [0, 0, 7.5], "radius": 25,
-                 "length": 15, "axis": "z", "material": "fill"} if shape == "cylinder" else
-                {"name": "cavity", "shape": "box", "center": [0, 0, 7.5], "size": [40, 30, 15],
-                 "material": "fill"})
-        return {"unit": "mm", "frequency": {"min": 2, "max": 6, "unit": "GHz"},
-                "materials": {"fill": {"permittivity": 2.2}},
-                "objects": [{"name": "block", "shape": "box", "center": [0, 0, 7.5],
-                             "size": [60, 60, block_height], "material": "pec"}, *more, hole,
-                            {"name": "probe", "shape": "box", "center": [-10, 0, 2],
-                             "size": [0, 1, 2], "material": "pec"}],
-                "ports": [{"name": "1", "center": [-10, 0, 0.5], "size": [0, 1, 1],
-                           "voltage_axis": "z", "impedance": 50}],
-                "domain": {"center": [0, 0, 7.5], "size": [60, 60, block_height]},
-                "boundaries": {"x": "pec", "y": "pec", "z": "pec"}}
+    built = sp.build({
+        "unit": "mm", "frequency": {"min": 2, "max": 6, "unit": "GHz"},
+        "objects": [{"name": "block", "shape": "box", "center": [0, 0, 7.5], "size": [60, 60, 19],
+                     "material": "pec"},
+                    {"name": "cavity", "shape": "cylinder", "center": [0, 0, 7.5], "radius": 25,
+                     "length": 15, "axis": "z", "material": "air"}],
+        "ports": [{"name": "1", "center": [-10, 0, 0.5], "size": [0, 1, 1], "voltage_axis": "z"}],
+        "domain": {"center": [0, 0, 7.5], "size": [60, 60, 19]},
+        "boundaries": {"x": "pec", "y": "pec", "z": "pec"}})
+    assert not [n for n in built.notes + built.warnings if "metal of block" in n]
+    lines = [np.asarray(getattr(built.sim.grid.boundaries, a)) / 1e3 for a in "xyz"]
+    i, j = (int(np.argmin(abs(v))) for v in lines[:2])
+    ex = media.conducting_edges(media.pec_point_sample_sim(built.sim))[0][i, j]
+    np.testing.assert_array_equal(ex, (lines[2][:-1] < 1e-9) | (lines[2][:-1] > 15 - 1e-9))
 
-    def sheets(built):
-        return [tuple(np.round(np.ravel(s.geometry.bounds) / 1e3, 6)) for s in built.sim.structures
-                if isinstance(s.medium, em.PECMedium) and s.name is None]
 
-    # the block ends where the cavity ends: the walls of the domain close it, nothing is added
-    flush = sp.build(cavity(15))
-    assert sheets(flush) == [] and not [n for n in flush.notes if "metal sheet" in n]
-    # the block is taller: a sheet on the floor and one on the ceiling, placed after the cavity
-    deep = sp.build(cavity(19))
-    assert sorted(sheets(deep)) == [(-25, -25, 0, 25, 25, 0), (-25, -25, 15, 25, 25, 15)]
-    assert [s.name for s in deep.sim.structures] == ["block", "cavity", None, None, "probe"]
-    assert [n for n in deep.notes if n.startswith(
-        "cavity: its faces at z = 0, z = 15 mm lie on the metal of block; a metal sheet")]
-    z = np.asarray(deep.sim.grid.boundaries.z) / 1e3
-    assert np.isclose(z, 0.0, atol=1e-9).any() and np.isclose(z, 15.0, atol=1e-9).any()
-    # a box cut into the block has six such faces
-    assert len(sheets(sp.build(cavity(19, "box")))) == 6
-    # a hole through the floor, listed before the cavity: no sheet may close it, and the
-    # builder says what is left to do; the hole itself opens into the cavity and needs nothing
-    drilled = sp.build(cavity(19, more=[{
-        "name": "hole", "shape": "cylinder", "center": [10, 0, -1], "radius": 2, "length": 2,
-        "axis": "z", "material": "fill"}]))
-    assert sheets(drilled) == [(-25, -25, 15, 25, 25, 15)]
-    about = [w for w in drilled.warnings if "lies on the metal of block" in w]
-    assert len(about) == 1 and about[0].startswith("cavity: its face at z = 0 mm lies on")
-    # a board on a ground sheet is another matter: the sheet is the metal
-    assert sheets(sp.build(patch())) == []
+def test_a_body_drawn_by_its_surface():
+    """A pyramid of triangles: its bounds, its inside, and what is wrong with an open surface."""
+    corners = [[-2, -2, 0], [2, -2, 0], [2, 2, 0], [-2, 2, 0], [0, 0, 4]]
+    faces = [[0, 1, 2], [0, 2, 3], [0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]]
+    d = {"unit": "mm", "frequency": {"min": 2, "max": 6, "unit": "GHz"},
+         "objects": [{"name": "tip", "shape": "mesh", "vertices": corners, "faces": faces,
+                      "material": "pec"}],
+         "ports": [{"name": "1", "center": [0, 0, 5], "size": [0, 0, 2], "voltage_axis": "z"}],
+         "domain": {"padding": 5}}
+    built = sp.build(d)
+    shape = built.sim.structures[0].geometry
+    np.testing.assert_allclose(shape.bounds, [[-2e3, -2e3, 0], [2e3, 2e3, 4e3]])
+    at = np.array([[0.9, 0.9, 2.0], [1.1, 0.9, 2.0], [0, 0, 3.9]]).T * 1e3
+    np.testing.assert_array_equal(shape.inside(*at), [True, False, True])
+    # only the flat floor asks for a grid line, not the slanted sides or the tip
+    from openem.scene import meshing
+
+    assert meshing._flat_ends(shape) == ((False, False), (False, False), (True, False))
+    d["objects"][0]["faces"] = faces[:-1]
+    with pytest.raises(sp.SpecError, match="3 sides of its triangles .* close it"):
+        sp.normalize(d)
+    d["objects"][0]["faces"] = [*faces[:-1], [3, 0, 5]]
+    with pytest.raises(sp.SpecError, match="whole numbers from 0 to 4"):
+        sp.normalize(d)
+
+
+def test_a_metal_film_solved_inside(tmp_path, monkeypatch):
+    """What a film of two skin depths takes from a wave that meets it head on: 4 R / eta0 of its power, with
+    the resistance of a foil with nothing behind it. A perfect conductor with a surface resistance has the
+    one of a thick metal."""
+    sigma, t = 1e4, 0.1                                         # S/m, mm
+    d = {"unit": "mm", "frequency": {"min": 9, "max": 11, "points": 3, "unit": "GHz"},
+         "materials": {"film": {"conductivity": sigma, "solve_inside": True}},
+         "objects": [{"name": "film", "shape": "box", "center": [0, 0, 0], "size": [9, 9, t],
+                      "material": "film"}],
+         "sources": [{"type": "plane_wave", "axis": "z", "direction": "+", "position": -6,
+                      "polarization": "x"}],
+         "monitors": [{"name": n, "type": "flux", "center": [0, 0, z], "size": [9, 9, 0]}
+                      for n, z in (("before", -4), ("behind", 4))],
+         "domain": {"center": [0, 0, 0], "size": [3, 3, 16]},
+         "boundaries": {"x": "periodic", "y": "periodic", "z": "pml"},
+         "mesh": {"min_cells": {"film": [0, 0, 16]}}}
+    built = sp.build(d)
+    assert type(built.sim.structures[0].medium).__name__ == "Medium"
+    assert any("inside is part of the grid" in n and "skin depth is" in n for n in built.notes)
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path)
+    data = backend.run(built.sim, task_name="film", verbose=False)
+    flux = [float(data[n].flux.values[1]) for n in ("before", "behind")]
+    gamma = (1 + 1j) * np.sqrt(np.pi * 10e9 * 4e-7 * np.pi * sigma)
+    ohm = (gamma / sigma / np.tanh(gamma * t * 1e-3)).real
+    assert flux[0] - flux[1] == pytest.approx(4 * ohm / 376.730313668, rel=0.02)
+    d["objects"][0]["size"][2] = 0
+    with pytest.raises(sp.SpecError, match="no inside"):
+        sp.normalize(d)
+    d["materials"]["film"]["conductivity"] = 10.0
+    with pytest.raises(sp.SpecError, match="solve_inside asks for the field inside a body of metal"):
+        sp.normalize(d)
 
 
 def test_a_dipole_source_counts_as_a_part():
@@ -940,3 +974,21 @@ def test_an_order_that_starts_to_travel_in_the_band_is_warned_of():
     assert told(cell(30, lid="pec")) == []
     assert sp._order_starts({"x": (0.5, 0.03)}, 2.0, 1e9, 3e9) == [
         (pytest.approx(sp.C0 / 0.12), (-1,)), (pytest.approx(sp.C0 / 0.12), (0,))]
+
+
+def test_a_port_wider_than_the_wire_it_feeds_is_pointed_out():
+    """A square port as wide as a round wire hangs in the air at its corners, a fifth of its width: the
+    dipole's resistance comes out 8 ohm too high."""
+    def warned(side, **metal):
+        built = sp.build({
+            "unit": "mm", "frequency": {"min": 0.9, "max": 1.1, "points": 3, "unit": "GHz"},
+            "materials": {"wire": metal or {"conductivity": 5.8e7}},
+            "objects": [{"name": n, "shape": "cylinder", "center": [0, 0, s * 35.5], "radius": 1.5,
+                         "length": 70, "axis": "z", "material": "wire"} for n, s in (("up", 1), ("low", -1))],
+            "ports": [{"name": "feed", "center": [0, 0, 0], "size": [side, side, 1], "voltage_axis": "z"}],
+            "mesh": {"cells_per_wavelength": 10}})
+        return [w for w in built.warnings if w.startswith("port 'feed'")]
+
+    assert warned(2.1) == [] and warned(0) == []
+    wide = warned(3)
+    assert len(wide) == 2 and "of its width only" in wide[0]

@@ -123,6 +123,11 @@ chat-completions 接口：
 - **集总端口**（`openem.rf`）：跨在两个导体之间的电压源加串联电阻，微带线和贴片天线就是这样馈电的。
   `rf.solve` 给出 S 参数、输入阻抗和驻波比，并能导出 Touchstone 文件；`rf.solve_together` 在一次运行里
   同时激励多个端口，每个端口可以带自己的延时，阵列天线就是这样馈电的。
+- **波端口**（`openem.rf.WavePort`）：把矩形波导、圆波导、同轴线、微带线或共面线的一个模式直接送进结构，
+  S 参数以这个模式为参考，和集总端口可以用在同一个仿真里。`PortData.step_reflection` 由 S 参数算出阶跃
+  信号的反射和沿线的阻抗，用来找连接器、拐角这类不连续的位置。
+- **谐振**（`openem.resonance`）：由脉冲过后还在振荡的场找出谐振频率和 Q 值，谐振腔、光子晶体和微环都
+  可以用。
 - **网格生成**（`openem.mesh`、`openem.scene.meshing`）：每个界面上都有一条网格线，每种材料里按每波长多少格
   来定网格尺寸，薄层可以指定最少几格，相邻两格的尺寸比不超过 1.4；薄金属片的边缘附近，网格线的位置
   经过调整，让金属片在网格上的等效宽度和画的一样。
@@ -154,7 +159,7 @@ chat-completions 接口：
 | **边界** | `PML` / `StablePML`（CPML）、`Absorber`、`Periodic`、`BlochBoundary`、`PECBoundary`、`PMCBoundary`、镜像对称面（`symmetry`），以及只吸收一种波或一个模式的吸收面：外壁上的 `ABCBoundary` 和 `ModeABCBoundary`、区域内部的 `InternalAbsorber`，还有模式源周围的 `PECFrame` |
 | **源** | `PlaneWave`（正入射与斜入射；斜入射可以固定沿表面的波矢，也可以在整个频段里固定角度）、`ModeSource`（弯曲波导、和截面斜交的波导也可以）、`PointDipole`、`UniformCurrentSource`、`GaussianBeam`、`AstigmaticGaussianBeam`、`ThinLensBeam`、`TFSF`（任意角度，也可以放在分层介质里）、`CustomFieldSource`、`CustomCurrentSource`，这些源可以混着用 |
 | **集总元件** | `LumpedResistor`、`CoaxialLumpedResistor`，以及带 `RLCNetwork` 或 `AdmittanceNetwork` 的 `LinearLumpedElement` |
-| **端口** | 集总端口（`openem.rf.LumpedPort`）：S 参数、输入阻抗、Touchstone 导出 |
+| **端口** | 集总端口（`openem.rf.LumpedPort`），以及把波导、电缆或传输线的一个模式送进结构的波端口（`openem.rf.WavePort`，只用于 `openem.em` 的仿真），两种可以混用：S 参数、集总端口的输入阻抗、对阶跃或脉冲的响应、Touchstone 导出 |
 | **监视器** | `FluxMonitor`（面或盒）、`FluxTimeMonitor`、`FieldMonitor`、`FieldTimeMonitor`、`ModeMonitor`、`ModeSolverMonitor`、`ModeTimeMonitor`、`PermittivityMonitor`、`MediumMonitor`、`AuxFieldTimeMonitor`（自由载流子）、`DiffractionMonitor`、和光束的重叠（`GaussianOverlapMonitor`、`AstigmaticGaussianOverlapMonitor`、`ThinLensOverlapMonitor`）、一组散点上的场和介电常数（`PointCloudFieldMonitor`、`PointCloudPermittivityMonitor`）、`DipoleEmissionMonitor`，以及远场投影监视器（按角度、远处的平面、k 空间，还有 `DirectivityMonitor`；二维仿真也可以用） |
 | **梯度** | 用 `openem.em` 写的仿真由 OpenEM 自己的离散伴随求（`openem.gradient`）：凡是移动形状，或者改变介电常数、电导率、色散极点强度的参数，以及 `CustomMedium` 里的每个数值，都能求；目标函数可以由模式振幅、通量、点线面体上的场、衍射级次、端口的量（S 参数、电压、阻抗）和远场组成。`td.Simulation` 走 Tidy3D autograd 接口背后的伴随：介电常数、电导率、`CustomMedium` 的逐格像素，以及 `Box` / `Cylinder` / `PolySlab` / `GeometryGroup` 的几何参数 |
 
@@ -193,13 +198,13 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
 - **穿过过孔的微带线。** 一条 50 Ω 微带线经过孔换到地平面的另一面，频段 1 到 20 GHz。过孔周围的网格从
   0.2 mm 加密到 0.025 mm，S 参数最多变化 0.021。端口是一小片电阻，它实际吸收的功率比按端口电压算出来的多
   （10 GHz 时两个端口合计多 0.8%，20 GHz 时多 2.3%）；把这部分算进去以后，端口没有收回的功率和穿出模型外
-  一圈封闭面的功率对得上，差值不超过可用功率的 0.44%。圆过孔按网格画成阶梯状，收敛很慢；换成边长为直径
-  0.85 倍的方柱就没有这个问题。
+  一圈封闭面的功率对得上，差值不超过可用功率的 0.44%。圆过孔在网格上是阶梯状的，收敛得和方柱一样快，
+  和边长为直径 0.85 倍的方柱相比，S 参数相差不到 0.012。
 - **真实金属的导体。** 壁面是铜时，矩形波导的衰减在 8–12 GHz 上和解析公式差不到 0.8%，谐振腔的 Q 值差
   不到 0.2%（两边都用频段中点的表面电阻）。圆柱腔的侧壁在网格上是阶梯状的，直径上 30 到 120 格时，两个
-  模式的 Q 值和解析公式都差不到 0.8%。同轴线的衰减在外导体内径上 36 格时偏低 5.0%，72 格时偏低 2.4%：
-  原因在阶梯画出来的那条线本身（阻抗偏高，内导体的损耗偏低）：用同一套网格上横截面的静场去算一段两端
-  短路的同轴线，谐振频率和 Q 值跟求解器相差不到 0.02%。
+  模式的 Q 值和解析公式都差不到 0.8%。同轴线的衰减在外导体内径上 36 格时偏低 2.9%，72 格时偏低 0.3%；
+  一段两端短路的同轴线，谐振频率和解析公式相差不到 0.06%。剩下的误差来自内导体：它画成台阶以后损耗偏低。
+  用同一套网格上横截面的静场去算这段线，Q 值和求解器相差不到 0.08%。
   50 Ω 微带线上，地板的损耗和实际线路（35 µm 铜箔）差不到
   6.4%。金属条的损耗主要看它的两条边缘，那里的电流靠铜箔的厚度才收得住：给了铜箔厚度（35 µm）以后，
   线宽方向 6 到 24 格时金属条的损耗和实际线路差不到 3.3%，整条线的导体损耗差不到 4.0%；两条这样的线
@@ -362,10 +367,15 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
   金属条的损耗照样偏低 34%–45%，特性阻抗比画成金属片时低 2%–8%，时间步还要短到原来的二分之一到六分之一；
   搭建时会提示改成带 `thickness` 的金属片。边缘在网格上是阶梯状的金属片，边缘仍然只有两个面的损耗。
   不沿网格的壁面在网格上是阶梯状的，只有轴线沿坐标轴的圆柱侧面做了修正；球面、圆锥面
-  和多边形的斜边，阶梯部分的损耗随电流方向不同，可能少算 17%，也可能多算 27%。阶梯画出来的圆导体，
-  电感也比光滑的大：同轴线在外导体内径上 36 格时阻抗偏高 3.7%、波速偏低 3.8%，72 格时是 1.8% 和 2.2%。
+  和多边形的斜边，阶梯部分的损耗随电流方向不同，可能少算 17%，也可能多算 27%。落在两条网格线之间
+  的平面壁，会画在离它较近的那条线上；圆的壁面最多相当于向外挪了 0.3 格：圆柱腔的 TE111 模，直径上
+  30 格时谐振频率偏低 1.3%。
   边界里写成 `pec` 的壁面没有损耗；正好画在坐标较大一侧那面壁上的金属片也没有损耗（那里的场由壁面
   定住了，搭建时会给出警告）：要算损耗的地板，画在坐标较小一侧的壁面上，或者离壁面至少一格。
+- **没有损耗的谐振，在默认的吸收边界下可能慢慢变大。** 吸收边界够不到的场会一直振荡，默认 12 层时，4 ns 里
+  可能增大约 3%。把吸收边界加到 30 层，或者改用 `StablePML`，就不会增长。
+- **关闭 subpixel 平均时，伸进吸收边界的窄条色散材料可能发散。** 要跑几万步才显出来。打开平均（默认就是
+  打开的），或者让它在吸收边界之前结束，就没有这个问题。
 - **大网格的准备时间长。** 把仿真里的对象变成材料数组这一步在处理器上做，每个仿真做一次：2.16 亿格
   大约一分钟（见 `benchmarks/README.md`）；要平均的圆形物体特别多时会更久。
 - **跑到几百万个时间步，场会在吸收层里慢慢变大。** 六个面都是吸收层、里面又没有任何电导率的区域里，脉冲过后
@@ -388,7 +398,7 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
 | [`docs/validation.md`](docs/validation.md) | 128 本 notebook 的逐本对照 |
 | [`docs/comparisons/`](docs/comparisons/) | 同一批对照的完整数据：6,003 个配对数字、1,125 张图，一本一页外加一份 JSON |
 | [`docs/performance.md`](docs/performance.md) | 每个例子的耗时（旁边列出 Tidy3D 的），以及完整运行的时间 |
-| [`validation/README.md`](validation/README.md) | 179 个传输线、电路、过孔、天线、金属壁面和整个频段上的损耗的算例对照解析公式、实测和功率守恒，其中 33 个还对照了 openEMS；42 次周期单元的运行（斜入射的平面波、相控阵单元、衍射级次）对照解析公式、一排单元和 openEMS；另有 64 次运行取自 openEMS 教程和 Tidy3D 例子网页上的结构 |
+| [`validation/README.md`](validation/README.md) | 179 个传输线、电路、过孔、天线、金属壁面和整个频段上的损耗的算例对照解析公式、实测和功率守恒，其中 33 个还对照了 openEMS；42 次周期单元的运行（斜入射的平面波、相控阵单元、衍射级次）对照解析公式、一排单元和 openEMS；另有 64 次运行取自 openEMS 教程和 Tidy3D 例子网页上的结构；按 COMSOL 公开页面上的尺寸写的 82 个结构，和页面结果的对比还在进行 |
 | [`evaluation/README.md`](evaluation/README.md) | 对话界面里的助手在 30 个任务上、用两个语言模型做的评测 |
 | [`benchmarks/README.md`](benchmarks/README.md) | 和 FDTDX、gprMax、openEMS、Meep 比每秒更新的格数，以及和显卡内存带宽的上限比 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 改求解器代码的规矩：金标准必须保持按位相同 |

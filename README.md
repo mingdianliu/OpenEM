@@ -143,6 +143,12 @@ The pieces behind the page also work on their own from Python:
   conductors, which is how a microstrip line or a patch antenna is fed. `rf.solve` returns
   S-parameters, input impedance and VSWR and writes Touchstone files; `rf.solve_together` drives
   several ports in one run, each with a delay of its own, which is how an antenna array is fed.
+- **Wave ports** (`openem.rf.WavePort`): a mode of a rectangular or round waveguide, a coaxial cable, a
+  microstrip or a coplanar line, sent into the structure, with the S-parameters relative to that mode.
+  They work beside lumped ports in one simulation. `PortData.step_reflection` turns S-parameters into the
+  reflection of a step and the impedance along the line, which shows where a connector or a bend reflects.
+- **Resonances** (`openem.resonance`): frequency and quality factor of the modes that still ring after the
+  pulse, in cavities, photonic crystals and ring resonators.
 - **A mesher** (`openem.mesh`, `openem.scene.meshing`): grid lines on every interface, a given number of
   cells per wavelength in each material, a least number of cells across thin layers, neighbouring
   cells that differ by at most a factor of 1.4, and grid lines placed around the edges of thin
@@ -181,7 +187,7 @@ The pieces behind the page also work on their own from Python:
 | **Boundaries** | `PML` / `StablePML` (CPML), `Absorber`, `Periodic`, `BlochBoundary`, `PECBoundary`, `PMCBoundary`, mirror `symmetry` planes, and absorbing planes for one wave or one mode: `ABCBoundary` and `ModeABCBoundary` on the outer walls, `InternalAbsorber` inside, and the `PECFrame` around a mode source |
 | **Sources** | `PlaneWave` (normal and oblique, with a fixed wave vector along the surface or with a fixed angle over the whole band), `ModeSource` (also in a bend, and in a waveguide that crosses its plane at an angle), `PointDipole`, `UniformCurrentSource`, `GaussianBeam`, `AstigmaticGaussianBeam`, `ThinLensBeam`, `TFSF` (at any angle, also in layers), `CustomFieldSource`, `CustomCurrentSource`, and any mix of them |
 | **Lumped elements** | `LumpedResistor`, `CoaxialLumpedResistor`, and `LinearLumpedElement` with an `RLCNetwork` or an `AdmittanceNetwork` |
-| **Ports** | lumped ports (`openem.rf.LumpedPort`): S-parameters, input impedance, Touchstone export |
+| **Ports** | lumped ports (`openem.rf.LumpedPort`) and wave ports that feed a mode of a waveguide, a cable or a line (`openem.rf.WavePort`, for simulations of `openem.em`), also mixed: S-parameters, input impedance of the lumped ones, the response to a step or a pulse, Touchstone export |
 | **Monitors** | `FluxMonitor` (plane or box), `FluxTimeMonitor`, `FieldMonitor`, `FieldTimeMonitor`, `ModeMonitor`, `ModeSolverMonitor`, `ModeTimeMonitor`, `PermittivityMonitor`, `MediumMonitor`, `AuxFieldTimeMonitor` (the free carriers), `DiffractionMonitor`, the overlap with a beam (`GaussianOverlapMonitor`, `AstigmaticGaussianOverlapMonitor`, `ThinLensOverlapMonitor`), clouds of points (`PointCloudFieldMonitor`, `PointCloudPermittivityMonitor`), `DipoleEmissionMonitor`, and field projection monitors (angles, a distant plane, k-space, and `DirectivityMonitor`; in two dimensions as well) |
 | **Gradients** | for `openem.em`, the discrete adjoint of OpenEM (`openem.gradient`): any parameter that moves a shape or changes a permittivity, a conductivity or the strength of a pole, and every value of a `CustomMedium`, for objectives made of mode amplitudes, fluxes, fields at points, on lines, planes and in volumes, diffraction orders, port quantities (S-parameters, voltages, impedances) and far fields. For a `td.Simulation`, the adjoint behind Tidy3D's autograd interface: permittivity, conductivity, `CustomMedium` pixels, and the parameters of `Box` / `Cylinder` / `PolySlab` / `GeometryGroup` |
 
@@ -236,17 +242,17 @@ about twenty-five minutes on one GPU.
   20 GHz. From cells of 0.2 mm around the via to cells of 0.025 mm the S-parameters move by 0.021.
   The power the ports do not get back leaves through a closed box around the model within 0.44 %
   of the available power, once the power is counted that the resistive sheets of the two ports
-  take beyond their voltage (0.8 % at 10 GHz, 2.3 % at 20 GHz). A round via drawn in the steps of
-  the grid converges slowly; a square post of 0.85 times its diameter does not.
+  take beyond their voltage (0.8 % at 10 GHz, 2.3 % at 20 GHz). A round via, which the grid draws
+  in steps, settles as fast, and is within 0.012 of a square post of 0.85 times its diameter.
 - **Conductors of a real metal.** With walls of copper, the attenuation of a rectangular
   waveguide is within 0.8 % of the closed form from 8 to 12 GHz and the quality factor of a
   cavity within 0.2 %, for the surface resistance of the middle of the band. A cylindrical
   cavity, whose side wall the grid draws in steps, is within 0.8 % in two modes with 30 to 120
-  cells across its diameter. The attenuation of a coaxial line comes out 5.0 % low with 36
-  cells across its hole and 2.4 % low with 72. That is the line as the steps draw it, with a
-  higher impedance and a rod that loses less: the static fields of its cross section on the
-  same grid give the resonance and the quality factor of a shorted section of it within 0.02 %
-  of the solver's.
+  cells across its diameter. The attenuation of a coaxial line comes out 2.9 % low with 36
+  cells across its hole and 0.3 % low with 72, and a shorted section of it resonates within
+  0.06 % of the closed form. What is left is the rod, which loses less in steps: the static
+  fields of the cross section on the same grid give the quality factor of that section within
+  0.08 % of the solver's.
   On a 50 Ω
   microstrip line the loss in the ground plane is within 6.4 % of that of the line as it is
   built. The loss in the strip hangs on its two rims, where the thickness of the foil stops the
@@ -485,12 +491,17 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   in steps keeps the loss of its faces alone. A wall that does not follow the grid is drawn in
   steps, and only the side of a cylinder along a grid axis is corrected for them: the stepped part
   of a sphere, a cone or a slanted side of a polygon loses between 17 % too little and 27 % too
-  much, depending on the direction of the current. A round conductor drawn in steps also has a
-  higher inductance than the smooth one: a coaxial line with 36 cells across its hole has an
-  impedance 3.7 % too high and a wave 3.8 % too slow, with 72 cells 1.8 % and 2.2 %. A wall named
-  `pec` in the boundaries has no loss, and neither has a metal sheet that lies on the upper of the
+  much, depending on the direction of the current. A flat wall between two grid lines is drawn on
+  the nearer one, and a round wall can act up to 0.3 cell farther out than it is drawn: the TE111
+  mode of a round cavity comes out 1.3 % low with 30 cells across it. A wall named `pec` in the boundaries has no loss, and neither has a metal sheet that lies on the upper of the
   two walls across it, where the wall holds the field; the builder warns. A plane that is to lose
   power lies on the lower wall, or a cell or more inside the domain.
+- **A resonance without loss can grow slowly behind a perfectly matched layer.** A field that no absorber
+  reaches keeps ringing, and with the default 12 layers it can gain about 3 % in 4 ns. 30 layers or a
+  `StablePML` stop that.
+- **Without subpixel averaging, a narrow dispersive body that runs into an absorbing layer can grow without
+  bound** after some ten thousand steps. It is stable with averaging, which is the default, and where the
+  body ends before the layer.
 - **Setting up a large grid takes long.** Turning the objects of a simulation into material
   arrays is done on the processor, once for a simulation: about a minute for 216 million cells
   (`benchmarks/README.md`), and longer than that where very many round shapes have to be averaged.
@@ -520,7 +531,7 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 | [`docs/validation.md`](docs/validation.md) | the 128-notebook comparison, one row per notebook |
 | [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 6,003 paired numbers and 1,125 figures, one page and one JSON file per notebook |
 | [`docs/performance.md`](docs/performance.md) | the time of every example beside that of Tidy3D, and the time of complete runs |
-| [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 42 runs of periodic cells (plane waves at an angle, phased-array cells, diffraction orders) against formulas, a row of cells and openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D |
+| [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 42 runs of periodic cells (plane waves at an angle, phased-array cells, diffraction orders) against formulas, a row of cells and openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D; models of 82 structures from the public pages of COMSOL, a comparison still in progress |
 | [`evaluation/README.md`](evaluation/README.md) | the assistant of the chat interface measured on 30 tasks with two language models |
 | [`benchmarks/README.md`](benchmarks/README.md) | throughput against FDTDX, gprMax, openEMS and Meep, and against the memory bandwidth of the card |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | the rule for changing solver code: the golden set must stay bit for bit identical |

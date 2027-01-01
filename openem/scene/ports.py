@@ -127,10 +127,9 @@ def apply(sim: td.Simulation, grid: Grid, mats, sigma: dict, the_plan: PortPlan,
         ValueError / NotImplementedError: a port that does not fit the grid or lands on cells
             that cannot take a lumped element (see :func:`openem.ports.check_cells`).
     """
-    if all(sigma[k] is None for k in E_KEYS):
-        sigma = {k: np.zeros(grid.shape, dtype=np.float64) for k in E_KEYS}
-    else:
-        sigma = {k: np.array(sigma[k], dtype=np.float64, copy=True) for k in E_KEYS}
+    # a component without loss has no table: a medium may conduct along one axis only
+    sigma = {k: np.zeros(grid.shape, dtype=np.float64) if sigma[k] is None
+             else np.array(sigma[k], dtype=np.float64, copy=True) for k in E_KEYS}
     dipoles: list[PointDipole] = []
     taken: dict[int, np.ndarray] = {0: np.empty(0, np.int64), 1: np.empty(0, np.int64),
                                     2: np.empty(0, np.int64)}

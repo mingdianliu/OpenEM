@@ -1,0 +1,214 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mingdian Liu
+"""Wave ports (openem.waveports): what is known in closed form of guides and cables."""
+import numpy as np
+import pytest
+
+from openem import em, rf, spec
+
+C0 = em.C_0
+A, B = 22860.0, 10160.0                     # WR-90, um
+FREQS = np.linspace(8.5e9, 11.5e9, 13)
+
+
+@pytest.fixture(autouse=True)
+def a_solver(monkeypatch, tmp_path):
+    """The solver on the processor where there is no CuPy, and the raw files of the runs out of the way."""
+    from openem.nb import backend
+    try:
+        import cupy  # noqa: F401
+    except ImportError:
+        monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path)
+
+
+def _walls():
+    pec = em.Boundary(minus=em.PECBoundary(), plus=em.PECBoundary())
+    pml = em.Boundary(minus=em.PML(), plus=em.PML())
+    return em.BoundarySpec(x=pec, y=pec, z=pml)
+
+
+def _guide(structures=(), cells=16, length=56000.0, high=7):
+    d = A / cells
+    return em.Simulation(
+        size=(A, B, length), structures=list(structures), run_time=20e-9, shutoff=1e-7,
+        boundary_spec=_walls(), grid_spec=em.GridSpec(
+            grid_x=em.UniformGrid(dl=d), grid_y=em.UniformGrid(dl=B / high), grid_z=em.UniformGrid(dl=d)))
+
+
+def _two(z=18000.0):
+    return [rf.WavePort(name="in", center=(0, 0, -z), size=(A, B, 0), direction="+"),
+            rf.WavePort(name="out", center=(0, 0, z), size=(A, B, 0), direction="-")]
+
+
+def _slab(freq, eps, thickness, distance):
+    """S11 and S21 (exp(+j w t)) of a slab across the guide, from planes ``distance`` in front of its
+    middle to the same distance behind it."""
+    k = 2 * np.pi * freq / C0
+    b0, b1 = np.sqrt(k ** 2 - (np.pi / A) ** 2), np.sqrt(eps * k ** 2 - (np.pi / A) ** 2)
+    g = (b0 - b1) / (b0 + b1)
+    p = np.exp(-1j * b1 * thickness)
+    there = np.exp(-1j * b0 * (distance - thickness / 2))
+    down = 1 - g ** 2 * p ** 2
+    return g * (1 - p ** 2) / down * there ** 2, (1 - g ** 2) * p / down * there ** 2
+
+
+def test_a_plate_across_a_hollow_guide():
+    plate = em.Structure(geometry=em.Box(size=(em.inf, em.inf, 5715.0)), medium=em.Medium(permittivity=2.5))
+    data = rf.solve(_guide([plate], cells=24), _two(), FREQS, verbose=False)
+    want = _slab(FREQS, 2.5, 5715.0, 18000.0)
+    assert np.max(np.abs(np.abs(data.s_param("in", "in")) - np.abs(want[0]))) < 0.02
+    assert np.max(np.abs(data.s_param("out", "in") - want[1])) < 0.1                  # the phase: the grid's
+    assert np.max(np.abs(np.abs(data.s_param("out", "in")) - np.abs(want[1]))) < 0.01
+    # nothing is lost, the two ends are alike, and the two ways through are one
+    assert np.max(np.abs(np.sum(np.abs(data.s) ** 2, axis=1) - 1)) < 2e-3
+    assert np.max(np.abs(data.s_param("in", "out") - data.s_param("out", "in"))) < 1e-3
+    assert np.max(np.abs(data.s_param("in", "in") - data.s_param("out", "out"))) < 2e-3
+    assert all(data.decayed.values()) and max(data.truncation.values()) < 0.01
+
+
+def test_an_empty_guide_and_its_file(tmp_path):
+    data = rf.solve(_guide(), _two(), FREQS, drive="in", verbose=False)
+    assert np.max(np.abs(data.s_param("in", "in"))) < 3e-3
+    assert np.max(np.abs(np.abs(data.s_param("out", "in")) - 1)) < 1e-3
+    assert np.all(np.isnan(data.s_param("in", "out")))
+    assert np.allclose(data.power_available("in"), 1.0, atol=0.02)
+    back = rf.PortData.load(data.save(tmp_path / "s.npz"))
+    assert back.ports == data.ports and np.allclose(back.s, data.s, equal_nan=True)
+    assert np.allclose(back.power_accepted("in"), data.power_accepted("in"))
+
+
+@pytest.mark.parametrize("high", [2, 3])
+def test_a_guide_of_a_few_cells_of_height(high):
+    """The height does not matter to the first mode, so a plane problem is a low guide."""
+    data = rf.solve(_guide(high=high), _two(), FREQS, drive="in", verbose=False)
+    assert np.max(np.abs(data.s_param("in", "in"))) < 3e-3
+    assert np.max(np.abs(np.abs(data.s_param("out", "in")) - 1)) < 1e-3
+    assert all(data.decayed.values())
+
+
+@pytest.mark.parametrize("conformal", [False, True])
+def test_a_round_guide_near_its_cut_off(conformal):
+    """TE11 of a round guide of 12 mm of radius from 5 % above its cut-off on: the modes of the ports are
+    those of the guide on this very grid, also where its wall is cut out of the cells."""
+    radius = 12.0
+    low = 1.8411838 * C0 * 1e-6 / (2 * np.pi * radius * 1e-3)
+    built = spec.build({
+        "title": "guide", "unit": "mm",
+        "frequency": {"min": 1.05 * low / 1e9, "max": 1.3 * low / 1e9, "unit": "GHz", "points": 9},
+        "objects": [{"name": "block", "shape": "box", "center": [0, 0, 0], "size": [60, 60, 200],
+                     "material": "pec"},
+                    {"name": "bore", "shape": "cylinder", "axis": "z", "center": [0, 0, 0], "radius": radius,
+                     "length": 200.0, "material": "air"}],
+        "ports": [{"name": name, "type": "wave", "center": [0, 0, z], "size": [25, 25, 0], "direction": d}
+                  for name, z, d in (("1", -12, "+"), ("2", 12, "-"))],
+        "domain": {"center": [0, 0, 0], "size": [25, 25, 24]},
+        "boundaries": {"x": "pec", "y": "pec", "z": "pml"}, "run": {"time": 12e-9},
+        "mesh": {"cells_per_wavelength": 10, "max_step": {"bore": 2.0}, "conformal": conformal}})
+    data = rf.solve(built.sim, built.ports, built.freqs, verbose=False)
+    assert np.max(np.abs(data.s_param("1", "1"))) < 0.02
+    through = data.s_param("2", "1")
+    assert np.max(np.abs(np.abs(through) - 1)) < 5e-3
+    if conformal:
+        beta = np.sqrt((2 * np.pi * built.freqs / C0 * 1e6) ** 2 - (1.8411838 / radius * 1e3) ** 2)
+        assert np.max(np.abs(np.angle(through * np.exp(1j * beta * 24e-3)))) < 0.05
+
+
+def test_a_cable_with_a_lumped_port_at_its_end():
+    """A square coaxial line, 1 mm in 3 mm, from a wave port to a resistor in the gap of a cell at its end:
+    the two kinds of ports see each other alike both ways, and no power is lost."""
+    metal = em.PECMedium()
+    line = em.Structure(geometry=em.Box.from_bounds((-500, -500, -30000), (500, 500, 11750)), medium=metal)
+    d = 250.0
+    sim = em.Simulation(
+        center=(0, 0, 0), size=(3000, 3000, 24000), structures=[line], run_time=3e-9, shutoff=1e-7,
+        boundary_spec=em.BoundarySpec(
+            x=em.Boundary(minus=em.PECBoundary(), plus=em.PECBoundary()),
+            y=em.Boundary(minus=em.PECBoundary(), plus=em.PECBoundary()),
+            z=em.Boundary(minus=em.PML(), plus=em.PECBoundary())), grid_spec=em.GridSpec.uniform(dl=d))
+    ports = [rf.WavePort(name="cable", center=(0, 0, -9000), size=(3000, 3000, 0), direction="+"),
+             rf.LumpedPort(name="load", center=(0, 0, 11875), size=(1000, 1000, 250), voltage_axis=2,
+                           impedance=60.0)]
+    freqs = np.linspace(2e9, 10e9, 9)
+    data = rf.solve(sim, ports, freqs, verbose=False)
+    assert np.max(np.abs(data.s_param("cable", "load") - data.s_param("load", "cable"))) < 5e-3
+    assert np.max(np.abs(np.sum(np.abs(data.s) ** 2, axis=1) - 1)) < 5e-3
+    assert np.min(np.abs(data.s_param("load", "cable"))) > 0.9
+
+
+def test_what_is_refused():
+    with pytest.raises(ValueError, match="a plane"):
+        rf.WavePort(name="p", center=(0, 0, 0), size=(1, 1, 1))
+    with pytest.raises(ValueError, match="direction"):
+        rf.WavePort(name="p", center=(0, 0, 0), size=(1, 1, 0), direction="in")
+    pulse = rf.default_source_time(FREQS)
+    sim = _guide()
+    with pytest.raises(ValueError, match="cells of the domain behind it"):
+        rf.attach(sim, _two(z=27000.0), drive="in", source_time=pulse, freqs=FREQS)
+    with pytest.raises(ValueError, match="freqs"):
+        rf.attach(sim, _two(), drive="in", source_time=pulse)
+    with pytest.raises(NotImplementedError, match="lumped"):
+        rf.attach(sim, _two(), drive=["in", "out"], source_time=pulse, freqs=FREQS)
+
+
+def _described(**more):
+    """A plate across a WR-90 guide, whose ends are the two wave ports."""
+    return {"unit": "mm", "frequency": {"min": 8.5, "max": 11.5, "points": 7, "unit": "GHz"},
+            "materials": {"plate": {"permittivity": 2.5}},
+            "objects": [{"name": "walls", "shape": "box", "center": [0, 0, 0], "size": [30, 16, 36],
+                         "material": "pec"},
+                        {"name": "hollow", "shape": "box", "center": [0, 0, 0], "size": [22.86, 10.16, 36],
+                         "material": "air"},
+                        {"name": "plate", "shape": "box", "center": [0, 0, 0], "size": [22.86, 10.16, 5.715],
+                         "material": "plate"}],
+            "ports": [{"name": "1", "type": "wave", "center": [0, 0, -18], "size": [22.86, 10.16, 0],
+                       "direction": "+"},
+                      {"name": "2", "type": "wave", "center": [0, 0, 18], "size": [22.86, 10.16, 0],
+                       "direction": "-"}],
+            "boundaries": {"x": "pec", "y": "pec", "z": "pml"}, "domain": {"padding": 0}, **more}
+
+
+def test_a_description_with_wave_ports():
+    built = spec.build(_described(drive="all"))
+    assert built.spec["objects"][0]["size"] == [30.0, 16.0, 36.0]                 # as it was given
+    lo, hi = built.sim.bounds
+    assert lo[2] < -18000 - 3000 and hi[2] > 18000 + 3000 and lo[0] == -15000.0
+    assert all(s.geometry.bounds[0][2] < lo[2] - 20000 for s in built.sim.structures[:2])
+    assert any("effective index is 0.63" in n for n in built.notes)
+    data = rf.solve(built.sim, built.ports, built.freqs, drive=built.drive, verbose=False)
+    want = _slab(built.freqs, 2.5, 5715.0, 18000.0)
+    assert np.max(np.abs(np.abs(data.s_param("1", "1")) - np.abs(want[0]))) < 0.02
+    assert np.max(np.abs(np.abs(data.s_param("2", "1")) - np.abs(want[1]))) < 0.01
+
+
+def test_what_a_description_refuses():
+    for change, words in (
+            ({"boundaries": {"x": "pec", "y": "pec", "z": "pec"}}, "pml"),
+            ({"frequency": {"min": 5, "max": 6, "points": 3, "unit": "GHz"}}, "cut off")):
+        with pytest.raises(spec.SpecError, match=words):
+            spec.build(_described(**change))
+    bad = _described()
+    bad["ports"][0]["size"] = [22.86, 10.16, 1]
+    with pytest.raises(spec.SpecError, match="a plane across the guide"):
+        spec.build(bad)
+
+
+def test_a_polygon_goes_on_behind_a_port():
+    line = {"shape": "polygon", "vertices": [[-1, 0], [1, 0], [1, 5], [3, 9], [-3, 9], [-1, 5]], "axis": "z",
+            "range": [0, 0], "material": "pec"}
+    more = spec._further(line, 1, 0, 0.0, 50.0)
+    lo, hi = spec.bounds(more)
+    assert lo.tolist() == [-3, -50, 0] and hi.tolist() == [3, 9, 0]
+    assert spec._further(line, 1, 1, 9.0, 50.0)["vertices"][-2:] == [[-3, 9], [-1, 5]]
+    assert spec._further(line, 0, 0, -3.0, 50.0) == line                # a corner there is no end of a guide
+
+
+def test_a_guide_that_ends_behind_its_port_goes_on_too():
+    """A cable drawn a little past the port, but not through the absorber, is no open end there."""
+    for rod in ({"shape": "cylinder", "center": [0, 0, 1], "radius": 1, "length": 8, "axis": "z"},
+                {"shape": "box", "center": [0, 0, 1], "size": [2, 2, 8]}):
+        rod["material"] = "pec"
+        lo, hi = spec.bounds(spec._further(rod, 2, 1, 4.0, 50.0))
+        assert lo[2] == -3 and hi[2] == 55
+        for at in (-4.0, 6.0):                      # one that lies behind the port, one that ends before it
+            assert spec._further(rod, 2, 1, at, 50.0) == rod

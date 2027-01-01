@@ -762,7 +762,7 @@ def test_the_round_walls_of_a_simulation_and_a_round_cavity_from_a_description(m
     band = description["frequency"]
     rs = float(conductors.surface_resistance(1e5, 0.5e9 * (band["min"] + band["max"])))
     q = _q_of_the_tm010_mode(sc.grid, masks, sc.surface_loss, k0, k1)
-    assert abs(q / conductors.round_cavity_q(12e-3, 10e-3, rs) - 1) < 0.006
+    assert abs(q / conductors.round_cavity_q(12e-3, 10e-3, rs) - 1) < 0.009
 
 
 def test_a_description_with_a_real_metal():

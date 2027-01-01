@@ -12,6 +12,7 @@ const HALF_PI = Math.PI / 2;
 /** Normal axis of a cut -> [a, b, n], the two axes drawn across and up in the cut viewer, then n. */
 const PLANE = [[1, 2, 0], [0, 2, 1], [0, 1, 2]];
 const ROUND = 48;                       // straight pieces of a circle
+const SMOOTH = 0.9;                     // two sides that turn by less (the cosine of the angle) make a curve
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -39,28 +40,26 @@ function rgb(color) {
   return [d[0] / 255, d[1] / 255, d[2] / 255];
 }
 
-/** Triangles of a polygon without holes, as indices into its points (ear clipping). */
-function triangulate(pts) {
-  const n = pts.length, idx = [...Array(n).keys()];
-  let area = 0;
-  for (let i = 0; i < n; i++) { const p = pts[i], q = pts[(i + 1) % n]; area += p[0] * q[1] - q[0] * p[1]; }
-  if (area < 0) idx.reverse();
-  const turn = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+/**
+ * The triangles that fill closed outlines, as triples of points. What lies inside an odd number of
+ * the outlines is filled, so an outline within another is a hole in it. The area is cut into strips
+ * at the heights of all corners: between two of them it is a row of trapezoids.
+ */
+function fillOutlines(loops) {
+  const heights = [...new Set(loops.flat().map((p) => p[1]))].sort((a, b) => a - b);
+  const sides = loops.flatMap((pts) => pts.map((p, i) => [p, pts[(i + 1) % pts.length]]));
+  const at = ([p, q], v) => p[0] + (v - p[1]) / (q[1] - p[1]) * (q[0] - p[0]);
   const out = [];
-  for (let guard = 0; idx.length > 3 && guard < 4 * n; guard++) {
-    let found = false;
-    for (let i = 0; i < idx.length && !found; i++) {
-      const i0 = idx[(i + idx.length - 1) % idx.length], i1 = idx[i], i2 = idx[(i + 1) % idx.length];
-      const a = pts[i0], b = pts[i1], c = pts[i2];
-      if (turn(a, b, c) <= 0) continue;                       // not a corner that sticks out
-      const holds = idx.some((j) => j !== i0 && j !== i1 && j !== i2
-        && turn(a, b, pts[j]) > 0 && turn(b, c, pts[j]) > 0 && turn(c, a, pts[j]) > 0);
-      if (holds) continue;
-      out.push(i0, i1, i2); idx.splice(i, 1); found = true;
+  for (let k = 0; k + 1 < heights.length; k++) {
+    const low = heights[k], high = heights[k + 1], mid = (low + high) / 2;
+    const ends = sides.filter(([p, q]) => (p[1] > mid) !== (q[1] > mid)).map((s) => [at(s, low), at(s, high)])
+      .sort((a, b) => a[0] + a[1] - b[0] - b[1]);
+    for (let i = 0; i + 1 < ends.length; i += 2) {
+      const [[a, d], [b, c]] = [ends[i], ends[i + 1]];
+      if (b > a) out.push([[a, low], [b, low], [c, high]]);
+      if (c > d) out.push([[a, low], [c, high], [d, high]]);
     }
-    if (!found) break;
   }
-  for (let i = 1; i + 1 < idx.length; i++) out.push(idx[0], idx[i], idx[i + 1]);
   return out;
 }
 
@@ -139,28 +138,46 @@ function cylinderShape(c, r, length, w, faces, edges) {
   });
 }
 
-/** A polygon in the plane of the two axes other than w (in the order of x, y, z), from r0 to r1 along w. */
-function prismShape(vertices, r0, r1, w, faces, edges) {
+/** A polygon in the plane of the two axes other than w (in the order of x, y, z), from r0 to r1 along
+ * w. The first outline is its rim, the others are holes. */
+function prismShape(loops, r0, r1, w, faces, edges) {
   const [p, q] = [0, 1, 2].filter((d) => d !== w);
   const lift = (v, at) => { const out = [0, 0, 0]; out[p] = v[0]; out[q] = v[1]; out[w] = at; return out; };
-  const tris = triangulate(vertices), n = vertices.length;
+  const tris = fillOutlines(loops);
   for (const [at, side] of r1 > r0 ? [[r0, -1], [r1, 1]] : [[r0, 1]]) {
-    for (let i = 0; i < tris.length; i += 3) {
-      faces.tri(lift(vertices[tris[i]], at), lift(vertices[tris[i + 1]], at), lift(vertices[tris[i + 2]], at), axisVec(w, side));
-    }
-    edges.loop(vertices.map((v) => lift(v, at)));
+    for (const tri of tris) faces.tri(...tri.map((v) => lift(v, at)), axisVec(w, side));
+    for (const loop of loops) edges.loop(loop.map((v) => lift(v, at)));
   }
   if (r1 <= r0) return;
-  vertices.forEach((v, i) => {
-    const u = vertices[(i + 1) % n], before = vertices[(i + n - 1) % n];
+  for (const loop of loops) loop.forEach((v, i) => {
+    const n = loop.length, u = loop[(i + 1) % n], before = loop[(i + n - 1) % n];
     const normal = [0, 0, 0], len = Math.hypot(u[0] - v[0], u[1] - v[1]) || 1;
     normal[p] = (u[1] - v[1]) / len; normal[q] = -(u[0] - v[0]) / len;
     faces.quad(lift(v, r0), lift(u, r0), lift(u, r1), lift(v, r1), normal);
     // an upright edge only where the outline turns a corner: a curve of many short sides has none
     const l0 = Math.hypot(v[0] - before[0], v[1] - before[1]) || 1;
     const bend = ((v[0] - before[0]) * (u[0] - v[0]) + (v[1] - before[1]) * (u[1] - v[1])) / (l0 * len);
-    if (bend < 0.9) edges.seg(lift(v, r0), lift(v, r1));
+    if (bend < SMOOTH) edges.seg(lift(v, r0), lift(v, r1));
   });
+}
+
+/** A closed surface of triangles: smooth where its triangles bend little, an edge where they fold. */
+function surfaceShape(points, triangles, faces, edges) {
+  const less = (a, b) => a.map((x, d) => x - b[d]);
+  const area = triangles.map(([i, j, k]) => cross(less(points[j], points[i]), less(points[k], points[i])));
+  const unit = area.map((v) => { const l = Math.hypot(...v) || 1; return v.map((x) => x / l); });
+  const around = points.map(() => []), beside = new Map();
+  triangles.forEach((tri, t) => tri.forEach((i, c) => {
+    const j = tri[(c + 1) % 3], key = i < j ? `${i} ${j}` : `${j} ${i}`;
+    around[i].push(t);
+    if (beside.has(key)) { if (dot(unit[t], unit[beside.get(key)]) < SMOOTH) edges.seg(points[i], points[j]); }
+    else beside.set(key, t);
+  }));
+  triangles.forEach((tri, t) => faces.tri(...tri.map((i) => points[i]), ...tri.map((i) => {
+    const sum = [0, 0, 0];
+    for (const s of around[i]) if (dot(unit[s], unit[t]) >= SMOOTH) area[s].forEach((x, d) => { sum[d] += x; });
+    return sum;
+  })));
 }
 
 // --- WebGL ------------------------------------------------------------------------------------------
@@ -225,8 +242,8 @@ export class View3D {
   /**
    * @param canvas   the canvas the model is drawn on
    * @param overlay  a canvas of the same place above it, for the names and the axes
-   * @param opts     css(name): a value of the style sheet; cutObject(o, a, b, n, pos, tol): what an
-   *                 object leaves on a cut; onHover(item or null)
+   * @param opts     css(name): a value of the style sheet; element: the colour of the lumped elements;
+   *                 cutObject(o, a, b, n, pos, tol): what an object leaves on a cut; onHover(item or null)
    */
   constructor(canvas, overlay, opts) {
     this.cv = canvas; this.ov = overlay; this.opts = opts;
@@ -390,8 +407,12 @@ export class View3D {
       if (o.shape === "box") thin = boxShape(to(o.lo), to(o.hi), faces, lines, tol / this.scale);
       else if (o.shape === "sphere") sphereShape(to(o.center), o.radius / this.scale, faces);
       else if (o.shape === "cylinder") cylinderShape(to(o.center), o.radius / this.scale, o.length / this.scale, w, faces, lines);
-      else prismShape(o.vertices.map((v) => { const [p, q] = [0, 1, 2].filter((d) => d !== w); return [(v[0] - this.centre[p]) / this.scale, (v[1] - this.centre[q]) / this.scale]; }),
-        (o.range[0] - this.centre[w]) / this.scale, (o.range[1] - this.centre[w]) / this.scale, w, faces, lines);
+      else if (o.shape === "mesh") surfaceShape(o.vertices.map(to), o.faces, faces, lines);
+      else {
+        const [p, q] = [0, 1, 2].filter((d) => d !== w), along = (x, d) => (x - this.centre[d]) / this.scale;
+        prismShape([o.vertices, ...(o.holes || [])].map((loop) => loop.map((v) => [along(v[0], p), along(v[1], q)])),
+          along(o.range[0], w), along(o.range[1], w), w, faces, lines);
+      }
       const id = item({ kind: "object", object: o, index });
       const color = o.metal ? this.tone.metal : rgb(this.colors(o.material));
       const centre = to(o.lo.map((x, d) => (x + o.hi[d]) / 2));
@@ -399,15 +420,27 @@ export class View3D {
       stroke(l0, { color: o.metal ? ink : mix(color, ink, 0.35), width: thin >= 2 ? 3 : 1.2, clip: true, id });
     });
 
-    // the ports: a sheet or a block between two conductors, or a line
-    for (const p of pv.ports) {
+    /** An arrow from a point along a direction, as long as the direction says. */
+    const arrow = (from, way) => {
+      const tip = from.map((x, k) => x + way[k]), size = Math.hypot(...way) || 1, d = way.findIndex((x) => x !== 0);
+      const side = cross(way, axisVec((d + 1) % 3)), len = Math.hypot(...side) || 1;
+      lines.seg(from, tip);
+      for (const s of [-1, 1]) lines.seg(tip, tip.map((x, k) => x - 0.04 * way[k] / size + s * 0.018 * side[k] / len));
+    };
+
+    // the lumped elements and the ports: a sheet or a block between two conductors, or a line. A wave
+    // port is the plane across its guide, with an arrow into the structure
+    const part = rgb(this.opts.element);
+    for (const [p, kind, color, text] of [...pv.elements.map((e) => [e, "element", part, this.opts.element]),
+      ...pv.ports.map((e) => [e, "port", port, css("--s2")])]) {
       const f0 = faces.count, l0 = lines.count;
       const lo = p.center.map((x, d) => x - p.size[d] / 2), hi = p.center.map((x, d) => x + p.size[d] / 2);
       const thin = boxShape(to(lo), to(hi), faces, lines, tol / this.scale);
-      const id = item({ kind: "port", port: p });
-      solid(f0, { color: port, alpha: 0.55, id, centre: to(p.center) });
-      stroke(l0, { color: port, width: thin >= 2 ? 4 : 1.6, clip: true, id });
-      this.labels.push({ at: to(hi), text: p.name, color: css("--s2") });
+      const id = item({ kind, [kind]: p });
+      solid(f0, { color, alpha: 0.55, id, centre: to(p.center) });
+      if (p.type === "wave") arrow(to(p.center), axisVec(p.size.indexOf(0), p.direction === "-" ? -0.14 : 0.14));
+      stroke(l0, { color, width: thin >= 2 ? 4 : 1.6, clip: true, id });
+      this.labels.push({ at: to(hi), text: p.name, color: text });
     }
 
     // the sources: a dipole is a small ball, a plane wave its plane across the domain and an arrow
@@ -428,10 +461,7 @@ export class View3D {
       stroke(l0, { color: port, width: 2.2 });
       const l1 = lines.count, th = (src.angle || 0) * Math.PI / 180, way = axisVec(d, (src.direction === "-" ? -1 : 1) * Math.cos(th));
       if (src.towards) way["xyz".indexOf(src.towards)] = Math.sin(th);
-      const from = mix(plane[0], plane[2], 0.5), tip = from.map((x, k) => x + 0.16 * way[k]);
-      const side = cross(way, axisVec((d + 1) % 3)), len = Math.hypot(...side) || 1;
-      lines.seg(from, tip);
-      for (const s of [-1, 1]) lines.seg(tip, tip.map((x, k) => x - 0.04 * way[k] + s * 0.018 * side[k] / len));
+      arrow(mix(plane[0], plane[2], 0.5), way.map((x) => 0.16 * x));
       stroke(l1, { color: port, width: 2.5 });
     }
 
@@ -499,8 +529,7 @@ export class View3D {
             const p0 = 2 * Math.PI * i / ROUND, p1 = 2 * Math.PI * (i + 1) / ROUND;
             faces.tri(at(sh.u, sh.v), at(sh.u + sh.r * Math.cos(p0), sh.v + sh.r * Math.sin(p0)), at(sh.u + sh.r * Math.cos(p1), sh.v + sh.r * Math.sin(p1)), normal);
           } else if (sh.kind === "poly") {
-            const tris = triangulate(sh.pts);
-            for (let i = 0; i < tris.length; i += 3) faces.tri(at(...sh.pts[tris[i]]), at(...sh.pts[tris[i + 1]]), at(...sh.pts[tris[i + 2]]), normal);
+            for (const tri of fillOutlines(sh.loops)) faces.tri(...tri.map((v) => at(...v)), normal);
           } else if (sh.kind === "line") lines.seg(at(sh.u0, sh.v0), at(sh.u1, sh.v1));
           const id = index + 1;                    // the objects come first in this.items
           if (faces.count > f0) this.caps.push({ first: f0, count: faces.count - f0, id, back: !sh.flat,

@@ -768,11 +768,8 @@ class Sampled(_Shape):
         return out
 
     def measure(self, vol: Volumes):
-        f, moment = raster.sampled_fraction(vol, self.inside)
-        lo, hi = vol.bounds()
-        # the first moment of the shape points across the interface; per unit length, not per
-        # half size of the volume
-        return f, _squares(moment / (0.5 * (hi - lo))), np.zeros(vol.n, dtype=bool)
+        f, normal = raster.sampled_fraction(vol, self.inside)
+        return f, _squares(normal), np.zeros(vol.n, dtype=bool)
 
     def _has(self, x, y, z, margin) -> np.ndarray:
         x, y, z = np.broadcast_arrays(x, y, z)

@@ -25,7 +25,8 @@ CASES = {
     ("across", "plane"): 0.02, ("hole", "orders"): 0.02, ("hole", "period"): 0.02,
     ("half", "mode"): 0.02, ("halves", "mode"): 0.02, ("across", "modes"): 0.005, ("several", "runs"): 0.02,
     ("leaning", "out"): 0.02, ("leaning", "back"): 0.02, ("covered", "mode"): 0.02,
-    ("halves", "side"): 0.02, ("half", "beside"): 0.02}
+    ("halves", "side"): 0.02, ("half", "beside"): 0.02, ("hole", "between"): 0.02,
+    ("permittivity", "between"): 0.005}
 
 
 def _structures(kind, p):
@@ -121,6 +122,8 @@ def _simulation(kind, objective, p):
         mode=td.ModeMonitor(mode_spec=td.ModeSpec(num_modes=1), name="mode", **side),
         modes=td.ModeMonitor(mode_spec=td.ModeSpec(num_modes=1), name="mode", **{**side, "freqs": BAND}),
         flux=td.FluxMonitor(name="flux", enable_adjoint=True, **side),
+        between=td.ModeMonitor(mode_spec=td.ModeSpec(num_modes=1), name="mode",    # two grid lines
+                               **{**side, "center": (0.825, 0, 0)}),
         side=td.ModeMonitor(mode_spec=td.ModeSpec(num_modes=1), name="mode",       # beside the plane
                             **{**side, "center": (0.8, 0.45, 0), "size": (0, 0.9, 1.4)}),
         beside=td.FieldMonitor(center=(0.8, 0.4, 0), size=(0, 0.4, 0.4), freqs=[F0], name="field"),
@@ -141,7 +144,7 @@ def _value(objective, data):
     import autograd.numpy as anp
 
     out = 0.0
-    if objective in ("mode", "side", "both"):
+    if objective in ("mode", "side", "both", "between"):
         out = out + anp.sum(anp.abs(data["mode"].amps.sel(direction="+").values) ** 2)
     if objective in ("out", "back"):
         way = "+" if objective == "out" else "-"
@@ -238,11 +241,13 @@ def test_metal_under_another_body(monkeypatch):
     assert held is None or not len(held)
 
 
+@pytest.mark.parametrize("part", [None, 0.25, 0.5])
 @pytest.mark.parametrize("symmetric", [False, True])
 @pytest.mark.parametrize("way", "+-")
-def test_the_transpose_of_a_mode_amplitude(monkeypatch, way, symmetric):
+def test_the_transpose_of_a_mode_amplitude(monkeypatch, way, symmetric, part):
     """What a current gives as the amplitude of a mode, the transposed currents give as the field at
-    its place. (The mode source that tidy3d writes gives it to a few per cent only.)"""
+    its place, also where the plane lies between two grid lines (``part`` of a cell behind one). (The
+    mode source that tidy3d writes gives it to a few per cent only.)"""
     import openem
     from openem import scene
     from openem.nb import field_adjoint
@@ -262,6 +267,10 @@ def test_the_transpose_of_a_mode_amplitude(monkeypatch, way, symmetric):
     place = dict(center=(0.6 * sign, 0, 0), size=(0, td.inf, 1.1))
     spec = td.ModeSpec(num_modes=1)
     dipole = td.PointDipole(center=(-0.7 * sign, 0, 0), source_time=pulse, polarization="Ey")
+    if part is not None:
+        lines = simulation(dipole, td.FluxMonitor(freqs=[F0], name="flux", **place)).grid.boundaries.x
+        first = int(np.searchsorted(lines, place["center"][0]))
+        place["center"] = (float(lines[first] + part * (lines[first + 1] - lines[first])), 0, 0)
     forwards = simulation(dipole, td.ModeMonitor(freqs=[F0], mode_spec=spec, name="mode", **place))
     amplitude = openem.run(forwards)["mode"].amps.sel(direction=way).values.item()
     run = field_adjoint.record(forwards, scene.from_simulation(forwards))

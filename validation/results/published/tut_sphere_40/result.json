@@ -11,16 +11,16 @@
   186
  ],
  "time_steps": 42486,
- "seconds": 91.37,
- "backward_max_error_db": 0.8912497554954999,
- "backward_rms_error_db": 0.44108818267902306,
- "backward_peak": 3.7810527962092237,
+ "seconds": 99.42,
+ "backward_max_error_db": 1.2134895195846709,
+ "backward_rms_error_db": 0.45308430586552334,
+ "backward_peak": 3.7314474493771077,
  "backward_peak_mie": 3.646466396410138,
- "backward_peak_ka": 1.0479225109758408,
- "forward_max_error_db": 0.7596274182785618,
- "total_max_error": 0.08035186116891269,
+ "backward_peak_ka": 1.0060056105368074,
+ "forward_max_error_db": 0.4595491631309267,
+ "total_max_error": 0.04729856492178608,
  "cut_hz": 500000000.0,
- "cut_max_error_db": 0.6112232319621749,
- "cut_rms_error_db": 0.4007822300175169,
- "empty_box_max": 5.416145236586669e-13
+ "cut_max_error_db": 0.27345371492767157,
+ "cut_rms_error_db": 0.16253319894338528,
+ "empty_box_max": 5.412866014696693e-13
 }

@@ -70,7 +70,7 @@ def preview(description: dict) -> dict:
         "absorber": {a: [float(x[0] - f[0]), float(f[-1] - x[-1])]
                      for a, x, f in zip("xyz", lines, full)},
         "objects": _objects(d),
-        "ports": d["ports"], "sources": d["sources"], "monitors": monitors,
+        "ports": d["ports"], "elements": d.get("elements", []), "sources": d["sources"], "monitors": monitors,
         "report": {
             "cells": rep["cells"], "total_cells": rep["total_cells"],
             "total_cells_with_absorber": rep["total_cells_with_absorber"],
@@ -111,6 +111,12 @@ def _thin(a: np.ndarray, axes, limit: int) -> tuple[np.ndarray, int]:
     return a[tuple(index)], step
 
 
+def _available(ports, name: str, freqs) -> np.ndarray:
+    """The power available from the driven port ``name`` at ``freqs``, in watts."""
+    table = np.broadcast_to(ports.power_available(name), ports.freqs.shape)
+    return np.interp(freqs, ports.freqs, table)
+
+
 def _far_fields(built, run_name: str, data, ports, saved: list, arrays: dict) -> None:
     """The radiation patterns of one run, for the page and for the results chat."""
     from openem import farfield
@@ -121,8 +127,8 @@ def _far_fields(built, run_name: str, data, ports, saved: list, arrays: dict) ->
         rows = []
         for freq, pat in zip(record["freqs"], patterns):
             available = accepted = None
-            if ports is not None and run_name in ports.v:
-                available = ports.power_available(run_name)
+            if ports is not None and run_name in ports.driven:
+                available = float(_available(ports, run_name, freq))
                 s = ports.s_param(run_name, run_name)
                 refl = np.interp(freq, ports.freqs, s.real) + 1j * np.interp(freq, ports.freqs, s.imag)
                 accepted = available * (1.0 - abs(refl) ** 2)
@@ -147,8 +153,8 @@ def _orders(md, key: str, arrays: dict, ports, run_name: str) -> dict:
     power = np.asarray(md.power.values, dtype=np.float64)                 # (orders, orders, f)
     theta = np.degrees(np.asarray(md.angles[0].values, dtype=np.float64))
     of = "wave"
-    if ports is not None and run_name in ports.v:
-        power = power / ports.power_available(run_name)
+    if ports is not None and run_name in ports.driven:
+        power = power / _available(ports, run_name, f)
         of = "port"
     first = np.asarray(md.Etheta.orders_x.values).astype(int)
     second = np.asarray(md.Etheta.orders_y.values).astype(int)
@@ -358,27 +364,31 @@ def results(folder) -> dict:
     data = _ports(folder)
     if data is not None:
         out["freq"] = data.freqs.tolist()
-        out["ports"] = [{"name": p.name, "impedance": float(p.impedance)} for p in data.ports]
-        out["driven"] = list(data.v)
+        out["ports"] = [{"name": p.name, "impedance": float(p.impedance),
+                         "wave": isinstance(p, rf.WavePort)} for p in data.ports]
+        out["driven"] = data.driven
         out["s"], out["z_in"], out["resonances"], out["voltage"] = [], {}, {}, {}
-        for inp in data.v:
+        for inp in data.driven:
             for outp in data.names:
                 s = data.s_param(outp, inp)
                 out["s"].append({"out": outp, "in": inp, "db": np.round(_db(s), 4).tolist(),
                                  "phase": np.round(np.degrees(np.angle(s)), 3).tolist()})
+            out["resonances"][inp] = rf.resonances(data.freqs, data.s_param(inp, inp))
+            out["voltage"][inp] = {"tail": data.tail[inp],
+                                   "truncation": _finite(data.truncation.get(inp)),
+                                   "decayed": bool(data.decayed.get(inp, False))}
+            if inp not in data.v:              # a wave port has neither a voltage nor an impedance
+                continue
             z = data.z_in(inp)
             out["z_in"][inp] = {"re": np.round(z.real, 4).tolist(),
                                 "im": np.round(z.imag, 4).tolist()}
-            out["resonances"][inp] = rf.resonances(data.freqs, data.s_param(inp, inp))
             t, v = data.voltage_time[inp]
             step = max(1, int(np.ceil(t.size / TIME_MAX)))
-            out["voltage"][inp] = {"t": t[::step].tolist(), "tail": data.tail[inp],
-                                   "truncation": _finite(data.truncation.get(inp)),
-                                   "decayed": bool(data.decayed.get(inp, False)),
-                                   # with a phase between cells the record is complex:
-                                   # its real part is the voltage of the pulse as drawn
-                                   "v": [np.real(row[::step]).astype(float).tolist()
-                                         for row in v]}
+            out["voltage"][inp].update(t=t[::step].tolist(),
+                                       # with a phase between cells the record is complex:
+                                       # its real part is the voltage of the pulse as drawn
+                                       v=[np.real(row[::step]).astype(float).tolist()
+                                          for row in v])
     listing = folder / "monitors.json"
     if listing.exists() and (folder / "monitors.npz").exists():
         with np.load(folder / "monitors.npz", allow_pickle=False) as z:
@@ -532,8 +542,8 @@ def feature(folder, quantity: str, port: str, other_port: str | None = None, f_m
     data = _ports(folder)
     if data is None:
         raise ValueError("this run has no ports")
-    if port not in data.v:
-        raise ValueError(f"port {port!r} was not driven; driven ports: {list(data.v)}")
+    if port not in data.driven:
+        raise ValueError(f"port {port!r} was not driven; driven ports: {data.driven}")
     out_port = port if other_port is None else other_port
     if out_port not in data.names:
         raise ValueError(f"no port {out_port!r}; the ports are {data.names}")
@@ -541,7 +551,7 @@ def feature(folder, quantity: str, port: str, other_port: str | None = None, f_m
     if quantity == "s_db":
         y = _db(data.s_param(out_port, port))
     elif quantity in ("resistance", "reactance"):
-        z = data.z_in(port)
+        z = _impedance(data, port)
         y = z.real if quantity == "resistance" else z.imag
     elif quantity == "vswr":
         g = np.abs(data.s_param(port, port))
@@ -702,23 +712,25 @@ def overview(folder) -> dict:
         out["frequency_range_hz"] = [float(data.freqs.min()), float(data.freqs.max())]
         out["frequency_points"] = int(data.freqs.size)
         out["ports"] = [{"name": p.name, "impedance_ohm": float(p.impedance),
-                         "driven": p.name in data.v} for p in data.ports]
+                         "type": "wave" if isinstance(p, rf.WavePort) else "lumped",
+                         "driven": p.name in data.driven} for p in data.ports]
         out["driven"] = {}
-        for name in data.v:
+        for name in data.driven:
             s = data.s_param(name, name)
             # the minimum between the samples, like the dips and the transmission below: two
             # runs whose minima lie within one step of the sweep still differ here
             f_low, db_low = _refine(data.freqs, _db(s), int(np.argmin(np.abs(s))), in_db=True)
-            z = data.z_in(name)
-            z_low = [float(np.interp(f_low, data.freqs, part)) for part in (z.real, z.imag)]
             entry = {
-                "lowest_reflection": {"frequency_hz": f_low, "s_db": db_low,
-                                      "input_impedance_ohm": z_low},
+                "lowest_reflection": {"frequency_hz": f_low, "s_db": db_low},
                 "dips_of_the_reflection": rf.resonances(data.freqs, s),
-                "voltage_left_at_the_end": data.tail[name],
+                "signal_left_at_the_end": data.tail[name],
                 "s_error_from_ending_early": _finite(data.truncation.get(name)),
                 "run_ended_by": ("field decay to the shutoff level"
                                  if data.decayed.get(name, False) else "run time")}
+            if name in data.v:
+                z = data.z_in(name)
+                entry["lowest_reflection"]["input_impedance_ohm"] = [
+                    float(np.interp(f_low, data.freqs, part)) for part in (z.real, z.imag)]
             note = rf.truncation_note(data.truncation.get(name, float("nan")),
                                       bool(data.decayed.get(name, False)))
             if note:
@@ -742,8 +754,8 @@ def _sweep(folder, port: str, other_port: str | None, f_min, f_max):
     data = _ports(folder)
     if data is None:
         raise ValueError("this run has no ports")
-    if port not in data.v:
-        raise ValueError(f"port {port!r} was not driven; driven ports: {list(data.v)}")
+    if port not in data.driven:
+        raise ValueError(f"port {port!r} was not driven; driven ports: {data.driven}")
     out_port = port if other_port is None else other_port
     if out_port not in data.names:
         raise ValueError(f"no port {out_port!r}; the ports are {data.names}")
@@ -753,6 +765,14 @@ def _sweep(folder, port: str, other_port: str | None, f_min, f_max):
     if not hi >= lo:
         raise ValueError(f"the range lies outside the sweep, {f.min():g} to {f.max():g} Hz")
     return data, out_port, lo, hi
+
+
+def _impedance(data, port: str) -> np.ndarray:
+    """The input impedance of a driven port; ``ValueError`` in words for a wave port."""
+    if port not in data.v:
+        raise ValueError(f"port {port!r} is a wave port: it feeds a mode of its guide and has no "
+                         "voltage, so no impedance; ask for s_db, s_phase_deg or vswr")
+    return data.z_in(port)
 
 
 def _quantity(data, quantity: str, port: str, out_port: str, at: np.ndarray) -> dict:
@@ -767,7 +787,7 @@ def _quantity(data, quantity: str, port: str, out_port: str, at: np.ndarray) -> 
     if quantity == "s_phase_deg":
         return {"s_phase_deg": np.degrees(np.angle(sample(data.s_param(out_port, port))))}
     if quantity in ("impedance", "resistance", "reactance"):
-        z = sample(data.z_in(port))
+        z = sample(_impedance(data, port))
         both = {"resistance_ohm": z.real, "reactance_ohm": z.imag}
         return both if quantity == "impedance" else {f"{quantity}_ohm": both[f"{quantity}_ohm"]}
     if quantity == "vswr":

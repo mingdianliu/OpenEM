@@ -349,6 +349,7 @@
  "c.stat.runs": "Runs (one per driven port)",
  "c.leg.metal": "conductor",
  "c.leg.port": "port",
+ "c.leg.element": "lumped element",
  "c.leg.source": "source",
  "c.leg.monitor": "monitor",
  "c.leg.pml": "absorbing layer",

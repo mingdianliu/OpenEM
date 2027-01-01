@@ -19,7 +19,7 @@ import time
 
 import numpy as np
 
-from validation import arrays, boards, circuits, conductors, lines, periodic
+from validation import arrays, boards, circuits, commercial, conductors, lines, periodic
 
 C0 = 299_792_458.0
 
@@ -86,6 +86,8 @@ def _describe(case: str, o: dict) -> dict:
     if case == "example":
         from validation import examples
         return getattr(examples, o.pop("which", "edge_fed_patch"))(**o)
+    if case == "commercial":
+        return commercial.describe(**o)
     if case == "waveguide_loss":
         return conductors.waveguide(o.pop("conductivity", 5.8e7), **o)
     if case == "coax_loss":
@@ -978,38 +980,43 @@ def example(out, which: str = "edge_fed_patch", **options) -> dict:
     return _save(out, result, **curves)
 
 
-def _tutorial_sphere(out, description: dict, options: dict) -> dict:
-    """The radar cross-section of the sphere against the Mie series, in every direction and at
-    every frequency of the description."""
+def scattered(out, description: dict, half: float, name: str) -> tuple:
+    """What an object sends out that stands in a plane wave. The plane wave of a description fills the
+    cross-section of the domain; here a box of the half side ``half`` (um) around the origin takes its
+    place, which holds the incident wave inside (a total-field / scattered-field source), and the far
+    field is that of what leaves the box.
+
+    Returns the built description, the far field (:class:`openem.farfield.Pattern`) at each of its
+    frequencies, the same for the box alone, the incident field in V/m at each frequency, and the
+    seconds."""
     from openem import em, farfield
     from openem import spec as sp
     from openem.nb import backend
-    from validation import tutorials
 
     out = pathlib.Path(out)
     out.mkdir(parents=True, exist_ok=True)
     built = sp.build(description)
     sim, freqs = built.sim, np.asarray(built.freqs)
-    wave = sim.sources[0]
-    half = 0.5e3 * tutorials.SPHERE_BOX                              # um
+    wave, axis = sim.sources[0], "xyz".index(description["sources"][0]["axis"])
     box = em.TFSF(center=(0, 0, 0), size=(2 * half,) * 3, source_time=wave.source_time,
-                  injection_axis=0, direction="+", pol_angle=wave.pol_angle)
+                  injection_axis=axis, direction=wave.direction, pol_angle=wave.pol_angle)
     # the far field of what leaves the box: its faces half way between the box and the absorber
     record, faces = sp.far_field_box("scattered", freqs, built.spec, -half * np.ones(3),
                                      half * np.ones(3), *(np.array(c) for c in sim.bounds), 1.0)
-    # the same box without the sphere: the incident wave itself, on a sheet across the box, and
-    # what little of it the box lets out, which is taken off the field around the sphere
-    sheet = em.FieldMonitor(center=(0, 0, 0), size=(0, half, half), freqs=list(freqs),
-                            name="incident")
+    # the same box without the object: the incident wave itself, on a sheet across the box, and
+    # what little of it the box lets out, which is taken off the field around the object
+    sheet = em.FieldMonitor(center=(0, 0, 0), size=tuple(0 if a == axis else half for a in range(3)),
+                            freqs=list(freqs), name="incident")
     backend.WORK_DIR = out / "work"
     t0 = time.time()
-    data = backend.run(sim.updated_copy(sources=[box], monitors=faces), task_name="sphere",
+    data = backend.run(sim.updated_copy(sources=[box], monitors=faces), task_name=name,
                        verbose=False)
     empty = backend.run(sim.updated_copy(sources=[box], structures=[],
                                          monitors=faces + [sheet]),
                         task_name="empty", verbose=False)
     seconds = time.time() - t0
-    incident = np.asarray(empty["incident"].Ez.mean(dim=("x", "y", "z")).values) * 1e6   # V/m
+    along = getattr(empty["incident"], "E" + description["sources"][0]["polarization"])
+    incident = np.asarray(along.mean(dim=("x", "y", "z")).values) * 1e6                  # V/m
     origin = np.asarray(record["origin"], dtype=float) * 1e-6
 
     def less(a: dict, b: dict) -> dict:
@@ -1019,6 +1026,18 @@ def _tutorial_sphere(out, description: dict, options: dict) -> dict:
     patterns = [farfield.pattern([less(a, b) for a, b in zip(with_it, without)], f, origin)
                 for with_it, without, f in zip(around, alone, freqs)]
     let_out = [farfield.pattern(without, f, origin) for without, f in zip(alone, freqs)]
+    return built, patterns, let_out, incident, seconds
+
+
+def _tutorial_sphere(out, description: dict, options: dict) -> dict:
+    """The radar cross-section of the sphere against the Mie series, in every direction and at
+    every frequency of the description."""
+    from openem import farfield
+    from validation import tutorials
+
+    built, patterns, let_out, incident, seconds = scattered(
+        out, description, 0.5e3 * tutorials.SPHERE_BOX, "sphere")
+    freqs = np.asarray(built.freqs)
     theta, phi = patterns[0].theta, patterns[0].phi
     grid_t, grid_p = np.meshgrid(theta, phi, indexing="ij")
     shadow = np.pi * (tutorials.SPHERE_RADIUS * 1e-3) ** 2
@@ -1301,32 +1320,19 @@ def cavity_q(out, conductivity: float = 5.8e7, **options) -> dict:
     return _save(out, result, freq=freqs, response=response)
 
 
-def round_cavity_q(out, conductivity: float = 1e5, **options) -> dict:
-    """Quality factor of a mode of a cylindrical cavity with walls of a real metal, against the
-    closed form: the TM010 mode, or with ``mode="te111"`` the TE111 mode.
-
-    The grid draws the side wall in steps, which moves the resonance by more than its width. A
-    first run therefore finds the resonance, with frequencies from 6 % below the closed form to
-    2 % above it, and a second run reads its width, with frequencies across the resonance.
-    """
+def resonance(out, description: dict, field: str, size, f_closed: float, q_closed: float) -> dict:
+    """The frequency and the quality factor of a mode of a closed cavity whose wall is drawn in steps,
+    which moves the resonance by more than its width. A first run finds the resonance, with
+    frequencies from 6 % below ``f_closed`` to 2 % above it, and a second run reads its width, with
+    frequencies across the resonance. ``field`` is the component the mode is seen in and ``size`` (um)
+    the box around the centre that is looked at."""
     from openem import em
 
-    from openem import spec as sp
-
     out = pathlib.Path(out)
-    description = describe("round_cavity_q", conductivity=conductivity, **options)
-    radius, height = (description["objects"][1][key] for key in ("radius", "length"))
-    k = sp.LENGTH[description["unit"]]
-    band = description["frequency"]
-    rs = float(conductors.surface_resistance(conductivity, 0.5e9 * (band["min"] + band["max"])))
-    mode = options.get("mode", "tm010")
-    q_closed = conductors.round_cavity_q(1e-3 * radius, 1e-3 * height, rs, mode)
-    f_closed = conductors.round_cavity_frequency(1e-3 * radius, 1e-3 * height, mode)
-    field = "Ez" if mode == "tm010" else "Ex"          # the one the dipole drives
 
     def look(folder, freqs):
-        probe = em.FieldMonitor(center=(0, 0, 0), size=(0.5 * radius * k, 0, 0.5 * height * k),
-                                freqs=list(freqs), fields=[field], colocate=False, name="probe")
+        probe = em.FieldMonitor(center=(0, 0, 0), size=tuple(size), freqs=list(freqs), fields=[field],
+                                colocate=False, name="probe")
         built, data, seconds = fields(description, folder, monitors=[probe])
         e = getattr(data["probe"], field)
         response = np.asarray(e.mean(dim=[c for c in e.dims if c != "f"]).values)
@@ -1339,15 +1345,34 @@ def round_cavity_q(out, conductivity: float = 1e5, **options) -> dict:
     if not freqs[0] < f_fit < freqs[-1]:
         raise RuntimeError(f"the resonance ({f_fit:.6g} Hz) is outside the frequencies of the "
                            f"second run ({freqs[0]:.6g} to {freqs[-1]:.6g} Hz)")
+    return {"built": built, "seconds": first_seconds + seconds, "freq": freqs, "response": response,
+            "f": f_fit, "q": q, "misfit": misfit, "f_first": f_first}
+
+
+def round_cavity_q(out, conductivity: float = 1e5, **options) -> dict:
+    """Quality factor of a mode of a cylindrical cavity with walls of a real metal, against the
+    closed form: the TM010 mode, or with ``mode="te111"`` the TE111 mode (:func:`resonance`)."""
+    from openem import spec as sp
+
+    description = describe("round_cavity_q", conductivity=conductivity, **options)
+    radius, height = (description["objects"][1][key] for key in ("radius", "length"))
+    k = sp.LENGTH[description["unit"]]
+    band = description["frequency"]
+    rs = float(conductors.surface_resistance(conductivity, 0.5e9 * (band["min"] + band["max"])))
+    mode = options.get("mode", "tm010")
+    q_closed = conductors.round_cavity_q(1e-3 * radius, 1e-3 * height, rs, mode)
+    f_closed = conductors.round_cavity_frequency(1e-3 * radius, 1e-3 * height, mode)
+    field = "Ez" if mode == "tm010" else "Ex"          # the one the dipole drives
+    got = resonance(out, description, field, (0.5 * radius * k, 0, 0.5 * height * k), f_closed, q_closed)
     result = {
         "case": "round_cavity_q", "conductivity": conductivity, "options": options,
-        **_grid(built), "seconds": round(first_seconds + seconds, 2),
+        **_grid(got["built"]), "seconds": round(got["seconds"], 2),
         "surface_resistance_ohm": rs,
-        "q": q, "q_closed_form": q_closed, "q_relative_error": q / q_closed - 1.0,
-        "resonance_hz": f_fit, "resonance_of_the_first_run_hz": f_first,
-        "resonance_closed_form_hz": f_closed, "fit_misfit": misfit,
+        "q": got["q"], "q_closed_form": q_closed, "q_relative_error": got["q"] / q_closed - 1.0,
+        "resonance_hz": got["f"], "resonance_of_the_first_run_hz": got["f_first"],
+        "resonance_closed_form_hz": f_closed, "fit_misfit": got["misfit"],
     }
-    return _save(out, result, freq=freqs, response=response)
+    return _save(out, result, freq=got["freq"], response=got["response"])
 
 
 def microstrip_loss(out, conductivity: float = 5.8e7, foil: float = 0.035, rim: bool = False,
@@ -1947,7 +1972,7 @@ CASES = {"sheen_filter": sheen_filter, "sheen_coupler": sheen_coupler,
          "round_cavity_q": round_cavity_q, "coax_loss": coax_loss,
          "coax_resonance": coax_resonance, "microstrip_loss": microstrip_loss,
          "coupled_loss": coupled_loss, "board_loss": board_loss, "board_q": board_q,
-         "plate_q": plate_q, **periodic.CASES}
+         "plate_q": plate_q, "commercial": commercial.commercial, **periodic.CASES}
 
 
 def run(case: str, out: str, **options) -> dict:

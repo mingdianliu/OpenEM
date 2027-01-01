@@ -313,6 +313,7 @@ document.querySelectorAll("#chat-tabs button").forEach((b) => b.addEventListener
 // The viewer: a cut through the model with the grid lines over it
 // ---------------------------------------------------------------------------------------------
 const DIELECTRIC = ["--s1", "--s3", "--s4", "#8b5cf6", "#0ea5b7", "#c2410c"];
+const ELEMENT = "#d6409f";                  // a lumped resistor, inductor or capacitor
 
 /** What a box-like thing (object, port, monitor) leaves on the cut: [] when the cut misses it. */
 function cutBox(lo, hi, a, b, n, pos, tol) {
@@ -321,6 +322,35 @@ function cutBox(lo, hi, a, b, n, pos, tol) {
   if (thinA && thinB) return [{ kind: "dot", u: lo[a], v: lo[b] }];
   if (thinA || thinB) return [{ kind: "line", u0: lo[a], v0: lo[b], u1: hi[a], v1: hi[b] }];
   return [{ kind: "rect", u0: lo[a], u1: hi[a], v0: lo[b], v1: hi[b], flat: hi[n] - lo[n] <= tol }];
+}
+
+/** Where a closed surface of triangles crosses the cut: closed outlines. */
+function cutSurface(o, a, b, n, pos) {
+  const section = (above) => {
+    const at = new Map(), links = new Map();         // of every crossed edge: the point, and the edges next to it
+    for (const face of o.faces) {
+      const ends = [];
+      for (let i = 0; i < 3; i++) {
+        const p = Math.min(face[i], face[(i + 1) % 3]), q = Math.max(face[i], face[(i + 1) % 3]);
+        const P = o.vertices[p], Q = o.vertices[q], key = `${p} ${q}`, f = (pos - P[n]) / (Q[n] - P[n]);
+        if (above(P[n]) === above(Q[n])) continue;
+        if (!at.has(key)) { at.set(key, [P[a] + f * (Q[a] - P[a]), P[b] + f * (Q[b] - P[b])]); links.set(key, []); }
+        ends.push(key);
+      }
+      if (ends.length) { links.get(ends[0]).push(ends[1]); links.get(ends[1]).push(ends[0]); }
+    }
+    const loops = [], seen = new Set();
+    for (const first of at.keys()) {
+      const loop = [];
+      for (let key = first; key !== undefined && !seen.has(key); key = links.get(key).find((k) => !seen.has(k))) {
+        seen.add(key); loop.push(at.get(key));
+      }
+      if (loop.length > 2) loops.push(loop);
+    }
+    return loops;
+  };
+  const loops = section((x) => x > pos);
+  return loops.length ? loops : section((x) => x >= pos);       // the cut touches the highest point
 }
 
 function cutObject(o, a, b, n, pos, tol) {
@@ -339,20 +369,24 @@ function cutObject(o, a, b, n, pos, tol) {
     return a === w ? [{ kind: "rect", u0: c[w] - half, u1: c[w] + half, v0: c[b] - hw, v1: c[b] + hw }]
       : [{ kind: "rect", u0: c[a] - hw, u1: c[a] + hw, v0: c[w] - half, v1: c[w] + half }];
   }
-  // polygon: its vertices lie in the plane of the two axes other than w, in the order of x, y, z
-  const [r0, r1] = o.range;
-  if (n === w) return pos >= r0 - tol && pos <= r1 + tol ? [{ kind: "poly", pts: o.vertices }] : [];
+  if (o.shape === "mesh") {
+    const loops = cutSurface(o, a, b, n, pos);
+    return loops.length ? [{ kind: "poly", loops }] : [];
+  }
+  // polygon: its corners lie in the plane of the two axes other than w, in the order of x, y, z
+  const [r0, r1] = o.range, loops = [o.vertices, ...(o.holes || [])];
+  if (n === w) return pos >= r0 - tol && pos <= r1 + tol ? [{ kind: "poly", loops, flat: r1 - r0 <= tol }] : [];
   const [p] = [0, 1, 2].filter((d) => d !== w);
   const along = n === p ? 0 : 1, other = 1 - along, hits = [];
-  for (let i = 0; i < o.vertices.length; i++) {
-    const A = o.vertices[i], B = o.vertices[(i + 1) % o.vertices.length];
+  for (const loop of loops) loop.forEach((A, i) => {
+    const B = loop[(i + 1) % loop.length];
     if ((A[along] > pos) !== (B[along] > pos)) hits.push(A[other] + ((pos - A[along]) / (B[along] - A[along])) * (B[other] - A[other]));
-  }
+  });
   hits.sort((x, y) => x - y);
-  const out = [];
+  const out = [], thin = r1 - r0 <= tol;
   for (let i = 0; i + 1 < hits.length; i += 2) {
-    out.push(a === w ? { kind: "rect", u0: r0, u1: r1, v0: hits[i], v1: hits[i + 1] }
-      : { kind: "rect", u0: hits[i], u1: hits[i + 1], v0: r0, v1: r1 });
+    const [u0, u1, v0, v1] = a === w ? [r0, r1, hits[i], hits[i + 1]] : [hits[i], hits[i + 1], r0, r1];
+    out.push({ kind: thin ? "line" : "rect", u0, u1, v0, v1 });
   }
   return out;
 }
@@ -463,7 +497,7 @@ class Viewer {
     g.beginPath();
     if (sh.kind === "rect") g.rect(this.X(sh.u0), this.Y(sh.v1), (sh.u1 - sh.u0) * this.view.s, (sh.v1 - sh.v0) * this.view.s);
     else if (sh.kind === "circle") g.arc(this.X(sh.u), this.Y(sh.v), sh.r * this.view.s, 0, 2 * Math.PI);
-    else if (sh.kind === "poly") { sh.pts.forEach(([u, v], i) => (i ? g.lineTo(this.X(u), this.Y(v)) : g.moveTo(this.X(u), this.Y(v)))); g.closePath(); }
+    else if (sh.kind === "poly") for (const loop of sh.loops) { loop.forEach(([u, v], i) => (i ? g.lineTo(this.X(u), this.Y(v)) : g.moveTo(this.X(u), this.Y(v)))); g.closePath(); }
     else if (sh.kind === "line") { g.moveTo(this.X(sh.u0), this.Y(sh.v0)); g.lineTo(this.X(sh.u1), this.Y(sh.v1)); }
     else g.arc(this.X(sh.u), this.Y(sh.v), 4, 0, 2 * Math.PI);
   }
@@ -473,8 +507,8 @@ class Viewer {
     this.path(g, sh);
     if (sh.kind === "line") { g.strokeStyle = color; g.lineWidth = 3; g.stroke(); return; }
     if (sh.kind === "dot") { g.fillStyle = color; g.fill(); return; }
-    if (back) { g.fillStyle = back; g.fill(); }
-    g.globalAlpha = alpha; g.fillStyle = color; g.fill(); g.globalAlpha = 1;
+    if (back) { g.fillStyle = back; g.fill("evenodd"); }
+    g.globalAlpha = alpha; g.fillStyle = color; g.fill("evenodd"); g.globalAlpha = 1;
     g.strokeStyle = color; g.lineWidth = 1; g.stroke();
   }
 
@@ -539,6 +573,14 @@ class Viewer {
       else if (d === b) { g.moveTo(this.X(dom[0]), this.Y(at)); g.lineTo(this.X(dom[1]), this.Y(at)); }
       g.stroke();
     };
+    // an arrow from a point of the screen, in the colour set
+    const arrow = (x0, y0, du, dv) => {
+      const x1 = x0 + 36 * du, y1 = y0 - 36 * dv, len = Math.hypot(du, dv) || 1, ex = du / len, ey = -dv / len;
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+      g.beginPath(); g.moveTo(x1 + 5 * ex, y1 + 5 * ey);
+      g.lineTo(x1 - 5 * ex - 5 * ey, y1 - 5 * ey + 5 * ex); g.lineTo(x1 - 5 * ex + 5 * ey, y1 - 5 * ey - 5 * ex);
+      g.closePath(); g.fill();
+    };
     for (const m of pv.monitors) {
       if (m.type === "diffraction") {
         g.strokeStyle = mon; g.lineWidth = 2; g.setLineDash([5, 4]); across(m.axis, m.position); g.setLineDash([]);
@@ -564,22 +606,23 @@ class Viewer {
         const [du, dv] = d === a ? [along, tilt(b)] : [tilt(a), along];
         const x0 = d === a ? this.X(src.position) : (this.X(dom[0]) + this.X(dom[1])) / 2;
         const y0 = d === b ? this.Y(src.position) : (this.Y(dom[2]) + this.Y(dom[3])) / 2;
-        const x1 = x0 + 36 * du, y1 = y0 - 36 * dv, len = Math.hypot(du, dv) || 1, ex = du / len, ey = -dv / len;
-        g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
-        g.beginPath(); g.moveTo(x1 + 5 * ex, y1 + 5 * ey);
-        g.lineTo(x1 - 5 * ex - 5 * ey, y1 - 5 * ey + 5 * ex); g.lineTo(x1 - 5 * ex + 5 * ey, y1 - 5 * ey - 5 * ex);
-        g.closePath(); g.fill();
+        arrow(x0, y0, du, dv);
       }
     }
-    for (const p of pv.ports) {
+    for (const [p, color] of [...pv.elements.map((e) => [e, ELEMENT]), ...pv.ports.map((q) => [q, port])]) {
       const [lo, hi] = half(p.center, p.size);
       for (const sh of cutBox(lo, hi, a, b, n, this.pos, tol)) {
-        if (sh.kind === "rect") { this.paint(g, sh, port, 0.55, null); }
-        else { this.path(g, sh); g.strokeStyle = port; g.fillStyle = port; g.lineWidth = 4; if (sh.kind === "dot") { g.fill(); } else g.stroke(); }
-        const [x, y] = sh.kind === "rect" ? [this.X(sh.u1), this.Y(sh.v1)] : sh.kind === "line" ? [this.X(sh.u1), this.Y(sh.v1)] : [this.X(sh.u), this.Y(sh.v)];
+        if (sh.kind === "rect") this.paint(g, sh, color, 0.55, null);
+        else { this.path(g, sh); g.strokeStyle = color; g.fillStyle = color; g.lineWidth = 4; if (sh.kind === "dot") g.fill(); else g.stroke(); }
+        const way = p.type === "wave" ? p.size.indexOf(0) : n;         // a wave port: where its wave enters
+        if (way !== n) {
+          const s1 = p.direction === "-" ? -1 : 1;
+          g.lineWidth = 2.5; arrow(this.X(p.center[a]), this.Y(p.center[b]), way === a ? s1 : 0, way === b ? s1 : 0);
+        }
+        const [x, y] = sh.kind === "dot" ? [this.X(sh.u), this.Y(sh.v)] : [this.X(sh.u1), this.Y(sh.v1)];
         g.font = "600 12px system-ui, sans-serif"; g.textAlign = "left"; g.textBaseline = "bottom";
         g.lineJoin = "round"; g.lineWidth = 3; g.strokeStyle = surface; g.strokeText(p.name, x + 6, y - 4);   // legible over a conductor
-        g.fillStyle = port; g.fillText(p.name, x + 6, y - 4);
+        g.fillStyle = color; g.fillText(p.name, x + 6, y - 4);
       }
     }
 
@@ -628,12 +671,13 @@ function named(item) {
   const span = (lo, hi) => AX.split("").map((a, d) => (hi[d] > lo[d] ? `${a} ${num(lo[d])} … ${num(hi[d])}` : `${a} ${num(lo[d])}`)).join(", ");
   const box = (c, size) => span(c.map((x, d) => x - size[d] / 2), c.map((x, d) => x + size[d] / 2));
   if (item.kind === "object") return `${item.object.name} · ${item.object.material} · ${span(item.object.lo, item.object.hi)} ${unit}`;
+  if (item.kind === "element") return `${t("c.leg.element")} ${item.element.name} · ${box(item.element.center, item.element.size)} ${unit}`;
   if (item.kind === "port") return `${t("c.leg.port")} ${item.port.name} · ${box(item.port.center, item.port.size)} ${unit}`;
   if (item.kind === "source" && item.source.center) return `${t("c.leg.source")} · ${span(item.source.center, item.source.center)} ${unit}`;
   return "";
 }
 const view3d = new View3D($("mesh-canvas-3d"), $("mesh-overlay-3d"), {
-  css, cutObject, onHover: (item) => { $("mesh-hover").textContent = named(item); },
+  css, cutObject, element: ELEMENT, onHover: (item) => { $("mesh-hover").textContent = named(item); },
 });
 if (!view3d.ok) $("plane-3d").classList.add("hide");      // a browser without WebGL keeps the three cuts
 
@@ -757,6 +801,7 @@ function renderMesh(fresh) {
   for (const [name, c] of viewer.colors) chip(name, viewer.color(c));
   if (pv.objects.some((o) => o.metal)) chip(t("c.leg.metal"), css("--ink"));
   if (pv.ports.length) chip(t("c.leg.port"), css("--s2"), "line");
+  if (pv.elements.length) chip(t("c.leg.element"), ELEMENT, "line");
   if (pv.sources.length) chip(t("c.leg.source"), css("--s2"), "line");
   if (pv.monitors.length) chip(t("c.leg.monitor"), css("--good"), "line");
   chip(t("c.leg.pml"), css("--axis"));
@@ -935,7 +980,8 @@ function chart(series, xlabel, ylabel, ylim, units = {}) {
 /**
  * A Smith chart of reflection coefficients: traces [{re, im, color, name, z0}] over the values x
  * (with their unit for the read-out). The pointer reads the nearest point of a trace: the
- * reflection coefficient, the impedance it stands for, and the standing-wave ratio.
+ * reflection coefficient, the impedance it stands for, and the standing-wave ratio. Without a z0
+ * (a wave port) the impedance is relative to that of the guide.
  */
 function smith(traces, x, xunit) {
   const W = 560, H = 400, cx = W / 2, cy = H / 2, R = 178;
@@ -975,7 +1021,7 @@ function smith(traces, x, xunit) {
     });
     if (!best) return;
     const { tr, i } = best, re = tr.re[i], im = tr.im[i], mag = Math.hypot(re, im);
-    const den = (1 - re) ** 2 + im * im, zr = tr.z0 * (1 - re * re - im * im) / den, zi = tr.z0 * 2 * im / den;
+    const den = (1 - re) ** 2 + im * im, z0 = tr.z0 || 1, zr = z0 * (1 - re * re - im * im) / den, zi = z0 * 2 * im / den;
     dotAt.setAttribute("cx", best.u);
     dotAt.setAttribute("cy", best.v);
     dotAt.setAttribute("visibility", "visible");
@@ -984,7 +1030,7 @@ function smith(traces, x, xunit) {
     swatch.style.background = `var(${tr.color})`;
     readout.replaceChildren(node("span", { class: "at", text: `${num(x[i], 6)} ${xunit}` }), node("span", {}, swatch, tr.name),
       node("span", { text: `Γ ${num(mag, 3)} ∠ ${num(Math.atan2(im, re) * 180 / Math.PI, 4)}°` }),
-      node("span", { text: `Z ${num(zr, 4)} ${zi < 0 ? "−" : "+"} j${num(Math.abs(zi), 4)} Ω` }),
+      node("span", { text: `${tr.z0 ? "Z" : "Z / Z₀"} ${num(zr, 4)} ${zi < 0 ? "−" : "+"} j${num(Math.abs(zi), 4)}${tr.z0 ? " Ω" : ""}` }),
       node("span", { text: `${t("c.res.view.vswr")} ${mag < 1 ? num((1 + mag) / (1 - mag), 4) : "∞"}` }));
   });
   svg.addEventListener("pointerleave", () => { dotAt.setAttribute("visibility", "hidden"); readout.replaceChildren(); });
@@ -1005,7 +1051,7 @@ function sFigure(res, x, fu) {
   const back = all.filter((c) => c.out === c.in).map((c) => {
     const mag = c.db.map((v) => 10 ** (v / 20)), rad = c.phase.map((v) => v * Math.PI / 180);
     const port = res.ports.find((p) => p.name === c.in);
-    return { ...c, mag, re: mag.map((m, i) => m * Math.cos(rad[i])), im: mag.map((m, i) => m * Math.sin(rad[i])), z0: port ? port.impedance : 50 };
+    return { ...c, mag, re: mag.map((m, i) => m * Math.cos(rad[i])), im: mag.map((m, i) => m * Math.sin(rad[i])), z0: port.wave ? null : port.impedance };
   });
   const views = [["db", "c.res.view.db"], ["phase", "c.res.view.phase"], ...(back.length ? [["vswr", "c.res.view.vswr"], ["smith", "c.res.view.smith"]] : [])];
   if (!views.some(([name]) => name === sView)) sView = "db";
@@ -1237,9 +1283,17 @@ function renderResults() {
   if (res.freq || res.flux.length || (res.diffraction || []).length) out.append(node("p", { class: "note", text: t("c.res.chart.help") }));
   if (res.freq) {
     const fu = freqUnit(Math.max(...res.freq)), x = res.freq.map((f) => f / fu.scale), colors = ["--s1", "--s2", "--s3", "--s4"];
-    plots.append(sFigure(res, x, fu));
+    const sFig = sFigure(res, x, fu);
+    plots.append(sFig);
+    // the run ended before the structure had rung down: say by how much the curves may be off
+    const caution = (fig, v) => {
+      if (v.truncation > 1e-2) {
+        fig.append(node("figcaption", { class: "bad",
+          text: t(v.decayed ? "c.res.tail.shutoff" : "c.res.tail", { err: num(v.truncation, 2) }) }));
+      }
+    };
 
-    for (const name of res.driven) {
+    for (const name of Object.keys(res.z_in)) {
       const z = res.z_in[name], span = [...z.re, ...z.im];
       const lim = [Math.min(percentile(span, 0.03), -10), Math.max(percentile(span, 0.97), 10)];
       const pad = 0.15 * (lim[1] - lim[0]);
@@ -1248,15 +1302,13 @@ function renderResults() {
       plots.append(figure(t("c.res.z", { port: name }), zChart.svg, legend([[t("c.res.re"), "--s1"], [t("c.res.im"), "--s2"]])));
     }
     for (const name of res.driven) {
-      const v = res.voltage[name], tt = v.t.map((s) => s * 1e9);
+      const v = res.voltage[name];
+      if (!v.t) { caution(sFig, v); continue; }               // a wave port has no voltage
+      const tt = v.t.map((s) => s * 1e9);
       const vChart = chart(v.v.map((row, i) => ({ x: tt, y: row, color: colors[i % 4], name: res.ports[i] ? res.ports[i].name : "" })),
         t("c.res.ns"), t("c.res.volt"), undefined, { x: "ns", y: "V" });
       const fig = figure(t("c.res.v", { port: name }), vChart.svg, legend(res.ports.map((p, i) => [p.name, colors[i % 4]])));
-      // the run ended before the structure had rung down: say by how much the curves may be off
-      if (v.truncation > 1e-2) {
-        fig.append(node("figcaption", { class: "bad",
-          text: t(v.decayed ? "c.res.tail.shutoff" : "c.res.tail", { err: num(v.truncation, 2) }) }));
-      }
+      caution(fig, v);
       plots.append(fig);
     }
     out.append(plots);

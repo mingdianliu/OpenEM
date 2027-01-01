@@ -153,6 +153,7 @@ def _shutoff_setup(P, policy, mons, vols, eps_dev) -> SimpleNamespace:
     return SimpleNamespace(
         sc=sc,
         pol=policy or shutoff_mod.default_policy(sc.shutoff, interval=SHUTOFF_INTERVAL),
+        plan=P, held=None,
         source_end=shutoff_mod.source_end_step(sc),
         time_mon_guard=_time_mon_guard(sc),
         vols=vols, eps_dev=eps_dev, mons=mons, nz=P.nz, nzp=P.nzp,
@@ -189,6 +190,9 @@ def _shutoff_check(S: SimpleNamespace, step: int, e, h) -> bool:
     if knobs.env("SHUTOFF_DEBUG"):
         _shutoff_debug(step, pol, S.sc, e, m_e2, S.nz, S.nzp)
     w_e = sum(_sum2(v * ep, a) for v, ep, a in zip(vols, S.eps_dev, e))
+    if S.sc.stores:
+        w_e += _held_by_poles(S)
+        m_e2 = w_e
     w_h = sum(_sum2(v, a) for v, a in zip(vols, h))
     m_u = 0.5 * (cpml.EPSILON_0 * w_e + cpml.MU_0 * w_h)
     # **axis must be passed**: every buffer is allocated in the shape of its own normal
@@ -217,6 +221,29 @@ def _shutoff_check(S: SimpleNamespace, step: int, e, h) -> bool:
     if S.verbose and len(S.trace) % 25 == 0:
         print(f"  step {step:7d} / {S.n_total}  {pol.summary()}", flush=True)
     return stop
+
+
+def _held_by_poles(S: SimpleNamespace) -> float:
+    """What the poles hold, as a part of the sum ``eps |E|^2 V`` (:func:`openem.shutoff.pole_weights`).
+    The weights are made at the first check, when the entries have their final order."""
+    disp = S.plan.disp
+    if disp is None:
+        return 0.0
+    if S.held is None:
+        ofs, comp, cell, at = (cp.asnumpy(disp[k]) for k in ("ofs", "comp", "cell", "cidx"))
+        poles = slice(int(ofs[0]), int(ofs[-1]))
+        table = {k: cp.asnumpy(v) for k, v in disp.items() if k.startswith("lut_")}
+        am1, b = ((table[f"lut_{k}_re"] + 1j * table[f"lut_{k}_im"])[at[poles]] for k in ("am1", "b"))
+        volume = np.zeros(comp.size)
+        for c in range(3):
+            volume[comp == c] = cp.asnumpy(S.vols[c].reshape(-1)[cp.asarray(cell[comp == c])])
+        S.held = poles, cp.asarray(shutoff_mod.pole_weights(
+            am1, b, np.repeat(volume, np.diff(ofs)), S.n_total))
+    poles, weight = S.held
+    parts = getattr(S.plan, "disp_parts", None)            # a state for each part of a complex field
+    states = [p[:2] for p in parts] if parts else [(disp["p_re"], disp["p_im"])]
+    return sum(float(cp.sum(weight * (re[poles] ** 2 + im[poles] ** 2), dtype=cp.float64))
+               for re, im in states)
 
 
 def _shutoff_debug(step, pol, sc, e, m_e2, nz, nzp):

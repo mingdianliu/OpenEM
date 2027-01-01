@@ -45,6 +45,11 @@ part raised until it fits: a face may take a quarter of the budget, and what the
 an edge leave unused is divided among those that ask for more. The raised faces are small ones,
 and their count is in the table (``limited``).
 
+A short time step raises hardly any face, and there the rounding needs a limit of its own. The H
+update adds ``1 / A - 1`` times the change of H, which single precision knows to some 1e-7 of H:
+with a face of a millionth of its cell every step added some per cent of H at random, and the
+fields grew although the update is stable. No face is taken smaller than :data:`LEAST`.
+
 Inside the absorbing layers the staircase stays.
 """
 
@@ -75,6 +80,9 @@ FREE, OTHER, PERFECT = 0, 1, 2
 
 #: An edge with less than this part outside is conducting, with less than this inside it is free.
 SNAP = 1e-3
+
+#: No cut face is taken smaller than this part of its cell: see "The time step" above.
+LEAST = 1e-3
 
 #: Parts of edges are multiples of this, so that the E update keeps its table of coefficients.
 STEP = 1.0 / 4096
@@ -174,10 +182,10 @@ def _kind_at(parts: list, x, y, z) -> np.ndarray:
     return kind
 
 
-def _boxes(sim: td.Simulation, parts: list, lines: list, margins) -> list:
+def _boxes(sim: td.Simulation, parts: list, lines: list, margins, within=None) -> list:
     """The ranges of grid nodes around the perfect conductors, first and last node per axis,
     with a node to spare on every side and without the absorbing layers; ranges that meet are
-    one."""
+    one. ``within`` limits them to a range per axis."""
     layers = sim.num_pml_layers
     boxes = []
     for _, kind, low, high in parts:
@@ -188,7 +196,9 @@ def _boxes(sim: td.Simulation, parts: list, lines: list, margins) -> list:
             n = lines[a].size - 1
             first = int(np.searchsorted(lines[a], low[a] - margins[a], side="left")) - 1
             last = int(np.searchsorted(lines[a], high[a] + margins[a], side="right"))
-            box.append((max(first, int(layers[a][0])), min(last, n - 1 - int(layers[a][1]))))
+            low_most, high_most = (0, n) if within is None else within[a]
+            box.append((max(first, int(layers[a][0]), low_most),
+                        min(last, n - 1 - int(layers[a][1]), high_most)))
         if all(hi > lo for lo, hi in box):
             boxes.append(box)
     merged = True
@@ -276,14 +286,15 @@ class _Window:
 class Cut:
     """What the surfaces of the perfect conductors of ``sim`` cut. Made before the staircase is
     asked; :meth:`take` then corrects the staircase of every E component, and :meth:`table`
-    makes the table for the solver."""
+    makes the table for the solver. ``within``: the only grid nodes of interest, the first and
+    the last per axis."""
 
-    def __init__(self, sim: td.Simulation):
+    def __init__(self, sim: td.Simulation, within=None):
         self.lines = [np.asarray(getattr(sim.grid.boundaries, a), dtype=float) for a in "xyz"]
         margins = media.surface_margins(sim)
         parts = _parts(sim, margins)
         self.windows = [_Window(parts, self.lines, margins, box)
-                        for box in _boxes(sim, parts, self.lines, margins)]
+                        for box in _boxes(sim, parts, self.lines, margins, within)]
 
     @property
     def n_cut(self) -> int:
@@ -378,7 +389,7 @@ class Cut:
                 room = quarter + np.minimum(
                     np.minimum(_take(spare[a], {b: LO}), _take(spare[a], {b: HI})),
                     np.minimum(_take(spare[b], {a: LO}), _take(spare[b], {a: HI})))
-                part = np.where(cut & (stiff > 0.0), np.maximum(area, stiff / room), 1.0)
+                part = np.where(cut & (stiff > 0.0), np.maximum(np.maximum(area, LEAST), stiff / room), 1.0)
                 index = np.nonzero(part < 1.0 - 1e-6)
                 limited += int(np.count_nonzero(part[index] > area[index] + 1e-9))
                 faces["comp"].append(np.full(index[0].size, c, dtype=np.int32))
@@ -400,11 +411,29 @@ class Cut:
             face_part=faces["part"].astype(np.float64), limited=limited)
 
 
-def cut(sim: td.Simulation) -> Cut | None:
+def cut(sim: td.Simulation, within=None) -> Cut | None:
     """What the surfaces of the perfect conductors of ``sim`` cut; None when ``sim`` does not ask
     for the treatment (:func:`wanted`) or all its perfect conductors follow the grid, and the
-    staircase is then the whole of it."""
+    staircase is then the whole of it. ``within``: see :class:`Cut`."""
     if not wanted(sim):
         return None
-    found = Cut(sim)
+    found = Cut(sim, within)
     return found if found.n_cut else None
+
+
+def on_plane(table: Conformal | None, shape: tuple, normal: int, at: int) -> tuple:
+    """What ``table`` says of the cells ``at`` along the axis ``normal`` of a grid of ``shape``
+    cells: the parts outside the conductors of the edges of Ex, Ey and Ez and of the faces of Hx,
+    Hy and Hz, as two lists of arrays over the two other axes."""
+    across = tuple(n for a, n in enumerate(shape) if a != normal)
+    out = ([np.ones(across) for _ in range(3)], [np.ones(across) for _ in range(3)])
+    if table is not None:
+        for parts, comp, cell, part in ((out[0], table.edge_comp, table.edge_cell, table.edge_part),
+                                        (out[1], table.face_comp, table.face_cell, table.face_part)):
+            place = np.unravel_index(cell, shape)
+            here = place[normal] == at
+            i, j = (place[a][here] for a in range(3) if a != normal)
+            for c in range(3):
+                mine = comp[here] == c
+                parts[c][i[mine], j[mine]] = part[here][mine]
+    return out

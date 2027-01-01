@@ -404,6 +404,18 @@ def _cached_solve(solver):
     return solved(solver)
 
 
+def _turned_round(md):
+    """The backward modes of a guide normal to the plane, from the forward ones: H the other way, and
+    what the interpolation along the normal does to E and to H for a wave that goes the other way.
+    None where the plane lies on a grid line or half way between two: these two factors are real
+    there, and the difference of two integrals gives the same (:func:`amplitudes`)."""
+    factors = {name: getattr(md, name, 1.0) for name in ("grid_primal_correction", "grid_dual_correction")}
+    if max(np.abs(np.imag(np.asarray(f))).max() for f in factors.values()) < 1e-9:
+        return None
+    return md.updated_copy(**{name: -getattr(md, name) for name in ("Hx", "Hy", "Hz")},
+                           **{name: np.conj(f) for name, f in factors.items()})
+
+
 def amplitudes(md, data: td.FieldData, conjugate: bool = True, back=None) -> dict:
     """Fields on a plane -> amplitudes in both directions of the modes ``md``
     (:func:`mode_solver_data`).
@@ -432,8 +444,12 @@ def amplitudes(md, data: td.FieldData, conjugate: bool = True, back=None) -> dic
     unit length in it, so the amplitudes are divided by its product with itself.
 
     ``back`` holds the backward modes where they are not the others with H turned round: in a
-    guide that leaves the plane at an angle (:func:`backward_modes`).
+    guide that leaves the plane at an angle (:func:`backward_modes`), and on a plane between two
+    grid lines (:func:`_turned_round`). There the difference of the integrals would show up to
+    5e-3 of a forward wave as a backward one (quarter of a cell off a line, .55 rad per cell).
     """
+    if back is None and conjugate:
+        back = _turned_round(md)
     fwd = md.outer_dot(data, conjugate=conjugate, bidirectional=True)
     diff = md.outer_dot(data, conjugate=conjugate, bidirectional=False)
     if not conjugate:
@@ -1256,14 +1272,18 @@ def _bb_amps(source_time, nodes, num_steps: int, dt: float):
     half-step set comes from sampling ``amp_time((n+0.5)dt)`` directly and then filtering: the
     two sequences have the same length and the same dt, so they share one frequency grid and the
     half-cell offset is already in the samples.
+
+    The transform is twice as long as the run: it is periodic, and what the filter puts before the
+    start would otherwise come in at the end of the run, at up to half the strength of the pulse.
     """
     nodes = np.asarray(nodes, dtype=np.float64)
     n = np.arange(num_steps + 1, dtype=np.float64)
+    room = 2 * n.size
     out = []
     for off in (0.0, 0.5):
         s = np.asarray(source_time.amp_time((n + off) * dt), dtype=np.complex128)
-        spec = np.fft.fft(s)
-        fr = np.fft.fftfreq(s.size, dt)
+        spec = np.fft.fft(s, room)
+        fr = np.fft.fftfreq(room, dt)
         # Both gates are needed: (1) frequency points whose spectrum is too weak stay out (both
         # the division and the interpolation are meaningless there); (2) **the range has to be
         # limited to the node interval**: the profiles were only solved on [f_min, f_max], there
@@ -1283,9 +1303,9 @@ def _bb_amps(source_time, nodes, num_steps: int, dt: float):
         # would.
         af = np.clip(np.abs(fr), nodes.min(), nodes.max())
         keep = np.abs(spec) > _BB_SPEC_FLOOR * np.abs(spec).max()
-        lag = np.zeros((len(nodes), s.size), dtype=np.float64)
+        lag = np.zeros((len(nodes), room), dtype=np.float64)
         lag[:, keep] = _lagrange_basis(nodes, af[keep])
-        out.append(np.stack([np.fft.ifft(lag[k] * spec)
+        out.append(np.stack([np.fft.ifft(lag[k] * spec)[:n.size]
                              for k in range(len(nodes))]))
     return out[0], out[1]
 
@@ -1443,6 +1463,14 @@ def _broadband_terms(ctx: _SolveCtx, pl: _Plane, dx: float,
     is still the f0 profile times the full waveform, which leaves normalize.py's reading of
     amp_e as the source spectrum untouched. Each node adds the source-plane snap phase with its
     own k_prop_k (``dx = x_e - x_c``), and then the half-cell phase for the H components.
+
+    The nodes are those of the source (``frequency_grid``). Beyond the outermost ones the weights
+    stay as they are there (see :func:`_bb_amps`), so they have a kink at these two frequencies. A
+    kink rings, and what it does before the start of the run is lost: for a profile that changes
+    evenly with the frequency, up to 2 % of the correction (not of the wave) is wrong near the
+    outermost nodes and .3 % in the middle half of the band, with 3 or 7 nodes alike.
+    In two devices the lost part was 1e-3 to 2e-3 and 3e-4 to 9e-4 of the mode amplitudes; a pulse
+    that starts later (``offset`` of its source time) loses less.
     """
     sim, src, comps = ctx.sim, ctx.src, ctx.comps
     dt = float(sim.dt)
