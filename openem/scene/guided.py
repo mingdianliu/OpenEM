@@ -32,8 +32,8 @@ from openem import waveguide
 from openem.cpml import C_0
 from openem.flux import FLAT_AXIS_M
 from openem.em.mode import SORT_KEYS
-from openem.grid import YEE_ON_EDGE, cyclic_axes, normal_axis
-from openem.scene import conformal, media, permeability
+from openem.grid import YEE_ON_EDGE, cyclic_axes, normal_axis, ravel_cells, unravel_cells
+from openem.scene import conformal, media, permeability, surface
 from openem.scene._util import COORD_KEYS, E_KEYS, plane_index
 from openem.scene.poles import is_pec_like
 from openem.waveports import NAME_PREFIX
@@ -117,6 +117,7 @@ class Cut:
     fixed: tuple | None          # the permittivities, where they do not depend on the frequency
     cut: tuple | None = None     # the parts of edges and faces outside round or slanted conductors
     magnets: object = None       # the simulation with its conductors, when magnetic media reach the plane
+    walls: tuple | None = ()     # what :func:`_lossy_walls` gives
 
     def eps(self, freq: float) -> tuple:
         """The permittivities at the positions of Eu, Ev and Ew."""
@@ -167,13 +168,13 @@ def cut(sim, grid, box) -> Cut:
         raise NotImplementedError("the background of the simulation is a conductor. Make the conductor a "
                                   "structure, a box around the waveguide, and list the openings in it "
                                   "after it")
-    pec = parts = None
+    pec, parts, walls = None, None, ()
     magnets = sim if permeability.reaches(sim, s.normal, s.at) else None
     if media.has_pec(sim):
         copy, free = media.pec_point_sample_sim(sim), media.pec_free_sim(sim)
-        pec, parts = _conductors(sim, copy, free, grid, s)
+        pec, parts, walls = _conductors(sim, copy, free, grid, s)
         sim = free
-    out = Cut(sim, grid, s, lines, pec, None, parts, magnets)
+    out = Cut(sim, grid, s, lines, pec, None, parts, magnets, walls)
     if media.is_freq_independent(sim):
         out.fixed = out.eps(media.reference_freq(sim) or 1e14)
     return out
@@ -181,14 +182,16 @@ def cut(sim, grid, box) -> Cut:
 
 def _conductors(sim, copy, free, grid, s: Section) -> tuple:
     """Which E of the plane are in a conductor, and with the conformal treatment the parts of the
-    edges and faces outside: as the scene has them, whose guide this is. ``copy`` is the simulation
-    for the staircase, ``free`` the one without conductors, for the permittivities."""
+    edges and faces outside: as the scene has them, whose guide this is; and the walls with a loss.
+    ``copy`` is the simulation for the staircase, ``free`` the one without conductors, for the
+    permittivities."""
     near = [(0, n) for n in grid.shape]
     near[s.normal] = (max(s.at - 1, 0), min(s.at + 2, grid.shape[s.normal]))
     surfaces = None if media.has_tensor(sim) else conformal.cut(sim, near)
     if surfaces is None:
         masks = media.conducting_edges(copy)
-        return tuple(s.turn(masks[a][s.index]) for a in (*s.axes, s.normal)), None
+        return (tuple(s.turn(masks[a][s.index]) for a in (*s.axes, s.normal)), None,
+                _lossy_walls(sim, grid, s, masks))
     masks = [surfaces.take(a, media.conducting(copy, COORD_KEYS[a])) for a in range(3)]
     freq = media.reference_freq(free) or 1e14
     table = surfaces.table(sim, {key: np.real(media.epsilon_complex(free, COORD_KEYS[a], freq))
@@ -196,7 +199,42 @@ def _conductors(sim, copy, free, grid, s: Section) -> tuple:
     here = tuple(slice(*c) for _, c in sorted(zip(s.axes, s.cells)))
     return (tuple(s.turn(masks[a][s.index]) for a in (*s.axes, s.normal)),
             tuple(tuple(s.turn(part[a][here]) for a in (*s.axes, s.normal))
-                  for part in conformal.on_plane(table, grid.shape, s.normal, s.at)))
+                  for part in conformal.on_plane(table, grid.shape, s.normal, s.at)),
+            _lossy_walls(sim, grid, s, masks, surfaces))
+
+
+def _lossy_walls(sim, grid, s: Section, masks: list, surfaces=None) -> tuple | None:
+    """What the walls of the plane take from a mode, as the scene has them (:mod:`openem.scene.surface`):
+    for every lossy metal ``(metal, sigma, rim)`` with a surface resistance of 1 ohm, as
+    :meth:`openem.waveguide.Modes.wall_loss` takes them, over the plane with the part behind its mirrors.
+    None where the conductors are not the same one cell further along the guide, which has no loss per
+    length there."""
+    if not any(media.is_lossy_metal(st.medium) for st in sim.structures):
+        return ()
+    w = s.normal
+    after = min(s.at + 1, grid.shape[w] - 1)
+    if any(np.any(np.take(masks[a], s.at, w) != np.take(masks[a], after, w)) for a in s.axes):
+        return None
+    first, pec = max(s.at - 1, 0), {}
+    for key, mask in zip(E_KEYS, masks):
+        place = list(np.nonzero(np.take(mask, range(first, after + 1), w)))
+        place[w] = place[w] + first
+        pec[key] = np.sort(ravel_cells(*place, grid.shape))
+
+    def on_plane(cell, value):
+        """What the entries of a table are in the plane, over its cells along u and v; 0 elsewhere."""
+        place = unravel_cells(cell, grid.shape)
+        here = place[w] == s.at
+        out = np.zeros(tuple(grid.shape[a] for a in s.axes))
+        out[tuple(place[a][here] for a in s.axes)] = value[here]
+        return out[tuple(slice(*c) for c in s.whole)]
+
+    out = []
+    for metal, loss in surface.per_ohm(sim, grid, pec, media.reference_freq(sim) or 1e14, surfaces):
+        rim = on_plane(loss.edge_cell[loss.edge_comp == w], loss.edge_ohm[loss.edge_comp == w])
+        sigma = [on_plane(loss.cell[loss.comp == a], loss.sigma[loss.comp == a]) for a in (*s.axes, w)]
+        out.append((metal, np.stack(sigma), rim))
+    return tuple(out)
 
 
 def source_profile(this: Cut, spec, index: int, freq: float, direction: str = "+"
@@ -637,6 +675,20 @@ def line_impedance(this: Cut, modes: waveguide.Modes) -> np.ndarray:
     return modes.impedance(labels)
 
 
+def attenuation(this: Cut, modes: waveguide.Modes, freq: float) -> np.ndarray:
+    """The attenuation constant of every mode in 1/m, from all its losses: the field falls by
+    ``exp(-alpha s)`` over a length ``s`` of the guide, which is ``8.686 alpha`` dB. The media are in the
+    effective index, ``k0 Im(n_eff)``, and the walls that are good conductors add
+    :meth:`openem.waveguide.Modes.wall_loss` with their surface resistance at ``freq``. NaN where such
+    walls change one cell behind the plane. For a guide normal to the plane that does not bend."""
+    out = 2 * np.pi * freq / C_0 * modes.n_eff.imag
+    if this.walls is None:
+        return np.full(modes.num_modes, np.nan)
+    for metal, sigma, rim in this.walls:
+        out = out + surface.surface_resistance(metal, freq) * modes.wall_loss(sigma, rim)
+    return out
+
+
 # ------------------------------------------------------------------------------- results
 
 
@@ -658,6 +710,17 @@ def _impedances(this: Cut, modes: list, freqs):
     values = np.stack([line_impedance(this, m) for m in modes])
     if not np.isfinite(values).any():
         return None
+    return data.ModeIndexDataArray(values, dict(f=np.asarray(freqs, dtype=float),
+                                                mode_index=np.arange(modes[0].num_modes)))
+
+
+def _attenuations(this: Cut, modes: list, spec, freqs):
+    """:func:`attenuation` over (f, mode_index); None where there is none."""
+    from openem.em import data
+
+    if this.walls is None or this.walls and (spec.angle_theta or spec.bend_radius):
+        return None
+    values = np.stack([attenuation(this, m, float(f)) for m, f in zip(modes, freqs)])
     return data.ModeIndexDataArray(values, dict(f=np.asarray(freqs, dtype=float),
                                                 mode_index=np.arange(modes[0].num_modes)))
 
@@ -686,6 +749,7 @@ def monitor_data(sim, grid, mon, raw, sampled):
             np.stack([amps[d].T for d in "+-"]),
             dict(direction=["+", "-"], f=freqs, mode_index=np.arange(modes[0].num_modes))),
         line_impedance=_impedances(this, modes, freqs),
+        attenuation=_attenuations(this, modes, mon.mode_spec, freqs),
         **({} if kept is None else profiles(this, mon.mode_spec, modes, freqs, kept, mon.colocate)))
 
 
@@ -706,6 +770,7 @@ def solver_data(sim, grid, mon):
         monitor=mon, n_complex=_over(freqs, modes, "n_eff"), n_group=_over(freqs, modes, "group_index"),
         te_fraction=data.ModeIndexDataArray(te, index), mode_area=data.ModeIndexDataArray(area, index),
         line_impedance=_impedances(this, modes, freqs),
+        attenuation=_attenuations(this, modes, mon.mode_spec, freqs),
         **profiles(this, mon.mode_spec, modes, freqs, mon.direction, mon.colocate))
 
 

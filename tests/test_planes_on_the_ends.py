@@ -25,10 +25,10 @@ import types
 import numpy as np
 import pytest
 
-from openem import cpu_solver, em
+from openem import cpu_solver, em, plane_time
 from openem import flux as flux_mod
 from openem import scene as scene_mod
-from openem.model import OneWay
+from openem.model import FluxTimeMonitor, OneWay
 
 F0, DL, N = 3.0e14, 0.0625, 12                  # a step that is a power of two: the ends are exact
 L = N * DL
@@ -127,6 +127,13 @@ def test_a_plane_on_an_open_end_is_refused():
     assert flux_mod.cells_beside(sc, up) == (1, 0, 1.0, 1.0)
     with pytest.raises(NotImplementedError, match="first lies on an open end.*inwards"):
         flux_mod.cells_beside(sc, first)
+    # in time a plane between two lines takes the fields from both
+    on_it = FluxTimeMonitor("first", axis=2, plane_index=0, normal_dir=1, step_begin=0, step_end=9,
+                            interval=1, num_slots=9, t_bounds=((-L, L), (-L, L)), frac=0.3, in_place=True)
+    plane_time.buffers(dataclasses.replace(
+        sc, flux_time_monitors=[dataclasses.replace(on_it, plane_index=1)]))
+    with pytest.raises(NotImplementedError, match="first lies on an open end.*inwards"):
+        plane_time.buffers(dataclasses.replace(sc, flux_time_monitors=[on_it]))
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2], ids="xyz")

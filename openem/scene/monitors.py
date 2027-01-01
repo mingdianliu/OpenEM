@@ -277,7 +277,7 @@ def _flux_plane(mon, grid: Grid) -> tuple[int, tuple | None]:
     return ax, (None if full else (trans[0], trans[1]))
 
 
-def _cuts_a_conductor(sim, mon, grid: Grid, ax: int, transverse) -> bool:
+def _cuts_a_conductor(sim, mon, grid: Grid, ax: int) -> bool:
     """Whether a point of the grid on the plane of a flux monitor lies in or on a conductor."""
     from openem.scene import media
     from openem.scene.poles import is_pec_like
@@ -288,8 +288,8 @@ def _cuts_a_conductor(sim, mon, grid: Grid, ax: int, transverse) -> bool:
         return False
     points: list = [None] * 3
     points[ax] = np.atleast_1d(float(mon.center[ax]))
-    for t, (first, last) in zip(transverse_axes(ax), transverse):
-        lines = grid.axes[t].edges[first:last + 2] / UM
+    for t in transverse_axes(ax):
+        lines = grid.axes[t].edges / UM
         points[t] = lines[(lines >= low[t]) & (lines <= high[t])]
     sample = media.pec_point_sample_sim(sim)
     return bool(media.in_conductor(sample, [v.ravel() for v in np.meshgrid(*points)]).any())
@@ -307,7 +307,7 @@ def flux_monitor(sim: td.Simulation, mon, grid: Grid) -> FluxMonitor:
         # Tangential physical bounds in meters: needed by the colocated integration convention
         # (flux.monitor_flux_colocated, 2026-09-06)
         t_bounds=_t_bounds(mon, ax),
-        in_place=is_own(sim) and _cuts_a_conductor(sim, mon, grid, ax, transverse),
+        in_place=is_own(sim) and _cuts_a_conductor(sim, mon, grid, ax),
         plane_index=plane_index(grid, ax, mon.center[ax]),
         normal_dir=sign_of(mon.normal_dir),
         freqs=freqs,
@@ -321,8 +321,10 @@ def flux_monitor(sim: td.Simulation, mon, grid: Grid) -> FluxMonitor:
 def flux_time_monitor(sim: td.Simulation, mon, grid: Grid) -> FluxTimeMonitor:
     """``td.FluxTimeMonitor`` → :class:`FluxTimeMonitor`.
 
-    The spatial convention is **colocated integration** (the reference implementation hard-codes
-    ``use_colocated_integration=True`` for FluxTimeMonitor): the tangential directions store the
+    The spatial convention is that of :func:`flux_monitor`: **colocated integration** (the reference
+    implementation hard-codes ``use_colocated_integration=True`` for FluxTimeMonitor), and in place where
+    a plane cuts a conductor in a simulation of :mod:`openem.em`, or where the plane ends on a wall of
+    the domain or lies on one, which the other cannot do. The tangential directions store the
     monitor's bound coordinates ``t_bounds`` (the face elements are truncated exactly by them, see
     ``flux.flux_time_geometry``), **not** the staggered grid-point range of :func:`_flux_plane`.
     The time window goes through Tidy3D's own ``time_inds`` (the same path as
@@ -338,15 +340,13 @@ def flux_time_monitor(sim: td.Simulation, mon, grid: Grid) -> FluxTimeMonitor:
     ax = normal_axis(mon.size)
     e = grid.axes[ax].edges
     x0 = float(mon.center[ax]) * UM
-    km = int(np.searchsorted(e, x0, side="right")) - 1
-    if not 0 <= km < grid.axes[ax].n:
-        raise ValueError(
-            f"monitor {mon.name} has its plane {'xyz'[ax]}={x0 / UM:.6f} µm outside the grid")
-    frac = (x0 - float(e[km])) / float(e[km + 1] - e[km])
-    if x0 - float(e[km]) < COORD_TOL:
-        frac = 0.0
-    elif float(e[km + 1]) - x0 < COORD_TOL:
-        km, frac = km + 1, 0.0
+    km, frac = int(np.argmin(np.abs(e - x0))), 0.0
+    if abs(x0 - float(e[km])) >= COORD_TOL:
+        km = int(np.searchsorted(e, x0, side="right")) - 1
+        if not 0 <= km < grid.axes[ax].n:
+            raise ValueError(
+                f"monitor {mon.name} has its plane {'xyz'[ax]}={x0 / UM:.6f} µm outside the grid")
+        frac = (x0 - float(e[km])) / float(e[km + 1] - e[km])
     beg, end, interval, num_slots = _time_window(sim, mon)
     out = FluxTimeMonitor(
         name=mon.name,
@@ -359,9 +359,18 @@ def flux_time_monitor(sim: td.Simulation, mon, grid: Grid) -> FluxTimeMonitor:
         step_end=end,
         interval=interval,
         num_slots=num_slots,
+        in_place=is_own(sim) and _cuts_a_conductor(sim, mon, grid, ax),
     )
+    turns = boundaries.bloch_vector(sim)
+    if not out.in_place:
+        try:
+            flux_mod.flux_time_geometry(grid, out, turns)
+        except (ValueError, NotImplementedError) as why:
+            print(f"[openem] monitor {mon.name} cannot use the colocated convention ({str(why)[:70]}...), "
+                  "falling back to the in-place Yee integration")
+            out = dataclasses.replace(out, in_place=True)
     # fail closed: verify interpolation and face range now
-    flux_mod.flux_time_geometry(grid, out, boundaries.bloch_vector(sim))
+    flux_mod.flux_time_geometry(grid, out, turns)
     return out
 
 
@@ -453,6 +462,9 @@ def _on_the_lines(mon, grid: Grid):
 def _box_flux_time(sim: td.Simulation, mon, grid: Grid
                    ) -> tuple[list[FluxTimeMonitor], BoxFluxMonitor]:
     """:func:`_box_flux` for a FluxTimeMonitor with a volume."""
+    own = is_own(sim)
+    if own:
+        mon = _on_the_lines(mon, grid)
     excluded = set(getattr(mon, "exclude_surfaces", None) or ())
     faces = []
     for ax, name in enumerate("xyz"):
@@ -461,9 +473,10 @@ def _box_flux_time(sim: td.Simulation, mon, grid: Grid
                 continue
             center, size = list(mon.center), list(mon.size)
             center[ax], size[ax] = at, 0.0
-            faces.append(flux_time_monitor(sim, mon.updated_copy(
+            face = flux_time_monitor(sim, mon.updated_copy(
                 center=center, size=size, normal_dir=sign, exclude_surfaces=None,
-                name=BOX_FACE_NAME.format(name=mon.name, axis=name, sign=sign)), grid))
+                name=BOX_FACE_NAME.format(name=mon.name, axis=name, sign=sign)), grid)
+            faces.append(dataclasses.replace(face, in_place=True) if own else face)
     return faces, BoxFluxMonitor(name=mon.name, face_names=tuple(f.name for f in faces))
 
 

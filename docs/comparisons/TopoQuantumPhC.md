@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | Category | Example Library |
-| Verdict | **agree** |
+| Verdict | **close** |
 | Reference output | reference rerun |
 | Cells | 13 on the reference side, 13 on ours, 1 that did not line up |
 | Numbers compared | none printed |

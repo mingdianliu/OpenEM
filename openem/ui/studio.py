@@ -324,10 +324,11 @@ def run_built(built, folder, progress=lambda phase, step=None, steps=None: None)
                 solve = rf.solve_together if built.feeds else rf.solve
                 data = solve(built.sim, built.ports, built.freqs, drive=built.drive,
                              task_name="port", verbose=False, run=one, **built.feeds)
-                pulse = 10.0 / (2.0 * np.pi * rf.default_source_time(built.freqs).fwidth)
+                pulse = 10.0 / (2.0 * np.pi * rf.default_source_time(built.freqs, ports=built.ports).fwidth)
                 pulse += max(built.feeds.get("delays", {}).values(), default=0.0)
-                if any(_grew(t, v, pulse) for t, v in (
-                        [data.voltage_time] if built.feeds else data.voltage_time.values())):
+                # empty where no lumped port is there, or none was driven
+                records = [data.voltage_time] if built.feeds else data.voltage_time.values()
+                if any(_grew(*record, pulse) for record in records if record):
                     raise backend.DivergenceError(
                         "a port voltage ends larger than it was while the source was on")
                 data.save(folder / "ports.npz")
@@ -402,7 +403,7 @@ def _together(data) -> bool:
 
 def _has_voltage(data, name: str) -> bool:
     """Whether the driven port ``name`` has a voltage and an impedance: a wave port has neither."""
-    return _together(data) or name in data.v
+    return name not in data.waves if _together(data) else name in data.v
 
 
 def _finite(x) -> float | None:

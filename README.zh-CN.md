@@ -124,10 +124,12 @@ chat-completions 接口：
   `rf.solve` 给出 S 参数、输入阻抗和驻波比，并能导出 Touchstone 文件；`rf.solve_together` 在一次运行里
   同时激励多个端口，每个端口可以有自己的幅度、相位和延时，阵列天线和双馈的圆极化天线就是这样馈电的。
 - **波端口**（`openem.rf.WavePort`）：把矩形波导、圆波导、同轴线、微带线或共面线的一个模式直接送进结构，
-  S 参数以这个模式为参考，和集总端口可以用在同一个仿真里。波导也可以从仿真区域外面给天线馈电，算远场时
+  S 参数以这个模式为参考，和集总端口可以用在同一个仿真里，也可以用 `rf.solve_together` 一起激励。波导也可以从仿真区域外面给天线馈电，算远场时
   不计波导内部的场。`PortData.step_reflection` 由 S 参数算出阶跃信号的反射和沿线的阻抗，用来找连接器、
   拐角这类不连续的位置；`rf.between` 用少数几个频率的结果算出一条平滑的曲线。接在传输线上的波端口还给出
   这条线在各个频率的特性阻抗（`reference_impedance`），`s_referred_to(50)` 把 S 参数换算成在 50 Ω 系统里测到的值。
+  `attenuation` 是这个模式在波导里每米衰减多少，介质和金属壁的损耗都算在内，和一次运行里两个端口之间实际损耗的
+  差别不到 0.5%。
 - **电路网络**（`openem.network`）：把传输线、电阻、电感、电容，以及已知 S 参数的部件（来自仿真或 Touchstone
   文件）按节点接在一起，算出整个网络的 S 参数。比如连接器或拐角用仿真算，长得没法仿真的走线用理想传输线代替。
 - **读入其他软件的模型**（`openem.migrate`）：`python -m openem.migrate model.java -o model.json` 把 COMSOL 里
@@ -202,7 +204,7 @@ found = fem.modes(sim, near=9.7e9, count=3)                     # 谐振频率�
 | **边界** | `PML` / `StablePML`（CPML）、`Absorber`、`Periodic`、`BlochBoundary`、`PECBoundary`、`PMCBoundary`、镜像对称面（`symmetry`），以及只吸收一种波或一个模式的吸收面：外壁上的 `ABCBoundary` 和 `ModeABCBoundary`、区域内部的 `InternalAbsorber`，还有模式源周围的 `PECFrame` |
 | **源** | `PlaneWave`（正入射与斜入射；斜入射可以固定沿表面的波矢，也可以在整个频段里固定角度）、`ModeSource`（弯曲波导、和截面斜交的波导也可以）、`PointDipole`、`UniformCurrentSource`、`GaussianBeam`、`AstigmaticGaussianBeam`、`ThinLensBeam`、`TFSF`（任意角度，也可以放在分层介质里）、`CustomFieldSource`、`CustomCurrentSource`，这些源可以混着用 |
 | **集总元件** | `LumpedResistor`、`CoaxialLumpedResistor`，以及带 `RLCNetwork` 或 `AdmittanceNetwork` 的 `LinearLumpedElement` |
-| **端口** | 集总端口（`openem.rf.LumpedPort`），以及把波导、电缆或传输线的一个模式送进结构的波端口（`openem.rf.WavePort`，只用于 `openem.em` 的仿真），两种可以混用：S 参数、集总端口的输入阻抗、对阶跃或脉冲的响应、Touchstone 导出 |
+| **端口** | 集总端口（`openem.rf.LumpedPort`），以及把波导、电缆或传输线的一个模式送进结构的波端口（`openem.rf.WavePort`，只用于 `openem.em` 的仿真），两种可以混用：S 参数、集总端口的输入阻抗、几个端口同时激励、对阶跃或脉冲的响应、Touchstone 导出 |
 | **监视器** | `FluxMonitor`（面或盒）、`FluxTimeMonitor`、`FieldMonitor`、`FieldTimeMonitor`、`ModeMonitor`、`ModeSolverMonitor`、`ModeTimeMonitor`、`PermittivityMonitor`、`MediumMonitor`、`AuxFieldTimeMonitor`（自由载流子）、`DiffractionMonitor`、和光束的重叠（`GaussianOverlapMonitor`、`AstigmaticGaussianOverlapMonitor`、`ThinLensOverlapMonitor`）、一组散点上的场和介电常数（`PointCloudFieldMonitor`、`PointCloudPermittivityMonitor`）、`DipoleEmissionMonitor`，以及远场投影监视器（按角度、远处的平面、k 空间，还有 `DirectivityMonitor`；二维仿真也可以用） |
 | **梯度** | 用 `openem.em` 写的仿真由 OpenEM 自己的离散伴随求（`openem.gradient`）：凡是移动形状，或者改变介电常数、电导率、色散极点强度的参数，以及 `CustomMedium` 里的每个数值，都能求；目标函数可以由模式振幅、通量、点线面体上的场、衍射级次、端口的量（S 参数、电压、阻抗）和远场组成。`td.Simulation` 走 Tidy3D autograd 接口背后的伴随：介电常数、电导率、`CustomMedium` 的逐格像素，以及 `Box` / `Cylinder` / `PolySlab` / `GeometryGroup` 的几何参数 |
 
@@ -212,9 +214,9 @@ found = fem.modes(sim, near=9.7e9, count=3)                     # 谐振频率�
 
 **光学例子，以 Tidy3D 求解器的结果为参考。**
 
-- **125 本** Tidy3D 官方 example library 的 notebook，整本跑完、逐个数字逐张图与参考输出对照：
-  **95 本一致**、**12 本基本一致**、**18 本只有轨迹差异**（非凸优化两侧走到不同设计，但正向结果和首步
-  梯度对得上）。逐本的表和具体数字在 [`docs/validation.md`](docs/validation.md)，另有 14 本暂未发布，
+- **124 本** Tidy3D 官方 example library 的 notebook，整本跑完、逐个数字逐张图与参考输出对照：
+  **87 本一致**、**17 本基本一致**、**20 本只有轨迹差异**（非凸优化两侧走到不同设计，但正向结果和首步
+  梯度对得上）。逐本的表和具体数字在 [`docs/validation.md`](docs/validation.md)，另有 15 本暂未发布，
   原因也在那页。
 - **23 个金标准仿真**（`tools/golden.py`）与基线**按位比对**。只有通量目标的梯度带容差，理由见下面的限制。
 - 测试套件逐块覆盖求解器（`pytest tests`）；没有 GPU 的机器上 CUDA 相关的用例自动跳过。
@@ -357,9 +359,10 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
   目标函数、金属片和阶梯化的导体移动、张量介质的形状、磁光项、非线性或随时间变化的介质、固定角度的平面波。
   有两样东西当作不变：模式源和模式监视器的模场，所以它们所在的平面上不能有会变的东西；吸收层的强度，OpenEM
   按层里的平均介电常数来定它。结构伸进吸收层时，后一条带来的误差在 12 层时是导数的 2e-4，8 层时最多 1%。
-- **Tidy3D 脚本求形状的梯度**，默认用 Tidy3D 自己的面积分，网格粗的时候和网格上那个数的斜率差得很远（只有
-  几格大的结构，是中心差分的 0.6 到 1.5 倍，小的分量差得更多）。设 `OPENEM_SHAPEGRAD=eps`，就改成对平均后的
-  介电常数求导，16 个测试算例里相差都不超过最大那个导数的 1%。有对称面时，它还会算上只画了一侧的结构的镜像，
+- **Tidy3D 脚本求形状的梯度**，默认用 Tidy3D 自己的面积分。它接近目标函数跨过整格的走势（波导上的方块差 1% 到
+  12%），但和这一点的斜率差得很远，因为界面每移动一格，目标函数会起伏一次（只有几格大的结构，是中心差分的 0.6 到
+  1.5 倍，小的分量差得更多）。设 `OPENEM_SHAPEGRAD=eps`，就改成对平均后的介电常数求导，得到这一点的斜率，所有测试
+  算例里相差都不超过最大那个导数的 2%；会变的结构伸到吸收层时要用它。有对称面时，它还会算上只画了一侧的结构的镜像，
   因为镜像也跟着动；面积分不算镜像，每有一个这样的对称面，结果就只有实际斜率的一半。
 - **输入是 `td.Simulation` 时，网格来自 Tidy3D 客户端**，见开头那段；装了 `tidy3d-extras` 并且有许可时，
   材料也来自它。没有的话，介电常数由 OpenEM 自己平均（`OPENEM_SUBPIXEL=extras` 或 `native` 可以强制用其中
@@ -445,10 +448,10 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
 | [`docs/chat.md`](docs/chat.md) | `openem serve` 的对话界面、仿真描述的格式、集总端口、网格生成、OpenEM 自己的 subpixel 平均、没有显卡时怎么跑、几个人怎么共用一台机器 |
 | [`docs/finite_elements.md`](docs/finite_elements.md) | 有限元求解器 `openem.fem`：什么时候用、怎么用、支持什么、怎么算的 |
 | [`docs/architecture.md`](docs/architecture.md) | 目录树、每个模块一行职责，以及测试锁住的两条 import 边界 |
-| [`docs/validation.md`](docs/validation.md) | 125 本 notebook 的逐本对照 |
-| [`docs/comparisons/`](docs/comparisons/) | 同一批对照的完整数据：5,997 个配对数字、1,111 张图，一本一页外加一份 JSON |
+| [`docs/validation.md`](docs/validation.md) | 124 本 notebook 的逐本对照 |
+| [`docs/comparisons/`](docs/comparisons/) | 同一批对照的完整数据：5,995 个配对数字、1,104 张图，一本一页外加一份 JSON |
 | [`docs/performance.md`](docs/performance.md) | 每个例子的耗时（旁边列出 Tidy3D 的），以及完整运行的时间 |
-| [`validation/README.md`](validation/README.md) | 179 个传输线、电路、过孔、天线、金属壁面和整个频段上的损耗的算例对照解析公式、实测和功率守恒，其中 33 个还对照了 openEMS；42 次周期单元的运行（斜入射的平面波、相控阵单元、衍射级次）对照解析公式、一排单元和 openEMS；另有 64 次运行取自 openEMS 教程和 Tidy3D 例子网页上的结构；按 COMSOL 和 HFSS 公开页面上的尺寸写的 198 个结构，其中 187 个已经和页面结果对过 |
+| [`validation/README.md`](validation/README.md) | 179 个传输线、电路、过孔、天线、金属壁面和整个频段上的损耗的算例对照解析公式、实测和功率守恒，其中 33 个还对照了 openEMS；42 次周期单元的运行（斜入射的平面波、相控阵单元、衍射级次）对照解析公式、一排单元和 openEMS；另有 64 次运行取自 openEMS 教程和 Tidy3D 例子网页上的结构；按 COMSOL 和 HFSS 公开页面上的尺寸写的 198 个结构，其中 194 个已经和页面结果对过 |
 | [`evaluation/README.md`](evaluation/README.md) | 对话界面里的助手在 30 个任务上、用两个语言模型做的评测 |
 | [`benchmarks/README.md`](benchmarks/README.md) | 和 FDTDX、gprMax、openEMS、Meep 比每秒更新的格数，以及和显卡内存带宽的上限比 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 改求解器代码的规矩：金标准必须保持按位相同 |

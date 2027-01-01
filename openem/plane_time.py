@@ -30,14 +30,17 @@ def buffers(sc: Scene, xp=np) -> list:
     """
     out = []
     for m in sc.flux_time_monitors:
+        flux_mod.refuse_an_open_end(sc, m)
         g = flux_mod.flux_time_geometry(sc.grid, m, sc.bloch_k)
-        for key in ("wlo", "whi"):
-            g[key] = [xp.asarray(w) for w in g[key]]
-        for p in (0, 1):                        # parity weights of the folded axis
+        for key in ("wlo", "whi", "areas"):
+            if key in g:
+                g[key] = [xp.asarray(w) for w in g[key]]
+        for p in (0, 1) if "dS" in g else ():   # parity weights of the folded axis
             if g["fold_lo"][p]:
                 g["idx_lo"][p] = xp.asarray(g["idx_lo"][p])
                 g["wlo_c"][p] = {k: xp.asarray(v) for k, v in g["wlo_c"][p].items()}
-        g["dS"] = xp.asarray(g["dS"])
+        if "dS" in g:
+            g["dS"] = xp.asarray(g["dS"])
         out.append({
             "name": m.name,
             "geom": g,
@@ -149,10 +152,9 @@ def sample(m_step: int, ftmons, e_arr, h_arr) -> None:
             s = 0.0
             for p, (pe, hu, hv) in enumerate(zip(g["planes"], planes(h_arr[t1], g, "Hu"),
                                                  planes(h_arr[t2], g, "Hv"))):
-                # The 0.5 is H's half share of the time average; dS already carries normal_dir
-                # and the flux sign convention
-                s = s + pe["w"] * 0.5 * (
-                    (fm["e1"][p] * hv - fm["e2"][p] * hu) * g["dS"]).sum()
+                # The 0.5 is H's half share of the time average; the face elements already carry
+                # normal_dir and the flux sign convention
+                s = s + pe["w"] * 0.5 * flux_mod.summed(fm["e1"][p], fm["e2"][p], hu, hv, g)
             if phase == 0:
                 fm["buf"][slot] = s
             else:

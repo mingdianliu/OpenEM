@@ -1359,10 +1359,10 @@ function renderResults() {
     for (const name of Object.keys(res.voltage)) {             // one record for each run
       const v = res.voltage[name];
       if (!v.t) { caution(sFig, v); continue; }               // a wave port has no voltage
-      const tt = v.t.map((s) => s * 1e9);
-      const vChart = chart(v.v.map((row, i) => ({ x: tt, y: row, color: colors[i % 4], name: res.ports[i] ? res.ports[i].name : "" })),
+      const tt = v.t.map((s) => s * 1e9), lumped = res.ports.filter((p) => !p.wave);
+      const vChart = chart(v.v.map((row, i) => ({ x: tt, y: row, color: colors[i % 4], name: lumped[i] ? lumped[i].name : "" })),
         t("c.res.ns"), t("c.res.volt"), undefined, { x: "ns", y: "V" });
-      const fig = figure(t(res.together ? "c.res.v.together" : "c.res.v", { port: name }), vChart.svg, legend(res.ports.map((p, i) => [p.name, colors[i % 4]])));
+      const fig = figure(t(res.together ? "c.res.v.together" : "c.res.v", { port: name }), vChart.svg, legend(lumped.map((p, i) => [p.name, colors[i % 4]])));
       caution(fig, v);
       plots.append(fig);
     }

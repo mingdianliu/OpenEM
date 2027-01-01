@@ -1716,19 +1716,23 @@ difference is larger they are called near.
 
 | Pages | Structures | Compared so far | Agree | Near | Open | Pictures only |
 |---|---|---|---|---|---|---|
-| COMSOL Multiphysics | 174 | 166 | 85 | 75 | 4 | 2 |
+| COMSOL Multiphysics | 174 | 173 | 86 | 78 | 7 | 2 |
 | Ansys HFSS, PyAEDT | 24 | 21 | 8 | 10 | 3 | 0 |
 
 Part of a difference comes from the page, whose own mesh may be coarse or whose plot can only be read to a
 percent, and part from OpenEM's mesh at round or very thin metal. Some pages take a shape from a file that
-is not public; it was then measured in the pictures of the page, and the docstring says so. Seven do not agree
+is not public; it was then measured in the pictures of the page, and the docstring says so. Ten do not agree
 yet: the frequency doubling in the time domain, the metalens whose shape is optimized, the dielectric
 resonator antenna, the microstrip low-pass filter, the spiral with eight sides and the three-port ferrite
 circulator, whose reflection hangs on the radius of a ferrite post that its page draws and does not state:
 0.03 mm decide between -12 and -33 dB. The seventh is the ring beside a straight guide, whose page ends the
-cladding 1 um from the guides and so loses more in every round trip. Eight of the COMSOL structures are still being compared,
-and two of the HFSS pages publish no result to compare with. These comparisons are work in progress: no
-result files are kept in `results/`, and a structure being here does not mean that it is confirmed.
+cladding 1 um from the guides and so loses more in every round trip. The other three are drawn from the
+pictures of their pages, and no cause is known yet: the coupling between two lines of a board at 2, 3 and
+5 GHz (the power that leaves its case and that comes in agrees within 25 %), one of the two pins in the test
+with an electrostatic discharge, and a patch antenna whose best frequency is 3 % high on every mesh. One of
+the COMSOL structures is still being compared, and two of the HFSS pages publish no result to compare with.
+These comparisons are work in progress: no result files are kept in `results/`, and a structure being here
+does not mean that it is confirmed.
 
 ## References
 

@@ -760,15 +760,18 @@ def in_conductor(sim_mask: td.Simulation, points: list) -> np.ndarray:
     return out
 
 
-def conductors_at(sim: td.Simulation, pec: dict, freq: float | None = None) -> dict:
+def conductors_at(sim: td.Simulation, pec: dict, freq: float | None = None, near: list | None = None) -> dict:
     """For the conducting field components ``pec`` (flat indices per key of ``E_KEYS``), the
     place in ``sim.structures`` of the conductor each belongs to, and -1 where none of the
     conducting structures has it. Asked as in :func:`conducting`; where conductors meet, the
     component belongs to the one that is listed last, as a point that two structures cover does.
     An edge that only closes a face (:func:`conducting_edges`) belongs to the conductor of the
-    edges beside it.
+    edges beside it. ``near``: per axis the first cell and one past the last that hold all of ``pec`` and
+    the cells next to them; the whole grid is asked by default.
     """
     cells = _conductor_cells(sim)
+    if cells is not None and near is not None:
+        cells = [(max(lo, a), max(min(hi, b), max(lo, a))) for (lo, hi), (a, b) in zip(cells, near)]
     if cells is None:
         return {key: np.full(pec[key].size, -1, dtype=np.int64) for key in E_KEYS}
     copy = pec_point_sample_sim(sim, marked=True)

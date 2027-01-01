@@ -101,7 +101,7 @@ if TYPE_CHECKING:
     import tidy3d as td
 
 __all__ = ["build", "edge_resistance", "edge_thickness", "foil_thickness",
-           "magnetic_conductivity", "round_walls", "steps_loss", "surface_resistance"]
+           "magnetic_conductivity", "per_ohm", "round_walls", "steps_loss", "surface_resistance"]
 
 MU_0 = 4e-7 * math.pi                    # H/m
 #: Cells kept around the lossy conductors when the table is worked out. One is enough: an H
@@ -143,11 +143,14 @@ def foil_thickness(medium) -> float:
     return float(getattr(medium, "thickness", None) or 0.0) * UM
 
 
-def _owners(sim: td.Simulation, pec: dict | None) -> tuple[list, dict | None]:
+def _owners(sim: td.Simulation, pec: dict | None, freq: float | None = None, near: list | None = None
+            ) -> tuple[list, dict | None]:
     """The lossy metals of a simulation, and for every cell of the PEC masks ``pec`` which of
     them it belongs to (-1 for a perfect conductor), per component in the order of the mask.
     Where conductors meet, a component belongs to the one that is listed last
-    (:func:`openem.scene.media.conductors_at`). Without a lossy metal the list is empty."""
+    (:func:`openem.scene.media.conductors_at`). Without a lossy metal the list is empty. ``freq`` is
+    that at which the media are asked for, by default the one of the sources and monitors, and ``near``
+    the cells in which the conductors are looked for, all by default."""
     kinds: list = []
     if pec is None:
         return kinds, None
@@ -164,8 +167,7 @@ def _owners(sim: td.Simulation, pec: dict | None) -> tuple[list, dict | None]:
     for place, st in enumerate(sim.structures):
         if media.is_lossy_metal(st.medium):
             metal[place] = next(i for i, kind in enumerate(kinds) if st.medium == kind)
-    freq, _ = media.reference_freq_pair(sim)
-    places = media.conductors_at(sim, pec, freq)
+    places = media.conductors_at(sim, pec, freq or media.reference_freq_pair(sim)[0], near)
     return kinds, {key: metal[places[key]] for key in E_KEYS}
 
 
@@ -463,6 +465,36 @@ def _with_parts(loss: SurfaceLoss, conf, omega: float | None) -> SurfaceLoss:
     if omega is not None:
         part = part + loss.sigma / (omega * MU_0)
     return dataclasses.replace(loss, sigma=loss.sigma / part, part=part)
+
+
+def per_ohm(sim: td.Simulation, grid, pec: dict, freq: float, cut=None) -> list[tuple]:
+    """``[(metal, table)]``: for every lossy metal of a simulation the :class:`openem.model.SurfaceLoss`
+    that its walls would have with a surface resistance of 1 ohm per square, and the others none. The
+    loss is a sum of these, each times the resistance of its metal, so that it is known at every
+    frequency from one table each. ``pec`` may be a part of the masks of the scene, cells that are next
+    to each other; ``freq`` is one at which the media are known; ``cut`` as for :func:`build`, and
+    ``sigma`` is then over whole faces."""
+    near = []
+    for axis, n in enumerate(grid.shape):
+        at = np.concatenate([unravel_cells(pec[key], grid.shape)[axis] for key in E_KEYS])
+        if not at.size:
+            return []
+        near.append((max(int(at.min()) - 2, 0), min(int(at.max()) + 3, n)))
+    kinds, owner = _owners(sim, pec, freq, near)
+    if not kinds:
+        return []
+    each = [_per_edge(owner, [float(k == i) for k in range(len(kinds))]) for i in range(len(kinds))]
+    faces = [None] * len(kinds)
+    if cut is not None:
+        faces = [cut_loss.faces(cut, grid, pec, rs, [
+            float(media.is_lossy_metal(p.medium) and p.medium == metal) for p in cut.parts])
+            for metal, rs in zip(kinds, each)]
+        if not any(np.any(f.sigma) for of in faces for f in of):
+            faces = [None] * len(kinds)
+    foil = _per_edge(owner, [foil_thickness(k) for k in kinds])
+    steps = round_walls(sim) if faces[0] is None else ()
+    tables = [magnetic_conductivity(grid, pec, rs, steps, foil, of) for rs, of in zip(each, faces)]
+    return [(metal, table) for metal, table in zip(kinds, tables) if table is not None]
 
 
 def build(sim: td.Simulation, grid, pec: dict | None, cut=None, conf=None) -> SurfaceLoss | None:

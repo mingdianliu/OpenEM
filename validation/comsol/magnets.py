@@ -132,9 +132,9 @@ def circulator(out, fine: float = 1.0) -> dict:
     20 mm meet, at 10 GHz, close above the resonance of the ferrite at 9.57 GHz. Each guide is filled up to
     20 mm from the middle with a dielectric, whose permittivity is stepped. What the page does not state is
     the radius of the post: it is in a file of the geometry and can be seen in a drawing alone, where it
-    measures 2.28 mm within 0.03. That is taken as it is. The result is not settled in the mesh: the
-    reflection hangs on the radius (0.1 mm more or less gives -8 and -5 dB at 1.29) and on the cells,
-    because this close to the resonance short waves run around the post."""
+    measures 2.28 mm within 0.03. That is taken as it is, and with it the reflection at 1.29 is more than
+    20 dB above the published one. Those 0.03 mm decide between -12.5 and -33 dB there, and the result is
+    not settled in the mesh either, because this close to the resonance short waves run around the post."""
     started, wide, f0 = time.time(), 2e4, 10e9
     corner = wide / np.sqrt(3)
     made = em.Medium(permittivity=12.9, permeability=em.Ferrite(

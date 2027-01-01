@@ -24,8 +24,22 @@ against our own central differences:
 The last row shows something else: after subpixel averaging, eps is **not linear in the face
 position within a cell** (the eps against fill fraction that extras produces looks like an S
 curve), so the response of the discrete objective to "move the face by 0.3 cells" depends on where
-in the cell the face sits. The continuous formula gives the cell-averaged slope, independent of
-position. Both are "right", but what an optimizer needs is the slope of the discrete objective.
+in the cell the face sits: the objective has a ripple with the period of one cell. The two gradients
+answer two questions. The eps map gives the slope at the point, ripple included; the continuous
+integral comes near the slope over whole cells. A block of 0.52 by 0.81 um on a waveguide at 1.5 um,
+OpenEM's own averaging, each size moved through two cells in 17 steps:
+
+| cells per um | size | slope over two cells | eps map: mean, rms about it | integral: the same |
+|---|---|---|---|---|
+| 20 | length | 13.02 | 13.05, 10.2 | 13.24, 1.3 |
+| 20 | width | -17.48 | -17.51, 18.7 | -15.45, 2.4 |
+| 40 | length | 15.07 | 15.09, 8.1 | 15.25, 0.4 |
+| 40 | width | -18.58 | -18.63, 17.6 | -16.61, 1.5 |
+
+So for a body inside the domain the integral is 1 to 12 % off the trend, and the eps map is exact at
+the point while most of what it gives there is ripple. In the two searches that were run both ways the
+eps map did not get further (a photonic crystal guide after seven steps: 0.884 against 0.908). For a
+body that reaches an absorbing layer only the eps map is right (:data:`AT_LAYERS`).
 
 ## How
 
@@ -42,6 +56,11 @@ of the map is bit for bit that of the whole simulation.
 A medium is differentiated in the same way: the permittivity or conductivity of a ``Medium`` or a
 ``CustomMedium`` counts in every cell with the share that the averaging gives it there. The client
 takes the volume of the body instead, which leaves out what the cells on its surface do.
+
+A body that ends within two cells of an absorbing layer is extruded through it
+(:func:`openem.scene.geometry.clip_lines`): its shape there is that two cells before the layer, whatever is
+drawn beyond. The fields are then kept through the whole layer, where a node counts with the stretched
+volume of its cell.
 
 ## Usage
 
@@ -73,6 +92,7 @@ smallest cell with OpenEM's own averaging, and a quarter of it with that of tidy
 """
 from __future__ import annotations
 
+import warnings
 from typing import NamedTuple
 
 import numpy as np
@@ -86,6 +106,15 @@ _STATE: dict = {"on": False, "orig_cmp": None, "orig_proc": None, "sim": None, "
 #: Yee node whose control volume touches the perturbed interface
 MARGIN_CELLS = 1.5
 COORD_TOL = 1e-9
+
+#: Said of a body that is differentiated by the client's integral although it reaches a layer. The
+#: numbers are those of a guide of 0.47 by 0.33 um with a permittivity of 6 at 1.5 um, which runs
+#: through both layers, on 10, 20 and 40 cells per um.
+AT_LAYERS = (
+    "a structure that is differentiated reaches an absorbing layer, where the integral of the tidy3d client "
+    "over its surface leaves out what the layer does: for the width of a waveguide that runs through the "
+    "layers it came out 14 to 20 % too large, for its permittivity up to 18 % off. Set "
+    "OPENEM_SHAPEGRAD=eps for the gradient of such a structure")
 _DEBUG = knobs.env("SHAPEGRAD_DEBUG") == "1"
 
 
@@ -181,25 +210,44 @@ def _window(sim, lo, hi):
     """The simulation cut down to the box ``lo`` to ``hi`` with two cells more on every side, on the
     same grid lines: all that the averaged eps inside the box depends on. Only for OpenEM's own
     averaging, which makes the map of a whole simulation. ``sim`` has its structures on both sides
-    of its planes of symmetry; the part has none."""
+    of its planes of symmetry; the part has none.
+
+    Near an absorbing layer that the structures are extruded into, eps does not follow the shapes as
+    they are drawn: from two cells inside the layer on it is what it is there
+    (:func:`openem.scene.geometry.clip_lines`). Such an end keeps the layer."""
     import tidy3d as td
 
+    from openem.scene import geometry as _geometry
     from openem.scene import media as _media
 
     if not _media.own_averaging(sim, "Ex"):
         return sim
-    centre, size, lines = list(sim.center), list(sim.size), {}
+    centre, size, lines, ends = list(sim.center), list(sim.size), {}, {}
+    clips = _geometry.clip_lines(sim)
     for d, a in enumerate("xyz"):
         at = np.asarray(getattr(sim.grid.boundaries, a), float)
+        ends[a] = td.Boundary.periodic()
         if sim.size[d] > 0 and at.size > 2:
             i = max(int(np.searchsorted(at, lo[d], side="right")) - 3, 0)
             j = min(int(np.searchsorted(at, hi[d])) + 3, at.size)
+            below, above = clips[d]
+            layers = sim.num_pml_layers[d]
+            near = below is not None and i < below, above is not None and j > above + 1
+            # the lines of the layer itself are made again from the last cell before it
+            if near[0]:
+                i, j = int(layers[0]), max(j, below + 3)
+            if near[1]:
+                i, j = min(i, above - 2), at.size - int(layers[1])
+            if any(near):
+                edge = sim.boundary_spec[a]
+                ends[a] = td.Boundary(minus=edge.minus if near[0] else td.PECBoundary(),
+                                      plus=edge.plus if near[1] else td.PECBoundary())
             at = at[i:j]
             centre[d], size[d] = 0.5 * (at[0] + at[-1]), at[-1] - at[0]
         lines[a] = at
     return sim.updated_copy(
         center=tuple(centre), size=tuple(size), sources=(), monitors=(), symmetry=(0, 0, 0),
-        boundary_spec=td.BoundarySpec.all_sides(td.Periodic()),
+        boundary_spec=td.BoundarySpec(**ends),
         grid_spec=td.GridSpec.from_grid(td.Grid(boundaries=td.Coords(**lines))))
 
 
@@ -236,12 +284,14 @@ class _MonCtx(NamedTuple):
     eps_freqs: np.ndarray
     flat: bool
     planes: list          # the planes at which the structure is reflected, [(axis, position)]
+    stretch: dict         # (component, frequency) -> factors per axis, empty off the layers
 
 
 class _BoxClamp(NamedTuple):
     """How far the local box is grown and where it is clamped: ``margin`` is the outward growth,
     ``mon_lo``/``mon_hi`` the extent of the monitor box, and ``sym_axes``/``center`` the symmetry
-    planes, below which a body counts for nothing.
+    planes, below which a body counts for nothing. ``drawn`` are the two corners beyond which a body is
+    extruded into an absorbing layer.
     """
 
     margin: np.ndarray
@@ -249,9 +299,67 @@ class _BoxClamp(NamedTuple):
     mon_hi: np.ndarray
     sym_axes: list
     center: np.ndarray
+    drawn: tuple
+
+    def box(self, lo, hi) -> tuple:
+        """The local box of what changes between ``lo`` and ``hi``: through the whole layer where that
+        is extruded into one."""
+        lo, hi = lo - self.margin, hi + self.margin
+        lo = np.where(lo < self.drawn[0], self.mon_lo, np.maximum(lo, self.mon_lo))
+        hi = np.where(hi > self.drawn[1], self.mon_hi, np.minimum(hi, self.mon_hi))
+        return lo, hi
 
 
 # ---- Core ----
+def _drawn(sim) -> tuple:
+    """The two corners of the box in which the averaged eps follows the structures as they are drawn;
+    beyond it they are extruded into the absorbing layers (:func:`openem.scene.geometry.clip_lines`)."""
+    from openem.scene import geometry, media, subpixel
+
+    lo, hi = np.full(3, -np.inf), np.full(3, np.inf)
+    with subpixel.local_subpixel(bool(sim.subpixel)):
+        own = media.own_averaging(sim, "Ex")
+    if own:
+        for d, (below, above) in enumerate(geometry.clip_lines(sim)):
+            at = np.asarray(getattr(sim.grid.boundaries, "xyz"[d]), float)
+            if below is not None:
+                lo[d] = at[below]
+            if above is not None:
+                hi[d] = at[above]
+    return lo, hi
+
+
+def _reaches_layers(sim, geometry) -> bool:
+    """Whether a body ends in an absorbing layer or so near to one that it is extruded through it."""
+    for d, (ends, drawn, edge, body) in enumerate(zip(
+            sim.num_pml_layers, zip(*_drawn(sim)), zip(*sim.bounds), zip(*geometry.bounds))):
+        lo, hi = (a if np.isfinite(a) else b for a, b in zip(drawn, edge))
+        below, above = ends[0] and body[0] < lo - COORD_TOL, ends[1] and body[1] > hi + COORD_TOL
+        if sim.size[d] > 0 and (below or above):
+            return True
+    return False
+
+
+def _through_layers(sim, monitors: list) -> list:
+    """The monitors of the fields at the structures, through a whole absorbing layer where the
+    structure is extruded into it."""
+    import tidy3d as td
+
+    drawn = _drawn(sim)
+    ends = [np.asarray(getattr(sim.grid.boundaries, a), float)[[0, -1]] for a in "xyz"]
+    out = []
+    for monitor in monitors:
+        lo, hi = (np.array(b, float) for b in monitor.geometry.bounds)
+        for d in range(3):
+            if sim.size[d] > 0 and lo[d] <= hi[d]:
+                lo[d] = min(lo[d], ends[d][0]) if lo[d] < drawn[0][d] else lo[d]
+                hi[d] = max(hi[d], ends[d][1]) if hi[d] > drawn[1][d] else hi[d]
+        box = td.Box.from_bounds(tuple(lo), tuple(hi))
+        same = np.allclose(box.size, monitor.size) and np.allclose(box.center, monitor.center)
+        out.append(monitor if same else monitor.updated_copy(center=box.center, size=box.size))
+    return out
+
+
 def _planes(sim) -> list:
     """The planes of symmetry of a simulation: ``[(axis, position)]``."""
     return [(d, float(sim.center[d])) for d in range(3) if int(sim.symmetry[d]) and sim.size[d] > 0]
@@ -299,6 +407,36 @@ def _monitor_geometry(info):
     return coords, weights, mon_lo, mon_hi, dl_min, dl_max
 
 
+def _stretch(sim, coords, freqs) -> dict:
+    """``(component, frequency) -> [factors along x, y and z]``: by how much the absorbing layers
+    stretch the volumes of the nodes at ``coords``; empty when no node lies in a layer. The fields in a
+    layer are those of stretched coordinates, in which the volumes of its cells are complex."""
+    from openem import gradient
+    from openem.scene import build as scene
+
+    lines = [np.asarray(getattr(sim.grid.boundaries, a), float) for a in "xyz"]
+    inner = [(at[int(lo)] - COORD_TOL, at[at.size - 1 - int(hi)] + COORD_TOL)
+             for at, (lo, hi) in zip(lines, sim.num_pml_layers)]
+    if all(lo <= x[0] and x[-1] <= hi
+           for at in coords.values() for x, (lo, hi) in zip(at, inner)):
+        return {}
+    built = scene.from_simulation(sim)
+    out = {}
+    for f in freqs:
+        plain, stretched = (gradient._volumes(built.grid, layers, built.dt, float(f))
+                            for layers in ({}, built.pml))
+        for c, at in coords.items():
+            factors = []
+            for d, x in enumerate(at):
+                middle = 0.5 * (lines[d][1:] + lines[d][:-1])
+                nodes = middle if "xyz"[d] == c[1] else lines[d][:-1]
+                near = np.clip(np.searchsorted(nodes, x - 1e-6), 0, nodes.size - 1)
+                share = (stretched[c][d] / plain[c][d])[near]
+                factors.append(np.where(np.abs(nodes[near] - x) <= 1e-6, share, 1.0))
+            out[(c, float(f))] = factors
+    return out
+
+
 def _expand_tasks(geom, info, h, clamp: _BoxClamp):
     """Expand info.paths into scalar perturbation tasks
     ``[(path, elem, gp, gm, box_lo, box_hi, count)]`` and compute their local boxes.
@@ -327,9 +465,7 @@ def _expand_tasks(geom, info, h, clamp: _BoxClamp):
                 continue
             body = np.minimum(_sub_geometry(gp, sub).bounds[0], _sub_geometry(gm, sub).bounds[0])
             beside = [d for d in sym_axes if body[d] >= center[d] - h - COORD_TOL]
-            lo = np.maximum(lo - clamp.margin, clamp.mon_lo)
-            hi = np.minimum(hi + clamp.margin, clamp.mon_hi)
-            tasks.append((path, elem, gp, gm, lo, hi, 2 ** len(beside)))
+            tasks.append((path, elem, gp, gm, *clamp.box(lo, hi), 2 ** len(beside)))
     return tasks, zero_out
 
 
@@ -412,6 +548,9 @@ def _node_contributions(box, deps, mon: _MonCtx):
             dsub = d[np.ix_(sel[0][0], sel[1][0], sel[2][0])]
             esub = np.asarray(E_der[c].values)[np.ix_(sel[0][1], sel[1][1], sel[2][1])][..., fi]
             wsub = weights[c][np.ix_(sel[0][1], sel[1][1], sel[2][1])]
+            if mon.stretch:
+                x, y, z = (k[one[1]] for k, one in zip(mon.stretch[(c, float(f))], sel))
+                esub = esub * (x[:, None, None] * y[None, :, None] * z[None, None, :])
             at = [dc[a][sel[a][0]] for a in range(3)]
             for a, middle in mon.planes:
                 counts = 1.0 + np.sign(np.where(np.abs(at[a] - middle) < 1e-6, 0.0, at[a] - middle))
@@ -463,8 +602,7 @@ def _numerical_medium_vjp(structure, info) -> dict:
     freqs = np.atleast_1d(np.asarray(getattr(info.frequencies, "values", info.frequencies), float))
     coords, weights, mon_lo, mon_hi, _, dl_max = _monitor_geometry(info)
     bounds = np.asarray(structure.geometry.bounds, float)
-    lo = np.maximum(bounds[0] - MARGIN_CELLS * dl_max, mon_lo)
-    hi = np.minimum(bounds[1] + MARGIN_CELLS * dl_max, mon_hi)
+    lo, hi = _BoxClamp(MARGIN_CELLS * dl_max, mon_lo, mon_hi, [], np.zeros(3), _drawn(sim)).box(*bounds)
     box = td.Box.from_bounds(rmin=tuple(lo), rmax=tuple(hi))
 
     def changed(name, by):
@@ -482,7 +620,7 @@ def _numerical_medium_vjp(structure, info) -> dict:
         below = step if float(np.min(np.asarray(value))) - step >= least else 0.0
         flat = name == "permittivity" and _media.is_freq_independent(sim)
         mon = _MonCtx(coords, weights, info.E_der_map, freqs, freqs[:1] if flat else freqs, flat,
-                      planes)
+                      planes, _stretch(sim, coords, freqs))
         with _subpixel.local_subpixel(bool(sim.subpixel)):
             pair = changed(name, step), changed(name, -below) if below else sim
             deps = _delta_eps([_media.as_solved(one) for one in pair], box,
@@ -532,8 +670,8 @@ def _numerical_geometry_vjp(structure, info) -> dict:
 
     # 1) expand into scalar tasks and compute their local boxes (mirror-side ones record 0 directly);
     # 2) batch together the tasks whose local boxes do not overlap
-    mon = _MonCtx(coords, weights, E_der, freqs, eps_freqs, flat, planes)
-    clamp = _BoxClamp(margin, mon_lo, mon_hi, sym_axes, center)
+    mon = _MonCtx(coords, weights, E_der, freqs, eps_freqs, flat, planes, _stretch(sim, coords, freqs))
+    clamp = _BoxClamp(margin, mon_lo, mon_hi, sym_axes, center, _drawn(sim))
     tasks, out = _expand_tasks(geom, info, h, clamp)
     batches = _batch_nonoverlapping(tasks)
 
@@ -637,11 +775,17 @@ def apply() -> bool:
         return False
     if mode not in ("mirror", "eps"):
         raise ValueError(f"OPENEM_SHAPEGRAD={mode!r}: only mirror, eps and 0 are recognized")
+    from tidy3d.components.simulation import Simulation
     from tidy3d.components.structure import Structure
     from tidy3d.web.api.autograd import backward as _bw
 
     orig_cmp = Structure._compute_derivatives
     orig_proc = _bw._process_structure_gradients
+    orig_mon = Simulation._make_adjoint_monitors
+
+    def _mon(self, *a, **kw):
+        fields, eps = orig_mon(self, *a, **kw)
+        return _through_layers(self, fields), _through_layers(self, eps)
 
     def _proc(sim_data_adj, sim_data_orig, sim_data_fwd, structure_index, *a, **kw):
         prev = (_STATE["sim"], _STATE["index"])
@@ -667,11 +811,16 @@ def apply() -> bool:
                 out.update(_numerical_geometry_vjp(self, derivative_info.updated_copy(paths=geo, deep=False)))
         else:
             keep = rest + geo
+            if (any(p in geo or _is_plain(self, p) for p in keep) and _STATE["sim"] is not None
+                    and _reaches_layers(_STATE["sim"], self.geometry)):
+                warnings.warn(AT_LAYERS, stacklevel=2)
             if keep:
                 out.update(orig_cmp(self, derivative_info.updated_copy(paths=keep, deep=False), vjp_fns=vjp_fns))
         return out
 
-    _STATE.update(orig_cmp=orig_cmp, orig_proc=orig_proc, on=True, mode=mode)
+    _STATE.update(orig_cmp=orig_cmp, orig_proc=orig_proc, orig_mon=orig_mon, on=True, mode=mode)
+    if mode == "eps":
+        Simulation._make_adjoint_monitors = _mon
     _bw._process_structure_gradients = _proc
     Structure._compute_derivatives = _cmp
     return True
@@ -680,8 +829,10 @@ def apply() -> bool:
 def revert() -> None:
     if not _STATE["on"]:
         return
+    from tidy3d.components.simulation import Simulation
     from tidy3d.components.structure import Structure
     from tidy3d.web.api.autograd import backward as _bw
+    Simulation._make_adjoint_monitors = _STATE["orig_mon"]
     Structure._compute_derivatives = _STATE["orig_cmp"]
     _bw._process_structure_gradients = _STATE["orig_proc"]
     _STATE["on"] = False

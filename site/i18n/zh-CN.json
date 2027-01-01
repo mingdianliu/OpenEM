@@ -25,7 +25,7 @@
  "home.flow.cap": "网格、界面处的材料平均和波导模式都由 OpenEM 自己算。如果传进来的是 td.Simulation，网格和材料数组就用 Tidy3D 客户端算好的，这是有意的：两个求解器拿到同一套数组，结果如果有差别，就只能来自求解器本身。",
  "home.more.h": "进一步了解",
  "home.more.learn": "页面里跑着一个真实的二维 FDTD 求解器；还讲了 Yee 网格，以及为什么速度由显存带宽决定。",
- "home.more.results": "Tidy3D 示例库里的 125 本 notebook，逐个数字地和 Tidy3D 的结果核对，附每个仿真的耗时。",
+ "home.more.results": "Tidy3D 示例库里的 124 本 notebook，逐个数字地和 Tidy3D 的结果核对，附每个仿真的耗时。",
  "home.more.scaling": "计算域变大、网格变密时，计算量怎么增长，结果收敛到精确解有多快。",
  "home.more.build": "设置一个平板、波导或散射球，拿到能直接运行的脚本；也可以通过 openem serve 在页面上直接运行。",
  "home.lim.h": "使用前须知",

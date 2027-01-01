@@ -151,10 +151,7 @@ class Modes:
         characteristic impedance of a line of two conductors. ``conductors`` numbers them from 1
         on the crossings of the grid lines, ``(nu, nv)``, all but the one that reaches the edge of
         the plane, and is 0 elsewhere. As the fields, it goes with ``exp(-i w t)``."""
-        (_du, lu), (_dv, lv) = (_sizes(x, n, s) for x, n, s in _axes_of(self))
-        # Ampere's law around each crossing of two grid lines: in a conductor the current along w
-        around = (np.diff(self.H[1], axis=0, prepend=0.0) * lv[None, :, None]
-                  - np.diff(self.H[0], axis=1, prepend=0.0) * lu[:, None, None])
+        around = self._currents()
         currents = np.stack([around[conductors == k].sum(axis=0)
                              for k in np.unique(conductors[conductors > 0])])
         one_way = 0.5 * (np.abs(currents).sum(axis=0) + np.abs(currents.sum(axis=0)))
@@ -162,6 +159,35 @@ class Modes:
         twice = (np.einsum("ij,ijm,ijm->m", area[0], self.E[0], self.H[1].conj())
                  - np.einsum("ij,ijm,ijm->m", area[1], self.E[1], self.H[0].conj()))
         return (twice if self.direction == "+" else -twice) / one_way ** 2
+
+    def wall_loss(self, sigma: np.ndarray, rim: np.ndarray | None = None) -> np.ndarray:
+        """The attenuation of every mode, in 1/m, by the surface currents that it drives in walls that
+        are good conductors, by perturbation: the power they take per length over twice the power
+        that the mode carries (D. M. Pozar, Microwave Engineering, section 2.7),
+
+            alpha = 1/2 int Rs |n x H|^2 dl / (2 P)
+
+        ``sigma`` has the walls as the time stepping has them, as a magnetic conductivity ``Rs / d`` in
+        ohm/m of the cells of Hu, Hv and Hw beside a wall, ``(3, nu, nv)``, where d is the size of the
+        cell across the wall. ``rim`` ``(nu, nv)`` is what :class:`openem.model.SurfaceLoss` calls
+        ``edge_ohm``, of the edges along w. The fields of the mode are those between perfect conductors."""
+        (du, lu), (dv, lv) = (_sizes(x, n, s) for x, n, s in _axes_of(self))
+        area = np.stack([np.outer(lu, dv), np.outer(du, lv), np.outer(du, dv)])
+        lost = np.einsum("cij,cijm->m", area * sigma, np.abs(self.H) ** 2)
+        if rim is not None and np.any(rim):
+            cells = np.outer(lu, lv)
+            ohm = np.divide(rim, cells, out=np.zeros_like(cells), where=cells > 0)
+            lost = lost + np.einsum("ij,ijm->m", ohm, np.abs(self._currents()) ** 2)
+        whole = _areas(self)
+        twice = (np.einsum("ij,ijm,ijm->m", whole[0], self.E[0], self.H[1].conj())
+                 - np.einsum("ij,ijm,ijm->m", whole[1], self.E[1], self.H[0].conj())).real
+        return 0.5 * lost / np.abs(twice)
+
+    def _currents(self) -> np.ndarray:
+        """Ampere's law around each crossing of two grid lines, in A: in a conductor the current along w."""
+        (_du, lu), (_dv, lv) = (_sizes(x, n, s) for x, n, s in _axes_of(self))
+        return (np.diff(self.H[1], axis=0, prepend=0.0) * lv[None, :, None]
+                - np.diff(self.H[0], axis=1, prepend=0.0) * lu[:, None, None])
 
     def reversed(self) -> "Modes":
         """The same modes travelling the other way: transverse H and Ew change sign. That holds

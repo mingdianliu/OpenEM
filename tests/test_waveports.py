@@ -148,8 +148,6 @@ def test_what_is_refused():
         rf.attach(sim, _two(z=27000.0), drive="in", source_time=pulse, freqs=FREQS)
     with pytest.raises(ValueError, match="freqs"):
         rf.attach(sim, _two(), drive="in", source_time=pulse)
-    with pytest.raises(NotImplementedError, match="lumped"):
-        rf.attach(sim, _two(), drive=["in", "out"], source_time=pulse, freqs=FREQS)
 
 
 def _described(**more):

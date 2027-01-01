@@ -342,11 +342,11 @@ def microstrip_patch_antenna_array(out, fine: float = 1.0) -> dict:
         "lowest S11": float(at)}, {}, data, angle=angle, h_plane=across, e_plane=pattern.cut("yz")[1])
 
 
-def antenna_ebg(out, fine: float = 1.0) -> dict:
+def antenna_ebg(out, fine: float = 1.0, **mesh) -> dict:
     """"Antenna Decoupling Using an Electromagnetic Band Gap Structure": two strips bent over a board of 12
     mm, 40 mm apart, each on a cable through the board, with a row of five metal mushrooms between them and
     without. The port of the page, a ring at the bottom of the cable, is a gap of 0.5 mm in its inner
-    conductor here."""
+    conductor here. ``mesh`` changes settings of the mesh."""
     from validation import run as cases
 
     h, gap = 12.0, 0.5
@@ -374,6 +374,7 @@ def antenna_ebg(out, fine: float = 1.0) -> dict:
                               161, [2.2], 58, fine=fine, max_step=step)
         description["ports"].append(port("2", (-10, 20, gap / 2), (0, 0, gap)))
         description |= {"drive": "1", "monitors": []}
+        description["mesh"] |= mesh
         built, data, took = cases.solve(description, pathlib.Path(out) / ("without" if name else "with"))
         db = cases._db(data.s_param("2", "1"))
         values[f"S21 at 2.2 GHz{name}"] = float(np.interp(2.2e9, data.freqs, db))

@@ -431,6 +431,8 @@ class FluxTimeMonitor:
             coordinates are stored rather than cell indices.
         step_begin / step_end / interval / num_slots: As in :class:`FieldTimeMonitor`. For how
             many slots were actually filled, see the length of ``solver.Result.flux_time``.
+        in_place: Take the components where they are on the grid, without bringing them to common
+            points: as :attr:`FluxMonitor.in_place`, for a plane that cuts a conductor or ends on a wall.
     """
 
     name: str
@@ -443,6 +445,7 @@ class FluxTimeMonitor:
     num_slots: int
     t_bounds: tuple[tuple[float, float], tuple[float, float]] = ((0.0, 0.0), (0.0, 0.0))
     frac: float = 0.0
+    in_place: bool = False
 
 
 @dataclass(frozen=True)

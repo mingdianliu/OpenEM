@@ -22,6 +22,7 @@ surface of the conductor is the mean of the field outside and the zero inside, f
 ``H``, so three quarters of a cell of the power at every such surface are missing, 11 % in a hollow
 guide with 7 cells across its height. A :class:`~openem.model.FluxMonitor` with ``in_place`` is
 integrated as above instead, where the power that goes into a closed box equals the one that comes out.
+So is a :class:`~openem.model.FluxTimeMonitor`, whose samples add up to the energy that goes through.
 """
 
 from __future__ import annotations
@@ -97,15 +98,22 @@ def _covered(ax, lo: float, hi: float) -> tuple[np.ndarray, np.ndarray]:
     return np.round(cells, 9), np.round(duals, 9)
 
 
+def covered_areas(grid: Grid, axis: int, bounds) -> tuple[np.ndarray, np.ndarray]:
+    """:func:`area_weights` of the part of a plane between ``bounds``, ``((lo, hi), (lo, hi))`` along the
+    two transverse axes in metres: every face element is cut there."""
+    dA_x, dA_y = area_weights(grid, axis)
+    (cells1, duals1), (cells2, duals2) = (
+        _covered(grid.axes[t], *b) for t, b in zip(transverse_axes(axis), bounds))
+    return dA_x * np.outer(cells1, duals2), dA_y * np.outer(duals1, cells2)
+
+
 def monitor_areas(grid: Grid, mon) -> tuple[np.ndarray, np.ndarray]:
     """:func:`area_weights` of what a :class:`~openem.model.FluxMonitor` covers: cut at its bounds,
     or whole cells in a scene that does not give them and with the old quadrature."""
-    dA_x, dA_y = area_weights(grid, mon.axis)
     bounds = getattr(mon, "t_bounds", None)
     if bounds is not None and flux_quadrature() == "colocated":
-        (cells1, duals1), (cells2, duals2) = (
-            _covered(grid.axes[t], *b) for t, b in zip(transverse_axes(mon.axis), bounds))
-        return dA_x * np.outer(cells1, duals2), dA_y * np.outer(duals1, cells2)
+        return covered_areas(grid, mon.axis, bounds)
+    dA_x, dA_y = area_weights(grid, mon.axis)
     if mon.transverse is None:
         return dA_x, dA_y
     mask = np.zeros(dA_x.shape, dtype=np.float64)
@@ -151,6 +159,16 @@ def _in_place(data: np.ndarray, dA_x: np.ndarray, dA_y: np.ndarray) -> np.ndarra
     return 0.5 * (term_x.sum(axis=(1, 2)) - term_y.sum(axis=(1, 2)))
 
 
+def refuse_an_open_end(sc, mon) -> None:
+    """Refuse a flux monitor that needs the fields on an end of the domain which a one-way plane closes."""
+    at = [k for k in (mon.plane_index, mon.plane_index + bool(getattr(mon, "frac", 0)))
+          if k in (0, sc.grid.axes[mon.axis].n)]
+    if any(p.axis == mon.axis and p.node in at for p in sc.one_way):
+        raise NotImplementedError(
+            f"monitor {mon.name} lies on an open end of the domain, which has no cell beyond it: "
+            "move it inwards by one cell")
+
+
 def cells_beside(sc, mon) -> tuple[int, int, complex, complex] | None:
     """Where the fields on the plane of a :class:`~openem.model.FluxMonitor` come from, ``(at, below,
     factor, turn)``: the index of E and of the H above the plane along the normal, the index of the H
@@ -166,10 +184,7 @@ def cells_beside(sc, mon) -> tuple[int, int, complex, complex] | None:
     k, axis = int(mon.plane_index), sc.grid.axes[mon.axis]
     if 0 < k < axis.n:
         return k, k - 1, 1.0, 1.0
-    if any(p.axis == mon.axis and p.node == k for p in sc.one_way):
-        raise NotImplementedError(
-            f"monitor {mon.name} lies on an open end of the domain, which has no cell beyond it: "
-            "move it inwards by one cell")
+    refuse_an_open_end(sc, mon)
     table = axis.index_tables(sc.bloch_k[mon.axis])
     factor = table["mpv"][0] or 1.0                         # 0 at a conductor, whose image has the same H
     turn = table["mnx"][-1] if int(table["nxt"][-1]) == 0 else 0.0
@@ -485,7 +500,8 @@ def _normal_planes(grid: Grid, mon) -> list[dict]:
     E sits exactly on the primal plane; H is interpolated onto that plane by coordinate from the
     cell centres on both sides (two cells starting at ``kh``, weights ``wh``). With ``frac=0``
     there is only one plane, and since ``km+1`` may be out of range, the term with weight 0 is
-    skipped outright.
+    skipped outright. So is, of a monitor with ``in_place``, a plane on the end of an axis that is not
+    periodic: no power goes through a wall.
 
     Raises:
         ValueError: the plane sits right at the grid edge, so the H colocation cannot reach the
@@ -500,6 +516,9 @@ def _normal_planes(grid: Grid, mon) -> list[dict]:
         if w_p == 0.0:
             continue
         kh = k - 1
+        if getattr(mon, "in_place", False) and k in (0, c.size) and not (
+                grid.axes[ax].is_periodic or grid.axes[ax].joined):
+            continue
         if not 0 <= kh < c.size - 1:
             raise ValueError(
                 f"monitor {mon.name}: plane {'xyz'[ax]}[{k}] sits right at the grid edge, so "
@@ -642,6 +661,10 @@ def flux_time_geometry(grid: Grid, mon, bloch_k=(None, None, None), normal: bool
 
     ``bloch_k`` (``Scene.bloch_k``) is what a plane over the whole period of a Bloch axis needs;
     its weights are complex, for complex fields, and what counts is the real part of the result.
+
+    A monitor with ``in_place`` has every component where it is on the grid, and two signed face elements
+    ``areas`` in place of ``dS``, for ``E_t1·H̄_t2`` and for ``E_t2·H̄_t1``
+    (:func:`covered_areas`), which is how a :class:`~openem.model.FluxMonitor` with it is integrated.
     Without ``normal`` the planes are left out: the phasors of a plane are on it already
     (:func:`cells_beside`).
 
@@ -664,6 +687,16 @@ def flux_time_geometry(grid: Grid, mon, bloch_k=(None, None, None), normal: bool
     if normal:
         g["planes"] = _normal_planes(grid, mon)
 
+    sign = float(mon.normal_dir) * (-1.0 if ax == 1 else 1.0)
+    if getattr(mon, "in_place", False):
+        areas = covered_areas(grid, ax, mon.t_bounds)
+        taken = [np.flatnonzero((areas[0] + areas[1]).any(axis=1 - p)) for p in (0, 1)]
+        if not taken[0].size:
+            raise ValueError(f"monitor {mon.name} covers no part of the grid")
+        g["sl_edge"] = g["sl_cell"] = [slice(int(i[0]), int(i[-1]) + 1) for i in taken]
+        g["areas"] = [sign * a[tuple(g["sl_edge"])] for a in areas]
+        return g
+
     # ---- transverse: sample range, trapezoidal face element, center->edge interpolation
     # weights (per axis, see _tangential_axis) ----
     g["sl_edge"], g["sl_cell"], g["wlo"], g["whi"] = [], [], [], []
@@ -675,12 +708,12 @@ def flux_time_geometry(grid: Grid, mon, bloch_k=(None, None, None), normal: bool
         part = _tangential_axis(grid.axes[t], mon, p, g["tax"], bloch_k[t])
         for key in ("sl_edge", "sl_cell", "wlo", "whi"):
             g[key].append(part[key])
-        trap.append(part["trap"])
+        # along an axis without a size the power is that per um, whatever the width of its one cell
+        trap.append(np.full(1, FLAT_AXIS_M) if grid.axes[t].is_flat else part["trap"])
         if part["idx_lo"] is not None:
             g["fold_lo"][p] = True
             g["idx_lo"][p] = part["idx_lo"]
             g["wlo_c"][p] = part["wlo_c"]
-    sign = float(mon.normal_dir) * (-1.0 if ax == 1 else 1.0)
     g["dS"] = sign * np.outer(trap[0], trap[1])
     return g
 
@@ -708,13 +741,21 @@ def colocated_component(F, g: dict, comp: str, plane: int):
     if w1 != 0.0:                     # E is a single layer, kn+1 is not read
         sl[g["axis"]] = kn + 1
         a = w0 * a + w1 * F[tuple(sl)]
-    return _center_to_edge(a, g, comp, t_ax)
+    # a copy: the samples of E are kept until the next step, and must not change with the fields
+    return a.copy() if "areas" in g else _center_to_edge(a, g, comp, t_ax)
+
+
+def summed(eu, ev, hu, hv, g: dict):
+    """Instantaneous flux scalar of the components on a plane: ``Σ dS·(eu·hv - ev·hu)``
+    (the face elements already carry the sign)."""
+    if "areas" in g:
+        return (eu * hv * g["areas"][0]).sum() - (ev * hu * g["areas"][1]).sum()
+    return ((eu * hv - ev * hu) * g["dS"]).sum()
 
 
 def integrate_colocated(eu, ev, hu, hv, g: dict) -> float:
-    """Instantaneous flux scalar of the colocated plane fields: ``Σ dS·(eu·hv - ev·hu)``
-    (dS already carries the sign)."""
-    return float(((eu * hv - ev * hu) * g["dS"]).sum())
+    """:func:`summed` as a number."""
+    return float(summed(eu, ev, hu, hv, g))
 
 
 def flux_time_sample(fields_e, fields_h, g: dict) -> float:

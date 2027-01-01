@@ -1285,8 +1285,9 @@ class _Model:
         if any(f.type != "LumpedPort" for f, *_ in turn.values()):
             self.report.changed(
                 what,
-                f"{names} are driven one after the other, since only lumped ports can be "
-                "driven in one run: add their fields with the amplitudes of the model",
+                f"{names} are driven one after the other, since the file does not say which way the "
+                "fields of their modes point against each other: add their fields with the amplitudes "
+                "of the model, or drive them in one run with the signs you find there",
             )
             return
         ways = {way for *_, (way, _) in turn.values()}

@@ -35,7 +35,7 @@
  "nav.learn": "How it works",
  "home.more.learn": "A live 2-D FDTD solver in the page, the Yee grid, and why the speed is set by memory bandwidth.",
  "nav.results": "Validation",
- "home.more.results": "125 notebooks from the Tidy3D example library checked number by number against the results of Tidy3D, and the time of each simulation.",
+ "home.more.results": "124 notebooks from the Tidy3D example library checked number by number against the results of Tidy3D, and the time of each simulation.",
  "nav.scaling": "Scaling",
  "home.more.scaling": "How the cost grows with the domain and with the grid, and how fast the results converge to the exact answer.",
  "nav.build": "Build",

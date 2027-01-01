@@ -33,7 +33,7 @@ PUBLISHED = {
     # read off its figure 3
     "waveguide_adapter": {"s11_db": [[6.6, -11.0], [6.95, -49.0], [7.8, -32.7], [9.0, -33.8]]},
     # the text of its table; the quality factor is the frequency over twice its imaginary part
-    "cpw_resonator": {"values": {"resonance, GHz": 4.9951, "quality factor": 6625.0}},
+    "cpw_resonator": {"values": {"resonance, GHz": 4.9951, "resonance, quality factor": 6625.0}},
     "pcb_microwave_filter_with_stress": {"s21_db": [[1.0, -1.8], [1.1, -10.4], [1.5, -35.1]]},
     "pcb_microwave_filter_with_stress_ecad": {"s21_db": [[1.0, -1.8], [1.1, -10.4], [1.5, -35.1]]},
     # read off its figure 4
@@ -285,11 +285,14 @@ def _ribbon(path, before: float, after: float | None = None) -> list:
             *(path - (before if after is None else after) * left)[::-1].tolist()]
 
 
-def cpw_resonator(out, fine: float = 1.0, ringing: float = 6.5e-10) -> dict:
+def cpw_resonator(out, fine: float = 1.0, ringing: float = 8.2e-10) -> dict:
     """"CPW Resonator for Circuit Quantum Electrodynamics": a quarter-wave line with a strip of 7 um between
-    slots of 4 um on silicon, laid in six bends beside a feed line. Its lowest resonance and how wide it is,
-    out of ``ringing`` seconds of the field in the slot at its open end: the line keeps its energy for 6600
-    periods, so no run waits for the end of it."""
+    slots of 4 um on silicon, laid in six bends beside a feed line. It keeps its energy for 6600 periods, and
+    a run sees ``ringing`` seconds: enough for the frequency, not for how fast it fades. So the quality factor
+    is the energy, from the voltage V at the open end, over the power that leaves along the feed line, from
+    its voltages V1 and V2. Both lines have one impedance, and a line of n quarters of a wave then has
+    Q = n pi/4 V^2/(V1^2 + V2^2). The second resonance, of three quarters, fades fast enough to be fitted as
+    well, which checks this."""
     from openem import resonance
     from validation import run as cases
 
@@ -335,14 +338,30 @@ def cpw_resonator(out, fine: float = 1.0, ringing: float = 6.5e-10) -> dict:
         "mesh": {"cells_per_wavelength": 142, "edge_correction": False, "max_step": {
             "top": [step, step, 2 * step], "bottom": [step, step, 2 * step], "under": [step, 30, 2 * step],
             "beside": [step, 30, 2 * step]}}}
-    near = em.FieldTimeMonitor(name="ring", center=(1000, 442.5 + 5.5, 0), size=(0, 0, 0), fields=["Ey"],
-                               start=3.6e-10)
-    built, data, seconds = cases.solve(description, out, monitors=[near])
-    ring = data.sim_data["1"]["ring"].Ey
-    found = resonance.find(ring.t.values, [ring.values.ravel()], (3e9, 7e9), weakest=1e-2)
-    k = int(np.argmax(np.abs(found.amplitude[0])))
-    return _result(out, "cpw_resonator", fine, built, seconds, {
-        "resonance, GHz": 1e-9 * float(found.freq[k]), "quality factor": float(found.q[k])}, {}, None)
+    # the voltages across the slots, from the field on the edges of the cells
+    slots = {"open end": ((1000, 448), "y", 4), "one way": ((middle + 11, -700), "x", 8),
+             "other way": ((middle + 11, 700), "x", 8)}
+    watch = [em.FieldTimeMonitor(
+        name=k, center=(*at, 0), size=(wide * (q == "x"), wide * (q == "y"), 0), fields=["E" + q],
+        start=3.6e-10, interval=10, colocate=False) for k, (at, q, wide) in slots.items()]
+    built, data, seconds = cases.solve(description, out, monitors=watch)
+    volts = []
+    for k, (at, q, wide) in slots.items():
+        field = getattr(data.sim_data["1"][k], "E" + q)
+        inside = np.abs(field[q].values - at["xy".index(q)]) < wide / 2
+        volts.append(wide * np.asarray(field.isel({q: inside}).mean(q).values).ravel())
+    times = np.asarray(field.t.values)
+    # two and a half periods are told apart only in a wide band, which holds the next resonances as well
+    found = resonance.find(times, volts, (1e9, 46e9), weakest=1e-3)
+    values = {}
+    for name, n, low, high in (("resonance", 1, 3e9, 7e9), ("second resonance", 3, 13e9, 17e9)):
+        size = np.abs(found.amplitude) * ((found.freq > low) & (found.freq < high))
+        k = int(np.argmax(size[0]))
+        values[f"{name}, GHz"] = 1e-9 * float(found.freq[k])
+        values[f"{name}, quality factor"] = float(n * np.pi / 4 * size[0, k] ** 2 / np.sum(size[1:, k] ** 2))
+        values[f"{name}, quality factor of the fit"] = float(found.q[k])
+    return _result(out, "cpw_resonator", fine, built, seconds, values, {}, None, t=times,
+                   volts=np.array(volts))
 
 
 # ------------------------------------------------------------------------------------------- filters
@@ -502,9 +521,9 @@ def cpw_bandpass_filter(out, fine: float = 1.0) -> dict:
     return result
 
 
-def siw_leaky_wave_antenna(out, fine: float = 1.0) -> dict:
+def siw_leaky_wave_antenna(out, fine: float = 1.0, at: float = 12.25) -> dict:
     """"Substrate-Integrated Waveguide Leaky Wave Antenna": two rows of 43 vias on a board of 1.524 mm with
-    six slots in its top, at 12.25 GHz. The page reads the pattern from a file; here it is measured in the
+    six slots in its top, at ``at`` GHz. The page reads the pattern from a file; here it is measured in the
     page's figure 1 with the help of the size of the board, and rounded to 0.05 mm."""
     from openem import farfield
     from validation import run as cases
@@ -527,14 +546,14 @@ def siw_leaky_wave_antenna(out, fine: float = 1.0) -> dict:
                       for s in (1, -1) for i in range(43))],
         "ports": [port("1", (-41.5, 0, -h / 2), (0, 2 * half, h)),
                   port("2", (41.5, 0, -h / 2), (0, 2 * half, h))],
-        "drive": "1", "monitors": [{"type": "far_field", "name": "far", "frequencies": [12.25]}],
+        "drive": "1", "monitors": [{"type": "far_field", "name": "far", "frequencies": [at]}],
         "domain": {"padding": 12}, "boundaries": {"x": "pml", "y": "pml", "z": "pml"},
         "mesh": {"cells_per_wavelength": 20 * fine, "min_cells": {"substrate": many((0, 0, 6), fine)},
                  "max_step": {"metal": [0.16 / fine, 0.16 / fine, 100]}}}
     built, data, seconds = cases.solve(description, out)
     pattern = farfield.from_data(data.sim_data["1"], built.far_fields[0], 1.0)[0]
-    k = int(np.argmin(np.abs(data.freqs - 12.25e9)))
-    numbers = farfield.summary(pattern, 12.25e9, data.power_available("1"), data.power_accepted("1")[k])
+    k = int(np.argmin(np.abs(data.freqs - 1e9 * at)))
+    numbers = farfield.summary(pattern, 1e9 * at, data.power_available("1"), data.power_accepted("1")[k])
     angle, cut = pattern.cut("xz")
     up = 90 - np.abs(angle[np.argmax(cut)])
     db = 20 * np.log10(np.abs(data.s[k, :, 0]))

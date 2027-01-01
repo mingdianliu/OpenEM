@@ -22,6 +22,9 @@ __all__ = ["MAX_BYTES", "SECONDS", "ImportFailed", "convert", "received"]
 MAX_BYTES = 48 << 20       # of a request with the files of a project
 SECONDS = 300.0            # longest a conversion may take
 MEMORY = 4 << 30           # bytes that a conversion may hold, on Linux; on a small machine half of what it has
+# Every thread of a numerical library takes memory of its own, and on a computer with many cores that alone can use
+# up what a conversion may hold, which then stands still and gives no error. It needs no more than one.
+ONE_THREAD = {name: "1" for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")}
 
 
 class ImportFailed(ValueError):
@@ -79,7 +82,7 @@ def convert(files: dict, options: dict, seconds: float = SECONDS) -> dict:
         try:
             done = subprocess.run([sys.executable, "-m", "openem.ui.importing", str(sent), str(answer),
                                    json.dumps(options)], capture_output=True, text=True, timeout=seconds,
-                                  env={**os.environ, "PYTHONPATH": path}, stdin=subprocess.DEVNULL)
+                                  env={**os.environ, **ONE_THREAD, "PYTHONPATH": path}, stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             raise ImportFailed(f"the conversion took longer than {seconds:g} s and was stopped") from None
         if not answer.is_file():

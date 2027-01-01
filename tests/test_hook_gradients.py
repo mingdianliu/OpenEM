@@ -26,7 +26,8 @@ CASES = {
     ("half", "mode"): 0.02, ("halves", "mode"): 0.02, ("across", "modes"): 0.005, ("several", "runs"): 0.02,
     ("leaning", "out"): 0.02, ("leaning", "back"): 0.02, ("covered", "mode"): 0.02,
     ("halves", "side"): 0.02, ("half", "beside"): 0.02, ("hole", "between"): 0.02,
-    ("permittivity", "between"): 0.005}
+    ("permittivity", "between"): 0.005,
+    ("guide", "point"): 0.005, ("near", "point"): 0.01, ("into", "point"): 0.01}
 
 
 def _structures(kind, p):
@@ -79,11 +80,22 @@ def _structures(kind, p):
         made = p is not None and td.Structure(
             medium=td.Medium(permittivity=p[2]),
             geometry=td.Box(center=(0.2, 0, p[1]), size=(0.3, 0.5, p[0])))
+    elif kind == "guide":                   # the strip itself, which runs through two absorbing layers
+        start = [0.47, 0.33, 6.0]
+        made = p is not None and td.Structure(geometry=td.Box(size=(td.inf, p[0], p[1])),
+                                              medium=td.Medium(permittivity=p[2]))
+    elif kind in ("near", "into"):          # ends before an absorbing layer, runs through it
+        start = [0.42, 0.83 if kind == "near" else 0.57]
+        made = p is not None and td.Structure(medium=glass, geometry=td.Box(
+            center=(0.1, 0.5 * (p[1] + (0.45 if kind == "near" else 3.0)), 0),
+            size=(p[0], p[1] - 0.45 if kind == "near" else 3.0 - p[1], 0.3)))
     else:                                   # "across": a block through the plane of symmetry
         start = [0.52, 0.81]
         made = p is not None and td.Structure(geometry=td.Box(size=(p[0], p[1], 0.3)), medium=glass)
     metal = td.Structure(geometry=td.Box(size=(0.7, 0.4, 0.2)), medium=td.PECMedium())
-    return start if p is None else [metal] * (kind == "covered") + [strip, made]
+    if p is None:
+        return start
+    return [made] if kind == "guide" else [metal] * (kind == "covered") + [strip, made]
 
 
 def _leaning(objective, p):
@@ -130,14 +142,17 @@ def _simulation(kind, objective, p):
         plane=td.FieldMonitor(center=(0.8, 0, 0), size=(0, 0.6, 0.4), freqs=[F0], name="field"),
         volume=td.FieldMonitor(center=(0.7, 0.1, 0.0), size=(0.2, 0.33, 0.21), freqs=[F0], name="field",
                                colocate=False))
+    monitors["point"] = td.FieldMonitor(center=(0.8, 0.03, 0.02), size=(0, 0, 0), freqs=[F0], name="field")
     used = [monitors["mode"], monitors["plane"]] if objective == "both" else [monitors[objective]]
+    source = td.PointDipole(center=(-0.8, 0.02, 0), polarization="Ey", source_time=td.GaussianPulse(**PULSE))
+    if objective != "point":
+        source = td.ModeSource(center=(-0.8, 0, 0), size=(0, 1.6, 1.4), direction="+", mode_index=0,
+                               mode_spec=td.ModeSpec(num_modes=1), source_time=td.GaussianPulse(**PULSE))
     return td.Simulation(
         size=(2.6, 1.9, 1.6), run_time=4e-13, shutoff=1e-8, grid_spec=td.GridSpec.uniform(dl=0.05),
         structures=_structures(kind, p),
         symmetry=(0, -1, 0) if kind in ("across", "half", "halves") else (0, 0, 0),
-        boundary_spec=td.BoundarySpec.all_sides(td.PML()), monitors=used,
-        sources=[td.ModeSource(center=(-0.8, 0, 0), size=(0, 1.6, 1.4), direction="+", mode_index=0,
-                               mode_spec=td.ModeSpec(num_modes=1), source_time=td.GaussianPulse(**PULSE))])
+        boundary_spec=td.BoundarySpec.all_sides(td.PML()), monitors=used, sources=[source])
 
 
 def _value(objective, data):
@@ -154,7 +169,7 @@ def _value(objective, data):
         out = out + anp.sum(anp.abs(amps) ** 2 * np.array([1.0, -0.5, 0.3, 0.8]))
     if objective == "flux":
         out = out + anp.sum(data["flux"].flux.values)
-    if objective in ("plane", "volume", "beside", "both"):
+    if objective in ("plane", "volume", "beside", "both", "point"):
         for name, scale in (("Ey", 1e-3), ("Hz", 1e2)):
             out = out + scale * anp.sum(anp.abs(getattr(data["field"], name).values) ** 2)
     if objective == "period":                # against a constant field, so that the sum does change
@@ -216,6 +231,82 @@ def test_a_structure_drawn_on_one_side_of_a_plane_of_symmetry(measured):
     """It moves its image with it, as when both are drawn."""
     half, whole = (np.array(measured[f"{kind} mode"][0]) for kind in ("half", "halves"))
     assert half == pytest.approx(whole, rel=1e-3)
+
+
+@pytest.mark.parametrize("box", [
+    ((-0.2, 0.4, -0.3), (0.4, 3.5, 0.3)), ((-3.0, -0.4, -0.3), (3.0, 0.4, 0.3)),
+    ((-3.0, -3.0, -3.0), (-0.9, -0.7, -0.6)), ((-0.4, 0.4, -0.2), (0.2, 0.8, 0.2))])
+@pytest.mark.parametrize("kind", ["guide", "near", "into"])
+def test_the_part_of_a_simulation_near_an_absorbing_layer(monkeypatch, kind, box):
+    """It has the permittivity that the whole has there, through the layer as well."""
+    from openem.nb import shapegrad
+    from openem.scene import media, subpixel
+
+    monkeypatch.setenv("OPENEM_SUBPIXEL", "native")
+    sim = _simulation(kind, "point", _structures(kind, None)).updated_copy(monitors=())
+    ends = [np.asarray(getattr(sim.grid.boundaries, a), float)[[0, -1]] for a in "xyz"]
+    lo, hi = (np.array([float(np.clip(v, *e)) for v, e in zip(corner, ends)]) for corner in box)
+    with subpixel.local_subpixel(True):
+        part = shapegrad._window(sim, lo, hi)
+        assert part.grid.num_cells != sim.grid.num_cells
+        for name in ("Ex", "Ey", "Ez"):
+            maps = [media.epsilon_in_box(one, td.Box.from_bounds(tuple(lo), tuple(hi)), name, F0)
+                    for one in (sim, part)]
+            assert all(np.allclose(a, b, atol=1e-9) for a, b in zip(maps[0][1], maps[1][1]))
+            assert np.array_equal(maps[0][0], maps[1][0])
+
+
+def test_the_fields_of_a_body_that_an_absorbing_layer_continues(monkeypatch):
+    """They are kept through the whole layer, and where no layer is near as the client asks for them."""
+    from openem.nb import shapegrad
+
+    monkeypatch.setenv("OPENEM_SUBPIXEL", "native")
+    sim = _simulation("near", "point", _structures("near", None))
+    asked = [td.FieldMonitor(center=(0.1, y, 0), size=(0.6, 0.4, 0.5), freqs=[F0], name="a")
+             for y in (0.0, 0.7)]
+    kept = shapegrad._through_layers(sim, asked)
+    assert kept[0] is asked[0]
+    lo, hi = (np.array(b) for b in kept[1].geometry.bounds)
+    assert lo == pytest.approx([-0.2, 0.5, -0.25])
+    assert hi == pytest.approx([0.4, float(sim.grid.boundaries.y[-1]), 0.25])
+
+
+@pytest.mark.parametrize("size, centre, said", [
+    ((0.4, 0.3, 0.3), (0, 0, 0), False), ((td.inf, 0.3, 0.3), (0, 0, 0), True),
+    ((0.4, 0.2, 0.3), (0, 0.74, 0), False), ((0.4, 0.2, 0.3), (0, 0.76, 0), True),
+    ((0.4, 0.2, 0.3), (0, -0.76, 0), True), ((0.4, 0.2, 0.9), (0, 0, 0.5), False)])
+def test_which_bodies_reach_an_absorbing_layer(monkeypatch, size, centre, said):
+    """From two cells before the layer on; a side without layers has none."""
+    from openem.nb import shapegrad
+
+    monkeypatch.setenv("OPENEM_SUBPIXEL", "native")
+    sim = _simulation("guide", "point", _structures("guide", None))
+    sim = sim.updated_copy(boundary_spec=sim.boundary_spec.updated_copy(z=td.Boundary.pec()))
+    assert shapegrad._reaches_layers(sim, td.Box(center=centre, size=size)) is said
+
+
+@pytest.mark.parametrize("kind, said", [("guide", 1), ("block", 0)])
+def test_the_integral_of_the_client_warns_at_an_absorbing_layer(monkeypatch, kind, said):
+    import warnings
+    from types import SimpleNamespace
+
+    from openem.nb import shapegrad
+
+    monkeypatch.setenv("OPENEM_SUBPIXEL", "native")
+    monkeypatch.setenv("OPENEM_SHAPEGRAD", "mirror")
+    shapegrad.revert()
+    monkeypatch.setattr(td.Structure, "_compute_derivatives", lambda self, info, vjp_fns=None: {})
+    asked = SimpleNamespace(paths=[("geometry", "size")], updated_copy=lambda **changes: None)
+    sim = _simulation(kind, "point", _structures(kind, None))
+    assert shapegrad.apply()
+    try:
+        monkeypatch.setitem(shapegrad._STATE, "sim", sim)
+        with warnings.catch_warnings(record=True) as heard:
+            warnings.simplefilter("always")
+            sim.structures[-1]._compute_derivatives(asked)
+    finally:
+        shapegrad.revert()
+    assert [str(w.message) for w in heard] == [shapegrad.AT_LAYERS] * said
 
 
 def test_metal_under_another_body(monkeypatch):

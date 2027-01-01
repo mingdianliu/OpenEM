@@ -1,7 +1,7 @@
 {
  "notebook": "GeneticAlgorithmReflector",
  "category": "Example Library",
- "verdict": "agree",
+ "verdict": "trajectory divergence",
  "reference_source": "reference rerun",
  "cells": {
   "reference": 17,

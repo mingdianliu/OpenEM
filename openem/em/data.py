@@ -187,6 +187,13 @@ class ModeData:
     do not touch: ``2 P / |I|^2`` with the power of the mode and the current that runs one way, which
     is the characteristic impedance of a line. A conductor that reaches the edge of the plane
     counts as its ground.
+
+    ``attenuation`` over ``(f, mode_index)``, in 1/m (not 1/um): the field of the mode falls by
+    ``exp(-attenuation * s)`` over a length ``s`` of the guide, which is 8.686 times as much in dB. It has
+    the loss of the media, ``2 pi f / c`` times ``k_eff``, and that of walls of a
+    :class:`openem.em.LossyMetalMedium`, which the index does not have: their surface resistance at each
+    frequency with the currents that the mode would have in perfect conductors. None for such walls
+    around a guide that bends or leans, or that changes one cell behind the plane.
     """
 
     monitor: object
@@ -200,6 +207,7 @@ class ModeData:
     Hy: xr.DataArray | None = None
     Hz: xr.DataArray | None = None
     line_impedance: xr.DataArray | None = None
+    attenuation: xr.DataArray | None = None
 
     @property
     def n_eff(self) -> xr.DataArray:
@@ -230,7 +238,7 @@ class ModeSolverData:
     ``n_complex``, ``n_group`` (where the mode specification asks for it), ``te_fraction`` (the
     share of the first of the two axes across the waveguide in the transverse electric field) and
     ``mode_area`` (um^2) over ``(f, mode_index)``; the fields over ``(x, y, z, f, mode_index)``,
-    each mode with 1 W. ``line_impedance`` as in :class:`ModeData`.
+    each mode with 1 W. ``line_impedance`` and ``attenuation`` as in :class:`ModeData`.
     """
 
     monitor: object
@@ -245,6 +253,7 @@ class ModeSolverData:
     Hz: xr.DataArray
     n_group: xr.DataArray | None = None
     line_impedance: xr.DataArray | None = None
+    attenuation: xr.DataArray | None = None
 
     n_eff = ModeData.n_eff
     k_eff = ModeData.k_eff

@@ -180,6 +180,13 @@ def line_impedance(sim_data, port: WavePort) -> np.ndarray | None:
     return np.conj(np.asarray(values.sel(mode_index=int(port.mode_index)).values, dtype=np.complex128))
 
 
+def attenuation(sim_data, port: WavePort) -> np.ndarray | None:
+    """The attenuation constant of the mode of a wave port over frequency, in 1/m. None where the walls of
+    the guide change one cell behind the plane."""
+    values = sim_data[monitor_name(port.name)].attenuation
+    return None if values is None else np.asarray(values.sel(mode_index=port.mode_index))
+
+
 def ringing(sim_data, ports, fwidth: float, part: float = 0.1, stretches: int = 5) -> tuple[float, float]:
     """How far the structure had rung down when the run ended: ``(tail, truncation)``, with the
     meaning they have in :class:`openem.rf.PortData`.

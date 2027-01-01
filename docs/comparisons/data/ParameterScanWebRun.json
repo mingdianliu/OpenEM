@@ -1,7 +1,7 @@
 {
  "notebook": "ParameterScanWebRun",
  "category": "Tutorial",
- "verdict": "agree",
+ "verdict": "close",
  "reference_source": "official archived output",
  "cells": {
   "reference": 23,

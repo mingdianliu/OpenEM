@@ -117,12 +117,14 @@ elements     lumped resistors, inductors and capacitors, flat rectangles between
 drive        the ports to excite, one run each: a name, a list of names or "all". Default: the
              first port. Driving all ports gives the full S-matrix.
              {"together": [{"port": "x"}, {"port": "y", "amplitude": 1, "phase": -90}]} drives
-             several lumped ports in one run, as the elements of an array or the two feeds of a
-             circularly polarized antenna are: "amplitude" (1) is that of the voltage of the source
+             several ports in one run, as the elements of an array or the two feeds of a
+             circularly polarized antenna are: "amplitude" (1) is that of the source
              against the others, "phase" (0) its lead in degrees at every frequency (in a band of
              up to about 1 to 2.5), and "delay" (0) a time in seconds by which it starts later,
              which steers the beam of an array at all frequencies at once. What comes back at a
-             port is then its active reflection.
+             port is then its active reflection. The source of a lumped port is a voltage, 1 for
+             1 V, and can give 1 / (8 R) watts; that of a wave port is a wave, 1 for 1 W. For the
+             same power from both kinds give a lumped port the amplitude sqrt(8 R).
 sources      instead of ports, for scattering and optics:
              {"type": "plane_wave", "axis": "z", "direction": "+", "position": z0,
               "polarization": "x"}
@@ -1956,11 +1958,30 @@ def _mode_note(sim, port, freqs, name: str) -> str:
 
     grid = boundaries.build_grid(sim)
     this = guided.cut(sim, grid, em.Box(center=port.center, size=port.size))
-    low, high = (float(guided.solve(this, em.ModeSpec(num_modes=port.mode_index + 1), float(f))
-                       .n_eff[port.mode_index].real) for f in (min(freqs), max(freqs)))
+    ends = [float(f) for f in (min(freqs), max(freqs))]
+    modes = [guided.solve(this, em.ModeSpec(num_modes=port.mode_index + 1), f) for f in ends]
+    low, high = (float(m.n_eff[port.mode_index].real) for m in modes)
+    # 8.686 dB for a factor e of the field
+    lost = [8.685889638 * float(guided.attenuation(this, m, f)[port.mode_index]) for m, f in zip(modes, ends)]
+    told = (f" It loses {lost[0]:.3g} and {lost[1]:.3g} dB per metre of the guide there."
+            if min(lost) > 1e-6 else "")                                      # NaN, or no loss
     return (f"port {name!r}: a wave port on mode {port.mode_index} of its guide, whose effective index is "
-            f"{low:.4g} at {min(freqs) / 1e9:.4g} GHz and {high:.4g} at {max(freqs) / 1e9:.4g} GHz. Its "
+            f"{low:.4g} at {ends[0] / 1e9:.4g} GHz and {high:.4g} at {ends[1] / 1e9:.4g} GHz.{told} Its "
             "S-parameters refer to this mode")
+
+
+def _kinds_note(ports, drive, feeds) -> list:
+    """What the amplitudes mean where lumped ports and wave ports are driven in one run, as a list of one
+    sentence; empty otherwise."""
+    from openem import rf
+
+    driven = [p for p in ports if feeds and p.name in drive]
+    wave = [p.name for p in driven if isinstance(p, rf.WavePort)]
+    if len(wave) in (0, len(driven)):
+        return []
+    watts = ", ".join(f"{p.name!r} {1e3 / (8 * p.impedance):.3g} mW" for p in driven if p.name not in wave)
+    return ["ports of both kinds are driven in one run: at an amplitude of 1 the source of a lumped port is "
+            f"1 V and can give {watts}, and that of a wave port ({', '.join(map(repr, wave))}) sends in 1 W"]
 
 
 def _loose_ends(sim, flat: list, spec: dict, k: float) -> list:
@@ -2038,8 +2059,6 @@ def _drive(drive, ports: list) -> list | dict:
     fed = [feed["port"] for feed in feeds]
     if len(fed) < 2 or len(set(fed)) != len(fed):
         raise SpecError("drive.together lists two ports or more, each of them once")
-    if any(p.get("type") == "wave" for p in ports):
-        raise SpecError("drive.together needs lumped ports: with wave ports drive one port per run")
     return {"together": feeds}
 
 
@@ -2068,7 +2087,7 @@ def _check_ports(sim, ports, drive, pulse, k: float, unit: str, freqs=None, feed
         for p in lumped:
             ports_core.locate(grid, p)
         rf.attach(sim, ports, drive=drive, source_time=pulse, freqs=freqs, **(feeds or {}))
-        return [_mode_note(sim, p, freqs, p.name) for p in guides]
+        return [_mode_note(sim, p, freqs, p.name) for p in guides] + _kinds_note(ports, drive, feeds)
     except Exception as exc:
         words = " ".join(str(exc).split())[:600]
         if "touches the outer boundary" in words:

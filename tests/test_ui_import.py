@@ -127,3 +127,13 @@ def test_a_conversion_holds_no_more_memory_than_it_may():
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert done.stdout.strip() == "stopped", done.stderr
 
+
+def test_a_conversion_takes_one_thread_whatever_the_server_has(monkeypatch):
+    """The threads of a computer with 192 cores used up the memory it may hold, and it stood still."""
+    for name in importing.ONE_THREAD:
+        monkeypatch.setenv(name, "192")
+    run, seen = subprocess.run, {}
+    monkeypatch.setattr(importing.subprocess, "run", lambda *a, **k: (seen.update(k["env"]), run(*a, **k))[1])
+    assert importing.convert({"slab.java": MODEL, "mesh.mphtxt": MESH}, {}, seconds=100)["description"]
+    assert {seen[name] for name in importing.ONE_THREAD} == {"1"}
+

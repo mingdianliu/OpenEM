@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | Category | Tutorial |
-| Verdict | **agree** |
+| Verdict | **close** |
 | Reference output | official archived output |
 | Cells | 36 on the reference side, 36 on ours, 3 that did not line up |
 | Numbers compared | 79 of 81 paired; the other 2 are near-zero, see below |

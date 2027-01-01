@@ -50,9 +50,11 @@ def _crossed(drive) -> dict:
             "domain": {"padding": 10}, "mesh": {"cells_per_wavelength": 20}}
 
 
-@pytest.mark.parametrize("phase", [-90, 90])
-def test_two_crossed_dipoles_radiate_a_circular_wave(tmp_path, phase):
-    description = _crossed({"together": [{"port": "x"}, {"port": "y", "phase": phase}]})
+@pytest.mark.parametrize("phase, amplitude", [(-90, 1), (90, 2)])
+def test_two_crossed_dipoles_radiate_a_circular_wave(tmp_path, phase, amplitude):
+    """Only the amplitudes against each other count: twice as much from both is the same answer."""
+    description = _crossed({"together": [{"port": "x", "amplitude": amplitude},
+                                         {"port": "y", "amplitude": amplitude, "phase": phase}]})
     built = spec.build(description)
     report = studio.preview(description)["report"]
     assert report["runs"] == 1

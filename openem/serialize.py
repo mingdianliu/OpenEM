@@ -612,6 +612,8 @@ def _save_monitors(d: dict, sc: Scene) -> None:
                                         m.num_slots])
         d[f"ftmon{i}_frac"] = np.array(m.frac)
         d[f"ftmon{i}_tbounds"] = np.array(m.t_bounds, dtype=np.float64)
+        if m.in_place:
+            d[f"ftmon{i}_in_place"] = np.array(True)
 
     if sc.one_way:
         d["oneway"] = np.array([[p.axis, p.node, p.way, *p.comps, *np.ravel(p.ranges)] for p in sc.one_way])
@@ -731,6 +733,7 @@ def _load_flux_time_mons(z) -> list:
                 num_slots=slots,
                 t_bounds=tuple(tuple(float(v) for v in r) for r in tb),
                 frac=float(z[f"ftmon{i}_frac"]),
+                in_place=f"ftmon{i}_in_place" in z,
             )
         )
 

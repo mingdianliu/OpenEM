@@ -159,9 +159,12 @@ KNOBS: dict[str, tuple[str | None, str, str]] = {
                                    "the largest primal boundary not above the center "
                                    "(projection.colocation_points)")),
     # ---- nb/: shapegrad geometry-gradient patch ----
-    "SHAPEGRAD": ("mirror", "policy", ("geometry gradient patch mode: mirror (gradient of a "
-                                       "mirrored-side geometry is recorded as 0) / eps (geometry "
-                                       "gradients go through an ε-map perturbation instead) / 0 off")),
+    "SHAPEGRAD": ("mirror", "policy", ("gradients of shapes in tidy3d scripts: mirror (the surface "
+                                       "integral of the tidy3d client, near the slope over whole cells; "
+                                       "0 for what is drawn on the mirrored side) / eps (by the averaged "
+                                       "permittivity: the slope at the point, with the ripple that a wall "
+                                       "makes as it crosses a cell; the one for a body at or in an "
+                                       "absorbing layer) / 0 off; see nb/shapegrad.py")),
     "SHAPEGRAD_H": ("", "policy", ("ε-map perturbation step (µm); empty = smallest cell size * "
                                    "shapegrad.H_FRACTION, or H_FRACTION_OWN with OpenEM's own "
                                    "averaging")),

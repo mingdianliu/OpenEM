@@ -146,12 +146,14 @@ The pieces behind the page also work on their own from Python:
   antenna array or a circularly polarized antenna with two feeds is driven.
 - **Wave ports** (`openem.rf.WavePort`): a mode of a rectangular or round waveguide, a coaxial cable, a
   microstrip or a coplanar line, sent into the structure, with the S-parameters relative to that mode.
-  They work beside lumped ports in one simulation. A guide may also feed an antenna from outside the domain:
+  They work beside lumped ports in one simulation, and `rf.solve_together` drives several of either kind at
+  the same time. A guide may also feed an antenna from outside the domain:
   the far field then leaves out what runs inside the guide. `PortData.step_reflection` turns S-parameters
   into the reflection of a step and the impedance along the line, which shows where a connector or a bend
   reflects, and `rf.between` gives a smooth curve between a few frequencies. The port of a line gives the
   characteristic impedance of the line over frequency (`reference_impedance`), and `s_referred_to(50)` the
-  S-parameters that a measurement in a 50 ohm system shows.
+  S-parameters that a measurement in a 50 ohm system shows. `attenuation` is what the mode loses along its
+  guide, in the media and in the walls, per metre; within 0.5 % of what a run loses between two ports.
 - **Networks** (`openem.network`): lines, resistors, inductors, capacitors and blocks with known S-parameters,
   from a simulation or a Touchstone file, joined at their nodes. A connector or a bend that was simulated can
   so be put at the end of a line that is too long to simulate.
@@ -245,7 +247,7 @@ the FDTD solver, which stays the default. Periodic sides and mode monitors are n
 | **Boundaries** | `PML` / `StablePML` (CPML), `Absorber`, `Periodic`, `BlochBoundary`, `PECBoundary`, `PMCBoundary`, mirror `symmetry` planes, and absorbing planes for one wave or one mode: `ABCBoundary` and `ModeABCBoundary` on the outer walls, `InternalAbsorber` inside, and the `PECFrame` around a mode source |
 | **Sources** | `PlaneWave` (normal and oblique, with a fixed wave vector along the surface or with a fixed angle over the whole band), `ModeSource` (also in a bend, and in a waveguide that crosses its plane at an angle), `PointDipole`, `UniformCurrentSource`, `GaussianBeam`, `AstigmaticGaussianBeam`, `ThinLensBeam`, `TFSF` (at any angle, also in layers), `CustomFieldSource`, `CustomCurrentSource`, and any mix of them |
 | **Lumped elements** | `LumpedResistor`, `CoaxialLumpedResistor`, and `LinearLumpedElement` with an `RLCNetwork` or an `AdmittanceNetwork` |
-| **Ports** | lumped ports (`openem.rf.LumpedPort`) and wave ports that feed a mode of a waveguide, a cable or a line (`openem.rf.WavePort`, for simulations of `openem.em`), also mixed: S-parameters, input impedance of the lumped ones, the response to a step or a pulse, Touchstone export |
+| **Ports** | lumped ports (`openem.rf.LumpedPort`) and wave ports that feed a mode of a waveguide, a cable or a line (`openem.rf.WavePort`, for simulations of `openem.em`), also mixed: S-parameters, input impedance of the lumped ones, several driven in one run, the response to a step or a pulse, Touchstone export |
 | **Monitors** | `FluxMonitor` (plane or box), `FluxTimeMonitor`, `FieldMonitor`, `FieldTimeMonitor`, `ModeMonitor`, `ModeSolverMonitor`, `ModeTimeMonitor`, `PermittivityMonitor`, `MediumMonitor`, `AuxFieldTimeMonitor` (the free carriers), `DiffractionMonitor`, the overlap with a beam (`GaussianOverlapMonitor`, `AstigmaticGaussianOverlapMonitor`, `ThinLensOverlapMonitor`), clouds of points (`PointCloudFieldMonitor`, `PointCloudPermittivityMonitor`), `DipoleEmissionMonitor`, and field projection monitors (angles, a distant plane, k-space, and `DirectivityMonitor`; in two dimensions as well) |
 | **Gradients** | for `openem.em`, the discrete adjoint of OpenEM (`openem.gradient`): any parameter that moves a shape or changes a permittivity, a conductivity or the strength of a pole, and every value of a `CustomMedium`, for objectives made of mode amplitudes, fluxes, fields at points, on lines, planes and in volumes, diffraction orders, port quantities (S-parameters, voltages, impedances) and far fields. For a `td.Simulation`, the adjoint behind Tidy3D's autograd interface: permittivity, conductivity, `CustomMedium` pixels, and the parameters of `Box` / `Cylinder` / `PolySlab` / `GeometryGroup` |
 
@@ -256,11 +258,11 @@ quietly substituting something else.
 
 **Optical examples, with the results of Tidy3D's solver as the reference.**
 
-- **125 notebooks** from the Tidy3D example library, each run end to end and compared number by number
-  and figure by figure with the reference output: **95 agree**, **12 agree within a wider band**, and
-  **18 differ only in the trajectory** a non-convex optimizer walks (forward results and the first-step
+- **124 notebooks** from the Tidy3D example library, each run end to end and compared number by number
+  and figure by figure with the reference output: **87 agree**, **17 agree within a wider band**, and
+  **20 differ only in the trajectory** a non-convex optimizer walks (forward results and the first-step
   gradient still line up). The per-notebook table, with the actual numbers, is in
-  [`docs/validation.md`](docs/validation.md); 14 further notebooks are held back and the reasons are
+  [`docs/validation.md`](docs/validation.md); 15 further notebooks are held back and the reasons are
   listed there too.
 - **23 golden simulations** (`tools/golden.py`) compared **bit for bit** against the baseline. Only the
   flux-objective gradient carries a tolerance, for the reason under Limitations.
@@ -469,10 +471,12 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   mean permittivity inside it. For a structure that runs into the layer the second one costs 2e-4 of
   the derivative with 12 layers and up to 1 % with 8.
 - **Gradients for Tidy3D scripts** take the shape derivative from Tidy3D's own surface integral by
-  default, which on coarse grids is far from the slope of what the grid returns (features of a few
-  cells: 0.6 to 1.5 times the central difference, and more for small entries).
-  `OPENEM_SHAPEGRAD=eps` differentiates the averaged permittivity instead and came within 1 % of
-  the largest derivative in all 16 test cases. With planes of symmetry it also counts the mirror
+  default. It comes near the slope over whole cells (1 to 12 % off for a block on a waveguide), and is
+  far from the slope at the point, where the objective has a ripple with the period of one cell
+  (features of a few cells: 0.6 to 1.5 times the central difference, and more for small entries).
+  `OPENEM_SHAPEGRAD=eps` differentiates the averaged permittivity instead, which gives the slope at the
+  point; it came within 2 % of the largest derivative in all test cases, and is the one to use for a
+  structure that reaches an absorbing layer. With planes of symmetry it also counts the mirror
   image of a structure that is drawn on one side, which moves with it; the surface integral does
   not, and gives half of the slope for each such plane.
 - **For a `td.Simulation`, the grid comes from the Tidy3D client**, as described at the top, and so do
@@ -596,10 +600,10 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 | [`docs/chat.md`](docs/chat.md) | the chat interface of `openem serve`, the simulation description format, lumped ports, the mesher, OpenEM's own subpixel averaging, running without a GPU and sharing one machine behind a site's sign-in |
 | [`docs/finite_elements.md`](docs/finite_elements.md) | the finite element solver `openem.fem`: when to use it, how, what it supports and how it works |
 | [`docs/architecture.md`](docs/architecture.md) | directory tree, one line per module, and the import boundaries the tests lock down |
-| [`docs/validation.md`](docs/validation.md) | the 125-notebook comparison, one row per notebook |
-| [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 5,997 paired numbers and 1,111 figures, one page and one JSON file per notebook |
+| [`docs/validation.md`](docs/validation.md) | the 124-notebook comparison, one row per notebook |
+| [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 5,995 paired numbers and 1,104 figures, one page and one JSON file per notebook |
 | [`docs/performance.md`](docs/performance.md) | the time of every example beside that of Tidy3D, and the time of complete runs |
-| [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 42 runs of periodic cells (plane waves at an angle, phased-array cells, diffraction orders) against formulas, a row of cells and openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D; models of 198 structures from the public pages of COMSOL and HFSS, 187 of them compared with the pages so far |
+| [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 42 runs of periodic cells (plane waves at an angle, phased-array cells, diffraction orders) against formulas, a row of cells and openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D; models of 198 structures from the public pages of COMSOL and HFSS, 194 of them compared with the pages so far |
 | [`evaluation/README.md`](evaluation/README.md) | the assistant of the chat interface measured on 30 tasks with two language models |
 | [`benchmarks/README.md`](benchmarks/README.md) | throughput against FDTDX, gprMax, openEMS and Meep, and against the memory bandwidth of the card |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | the rule for changing solver code: the golden set must stay bit for bit identical |

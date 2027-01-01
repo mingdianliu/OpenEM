@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | Category | Example Library |
-| Verdict | **agree** |
+| Verdict | **trajectory divergence** |
 | Reference output | reference rerun |
 | Cells | 17 on the reference side, 17 on ours, 2 that did not line up |
 | Numbers compared | 511 of 802 paired; the other 291 are near-zero, see below |
