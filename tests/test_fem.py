@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 from fem_exact import ball, box, full_box, skin, sphere
@@ -153,6 +155,35 @@ def test_a_given_wave(gpu, order, sizes, limit, bend):
         errors.append([_error(electric[0], wave.electric(k)(at)), _error(curl[0], wave.curl(k)(at))])
     assert np.all(_falls(np.array(errors), sizes) > order - 0.3)
     assert errors[1][0] < limit
+
+
+@pytest.mark.parametrize("order, sizes", [(1, (4, 8)), (2, (3, 6))])
+@pytest.mark.parametrize("potentials", [False, True], ids=["edges", "potentials"])
+def test_a_wave_between_sides_with_a_phase(gpu, potentials, order, sizes):
+    """The wave of :func:`test_a_given_wave`, given at two sides of a box only: the other two pairs of sides
+    have the same unknowns, with the factor that it gains from one to the other. The field is a polynomial of
+    degree p - 1 along an edge of length h, and the best one misses a wave by (kh / 2)^p / (p! 2^(p - 1)) at
+    the worst point and by 1 / sqrt(2) of it on average."""
+    k, index = 3.0, 2 ** 0.5
+    wave = PlaneWave(np.array([1, 2, 2]) / 3, np.array([2, -2, 1]) / 3, index=index)
+    at, errors = RNG.uniform(0.0, 1.0, (1000, 3)), []
+    for n in sizes:
+        nodes, cells, walls = full_box(n)
+        step = np.rint(nodes * 2 * n).astype(int)
+        beyond = step[:, :2] == 2 * n
+        places = {tuple(s): i for i, s in enumerate(step)}
+        same = np.array([places[tuple(s)] for s in step - np.pad(beyond, ((0, 0), (0, 1))) * 2 * n])
+        ends = np.all(nodes[walls, 2] == nodes[walls[:, :1], 2], axis=1)
+        p = Problem(nodes, cells, np.zeros(len(cells), int), [(lambda f: index ** 2, lambda f: 1.0)],
+                    order=order, conductors=walls[ends], same=same, shifted=beyond @ [1, 2], gpu=gpu,
+                    turns=lambda f: np.exp(1j * k * index * np.array([1, 2, 0]) / 3), potentials=potentials)
+        given, turns = np.zeros((p.space.count, 1), dtype=complex), p.turns(_freq(k))
+        given[p.on_walls, 0] = p.space.interpolate(wave.electric(k), p.walls, turns)
+        electric, curl = Points(p.space, at).fields(p.solve(_freq(k), 0 * given, given), turns)
+        errors.append([_error(electric[0], wave.electric(k)(at)), _error(curl[0], wave.curl(k)(at))])
+    assert np.all(_falls(np.array(errors), sizes) > order - 0.3)
+    half = k * index / sizes[1] / 2
+    assert errors[1][0] < half ** order / (math.factorial(order) * 2 ** (order - 1)) / math.sqrt(2)
 
 
 @pytest.mark.parametrize("order", [1, 2, 3])
@@ -370,7 +401,9 @@ def test_a_slab_in_a_guide(gpu, order, n, limit):
     p, ends = _guide((2 * n, n, 3 * n), size, [VACUUM, (lambda f: eps, lambda f: 1.0)],
                      lambda x: np.abs(x[:, 2] - 1.2) < 0.4, order=order, gpu=gpu)
     freq = _freq(k)
-    _, leaving = p.fed(freq, [p.guided(freq, s, 0) for s in ends], [0, 0], np.eye(2))
+    modes, waves = [p.guided(freq, s, 0) for s in ends], np.eye(2)[:, None]
+    _, leaving = p.fed(freq, modes, [np.pad(w, ((0, len(m.b) - 1), (0, 0))) for m, w in zip(modes, waves)])
+    leaving = np.array([m[0] for m in leaving])
     outside, within = (np.sqrt(e * k * k - (np.pi / size[0]) ** 2 + 0j) for e in (1.0, eps))
     r, once = (outside - within) / (outside + within), np.exp(1j * within * 0.8)
     way = np.exp(2j * outside * 0.8) / (1 - r * r * once ** 2)

@@ -24,6 +24,12 @@ def points_of(shape: Shape, edges) -> np.ndarray:
     return np.array(rows, float).reshape(-1, 3)
 
 
+def depth(o: dict) -> float:
+    """The volume of an object given by triangles over its surface."""
+    a, b, c = np.moveaxis(np.array(o["vertices"], float)[np.array(o["faces"])], 1, 0)
+    return float(abs(np.sum(a * np.cross(b, c))) / 3 / np.linalg.norm(np.cross(b - a, c - a), axis=1).sum())
+
+
 def extent(shape: Shape, dimension: int, which) -> tuple:
     """The lowest and the highest corner of the box around domains, faces or edges."""
     if dimension == 0:

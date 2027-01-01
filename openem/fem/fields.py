@@ -9,6 +9,7 @@ from scipy.spatial import cKDTree
 
 from openem.fem import assembly
 from openem.fem.element import EDGES, element, monomials, shape
+from openem.fem.linear import host
 from openem.fem.space import Space
 
 #: How far outside an element a point may lie, as a part of its size, to count as inside
@@ -18,15 +19,16 @@ STEPS = 12
 
 
 class Points:
-    """Points ``(n, 3)`` in the unit of the mesh with the elements they lie in.
+    """Points ``(n, 3)`` in the unit of the mesh with the elements they lie in. ``xp`` is the array library
+    that works out the fields there.
 
     Attributes:
         cell: The element of every point, -1 for a point outside the mesh.
         place: The point in the unit element, ``(n, 3)``.
     """
 
-    def __init__(self, space: Space, points: np.ndarray):
-        self.space, self.points = space, np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    def __init__(self, space: Space, points: np.ndarray, xp=np):
+        self.space, self.xp, self.points = space, xp, np.asarray(points, dtype=np.float64).reshape(-1, 3)
         self.cell = np.full(len(self.points), -1)
         self.place = np.zeros_like(self.points)
         if len(self.points):
@@ -91,21 +93,25 @@ class Points:
     def _parts(self) -> list:
         return [slice(n, n + 50_000) for n in range(0, len(self.inside), 50_000)]
 
-    def fields(self, unknowns: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def fields(self, unknowns: np.ndarray, factors=(1, 1, 1)) -> tuple[np.ndarray, np.ndarray]:
         """The field and its curl ``(cases, points, 3)`` from unknowns ``(unknowns, cases)``; zero at points
-        outside the mesh."""
+        outside the mesh. The field grows by ``factors`` over a period along x, y and z."""
         cases, e = unknowns.shape[1], self.functions
         out = np.zeros((2, cases, len(self.points), 3), dtype=np.complex128)
-        both = np.concatenate([e.coefficients, e.curled], axis=1).reshape(e.count, -1)
+        xp, both = self.xp, np.concatenate([e.coefficients, e.curled], axis=1).reshape(e.count, -1)
+        both = xp.asarray(both)
         for part in self._parts():
             which = self.inside[part]
-            u = unknowns[self.space.unknowns[self.cell[which]]]   # (points, functions, cases)
-            u = u.transpose(2, 0, 1).reshape(-1, e.count)
+            cells = self.cell[which]
+            u = unknowns[self.space.unknowns[cells]]              # (points, functions, cases)
+            if self.space.shifted.any():
+                u = u * self.space.turns(self.space.cells[cells], factors)[..., None]
+            u = xp.asarray(u.transpose(2, 0, 1).reshape(-1, e.count))
             sums = u.real @ both + 1j * (u.imag @ both)
             sums = sums.reshape(cases, len(which), 2, *e.coefficients.shape[1:])
-            sums = np.einsum("kntam,nm->tkna", sums, self.monomials[part])
-            out[0][:, which] = np.einsum("nac,kna->knc", self.back[part], sums[0])
-            out[1][:, which] = np.einsum("nca,kna->knc", self.turned[part], sums[1])
+            sums = xp.einsum("kntam,nm->tkna", sums, xp.asarray(self.monomials[part]))
+            out[0][:, which] = host(xp.einsum("nac,kna->knc", xp.asarray(self.back[part]), sums[0]))
+            out[1][:, which] = host(xp.einsum("nca,kna->knc", xp.asarray(self.turned[part]), sums[1]))
         return out[0], out[1]
 
 

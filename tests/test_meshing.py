@@ -347,3 +347,25 @@ def test_the_gap_of_a_port_takes_three_cells():
                        name="port 1")
     (gap,) = meshing.gaps_of(ends, F_MAX, bridges=[part])
     assert not gap["port"] and gap["cells"] == 2
+
+
+def test_a_port_in_a_long_slot_leaves_the_slot_its_cells():
+    """Two lines side by side with a port from one to the other over 1 mm of their 40: the slot between
+    them is not the gap of the port. It gets the cells it has without the port, and finer ones from a finer
+    mesh."""
+    lines = _lines(("a", -2.2, -0.5), ("b", 0.5, 2.2))
+    port = mesh.Region((-0.5 * MM, 15 * MM, 0.794 * MM), (0.5 * MM, 16 * MM, 0.794 * MM), cells=(1, 2, 0),
+                       name="port 1")
+    cells = []
+    for fine in (1, 2):
+        how = {"freq_max": F_MAX, "min_cells": {"substrate": (0, 0, 4 * fine), "a": (6 * fine, 0, 0)}}
+        alone = meshing.domain_lines(meshing.auto_grid(lines, **how))[0]
+        x = meshing.domain_lines(meshing.auto_grid(lines, extra_regions=[port], **how))[0]
+        np.testing.assert_allclose(x, alone, atol=1e-6)
+        cells.append(np.diff(x)[np.searchsorted(x, -0.5 * MM) - 1])       # the one that holds the edge of a
+    assert cells[1] < 0.7 * cells[0]
+    # a port that leaves half a millimetre of it is in a slot as well; one that fills it has it to itself
+    for reach, its_own in ((19.5, False), (20, True), (25, True)):
+        wide = mesh.Region((-0.5 * MM, -20 * MM, 0.794 * MM), (0.5 * MM, reach * MM, 0.794 * MM),
+                           cells=(1, 2, 0), name="port 1")
+        assert [g["port"] for g in meshing.gaps_of(lines, F_MAX, gap_cells=4, bridges=[wide])] == [its_own]

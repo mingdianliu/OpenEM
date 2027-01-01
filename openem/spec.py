@@ -66,11 +66,10 @@ solver       "fdtd" (the default) steps the fields through time and gives the wh
              details far smaller than the wavelength, or to check a result by another method; keep the
              default for wide bands and for structures of many wavelengths. With "fem" the losses follow
              the frequency by themselves, a sheet of a lossy metal is best drawn as a box with the
-             thickness of the foil, and there are no magnetic materials, no films with a
-             "sheet_resistance", no dipole sources, no plane waves with a "position" (take "box", with
-             objects that end inside the domain), no
-             "periodic" sides and no diffraction monitors. The entries of "mesh" and "run" are its own, and
-             "max_step" for the largest element in and at an object:
+             thickness of the foil, and there are no ferrites, no dipole sources and no plane waves with a
+             "position" in open space (take "box", with objects that end inside the domain). A film with a
+             "sheet_resistance" has to end inside the domain or at periodic sides. The entries of "mesh" and
+             "run" are its own, and "max_step" for the largest element in and at an object:
              "mesh": {"order": 2, "density": 1, "max_elements": 3000000}: the order of the elements (1 to
               3), a factor by which all of them are made smaller (solve again with 1.4 to see how far a
               result still moves), and the largest number of elements;
@@ -108,7 +107,9 @@ objects      a list; where two overlap, the later one wins.
              ground plane, a patch or a strip. A cylinder of a metal with length 0 is a disk, and
              a polygon of a metal with "range": [z, z] a sheet of any outline.
              A sheet of a material {"sheet_resistance": 50} (ohm per square) is a resistive film,
-             such as a thin-film resistor: it lets a part of the field through.
+             such as a thin-film resistor: it lets a part of the field through. With a
+             "sheet_inductance" (henry per square) in series its charges are also slow to follow,
+             as in graphene, or in a metal far thinner than its skin depth at optical frequencies.
 ports        lumped ports: a voltage source with a series resistance between two conductors,
              {"name": "feed", "center": [x, y, z], "size": [sx, sy, sz], "voltage_axis": "z",
               "impedance": 50}
@@ -124,8 +125,18 @@ ports        lumped ports: a voltage source with a series resistance between two
              cable up to its conductor, or a strip with room around it. "direction" says which way
              along that axis leads into the structure. The port lies where the guide ends, on the
              outside of the model: there the guide is continued through the absorber. "mode" counts
-             the modes from 0 (the default), the one with the highest effective index first. The
+             the modes from 0 (the default), the one with the highest effective index first. A round
+             or square guide has pairs of modes with the same index: "polarization", an axis or an
+             angle in degrees from the first axis of the plane towards the second (from x towards y
+             for a guide along z), is the direction of the mean electric field that the mode of the
+             port has, and "mode" the number of the first of the two. Two ports on one plane with
+             "polarization" 0 and 90 take the whole pair. Driven "together", the second with a phase
+             of -90, they send in a wave that turns to the right (as under "sources") if it runs
+             along +x, -y or +z, and to the left otherwise; with 90 it is the other way round. The
              S-parameters refer to the mode; "impedance" (50) is only what a Touchstone file says.
+             Instead of "mode", "near_index": 1.2 takes the mode whose effective index lies closest
+             to this number: for a wave bound to the surface of a metal, whose index lies above
+             those of the materials, where counting does not look.
              With "closed": true the port stands inside the model, as at the foot of a horn in open
              space: the guide ends there on a metal plate that lets the mode out as if the guide
              went on, and it has to keep its cross-section for 7 cells in front of the port.
@@ -170,6 +181,9 @@ sources      instead of ports, for scattering and optics:
               (a substrate, a metal ground) may cross the box: the wave in it is then the one that
               arrives together with what the layers send back and let through, and the angle is
               the one in the medium that it comes from.
+             "polarization": "right" or "left" in place of an axis is a circularly polarized wave:
+              with the thumb of that hand along the direction of travel, the electric field turns
+              as the fingers do. Diffraction orders then also tell which way they turn.
              {"type": "dipole", "center": [x, y, z], "polarization": "z"}
 resonances   {} asks for the frequencies and quality factors of everything that rings in the band, in a
              cavity, a resonator, a filter or a periodic cell (the eigenmodes). It takes no sources
@@ -181,6 +195,17 @@ resonances   {} asks for the frequencies and quality factors of everything that 
              band around what is asked for, and set run.time longer to tell two close ones apart or
              to measure a high quality factor. Only field monitors go with it: one at the frequency
              of a resonance, in a run with a source, shows its field.
+modes        {"axis": "z"} asks for the modes that travel along a guide (a fibre, a strip, a hollow guide, a
+             cable) from its cross-section alone, without a run in time: the effective index, the
+             group index, the loss per metre, the effective area, and the line impedance where there
+             are two conductors, at up to 11 frequencies of the band, with a picture of the field
+             of each at its middle. "position" is the place of the cross-section along "axis"
+             (default: the middle of the domain); what the objects do elsewhere along it does not
+             matter. "number": 4 modes, those with the highest index first; "near_index": 1.45
+             takes those closest to this index instead. The sides across the axis are walls
+             ("pec", "pmc") or take what leaks out ("pml"). Leave room around a guide without
+             walls: a mode has to fade before it meets a side. It goes with no port, source or
+             monitor.
 monitors     {"name": "cut", "type": "field", "center": [x, y, z], "size": [sx, 0, sz],
               "frequencies": [f1, f2]}  the field on a plane (one size 0) or in a box, at
               frequencies of the band in its unit (default: the middle of the band)
@@ -244,6 +269,10 @@ mesh         {"cells_per_wavelength": 20, "min_cells": {"substrate": [0, 0, 3]},
               tenth. That goes for "pec" and for a metal with a conductivity, whose loss is then
               that of the true surface. The time step is 0.7 of the usual one, so a run takes
               about 1.4 times the steps. Flat metal along the grid and sheets are as before.
+              "one_cell": "z" gives an axis with "periodic" sides a single cell, however fine the
+              rest is: for a model of two dimensions, in which nothing changes along that axis.
+              Every object goes through the whole domain along it. A wave port that reaches
+              across such an axis needs it.
 run          {"time": "auto", "shutoff": 1e-6}  time in seconds; the run stops earlier once the
              energy of the field has decayed to the shutoff level, as a fraction of its peak.
              At 1e-6 the S-parameters of the two built-in antennas are within 0.002 of those of
@@ -262,6 +291,10 @@ MU0 = 4e-7 * math.pi                     # H/m
 OPEN = ("pml", "absorber")                     # the kinds of a side that lets waves out
 ABSORBER = 30                                  # the cells of the second one
 BOUNDARIES = (*OPEN, "pec", "pmc", "periodic")
+#: The length of a cross-section whose modes are asked for, in wavelengths.
+SLICE = 4e-3
+#: The most cells that it may have: 200,000 take about two minutes and 4 GB for six modes.
+SLICE_CELLS = 500_000
 BUILTIN_MATERIALS = {"air": {"permittivity": 1.0}, "vacuum": {"permittivity": 1.0},
                      "pec": {"pec": True}}
 #: A conductivity above this (S/m) makes a material a metal: it may be a sheet. Such a metal is
@@ -287,6 +320,10 @@ WAVE_INTENSITY = 1e12
 FAR_FIELD_FREQUENCIES = 8      # most frequencies of one far_field monitor
 #: The largest angle of a plane wave from its axis, in degrees, at the middle of the band.
 ANGLE_MAX = 80.0
+#: The ways a plane wave can turn, in place of a polarization along an axis: with the thumb of that hand
+#: along the direction of travel, its electric field turns as the fingers do. Such a wave is the sum of two
+#: of the intensity :data:`WAVE_INTENSITY`, along two axes, a quarter of a period apart.
+TURNS = ("right", "left")
 #: An absorber along the axis of a plane wave at an angle gets this many layers over the cosine
 #: of the largest angle in the band (and no fewer than Tidy3D's twelve): a wave close to grazing
 #: enters the absorber slowly and needs a thicker one for the same reflection.
@@ -387,7 +424,7 @@ def _material(v, path: str, known: dict):
         return v
     _keys(v, path, ("permittivity", "permittivity_imag", "conductivity", "loss_tangent", "pec", "thickness",
                     "solve_inside", "permeability", "magnetic_loss_tangent", "ferrite",
-                    "sheet_resistance"))
+                    "sheet_resistance", "sheet_inductance"))
     if v.get("pec"):
         if set(v) - {"pec"}:
             raise SpecError(f"{path}: a perfect conductor takes no other property")
@@ -400,11 +437,14 @@ def _material(v, path: str, known: dict):
     if isinstance(v.get("permittivity"), (int, float)) and v["permittivity"] < 1.0:
         raise SpecError(f"{path}.permittivity must be at least 1, got {v['permittivity']:g}: a metal "
                         "at optical frequencies, whose permittivity is below 1, also needs permittivity_imag")
-    if "sheet_resistance" in v:
-        if set(v) - {"sheet_resistance"}:
+    if "sheet_resistance" in v or "sheet_inductance" in v:
+        if "sheet_resistance" not in v or set(v) - {"sheet_resistance", "sheet_inductance"}:
             raise SpecError(f"{path}: a resistive film takes no property but its sheet_resistance, in ohm "
-                            "per square")
-        return {"sheet_resistance": _num(v["sheet_resistance"], f"{path}.sheet_resistance", above=0.0)}
+                            "per square, and perhaps a sheet_inductance, in henry per square")
+        if "sheet_inductance" not in v:
+            return {"sheet_resistance": _num(v["sheet_resistance"], f"{path}.sheet_resistance", above=0.0)}
+        return {"sheet_resistance": _num(v["sheet_resistance"], f"{path}.sheet_resistance", low=0.0),
+                "sheet_inductance": _num(v["sheet_inductance"], f"{path}.sheet_inductance", above=0.0)}
     out = {"permittivity": _num(v.get("permittivity", 1.0), f"{path}.permittivity", low=1.0)}
     if "conductivity" in v and "loss_tangent" in v:
         raise SpecError(f"{path}: give the conductivity (S/m) or the loss tangent, not both")
@@ -585,7 +625,8 @@ def _object(o, path: str, known: dict) -> dict:
 
 def _wave_port(p, path: str) -> dict:
     """A port on the cross-section of a guide."""
-    _keys(p, path, ("name", "type", "center", "size", "direction", "mode", "impedance", "closed"),
+    _keys(p, path, ("name", "type", "center", "size", "direction", "mode", "near_index", "impedance",
+                    "closed", "polarization"),
           ("name", "center", "size", "direction"))
     out = {"name": _name(p["name"], f"{path}.name"), "type": "wave",
            "center": _vec(p["center"], f"{path}.center"),
@@ -598,9 +639,28 @@ def _wave_port(p, path: str) -> dict:
                         "guide is 0 and the two others are greater than 0")
     if isinstance(out["mode"], bool) or not isinstance(out["mode"], int) or out["mode"] < 0:
         raise SpecError(f"{path}.mode counts the modes of the guide from 0, got {out['mode']!r}")
+    if p.get("near_index") is not None:
+        if "mode" in p:
+            raise SpecError(f"{path}: give the \"mode\" by its number or by an index that it lies near "
+                            "(\"near_index\"), not both")
+        del out["mode"]
+        out["near_index"] = _num(p["near_index"], f"{path}.near_index", above=0.0)
     if not isinstance(p.get("closed", False), bool):
         raise SpecError(f"{path}.closed is true or false, got {p['closed']!r}")
-    return {**out, "closed": True} if p.get("closed") else out
+    if p.get("closed"):
+        out["closed"] = True
+    if "polarization" in p:
+        if p.get("closed"):
+            raise SpecError(f"{path}: a port that is \"closed\" lets out one mode only, so it has no "
+                            "\"polarization\"")
+        if "near_index" in out:
+            raise SpecError(f"{path}: \"polarization\" picks one of a pair of modes, which is given by the "
+                            "number of its first one (\"mode\"), not by \"near_index\"")
+        across = [a for a, size in zip("xyz", out["size"]) if size]
+        out["polarization"] = (_choice(p["polarization"], f"{path}.polarization", across)
+                               if isinstance(p["polarization"], str)
+                               else _num(p["polarization"], f"{path}.polarization"))
+    return out
 
 
 #: What an element may be made of, in the units of the description.
@@ -642,6 +702,34 @@ def _sides(v, path: str) -> list:
     if ("periodic" in pair) and pair[0] != pair[1]:
         raise SpecError(f"{path}: a periodic axis is periodic on both sides")
     return pair
+
+
+def _modes(v, out: dict) -> dict:
+    _keys(v, "modes", ("axis", "position", "number", "near_index"), ("axis",))
+    if out["ports"] or out["sources"] or out.get("elements"):
+        raise SpecError("modes are those of a cross-section alone: leave out ports, elements and sources")
+    got = {"axis": _choice(v["axis"], "modes.axis", "xyz"), "number": v.get("number", 4)}
+    if isinstance(got["number"], bool) or not isinstance(got["number"], int) or not 1 <= got["number"] <= 50:
+        raise SpecError(f"modes.number is a whole number from 1 to 50, got {got['number']!r}")
+    if v.get("position") is not None:
+        got["position"] = _num(v["position"], "modes.position")
+    if v.get("near_index") is not None:
+        got["near_index"] = _num(v["near_index"], "modes.near_index", above=0.0)
+    return got
+
+
+def _sides_of_modes(out: dict) -> None:
+    """The sides of a cross-section: those across the axis as they are given, and along it none."""
+    axis = out["modes"]["axis"]
+    for a in "xyz".replace(axis, ""):
+        pair = out["boundaries"][a]
+        if "periodic" in pair and out["mesh"].get("one_cell") != a:
+            raise SpecError(f"modes: boundaries.{a} is periodic, which a cross-section can be only along an "
+                            f"axis in which nothing changes (mesh.one_cell: \"{a}\")")
+        if set(pair) & set(OPEN) and ("pec" in pair or set(pair) == set(OPEN)):
+            raise SpecError(f"modes: boundaries.{a} is {pair}. The two sides of a cross-section absorb alike, "
+                            "or one of them and the other is a \"pmc\" wall, or both are walls")
+    out["boundaries"][axis] = ["periodic", "periodic"]
 
 
 def _resonances(v, out: dict) -> dict:
@@ -726,7 +814,7 @@ def normalize(spec: dict) -> dict:
     """
     _keys(spec, "the description",
           ("title", "unit", "frequency", "wavelength", "loss", "solver", "background", "materials",
-           "objects", "elements", "ports", "drive", "sources", "resonances", "monitors", "domain",
+           "objects", "elements", "ports", "drive", "sources", "resonances", "modes", "monitors", "domain",
            "boundaries", "mesh", "run"),
           ("objects",))
     out: dict = {"title": str(spec.get("title", "simulation"))[:200],
@@ -821,7 +909,8 @@ def normalize(spec: dict) -> dict:
                    "direction": _choice(s.get("direction", "+"), f"{path}.direction", "+-"),
                    **({"position": _num(s["position"], f"{path}.position")} if "position" in s else
                       {"box": _box_entry(s["box"], f"{path}.box")}),
-                   "polarization": _choice(s["polarization"], f"{path}.polarization", "xyz")}
+                   "polarization": _choice(s["polarization"], f"{path}.polarization",
+                                           ("x", "y", "z", *TURNS))}
             if src["polarization"] == src["axis"]:
                 raise SpecError(f"{path}: the polarization of a plane wave is across its axis")
             angle = _num(s.get("angle", 0.0), f"{path}.angle")
@@ -846,11 +935,17 @@ def normalize(spec: dict) -> dict:
                         "cross-sections are those of the objects in this wave alone")
     if out["ports"] and out["sources"]:
         raise SpecError("a simulation is driven either through ports or by sources, not both")
-    if spec.get("resonances") is not None:
+    if spec.get("modes") is not None:
+        if spec.get("resonances") is not None or spec.get("drive") or spec.get("monitors"):
+            raise SpecError("modes are those of a cross-section alone: leave out resonances, drive and "
+                            "monitors")
+        out["modes"] = _modes(spec["modes"], out)
+    elif spec.get("resonances") is not None:
         out["resonances"] = _resonances(spec["resonances"], out)
     elif not out["ports"] and not out["sources"]:
         raise SpecError("nothing drives the simulation: add a port (a feed between two "
-                        "conductors), a source (plane_wave or dipole), or ask for the \"resonances\"")
+                        "conductors), a source (plane_wave or dipole), or ask for the \"resonances\" or "
+                        "the \"modes\" of a cross-section")
 
     out["monitors"] = []
     for i, m in enumerate(spec.get("monitors", []) or []):
@@ -922,7 +1017,7 @@ def normalize(spec: dict) -> dict:
 
     msh = spec.get("mesh", {})
     _keys(msh, "mesh", ("cells_per_wavelength", "min_cells", "max_step", "grading", "max_cells",
-                        "edge_correction", "gap_cells", "conformal", *ELEMENTS["mesh"]))
+                        "edge_correction", "gap_cells", "conformal", "one_cell", *ELEMENTS["mesh"]))
     if not isinstance(msh.get("edge_correction", True), bool):
         raise SpecError("mesh.edge_correction must be true or false")
     if not isinstance(msh.get("conformal", False), bool):
@@ -965,6 +1060,14 @@ def normalize(spec: dict) -> dict:
         "gap_cells": gap_cells,
         "conformal": msh.get("conformal", False),
         **({"max_step": steps} if steps else {})}
+    if msh.get("one_cell") is not None:
+        axis = out["mesh"]["one_cell"] = _choice(msh["one_cell"], "mesh.one_cell", "xyz")
+        if out["boundaries"][axis][0] != "periodic":
+            raise SpecError("mesh.one_cell: an axis of one cell has \"periodic\" sides; "
+                            f"boundaries.{axis} is {out['boundaries'][axis]}")
+
+    if "modes" in out:
+        _sides_of_modes(out)
 
     run = spec.get("run", {})
     _keys(run, "run", ("time", "shutoff", *ELEMENTS["run"]))
@@ -986,24 +1089,19 @@ def normalize(spec: dict) -> dict:
 
 def _for_elements(out: dict, msh: dict, run: dict) -> None:
     """Refuse what finite elements do not do yet, and add their own entries to ``out``."""
-    dipoles = any(s["type"] == "dipole" for s in out["sources"])
+    dipoles, sides = any(s["type"] == "dipole" for s in out["sources"]), out["boundaries"]
     used = [properties(what, out) for what in (*(o["material"] for o in out["objects"]), out["background"])]
     for wrong, what in (
-            (any({"permeability", "magnetic_loss_tangent", "ferrite"} & set(p)
-                 and p.get("conductivity", 0.0) < METAL_SIGMA for p in used), "magnetic materials"),
-            (any("sheet_resistance" in p for p in used), "resistive films: draw the film as a box of its "
-             "thickness with the conductivity 1 / (resistance x thickness)"),
+            (any("ferrite" in p for p in used), "ferrites"),
             (dipoles, "a dipole source: drive the structure through a port"),
-            (any("position" in s for s in out["sources"]),
-             'a plane wave that starts from a plane: give it a "box" around the objects'),
-            (any("periodic" in out["boundaries"][a] for a in "xyz"), "periodic sides"),
-            (any("absorber" in out["boundaries"][a] for a in "xyz"), 'an "absorber": take "pml", in which '
-             "nothing can grow at one frequency after another"),
-            (any(m["type"] == "diffraction" for m in out["monitors"]), "a diffraction monitor"),
+            (any("position" in s and any("pml" in sides[a] for a in "xyz" if a != s["axis"])
+                 for s in out["sources"]),
+             'a plane wave that starts from a plane in open space: give it a "box" around the objects'),
+            ("modes" in out, "the modes of a cross-section"),
+            (any("absorber" in sides[a] for a in "xyz"), 'an "absorber": take "pml", in which nothing can '
+             "grow at one frequency after another"),
             (any(p.get("type") != "wave" and 0.0 not in p["size"] for p in out["ports"]),
-             "a lumped port with a volume: make one of its sizes across the voltage 0"),
-            (isinstance(out["drive"], dict) and any(p.get("type") == "wave" for p in out["ports"]),
-             "ports that are driven together where one of them is a wave port: drive one port per run")):
+             "a lumped port with a volume: make one of its sizes across the voltage 0")):
         if wrong:
             raise SpecError(f'"solver": "fem" does not have {what}. Or leave "solver" out, which solves '
                             "this with FDTD")
@@ -1204,7 +1302,8 @@ def material_label(mat) -> str:
     if mat.get("pec"):
         return "pec"
     if "sheet_resistance" in mat:
-        return f"film of {mat['sheet_resistance']:g} ohm per square"
+        more = f" and {mat['sheet_inductance']:g} henry" if "sheet_inductance" in mat else ""
+        return f"film of {mat['sheet_resistance']:g} ohm{more} per square"
     extra = "".join(f", {k.replace('_', ' ')} {mat[k]:g}"
                     for k in ("permittivity_imag", "loss_tangent", "conductivity", "thickness",
                               "permeability", "magnetic_loss_tangent") if mat.get(k))
@@ -1228,7 +1327,12 @@ def _medium(mat, spec: dict, band: tuple[float, float]):
     if p.get("pec"):
         return em.PECMedium()
     if "sheet_resistance" in p:
-        film = em.Medium(conductivity=1 / p["sheet_resistance"])               # of the surface, in S
+        if inert := p.get("sheet_inductance"):               # 1 / (R + j w L) is the current of free charges
+            turn = 2 * math.pi
+            film = em.Drude(coeffs=[(math.sqrt(1 / (inert * em.EPSILON_0)) / turn,
+                                     p["sheet_resistance"] / inert / turn)])
+        else:
+            film = em.Medium(conductivity=1 / p["sheet_resistance"])           # of the surface, in S
         return em.Medium2D(ss=film, tt=film)
     if is_metal(mat, spec) and not solved_inside(mat, spec):
         foil = {"thickness": p["thickness"] * LENGTH[spec["unit"]]} if "thickness" in p else {}
@@ -1317,7 +1421,11 @@ def _port(p: dict, k: float):
     place = {"name": p["name"], "center": tuple(np.array(p["center"]) * k),
              "size": tuple(np.array(p["size"]) * k), "impedance": p["impedance"]}
     if p.get("type") == "wave":
-        return rf.WavePort(direction=p["direction"], mode_index=p["mode"],
+        along = p.get("polarization")
+        if isinstance(along, str):
+            along = 90.0 * [a for a, size in zip("xyz", p["size"]) if size].index(along)
+        return rf.WavePort(direction=p["direction"], mode_index=p.get("mode", 0),
+                           near_index=p.get("near_index"), polarization=along,
                            closed=p.get("closed", False), **place)
     return rf.LumpedPort(voltage_axis="xyz".index(p["voltage_axis"]), turn=p.get("turn", 0.0), **place)
 
@@ -1360,6 +1468,25 @@ def _duration(fwidth: float) -> float:
     return 10.0 / (2.0 * math.pi * fwidth)
 
 
+def _turning(s: dict) -> list:
+    """The parts of a plane wave of a description that are polarized along a line, with the phase in
+    radians of each: the source itself, or two for a wave that turns.
+
+    Two fields ``exp(-i w t)`` along ``u`` and ``v``, where ``u x v`` is the direction of travel, turn from
+    ``u`` to ``v``, the right hand, when the second comes a quarter of a period later: with the phase
+    ``pi / 2``.
+    """
+    if s["polarization"] not in TURNS:
+        return [(s, 0.0)]
+    w = "xyz".index(s["axis"])
+    u, v = ("xyz"[(w + 1) % 3], "xyz"[(w + 2) % 3])[::1 if s["direction"] == "+" else -1]
+    phase = {u: 0.0, v: math.pi / 2 if s["polarization"] == "right" else -math.pi / 2}
+    first, second = (a for a in "xyz" if a != s["axis"])
+    if s.get("towards") == second:          # there the field across the plane of incidence points towards
+        phase[first] += math.pi             # the low side of the other axis (_tilt)
+    return [({**s, "polarization": a}, phase[a]) for a in (u, v)]
+
+
 def _tilt(s: dict) -> dict:
     """The angles of the plane wave source of a description that arrives at an angle.
 
@@ -1389,16 +1516,20 @@ def _tilted_pulse(s: dict, f_lo: float, f_hi: float, f0: float, spec: dict, note
     theta = math.radians(s["angle"])
     keeps = ("It keeps its wave vector along the sides of the box" if "box" in s else
              "The cells keep one phase between them")
+    unit = spec["frequency"]["unit"] if "frequency" in spec else "Hz"
+    per, grazing = FREQUENCY[unit], oblique.grazing(f0, theta)
+    if spec.get("solver") == "fem" and f_lo <= grazing:
+        raise SpecError(f"the band is too wide for a plane wave at {abs(s['angle']):g} degrees. {keeps} "
+                        f"at every frequency, and up to {grazing / per:.6g} {unit} no wave with it travels: "
+                        "narrow the band, or make the angle smaller")
     try:
-        width = oblique.pulse_width(f_lo, f_hi, theta)
+        width = 0.1 * f0 if spec.get("solver") == "fem" else oblique.pulse_width(f_lo, f_hi, theta)
     except ValueError:
-        reach = oblique.EDGE * (f0 - oblique.grazing(f0, theta)) / oblique.REACH
-        unit = spec["frequency"]["unit"] if "frequency" in spec else "Hz"
-        per = FREQUENCY[unit]
+        reach = oblique.EDGE * (f0 - grazing) / oblique.REACH
         raise SpecError(
             f"the band is too wide for a plane wave at {abs(s['angle']):g} degrees. {keeps} "
             "at every frequency, so the wave is steeper at lower "
-            f"frequencies and runs along the surface at {oblique.grazing(f0, theta) / per:.6g} "
+            f"frequencies and runs along the surface at {grazing / per:.6g} "
             f"{unit}. Around the middle of this band, {f0 / per:.6g} {unit}, one run covers "
             f"{(f0 - reach) / per:.6g} to {(f0 + reach) / per:.6g} {unit} at most: narrow the "
             "band, or make the angle smaller") from None
@@ -1448,7 +1579,7 @@ def _order_starts(cell: dict, index: float, f_from: float, f_to: float) -> list:
     return sorted(found)
 
 
-def _order_warning(starts: list, axes: list, called) -> str:
+def _order_warning(starts: list, axes: list, called, fem: bool = False) -> str:
     """The warning for the orders of :func:`_order_starts`, one frequency named once;
     ``called(f)`` is what a frequency is called in the description."""
     named = {}
@@ -1461,10 +1592,12 @@ def _order_warning(starts: list, axes: list, called) -> str:
                               else "a diffraction order starts")
             + " to travel at " + " and at ".join(shown)
             + (f" and at {more} more frequencies" if more else "")
-            + ", in the band or next to it. At such a frequency the wave of the order runs "
-            "along the absorber, which does not take it up: the run takes long to die away, "
-            "and the curves next to that frequency are not to be trusted. Leave half a "
-            "wavelength of air or more between the structure and the absorber")
+            + (", in the band" if fem else ", in the band or next to it")
+            + ". At such a frequency the wave of the order runs along the absorber, which does not take it "
+            "up: "
+            + ("" if fem else "the run takes long to die away, and ")
+            + "the curves next to that frequency are not to be trusted. Leave half a wavelength of air or "
+            "more between the structure and the absorber")
 
 
 def _goes_on(p: dict) -> bool:
@@ -1786,9 +1919,14 @@ def _gap_advice(gaps: list, unit: str, k: float) -> list:
     out = []
     for gap in gaps:
         short = gap["asked"] is not None and gap["asked"] > gap["cells"]
-        if gap["port"] or not (short or gap["limited"]):
+        if not (short or gap["limited"]):
             continue
         a, b = gap["between"]
+        if gap["port"]:
+            out.append(f"mesh: gap_cells asks for {gap['asked']} cells across the gap between {a!r} and "
+                       f"{b!r} ({gap['width'] / k:.4g} {unit}); the grid makes {gap['cells']}, because a "
+                       "port fills this gap, and the gap of a port takes that many on every mesh.")
+            continue
         axis = "xyz"[gap["normal_axis"]]
         thick = f"{gap['normal'] / k:.3g} {unit} thick along {axis}"
         if short:
@@ -2213,21 +2351,70 @@ def _through_wave_ports(spec: dict, room: float) -> tuple[dict, dict]:
     return ({**spec, "objects": objects} if ends else spec), ends
 
 
+def _equal_cells(sim, axis: str, center, size, k: float, number: int):
+    """``sim`` with so many equal cells along an axis."""
+    from openem import em
+
+    d = "xyz".index(axis)
+    lines = np.linspace(center[d] - size[d] / 2, center[d] + size[d] / 2, number + 1) * k
+    return sim.updated_copy(grid_spec=sim.grid_spec.updated_copy(
+        **{f"grid_{axis}": em.CustomGridBoundaries(coords=tuple(lines.tolist()))}))
+
+
+def _check_through(spec: dict, center, size) -> None:
+    """Every object has to go through the domain along the axis of one cell."""
+    axis = spec["mesh"]["one_cell"]
+    d = "xyz".index(axis)
+    low, high = center[d] - size[d] / 2, center[d] + size[d] / 2
+    for i, o in enumerate(spec["objects"]):
+        lo, hi = (float(v[d]) for v in bounds(o))
+        through = o["shape"] == "box" or o.get("axis") == axis
+        near = 1e-9 * size[d]
+        if lo < high and hi > low and not (through and lo <= low + near and hi >= high - near):
+            raise SpecError(f"mesh.one_cell: nothing may change along {axis}, and "
+                            f"{o.get('name', f'objects[{i}]')} does not go through the domain from {low:g} to "
+                            f"{high:g} with one cross-section")
+
+
+def _across_a_period(sim, spec: dict, ports: list) -> list:
+    """Warns of wave ports whose modes are found between walls that the model does not have."""
+    from openem import rf
+
+    out = []
+    for p in ports:
+        if not isinstance(p, rf.WavePort):
+            continue
+        for d, a in enumerate("xyz"):
+            if p.size[d] > 0 and spec["boundaries"][a][0] == "periodic" and sim.grid.num_cells[d] > 1:
+                out.append(f"port {p.name!r} reaches across {a}, whose sides are periodic, and the modes of "
+                           "a wave port are found between conducting walls: a field along those walls is "
+                           f"missing. If nothing changes along {a}, set mesh.one_cell to \"{a}\"")
+    return out
+
+
 def _mode_note(sim, port, freqs, name: str) -> str:
     """One sentence on the mode of a wave port; refuses a mode that does not travel in the band."""
     from openem import em, waveports
-    from openem.scene import boundaries, guided
+    from openem.scene import guided
 
-    grid = boundaries.build_grid(sim)
-    this = guided.cut(sim, grid, em.Box(center=waveports.read_at(sim, port), size=port.size))
     ends = [float(f) for f in (min(freqs), max(freqs))]
-    modes = [guided.solve(this, em.ModeSpec(num_modes=port.mode_index + 1), f) for f in ends]
+    try:
+        this, modes = waveports.modes_at(sim, port, ends, port.mode_spec(em))
+    except ValueError as e:
+        if port.polarization is None:
+            raise
+        raise SpecError(f"port {name!r}: {e}") from None
     low, high = (float(m.n_eff[port.mode_index].real) for m in modes)
     # 8.686 dB for a factor e of the field
     lost = [8.685889638 * float(guided.attenuation(this, m, f)[port.mode_index]) for m, f in zip(modes, ends)]
     told = (f" It loses {lost[0]:.3g} and {lost[1]:.3g} dB per metre of the guide there."
             if min(lost) > 1e-6 else "")                                      # NaN, or no loss
-    return (f"port {name!r}: a wave port on mode {port.mode_index} of its guide, whose effective index is "
+    which = (f"mode {port.mode_index} of its guide" if port.near_index is None else
+             f"the mode of its guide closest to the index {port.near_index:g}")
+    if port.polarization is not None:
+        which += (f", of the pair {port.mode_index} and {port.mode_index + 1} the one with its mean electric "
+                  f"field at {port.polarization:g} degrees from {'x' if port.axis else 'y'}")
+    return (f"port {name!r}: a wave port on {which}, whose effective index is "
             f"{low:.4g} at {ends[0] / 1e9:.4g} GHz and {high:.4g} at {ends[1] / 1e9:.4g} GHz.{told} Its "
             "S-parameters refer to this mode")
 
@@ -2650,6 +2837,10 @@ def build(spec: dict) -> Built:
         raise SpecError("the domain has no extent along "
                         f"{[a for a, s in zip('xyz', size) if not s > 0]}; give domain.size or a "
                         "padding")
+    if "modes" in spec:                  # a slice of the guide
+        d = "xyz".index(spec["modes"]["axis"])
+        center[d] = spec["modes"].get("position", center[d])
+        size[d] = SLICE * C0 / f_hi / (k * 1e-6)
     d_lo, d_hi = center - size / 2, center + size / 2
     tol = 1e-9 * float(np.max(size))
     # The edges on the upper conducting wall of an axis are the wall's, not a sheet's: the grid
@@ -2678,9 +2869,14 @@ def build(spec: dict) -> Built:
     tilted = next((s for s in spec["sources"] if "angle" in s), None)
     if tilted is not None:
         pulse = _tilted_pulse(tilted, f_lo, f_hi, f0, spec, notes)
+    if any(s["polarization"] in TURNS for s in spec["sources"]):
+        notes.append("plane wave: it is the sum of two waves of the same strength, a quarter of a period "
+                     "apart, so fields and fluxes are those of twice the intensity of a wave along one axis. "
+                     "Shares of its power and cross-sections do not depend on that")
     sources = []
     held = None                      # the corners of the box that holds a plane wave, and of what is in it
-    for s in spec["sources"]:
+    for s, lag in [part for s in spec["sources"] for part in _turning(s)]:
+        late = pulse.updated_copy(phase=pulse.phase + lag) if lag else pulse
         if "box" in s:
             held = _incident_box(s, spec, others, d_lo, d_hi)
             through = [called(i) for i, _ in enumerate(spec["objects"]) if any(
@@ -2693,7 +2889,7 @@ def build(spec: dict) -> Built:
             first = [a for a in "xyz" if a != s["axis"]][0]
             turn = ({name: v for name, v in _tilt(s).items() if name != "num_freqs"} if "angle" in s
                     else {"pol_angle": 0.0 if s["polarization"] == first else np.pi / 2})
-            sources.append(em.TFSF(center=frame.center, size=frame.size, source_time=pulse,
+            sources.append(em.TFSF(center=frame.center, size=frame.size, source_time=late,
                                    injection_axis="xyz".index(s["axis"]), direction=s["direction"],
                                    **turn))
         elif s["type"] == "plane_wave":
@@ -2704,7 +2900,7 @@ def build(spec: dict) -> Built:
             extent[w] = 0
             # the polarization angle is measured from the first of the two transverse axes
             first = [a for a in "xyz" if a != s["axis"]][0]
-            sources.append(em.PlaneWave(center=tuple(pos), size=tuple(extent), source_time=pulse,
+            sources.append(em.PlaneWave(center=tuple(pos), size=tuple(extent), source_time=late,
                                         direction=s["direction"],
                                         **(_tilt(s) if "angle" in s else {
                                             "pol_angle": 0.0 if s["polarization"] == first
@@ -2733,7 +2929,8 @@ def build(spec: dict) -> Built:
             notes.append(f"boundaries: the fields of two neighbouring cells along {a} differ in "
                          f"phase by {360.0 * turns:.5g} degrees, at every frequency")
         else:
-            layers = (_absorber_layers(tilted, a, f_lo, f0, notes) if "pml" in (low, high) and held is None
+            layers = (_absorber_layers(tilted, a, f_lo, f0, notes)
+                      if "pml" in (low, high) and held is None and not fem
                       else None)
             edges[a] = em.Boundary(minus=_boundary(low, layers), plus=_boundary(high, layers))
         if low == "periodic":
@@ -2741,15 +2938,16 @@ def build(spec: dict) -> Built:
     boundary_spec = em.BoundarySpec(**edges)
     if cell and any(set(OPEN) & set(spec["boundaries"][a]) for a in "xyz"):
         # what the pulse excites well: the band and one standard deviation of its spectrum more
+        more = 0.0 if fem else pulse.fwidth
         starts = _order_starts(cell, float(np.sqrt(complex(background.eps_model(f0))).real),
-                               f_lo - pulse.fwidth, f_hi + pulse.fwidth)
+                               f_lo - more, f_hi + more)
         if starts:
             in_hz = "frequency" in spec
             unit = spec["frequency"]["unit"] if in_hz else spec["unit"]
             warnings.append(_order_warning(
                 starts, sorted(cell),
                 lambda f: (f"{f / FREQUENCY[unit]:.4g} {unit}" if in_hz
-                           else f"a wavelength of {C0 / f / (k * 1e-6):.4g} {unit}")))
+                           else f"a wavelength of {C0 / f / (k * 1e-6):.4g} {unit}"), fem))
     if tilted is not None and held is None:
         w = "xyz".index(tilted["axis"])
         inside = [called(i) for i, o in enumerate(spec["objects"])
@@ -2816,7 +3014,8 @@ def build(spec: dict) -> Built:
                 # what the objects take out of the wave goes in through a surface between them and the box
                 wave = spec["sources"][0]
                 record["wave"] = {"axis": wave["axis"], "direction": wave["direction"],
-                                  "w_per_m2": WAVE_INTENSITY, "taken": f"{m['name']}__taken"}
+                                  "w_per_m2": WAVE_INTENSITY * len(_turning(wave)),
+                                  "taken": f"{m['name']}__taken"}
                 if "angle" in wave:
                     record["wave"] |= {"angle": wave["angle"], "towards": wave["towards"], "middle_hz": f0}
                 if endless is not None and any(e is not None and e.imag > 1e-9 * abs(e)
@@ -2936,7 +3135,18 @@ def build(spec: dict) -> Built:
                                 edge_correction=msh["edge_correction"], gap_cells=gap_cells)
     except mesh.MeshError as exc:
         raise SpecError(f"mesh: {exc}") from exc
-    if spec["run"]["time"] == "auto" and "resonances" not in spec:
+    if "modes" in spec:
+        sim = _equal_cells(sim, spec["modes"]["axis"], center, size, k, 4)
+        cells = [n for a, n in zip("xyz", sim.grid.num_cells) if a != spec["modes"]["axis"]]
+        if math.prod(cells) > SLICE_CELLS:
+            raise SpecError(f"modes: the cross-section would have {cells[0]} x {cells[1]} cells, and "
+                            f"{SLICE_CELLS:,} is the most. A mode fades within a few wavelengths of what "
+                            "guides it: make the domain smaller, or take fewer cells per wavelength")
+    if "one_cell" in msh:
+        _check_through(spec, center, size)
+        sim = _equal_cells(sim, msh["one_cell"], center, size, k, 1)
+    warnings += _across_a_period(sim, spec, ports)
+    if spec["run"]["time"] == "auto" and "resonances" not in spec and "modes" not in spec:
         allowed = min(time, (MOST_STEPS - 2) * sim.dt)
         if allowed < time:
             sim = sim.updated_copy(run_time=allowed)

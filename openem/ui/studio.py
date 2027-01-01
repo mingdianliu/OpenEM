@@ -96,7 +96,7 @@ def preview(description: dict) -> dict:
             "max_step": [v / k for v in rep["max_step"]],
             "max_ratio": [float(v) for v in rep["max_ratio"]],
             "smallest_cell": rep["smallest_cell"] / k,
-            "time_step": rep["time_step"], "time_steps": rep["time_steps"],
+            "time_step": rep["time_step"], "time_steps": 0 if "modes" in d else rep["time_steps"],
             "frequency": [float(built.freqs.min()), float(built.freqs.max())],
             "runs": 1 if built.feeds else max(1, len(built.drive))},
         "notes": built.notes, "warnings": built.warnings}
@@ -161,7 +161,7 @@ def _expected(description: dict) -> dict:
     except (ValueError, NotImplementedError) as exc:
         return {"expected": None, "refused": str(exc)}
     out = {"tetrahedra": on.cells, "unknowns": on.unknowns, "solutions": on.solutions}
-    for machine, c in (("gpu", on), ("cpu", cost(on.cells, on.unknowns, on.solutions, gpu=False))):
+    for machine, c in (("gpu", on), ("cpu", cost(on.cells, on.unknowns, on.solutions, False, on.mesh))):
         out[machine] = {"memory_bytes": float(f"{c.memory:.2g}"), "seconds": float(f"{c.seconds:.2g}")}
     return {"expected": out, "refused": None}
 
@@ -254,14 +254,15 @@ def _layers(record: dict) -> list:
     return [["xyz"[layers["axis"]], "pec" if None in ends else "layers"]]
 
 
-def _orders(md, key: str, arrays: dict, ports, run_name: str) -> dict:
+def _orders(md, key: str, arrays: dict, ports, run_name: str, turning: bool = False) -> dict:
     """Store the diffraction orders of one monitor that carry power at some frequency: their
     numbers along the two axes across the monitor, the power of each at every frequency and its
     angle from the axis of the monitor in degrees (NaN where the order does not travel).
 
     The power is a share of that of the plane wave (``share_of`` "wave"). A run driven through
     ports has no such wave: there it is divided by the power available from the port, or from all the
-    ports that are driven together ("port").
+    ports that are driven together ("port"). For a circularly polarized wave, ``turning``, the part of the
+    power of each order that turns to the right is stored as well.
     """
     f = np.asarray(md.Etheta.f.values, dtype=np.float64)
     power = np.asarray(md.power.values, dtype=np.float64)                 # (orders, orders, f)
@@ -270,6 +271,8 @@ def _orders(md, key: str, arrays: dict, ports, run_name: str) -> dict:
     if _by_ports(ports, run_name):
         power = power / _available(ports, run_name, f)
         of = "port"
+    if turning:                                  # the sum of two waves; the results are for the power of one
+        power = power / 2.0
     first = np.asarray(md.Etheta.orders_x.values).astype(int)
     second = np.asarray(md.Etheta.orders_y.values).astype(int)
     travels = np.isfinite(theta) & (power > 0)
@@ -281,6 +284,15 @@ def _orders(md, key: str, arrays: dict, ports, run_name: str) -> dict:
     arrays[f"{key}_power"] = np.array([power[i, j] for i, j in kept]).reshape(-1, f.size)
     arrays[f"{key}_angle"] = np.array(
         [np.where(travels[i, j], theta[i, j], np.nan) for i, j in kept]).reshape(-1, f.size)
+    if turning:
+        # theta and phi are those around the direction of the monitor, phi from the first axis across it
+        # to the second: with the direction of travel their unit vectors are a right-handed set where these
+        # three are
+        normal = np.argmin(md.monitor.size)
+        hand = (1 if md.monitor.normal_dir == "+" else -1) * (-1 if normal == 1 else 1)
+        a, b = (np.asarray(e.values, dtype=np.complex128) for e in (md.Etheta, md.Ephi))
+        share = np.abs(a - 1j * hand * b) ** 2 / np.maximum(2.0 * (np.abs(a) ** 2 + np.abs(b) ** 2), 1e-300)
+        arrays[f"{key}_right"] = np.array([power[i, j] * share[i, j] for i, j in kept]).reshape(-1, f.size)
     return {"share_of": of}
 
 
@@ -308,6 +320,8 @@ def _rings(built, data, saved: list, arrays: dict) -> None:
 
 def _monitor_data(built, sims: dict, folder: pathlib.Path, ports=None) -> list[dict]:
     """Save what the monitors of the description recorded; returns one entry per saved array."""
+    from openem.spec import TURNS
+
     saved, arrays = [], {}
     if built.spec.get("resonances"):
         _rings(built, sims[""], saved, arrays)
@@ -328,7 +342,8 @@ def _monitor_data(built, sims: dict, folder: pathlib.Path, ports=None) -> list[d
                 saved.append(entry)
                 continue
             if mon["type"] == "diffraction":
-                entry.update(_orders(md, key, arrays, ports, run_name),
+                turning = any(s["polarization"] in TURNS for s in built.spec["sources"])
+                entry.update(_orders(md, key, arrays, ports, run_name, turning),
                              axes="".join(a for a in "xyz" if a != mon["axis"]))
                 saved.append(entry)
                 continue
@@ -395,6 +410,8 @@ def run_built(built, folder, progress=lambda phase, step=None, steps=None: None)
     from openem.nb import backend, solve_worker
 
     folder = pathlib.Path(folder)
+    if built.spec.get("modes"):
+        return _run_modes(built, folder, progress)
     if getattr(built, "fem", None):
         return _run_elements(built, folder, progress)
     out = {"cells": int(np.prod(built.sim.grid.num_cells)),
@@ -443,6 +460,38 @@ def run_built(built, folder, progress=lambda phase, step=None, steps=None: None)
     progress("saving")
     _monitor_data(built, sims, folder, ports)
     return out
+
+
+def _run_modes(built, folder, progress) -> dict:
+    """:func:`run_built` for a description that asks for the modes of a cross-section: nothing is stepped in
+    time. Saved are the numbers of every mode, and its field as that of a monitor."""
+    from openem import guide
+
+    t0 = time.time()
+    progress("looking for the modes of the cross-section")
+    with _ONE_SOLVE:
+        found = guide.solve(built)
+    progress("saving")
+    axis = built.spec["modes"]["axis"]
+    axes, at = "xyz".replace(axis, ""), float(built.sim.center["xyz".index(axis)]) / built.scale
+    saved = [{"key": "000", "run": "", "monitor": "modes", "type": "modes", "axes": axes}]
+    arrays = {"000_f": found.freqs, **{f"000_{name}": getattr(found, name) for name in (
+        "index", "group_index", "loss", "te", "area")}}
+    if found.impedance is not None:
+        arrays["000_impedance"] = found.impedance
+    for m in range(found.field.shape[2] if min(found.field.shape[:2]) > 2 else 0):
+        key, (picture, step) = f"{len(saved):03d}", _thin(found.field[..., m:m + 1], (0, 1), FIELD_MAX)
+        arrays[f"{key}_abs"] = picture.astype(np.float32)
+        arrays[f"{key}_f"] = found.freqs[found.freqs.size // 2:][:1]
+        for n, lines in enumerate(found.lines):
+            arrays[f"{key}_c{n}"] = lines[::step] / built.scale
+        saved.append({"key": key, "run": f"mode {m}", "monitor": "modes", "type": "field", "axes": axes,
+                      "position": at})
+    with open(folder / "monitors.npz", "wb") as fh:
+        np.savez_compressed(fh, **arrays)
+    (folder / "monitors.json").write_text(json.dumps(saved, indent=1))
+    across = [n for a, n in zip("xyz", built.sim.grid.num_cells) if a != axis]
+    return {"cells": int(np.prod(across)), "time_steps": 0, "seconds": round(time.time() - t0, 2)}
 
 
 def _run_elements(built, folder, progress) -> dict:
@@ -604,10 +653,13 @@ def results(folder) -> dict:
                     out["diffraction"].append({
                         **e, "freq": z[f"{k}_f"].tolist(), "orders": z[f"{k}_orders"].tolist(),
                         "power": np.round(z[f"{k}_power"], 6).tolist(),
+                        **({"right": np.round(z[f"{k}_right"], 6).tolist()} if f"{k}_right" in z else {}),
                         "angle": [[_finite(a) if _finite(a) is None else round(float(a), 6)
                                    for a in row] for row in z[f"{k}_angle"]]})
                 elif e["type"] == "resonances":
                     out["rings"] = _listed(z, e)
+                elif e["type"] == "modes":
+                    out["modes"] = _guided(z, e, out["description"]["unit"])
                 elif e["type"] == "far_field":
                     grid = z[f"{k}_theta"], z[f"{k}_phi"], z[f"{k}_d"]
                     out["far_fields"].append({**e, "cuts": _cuts(*grid), "sphere": _sphere(*grid)})
@@ -634,6 +686,23 @@ def _listed(z, entry: dict) -> list[dict]:
             for f, q, s, e in zip(*(z[f"{k}_{name}"] for name in ("f", "q", "strength", "error")))]
 
 
+def _guided(z, entry: dict, unit: str) -> dict:
+    """The modes of a cross-section, one entry each with its numbers over the frequencies ``freq``. A loss is
+    ``None`` where it is not known, and an area is in the unit of length of the description, squared."""
+    from openem import spec as sp
+
+    k, area = entry["key"], sp.LENGTH[unit] ** 2
+    columns = {"index": z[f"{k}_index"].real, "group_index": z[f"{k}_group_index"],
+               "loss_db_per_m": z[f"{k}_loss"], "area": z[f"{k}_area"] / area,
+               f"share_of_e_along_{entry['axes'][0]}": np.round(z[f"{k}_te"], 9)}
+    if f"{k}_impedance" in z:
+        columns["impedance_ohm"] = z[f"{k}_impedance"].real
+    number = columns["index"].shape[1]
+    return {"freq": z[f"{k}_f"].tolist(), "axes": entry["axes"], "unit": unit, "modes": [
+        {name: [_finite(v) for v in values[:, m]] for name, values in columns.items()}
+        for m in range(number)]}
+
+
 def _outlines(out: dict) -> None:
     """Add what the page needs to draw the structure over the field maps of ``out``: the unit of
     length, the objects, and for every map the axis across its plane and the plane's position."""
@@ -647,7 +716,9 @@ def _outlines(out: dict) -> None:
     planes = {m["name"]: m for m in d["monitors"] if m["type"] == "field"}
     for field in out["fields"]:
         (n,) = [a for a in range(3) if "xyz"[a] not in field["axes"]]
-        field.update(normal="xyz"[n], position=float(planes[field["monitor"]]["center"][n]))
+        field["normal"] = "xyz"[n]
+        if "position" not in field:                          # the field of a mode says it itself
+            field["position"] = float(planes[field["monitor"]]["center"][n])
 
 
 def _cuts(theta, phi, directivity) -> dict:
@@ -869,6 +940,7 @@ def orders(folder, monitor: str | None = None, f_min=None, f_max=None, points: i
         k = e["key"]
         f, numbers, power, angle = (z[f"{k}_f"], z[f"{k}_orders"], z[f"{k}_power"],
                                     z[f"{k}_angle"])
+        right = z[f"{k}_right"] if f"{k}_right" in z else None
     inside = np.flatnonzero((f >= (f.min() if f_min is None else float(f_min)))
                             & (f <= (f.max() if f_max is None else float(f_max))))
     if not inside.size:
@@ -876,6 +948,7 @@ def orders(folder, monitor: str | None = None, f_min=None, f_max=None, points: i
     take = inside[np.unique(np.linspace(0, inside.size - 1,
                                         max(1, min(int(points), 21))).round().astype(int))]
     rows = [{"order": [int(m), int(n)], "power": np.round(power[i, take], 6).tolist(),
+             **({} if right is None else {"power_right": np.round(right[i, take], 6).tolist()}),
              "angle_deg": [None if not np.isfinite(a) else round(float(a), 3)
                            for a in angle[i, take]]}
             for i, (m, n) in enumerate(numbers) if np.isfinite(angle[i, take]).any()]
@@ -884,7 +957,9 @@ def orders(folder, monitor: str | None = None, f_min=None, f_max=None, points: i
     return {"monitor": e["monitor"], "run": e["run"], "frequency_hz": f[take].tolist(),
             "orders": rows, "total": np.round(power[:, take].sum(axis=0), 6).tolist(),
             "note": f"order: its numbers along {e['axes'][0]} and {e['axes'][1]}; power: the "
-                    f"share of {of} that the order carries through the monitor; angle_deg: the "
+                    f"share of {of} that the order carries through the monitor; "
+                    + ("" if right is None else "power_right: the part of it that turns to the right, the "
+                       "rest turns to the left; ") + "angle_deg: the "
                     "angle between its direction of travel and the axis of the monitor, null "
                     "at a frequency where the order does not travel"}
 
@@ -972,8 +1047,13 @@ def overview(folder) -> dict:
             with np.load(folder / "monitors.npz", allow_pickle=False) as z:
                 out["resonances"] = _listed(z, rang)
             out["seconds_listened"] = rang["seconds"]
+        modes = next((e for e in entries if e["type"] == "modes"), None)
+        if modes is not None:
+            with np.load(folder / "monitors.npz", allow_pickle=False) as z:
+                unit = json.loads((folder / "description.json").read_text())["unit"]
+                out["modes"] = _guided(z, modes, unit)
         out["monitors"] = [{k: e[k] for k in ("monitor", "type", "run", "summary", "ground")
-                            if k in e} for e in entries if e is not rang]
+                            if k in e} for e in entries if e is not rang and e is not modes]
     return out
 
 

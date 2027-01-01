@@ -388,7 +388,7 @@ class _Parser:
             name = self.tokens[self.at][1][1:-1].strip()
             self.at += 1
             v = self.scaled(v, name)
-        return v
+        return Value(v.number) if self.names.bare else v
 
     def scaled(self, v, name):
         if name in _OFFSET and v.dim == NONE:
@@ -431,6 +431,11 @@ class _Parser:
             self.at = values[1 if which else 2]
             out, self.at = self.level(0), end
             return out
+        if name == "integrate" and name not in self.names.functions:
+            start, places = self.at, self.arguments(lazy=True)
+            ends = [*(p - 1 for p in places[1:]), self.at - 1]
+            return self.integral([" ".join(word for _, word, _ in self.tokens[a:b])
+                                  for a, b in zip(places, ends)] if start < self.at else [])
         args = self.arguments()
         function = self.names.functions.get(name) or FUNCTIONS.get(name)
         if function is None:
@@ -444,6 +449,31 @@ class _Parser:
             if isinstance(e, ExpressionError):
                 raise
             raise ExpressionError(f"{name}() in {self.text!r}: {e}") from None
+
+    def integral(self, parts: list) -> Value:
+        """``integrate(expression, variable, start, end)``, and perhaps a tolerance, which is not needed: each
+        decade of the distance from the start is worked out by itself."""
+        from scipy.integrate import quad
+        if len(parts) not in (4, 5):
+            raise ExpressionError(f"integrate() takes an expression, a variable, a start and an end, in "
+                                  f"{self.text!r}")
+        text, variable, *ends = parts[:4]
+        a, b = (self.names(t) for t in ends)
+        along, units = _same((a, b), "integrate()"), []
+        if any(isinstance(v.number, complex) or math.isinf(v.number) for v in (a, b)):
+            raise ExpressionError(f"an integral between ends that are not real numbers, in {self.text!r}")
+
+        def at(x: float) -> complex:
+            v = self.names.within(**{variable: Value(x, along)})(text)
+            units.append(v)
+            return complex(v.number)
+
+        cuts = [a.number, *(a.number + (b.number - a.number) * 10.0**k for k in range(-15, 1))]
+        total = sum(quad(part, low, high, limit=200, epsrel=1e-8)[0] * way
+                    for low, high in zip(cuts, cuts[1:])
+                    for part, way in ((lambda x: at(x).real, 1), (lambda x: at(x).imag, 1j)))
+        dim = _same(units, "integrate()")
+        return Value(total if total.imag else total.real, tuple(p + q for p, q in zip(dim, along)))
 
     def arguments(self, lazy=False) -> list:
         """The arguments up to the closing bracket; with ``lazy`` only the place where each begins."""
@@ -511,19 +541,20 @@ class Names:
     """The parameters and functions of a project, each worked out when it is first asked for.
 
     ``attached``: units stand next to their number without brackets. ``plain``: what a number without a unit
-    means when a value with this dimension is added to it, as ``{dimension: factor}`` (:meth:`within`)."""
+    means when a value with this dimension is added to it, as ``{dimension: factor}`` (:meth:`within`).
+    ``bare``: every value is its number in SI units, as in the rule of a function between numbers."""
 
-    def __init__(self, texts=(), functions=None, attached=False, constants=CONSTANTS, plain=None):
+    def __init__(self, texts=(), functions=None, attached=False, constants=CONSTANTS, plain=None, bare=False):
         self.texts, self.plain = dict(texts), dict(plain or {})
         self.functions = dict(functions or {})
-        self.attached, self.constants = attached, constants
+        self.attached, self.constants, self.bare = attached, constants, bare
         self._known, self._open = {}, []
 
     def within(self, *units, **more) -> Names:
         """The same names where plain numbers are in these units, such as a drawing in ``mm`` and ``deg``. The
         parameters keep the values they have outside. ``more``: names that are added, as texts."""
         plain = {dim: factor for factor, dim in map(unit, units)}
-        return Names(more, self.functions, self.attached, _Outer(self), plain or self.plain)
+        return Names(more, self.functions, self.attached, _Outer(self), plain or self.plain, self.bare)
 
     def set(self, name: str, text) -> None:
         self.texts[name] = text

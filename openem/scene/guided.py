@@ -42,6 +42,9 @@ from openem.units import UM
 
 #: Relative step in frequency for the derivative of the permittivity (group index).
 DEPS_STEP = 1e-4
+#: Two modes whose indices differ by less than this part of them can be a pair (:func:`_turned`): the grid
+#: splits the index of such a pair by far less.
+PAIR_RTOL = 1e-2
 
 
 class Section(NamedTuple):
@@ -300,7 +303,44 @@ def solve(this: Cut, spec, freq: float, direction: str = "+") -> waveguide.Modes
         angle_theta=theta, angle_phi=phi,
         direction=direction, group_index=group, deps_dfreq=slope, dmu_dfreq=slope_mu)
     modes = _with_a_watt(this, _whole(modes, s), freq)
-    return _picked(modes, _order(this, modes, spec)[0])
+    modes = _picked(modes, _order(this, modes, spec)[0])
+    pair = getattr(spec, "turned_pair", None)
+    if pair is not None:
+        modes = _with_a_watt(this, _turned(modes, int(pair[0]), pair[1], s.normal), freq)
+    return modes
+
+
+def _turned(modes: waveguide.Modes, first: int, angle: float, normal: int) -> waveguide.Modes:
+    """The modes with ``first`` and the one after it replaced by the two mixtures of them whose electric
+    field, averaged over the plane, points along ``angle`` and along ``angle + pi / 2``, counted from the
+    first transverse axis in the order x, y, z towards the second.
+
+    Raises:
+        ValueError: the two have different indices, or no mixture of them has such a field: that of the
+            modes TE21 of a round guide, say, is zero on average.
+    """
+    two = slice(first, first + 2)
+    n = modes.n_eff[two]
+    e = at_crossings(modes)[0][:2, ..., two]
+    weights = [np.ones(1) if x.size == 2 else np.gradient(x) for x in (modes.u, modes.v)]
+    mean = np.einsum("i,j,cijm->cm", *weights, e)[list(_natural(normal))]
+    if abs(n[1] - n[0]) > PAIR_RTOL * abs(n[0]) or np.linalg.cond(mean) > 100.0:
+        raise ValueError(
+            f"modes {first} and {first + 1} of the guide, with the effective indices {n[0].real:.5g} and "
+            f"{n[1].real:.5g}, are no pair that can be turned: it takes two modes with the same index "
+            "whose electric fields point in two directions, as TE11 of a round guide has them")
+    cos, sin = np.cos(angle), np.sin(angle)
+    mix = np.linalg.solve(mean, np.array([[cos, -sin], [sin, cos]]))
+    mix /= np.linalg.norm(mix, axis=0)
+    fields = {"E": modes.E.copy(), "H": modes.H.copy()}
+    for field in fields.values():
+        field[..., two] = field[..., two] @ mix
+    part = np.abs(mix) ** 2
+    means = {"n_eff": modes.n_eff.copy()} | (
+        {} if modes.group_index is None else {"group_index": modes.group_index.copy()})
+    for values in means.values():
+        values[two] = values[two] @ part
+    return replace(modes, **fields, **means)
 
 
 def _with_a_watt(this: Cut, modes: waveguide.Modes, freq: float) -> waveguide.Modes:

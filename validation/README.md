@@ -1716,7 +1716,7 @@ difference is larger they are called near.
 
 | Pages | Structures | Compared so far | Agree | Near | Open | Pictures only |
 |---|---|---|---|---|---|---|
-| COMSOL Multiphysics | 174 | 173 | 86 | 78 | 7 | 2 |
+| COMSOL Multiphysics | 174 | 173 | 87 | 77 | 7 | 2 |
 | Ansys HFSS, PyAEDT | 24 | 21 | 8 | 10 | 3 | 0 |
 
 Part of a difference comes from the page, whose own mesh may be coarse or whose plot can only be read to a
@@ -1727,12 +1727,14 @@ resonator antenna, the microstrip low-pass filter, the spiral with eight sides a
 circulator, whose reflection hangs on the radius of a ferrite post that its page draws and does not state:
 0.03 mm decide between -12 and -33 dB. The seventh is the ring beside a straight guide, whose page ends the
 cladding 1 um from the guides and so loses more in every round trip. The other three are drawn from the
-pictures of their pages, and no cause is known yet: the coupling between two lines of a board at 2, 3 and
-5 GHz (the power that leaves its case and that comes in agrees within 25 %), one of the two pins in the test
-with an electrostatic discharge, and a patch antenna whose best frequency is 3 % high on every mesh. One of
-the COMSOL structures is still being compared, and two of the HFSS pages publish no result to compare with.
-These comparisons are work in progress: no result files are kept in `results/`, and a structure being here
-does not mean that it is confirmed.
+pictures of their pages. The patch antenna is 3 % high on every mesh, and `openem.fem` comes to within 0.5 %
+of that; with elements that are not refined at the edges of the patch it gives nearly the page's values. One
+pin in the test with an electrostatic discharge peaks at 1.19 V against 0.98 V; with time steps of 0.1 ns, as
+the page takes them, our result gives 0.94 V, but its lowest value stays a fifth short. The coupling between
+two lines of a board is not settled on our grids at 5 and 6 GHz; finite elements agree with the page at 4 and
+5 GHz and not at 2, 3 and 6 GHz. One of the COMSOL structures is still being compared, and two of the HFSS
+pages publish no result to compare with. These comparisons are work in progress: no result files are kept in
+`results/`, and a structure being here does not mean that it is confirmed.
 
 ## References
 

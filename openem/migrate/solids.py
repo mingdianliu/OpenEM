@@ -152,6 +152,10 @@ class Solids:
 
     def _loops(self, tags) -> list:
         """Closed loops through these curves, the largest first."""
+        return [self.occ.addCurveLoop(chain) for chain in self._chains(tags)]
+
+    def _chains(self, tags) -> list:
+        """These curves in the order in which they close to loops, the largest loop first."""
         self.occ.synchronize()
         ends = {t: [abs(p) for _, p in self.gmsh.model.getBoundary([(1, t)], oriented=False)] for t in tags}
         place = {}
@@ -179,7 +183,7 @@ class Solids:
             box = np.array([self.gmsh.model.getBoundingBox(1, t) for t in chain])
             sizes.append(np.prod(np.sort(box[:, 3:].max(axis=0) - box[:, :3].min(axis=0))[1:]))
         order = np.argsort(sizes)[::-1]
-        return [self.occ.addCurveLoop(loops[i]) for i in order]
+        return [loops[i] for i in order]
 
     def box(self, low, size) -> list:
         return [(3, self.occ.addBox(*(self.scale * float(v) for v in (*low, *size))))]
@@ -289,20 +293,39 @@ class Solids:
 
     def revolved(self, faces, point, axis, angle) -> list:
         """Faces turned around an axis, in steps of a quarter at most."""
-        full, out = abs(abs(angle) - 360.0) < 1e-9, []
+        faces = self._without_marks(faces, np.array(point, float), np.array(axis, float))
+        full, made = abs(abs(angle) - 360.0) < 1e-9, []
         steps = max(1, math.ceil(abs(angle) / 90.0 - 1e-9))
         p = [self.scale * v for v in point]
-        for k in range(steps):
-            copy = self.occ.copy(faces)
-            self.occ.rotate(copy, *p, *axis, math.radians(k * angle / steps))
-            out += [
-                d
-                for d in self.occ.revolve(copy, *p, *axis, math.radians(angle / steps))
-                if d[0] == faces[0][0] + 1
-            ]
-            self.occ.remove(copy, recursive=True)
+        for face in faces:
+            out = []
+            for k in range(steps):
+                copy = self.occ.copy([face])
+                self.occ.rotate(copy, *p, *axis, math.radians(k * angle / steps))
+                out += [
+                    d
+                    for d in self.occ.revolve(copy, *p, *axis, math.radians(angle / steps))
+                    if d[0] == face[0] + 1
+                ]
+                self.occ.remove(copy, recursive=True)
+            made += self.fuse(out[:1], out[1:]) if len(out) > 1 or full else out
         self.occ.remove(faces, recursive=True)
-        return self.fuse(out[:1], out[1:]) if len(out) > 1 or full else out
+        return self.fragment(made)
+
+    def _without_marks(self, faces, point, axis) -> list:
+        """Faces without the points and curves drawn inside them, where a face touches the axis around which it
+        is to be turned: those cannot be turned with it."""
+        self.occ.synchronize()
+        m, out = self.gmsh.model, []
+        for d in faces:
+            rim = m.getBoundary([d], oriented=False) if d[0] == 2 else []
+            ends = np.array([m.getValue(0, t, []) for _, t in m.getBoundary(rim, False, False)]).reshape(-1, 3)
+            far = np.linalg.norm(np.cross(ends / self.scale - point, axis), axis=1) / np.linalg.norm(axis)
+            if d[0] == 2 and m.mesh.getEmbedded(*d) and far.min() < 1e-9 * max(far.max(), 1e-300):
+                d, old = self.filled(self.copied(rim))[0], d
+                self.occ.remove([old], recursive=True)
+            out.append(d)
+        return out
 
     def extruded(self, body, vector) -> list:
         """Every part of a body drawn along a vector: curves become faces, faces solids."""
@@ -315,15 +338,103 @@ class Solids:
         return self.fragment(made) if len(made) > 1 else made
 
     def loft(self, first, second) -> list:
-        """A solid between two flat faces with equally many corners, with straight sides."""
+        """A solid between two flat faces with equally many corners, with straight sides. The corners belong
+        together that leave the shortest way between them."""
+        from scipy.spatial.distance import cdist
+        rims, wires = [self._around(d) for d in (first, second)], []
+        n = len(rims[0][0])
+        if len(rims[1][0]) != n:
+            raise SolidsError(f"a loft from a face with {n} corners to one with {len(rims[1][0])}")
+        orders = [np.roll(np.arange(n)[::way], k) for way in ((1, -1) if n > 2 else (1,)) for k in range(n)]
+        far = [float(np.sum((rims[0][0] - rims[1][0][o]) ** 2)) for o in orders]
+        best = int(np.argmin(far))
+        if sum(v < far[best] * (1 + 1e-6) + 1e-12 for v in far) > 1:
+            raise SolidsError("a loft between two faces where it is not clear which corners belong together")
+        ends = rims[0][0], rims[1][0][orders[best]]
+        for (_, curves, straight), corners in zip(rims, ends):
+            if straight:                                     # drawn again, both from the first pair on
+                p = [self.occ.addPoint(*(c * self.scale)) for c in corners]
+                curves = [self.occ.addLine(a, b) for a, b in zip(p, p[1:] + p[:1])]
+            wires.append(self.occ.addCurveLoop(curves))
+        made = [d for d in self.occ.addThruSections(wires, makeSolid=True, makeRuled=True) if d[0] == 3]
         self.occ.synchronize()
-        wires = []
-        for d in (first, second):
-            curves = [t for _, t in self.gmsh.model.getBoundary([d], oriented=False)]
-            wires.append(self._loops([abs(t) for t in curves])[0])
-        made = self.occ.addThruSections(wires, makeSolid=True, makeRuled=True)
+        # of the edges that lead from one face to the other, each has to join one of the pairs
+        for e in self.parts(made, 1):
+            p = [np.array(self.gmsh.model.getValue(*d, [])) / self.scale
+                 for d in self.gmsh.model.getBoundary([e], oriented=True)]
+            near = [cdist(p, e).argmin(axis=1) for e in ends] if len(p) == 2 else []
+            on = [cdist(p, e).min(axis=1) < 1e-6 * (1 + np.abs(e).max()) for e in ends]
+            if near and on[0][0] != on[0][1] and not (on[0][0] and near[0][0] == near[1][1]
+                                                      or on[0][1] and near[0][1] == near[1][0]):
+                raise SolidsError("a loft between these two faces came out twisted")
         self.occ.remove([first, second], recursive=True)
+        return made
+
+    def _around(self, face) -> tuple:
+        """The corners of a flat face in the order in which they lie around it, its curves, and whether all
+        of these are straight."""
+        self.occ.synchronize()
+        m = self.gmsh.model
+        chains = self._chains([abs(t) for _, t in m.getBoundary([face], oriented=False)])
+        if len(chains) != 1:
+            raise SolidsError("a loft between faces with holes")
+        ends = [[np.array(m.getValue(*d, [])) / self.scale for d in m.getBoundary([(1, t)], oriented=True)]
+                for t in chains[0]]
+        if len(ends) == 1:
+            return np.array([e[0] for e in ends]), chains[0], False
+        corners = []
+        for here, after in zip(ends, ends[1:] + ends[:1]):   # where a curve meets the next one
+            corners.append(next(p for p in here if any(np.allclose(p, q, atol=1e-9) for q in after)
+                                and not (corners and np.allclose(p, corners[-1], atol=1e-9))))
+        return np.array(corners), chains[0], all(m.getType(1, t) == "Line" for t in chains[0])
+
+    def helix(self, radius, wire, pitch, turns, left=False, across=False) -> list:
+        """What a disc leaves on a screw line around the z axis, from (``radius``, 0, 0) up. The disc lies in a
+        plane with the axis, or ``across`` the line."""
+        way = np.array([0.0, -1.0 if left else 1.0, pitch / (2 * math.pi * radius) if across else 0.0])
+        rim = self.placed(self.arcs((0, 0), wire, wire), (radius, 0, 0), (1, 0, 0), way / np.linalg.norm(way))
+        cuts, steps = [], max(2, math.ceil(24 * turns))
+        turn = 2 * math.pi * turns * (-1 if left else 1)
+        for k in range(steps + 1):
+            here = self.rotated(self.copied(rim), (0, 0, 0), (0, 0, 1), math.degrees(turn * k / steps))
+            cuts.append(self.occ.addCurveLoop([t for _, t in self.moved(here, (0, 0, pitch * turns * k / steps))]))
+        made = self.occ.addThruSections(cuts, makeSolid=True)
+        self.occ.remove(rim, recursive=True)
         return [d for d in made if d[0] == 3]
+
+    def reach(self, body, point) -> float:
+        """How far the surface of a body is from a point at most, from places all over its parts."""
+        self.occ.synchronize()
+        m, far = self.gmsh.model, 0.0
+        for d in [*body, *m.getBoundary(body, False, False), *m.getBoundary(body, False, False, True)]:
+            if d[0] == 3:
+                continue
+            at = np.zeros(0)
+            if d[0]:
+                low, high = m.getParametrizationBounds(*d)
+                at = np.stack(np.meshgrid(*(np.linspace(a, b, 33) for a, b in zip(low, high))), axis=-1).ravel()
+            places = np.array(m.getValue(*d, at)).reshape(-1, 3) / self.scale
+            far = max(far, float(np.linalg.norm(places - np.asarray(point, float), axis=1).max()))
+        return far
+
+    def enclosed(self, body) -> list:
+        """The flat faces in the plane z = 0 that curves enclose, alone or with each other and with the rims of
+        faces; these faces are among them."""
+        self.occ.synchronize()
+        box = np.array([self.gmsh.model.getBoundingBox(*d) for d in body]) / self.scale
+        low, high = box[:, :2].min(axis=0), box[:, 3:5].max(axis=0)
+        wide = (high - low).max()
+        around = self.rectangle(low - wide, high - low + 2 * wide)
+        _, maps = self.occ.fragment(around, body)
+        self.occ.synchronize()
+        size = [np.subtract(*np.split(np.array(self.gmsh.model.getBoundingBox(*d)), 2)[::-1]).max()
+                for d in maps[0]]
+        outside = int(np.argmax(size))
+        inner = [d for i, d in enumerate(maps[0]) if i != outside]
+        if not inner:
+            raise SolidsError("these curves do not close")
+        self.occ.remove([d for m in maps for d in m if d not in inner], recursive=True)
+        return inner
 
     def read(self, path, millimetre: float) -> list:
         """The bodies of a STEP file, whatever its unit: ``millimetre`` is one in the unit of the caller. Sheets,

@@ -74,6 +74,10 @@ def table(sc: Scene) -> Table | None:
     first = np.zeros(at.size, dtype=bool)
     first[np.unique(at, return_index=True)[1]] = True
     keep = first | (at < 0)
+    # a conductor holds E at zero on the plane as well, also where there is none in front of it
+    held = [c * size + np.asarray(cells) for c, cells in enumerate((sc.pec_ex, sc.pec_ey, sc.pec_ez))
+            if cells is not None]
+    keep &= ~np.isin(at, np.concatenate([np.zeros(0, np.int64), *held]))
     later = np.isin(front, at[keep])
     order = np.concatenate([np.flatnonzero(keep & ~later), np.flatnonzero(keep & later)])
     return Table(**{name: v[..., order] for name, v in out.items()},

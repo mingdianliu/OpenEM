@@ -30,7 +30,7 @@ What a structure asks of the grid:
   the cells of the sheets beside it, but none thinner than the cells normal to the sheets, or
   ``gap_cells`` of them. In these cells the edges are placed by :func:`openem.mesh.edge_reach`,
   which is the one-third rule where the cells are square; a gap that is wide against the cells
-  at its edges is left to the one-third rule, and the gap that a port bridges (the feed gap
+  at its edges is left to the one-third rule, and the gap that a port fills (the feed gap
   of a dipole) takes three cells;
 - ``min_cells`` adds a least number of cells across a named structure, per axis, for the layers
   and strips that are thin against the wavelength.
@@ -55,7 +55,7 @@ if TYPE_CHECKING:
 __all__ = ["auto_grid", "crowded_edges_of", "describe", "domain_lines", "gaps_of",
            "lines_asked", "regions_of"]
 
-#: Cell across the gap between two conducting sheets that a port bridges (the feed gap of a
+#: Cell across the gap between two conducting sheets that a port fills (the feed gap of a
 #: dipole, a gap in a line with an element across it), as a part of the gap: three equal cells
 #: from a third of a cell inside one sheet to a third of a cell inside the other.
 PORT_GAP_STEP = 3.0 / 7.0
@@ -335,7 +335,8 @@ def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float 
             chooses. 0 leaves the gaps to the other rules. Needs ``edge_correction``.
         grading: the grading target of the grid, which limits the cells beside a thin layer.
         bridges: the boxes of the ports, as regions. A gap that one of them spans from edge to
-            edge is the gap of that port and takes three cells, see :data:`PORT_GAP_STEP`.
+            edge, and that does not go on beside it, is the gap of that port and takes three cells,
+            see :data:`PORT_GAP_STEP` and :func:`_bridged`.
     """
     if gap_cells and gap_cells < 2:
         raise ValueError(f"gap_cells is {gap_cells}; a gap takes 2 cells or more (the two that "
@@ -399,12 +400,21 @@ def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float 
 
 
 def _bridged(d: int, lo, hi, bridges: list) -> bool:
-    """Whether one of the regions ``bridges`` (the boxes of the ports) reaches from one edge of
-    the gap ``[lo, hi]`` across axis ``d`` to the other."""
+    """Whether the gap ``[lo, hi]`` across axis ``d`` is that of a port: one of the regions ``bridges`` (the
+    boxes of the ports) reaches from one edge to the other and fills the gap along the other axes.
+
+    A gap that goes on beside its port, like a slot with a load in it, is a gap like any other: three cells
+    stay three on every mesh, and so does their error. A study: the capacitance between two strips end to
+    end, 0.5 mm apart, with a port of 1.5 mm in the gap and permittivity 2.2, on a mesh three times finer
+    than usual against one of seven times. Where the gap goes on for 2, 4, 8 and 16 times its width beside
+    the port, three cells give 1.1, 1.2, 1.4 and 1.5 % too little, the cells of any other gap 0.1 to 0.2 %;
+    on a thin board of 9.8 it is 2.2 and 2.5 % for 2 and 4 times, against 0.4 and 0.5 %. It is 0.8 and 1.6 %
+    at half the width already, so no width decides: the gap is the port's where the port fills it. In a gap of
+    0.2 mm on the usual mesh three cells give 10 % too much at 4 times, the cells of any other gap 2 %."""
     tol = 1e-6 * (hi[d] - lo[d])
     for r in bridges:
         if r.step is None and abs(r.lo[d] - lo[d]) <= tol and abs(r.hi[d] - hi[d]) <= tol \
-                and all(r.lo[t] <= hi[t] and r.hi[t] >= lo[t] for t in range(3) if t != d):
+                and all(r.lo[t] <= lo[t] + tol and r.hi[t] >= hi[t] - tol for t in range(3) if t != d):
             return True
     return False
 
@@ -472,7 +482,7 @@ def gaps_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float = 2
     ``(name, cells)`` of the dielectric beside the gap and the number of cells across it that
     lifts the limit or makes room for the cells asked for, None when nothing is in the way.
     ``port`` marks the gap of a port (see ``bridges`` of :func:`regions_of`), which takes three
-    cells whatever is beside it.
+    cells whatever the cells beside it are.
     """
     index = [_index(st.medium, freq_max) for st in sim.structures]
     boxes = [tuple(np.asarray(b, dtype=np.float64) for b in st.geometry.bounds)

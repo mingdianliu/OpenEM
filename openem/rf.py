@@ -784,6 +784,10 @@ class ActiveData:
                               if f"waves_{k}" in z.files})
 
 
+#: What only some wave ports have; a file holds NaN for the others.
+_OF_SOME_GUIDES = ("near_index", "polarization", "closed")
+
+
 def _ports_to_arrays(ports) -> dict:
     """The ports as entries of an ``.npz`` file."""
     guides = [isinstance(p, WavePort) for p in ports]
@@ -798,6 +802,10 @@ def _ports_to_arrays(ports) -> dict:
         # of every wave port: into the structure along the guide, and its mode; 0 if lumped
         out["port_guide"] = np.array([(1 if p.direction == "+" else -1, p.mode_index) if w else (0, 0)
                                       for p, w in zip(ports, guides)], dtype=np.int64)
+    for name in _OF_SOME_GUIDES:
+        given = [getattr(p, name, None) for p in ports]
+        if any(v is not None and v is not False for v in given):
+            out[f"port_{name}"] = np.array([np.nan if v is None else v for v in given], dtype=np.float64)
     return out
 
 
@@ -805,13 +813,19 @@ def _ports_from_arrays(z) -> list:
     """The ports of a file that :func:`_ports_to_arrays` has a part in."""
     guide = z["port_guide"] if "port_guide" in z.files else np.zeros((len(z["port_names"]), 2), int)
     turns = z["port_turn"] if "port_turn" in z.files else np.zeros(len(z["port_names"]))
+    some = [{} for _ in z["port_names"]]
+    for name in _OF_SOME_GUIDES:
+        if f"port_{name}" in z.files:
+            for entry, v in zip(some, z[f"port_{name}"].tolist()):
+                if not np.isnan(v):
+                    entry[name] = bool(v) if name == "closed" else v
     return [LumpedPort(name=str(n), center=tuple(c), size=tuple(s), voltage_axis=int(a),
                        impedance=float(r), turn=float(turn)) if not way else
             WavePort(name=str(n), center=tuple(c), size=tuple(s), direction="+" if way > 0 else "-",
-                     mode_index=int(mode), impedance=float(r))
-            for n, c, s, a, r, turn, (way, mode) in zip(
+                     mode_index=int(mode), impedance=float(r), **more)
+            for n, c, s, a, r, turn, more, (way, mode) in zip(
                 z["port_names"], z["port_center"], z["port_size"], z["port_axis"],
-                z["port_impedance"], turns, guide)]
+                z["port_impedance"], turns, some, guide)]
 
 
 def load(path) -> "PortData | ActiveData":

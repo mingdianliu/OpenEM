@@ -6,7 +6,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from openem import em, rf, spec
+from openem import em, rf, spec, waveports
 from openem.scene import build
 
 C0 = em.C_0
@@ -426,3 +426,70 @@ def test_a_guide_drawn_as_a_mesh_is_the_guide_drawn_as_a_box():
             for one in (a, b))
     for key in ("pec_ex", "pec_ey", "pec_ez"):
         np.testing.assert_array_equal(np.sort(getattr(a, key)), np.sort(getattr(b, key)))
+
+
+def _on_silver(**port) -> dict:
+    """Air over a metal at 400 nm: a model of two dimensions, with a port at each end."""
+    def end(name, x, way):
+        return {"name": name, "type": "wave", "center": [x, 0, 0], "size": [0, 2400, 20], "direction": way,
+                **port}
+
+    return {"unit": "nm", "wavelength": {"min": 400, "max": 400, "points": 1},
+            "objects": [{"name": "metal", "shape": "box", "center": [0, -700, 0], "size": [1500, 1400, 20],
+                         "material": {"permittivity": -4.4223, "permittivity_imag": 0.21035}}],
+            "ports": [end("1", -750, "+"), end("2", 750, "-")], "drive": ["1"],
+            "domain": {"center": [0, 0, 0], "size": [1500, 2400, 20]},
+            "boundaries": {"x": "pml", "y": "pec", "z": "periodic"},
+            "mesh": {"one_cell": "z", "cells_per_wavelength": 60}}
+
+
+def test_a_port_across_periodic_sides():
+    """Its modes are found between walls, which one cell does not feel and several do."""
+    built = spec.build(_on_silver())
+    assert built.sim.grid.num_cells[2] == 1 and min(built.sim.grid.num_cells[:2]) > 50
+    assert not any("one_cell" in w for w in built.warnings)
+    several = _on_silver()
+    del several["mesh"]["one_cell"]
+    assert any("mesh.one_cell" in w for w in spec.build(several).warnings)
+
+
+def test_what_an_axis_of_one_cell_refuses():
+    with pytest.raises(spec.SpecError, match='has "periodic" sides'):
+        spec.normalize({**_on_silver(), "mesh": {"one_cell": "y"}})
+    short = _on_silver()
+    short["objects"][0]["size"][2] = 10
+    with pytest.raises(spec.SpecError, match="does not go through the domain"):
+        spec.build(short)
+
+
+def test_a_port_on_a_wave_bound_to_a_metal():
+    """Its index, sqrt(e / (1 + e)), lies above those of the air and of the metal, where counting from the
+    highest index of the transparent materials does not look."""
+    exact = np.sqrt((-4.4223 + 0.21035j) / (-3.4223 + 0.21035j))
+    built = spec.build(_on_silver(near_index=1.13))
+    assert any("closest to the index 1.13" in n for n in built.notes)
+    _, (mode,) = waveports.modes_at(built.sim, built.ports[0], built.freqs, built.ports[0].mode_spec(em))
+    assert complex(mode.n_eff[0]) == pytest.approx(exact, abs=5e-3)
+    built = spec.build(_on_silver())
+    _, (mode,) = waveports.modes_at(built.sim, built.ports[0], built.freqs, built.ports[0].mode_spec(em))
+    assert mode.n_eff[0].real < 1
+
+
+def test_what_is_refused_of_an_index_to_look_near(tmp_path):
+    with pytest.raises(ValueError, match="takes the place of mode_index"):
+        replace(_two()[0], near_index=0.7, mode_index=1)
+    with pytest.raises(ValueError, match="above 0"):
+        replace(_two()[0], near_index=-1.0)
+    with pytest.raises(spec.SpecError, match="not both"):
+        spec.normalize(_on_silver(mode=0, near_index=1.13))
+    near = [replace(p, near_index=0.7) for p in _two()]
+    data = rf.solve(_guide(), near, FREQS[:2], drive="in", verbose=False)
+    assert np.max(np.abs(np.abs(data.s_param("out", "in")) - 1)) < 1e-3
+    assert rf.PortData.load(data.save(tmp_path / "s.npz")).ports == near
+    first, second = _two()
+    mixed = [replace(first, polarization=30.0), replace(second, closed=True)]
+    assert rf.PortData.load(replace(data, ports=mixed).save(tmp_path / "m.npz")).ports == mixed
+    with pytest.raises(ValueError, match="number of its first one"):
+        replace(first, near_index=0.7, polarization=30.0)
+    with pytest.raises(spec.SpecError, match="number of its first one"):
+        spec.normalize(_on_silver(near_index=1.13, polarization=30))

@@ -693,6 +693,26 @@ def test_the_mesh_advice_names_what_a_gap_needs():
     assert about_gaps(_pair(gap_cells=4, board=5)) == []
 
 
+def test_the_mesh_advice_names_the_gap_of_a_port_that_keeps_its_cells():
+    def about_gaps(wide, **mesh):
+        """Two strips of 4 mm end to end, with a port of the width ``wide`` between them."""
+        d = _line(width=4.0, min_cells={"substrate": [0, 0, 8]})
+        d["objects"][1].update(name="west", center=[0, -5.25, 0.794], size=[4.0, 9.5, 0])
+        d["objects"].append({"name": "east", "shape": "box", "center": [0, 5.25, 0.794],
+                             "size": [4.0, 9.5, 0], "material": "pec"})
+        d["ports"] = [{"name": "1", "type": "lumped", "center": [0, 0, 0.794], "size": [wide, 1.0, 0],
+                       "voltage_axis": "y", "impedance": 50}]
+        d["drive"] = "1"
+        d["mesh"].update(mesh)
+        return [w for w in sp.build(d).warnings if "gap_cells" in w]
+
+    assert about_gaps(4.0) == about_gaps(4.0, gap_cells=3) == about_gaps(1.0, gap_cells=6) == []
+    (told,) = about_gaps(4.0, gap_cells=6)
+    assert told == ("mesh: gap_cells asks for 6 cells across the gap between 'west' and 'east' (1 mm); the "
+                    "grid makes 3, because a port fills this gap, and the gap of a port takes that many on "
+                    "every mesh.")
+
+
 def test_a_far_field_monitor_gets_its_surface():
 
     def dipole(z_low="pml"):
@@ -947,6 +967,38 @@ def test_a_resistive_film_is_a_sheet_with_a_surface_conductivity():
         sp.normalize({**d, "background": "nichrome"})
 
 
+def test_a_film_whose_charges_are_slow_to_follow(tmp_path, monkeypatch):
+    """A sheet with a resistance and an inductance in series, such as graphene, in a wave that meets it head
+    on: what comes back and what goes through for a shunt impedance across a line of 377 ohm."""
+    ohm, henry, eta = 130.0, 2e-9, 376.730313668
+    d = {"unit": "mm", "frequency": {"min": 8, "max": 12, "points": 3, "unit": "GHz"},
+         "materials": {"film": {"sheet_resistance": ohm, "sheet_inductance": henry}},
+         "objects": [{"name": "film", "shape": "box", "center": [0, 0, 0], "size": [9, 9, 0],
+                      "material": "film"}],
+         "sources": [{"type": "plane_wave", "axis": "z", "direction": "+", "position": -6,
+                      "polarization": "x"}],
+         "monitors": [{"name": n, "type": "flux", "center": [0, 0, z], "size": [9, 9, 0]}
+                      for n, z in (("behind", 4), ("back", -8))],
+         "domain": {"center": [0, 0, 0], "size": [3, 3, 20]},
+         "boundaries": {"x": "periodic", "y": "periodic", "z": "pml"}, "mesh": {"cells_per_wavelength": 40}}
+    built = sp.build(d)
+    f = np.array([8e9, 10e9, 12e9])
+    z = ohm + 2j * np.pi * f * henry
+    sheet = built.sim.structures[0].medium
+    for m in (sheet.ss, sheet.tt):                           # (eps - 1) t in um, for exp(-i w t)
+        found = (np.asarray(m.eps_model(f)) - 1) * 1e-6 * -2j * np.pi * f * 8.8541878128e-12
+        np.testing.assert_allclose(found, 1 / z.conj(), rtol=1e-9)
+    assert sp.material_label(d["materials"]["film"]) == "film of 130 ohm and 2e-09 henry per square"
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path)
+    data = backend.run(built.sim, task_name="film", verbose=False)
+    through, back = 2 * z / (2 * z + eta), eta / (2 * z + eta)
+    np.testing.assert_allclose(data["behind"].flux.values, np.abs(through) ** 2, rtol=0.005)
+    np.testing.assert_allclose(-data["back"].flux.values, np.abs(back) ** 2, rtol=0.005)
+    with pytest.raises(sp.SpecError, match="takes no property but"):
+        sp.normalize({**d, "materials": {"film": {"sheet_inductance": henry}}})
+
+
 def test_a_sheet_on_the_surface_of_an_object_stays_metal():
     """A board described from the bottom up: the ground sheet is listed before the substrate
     whose lower face it lies on. Placed as listed, the substrate would replace it."""
@@ -1135,15 +1187,9 @@ def test_a_description_for_the_other_solver():
     ({"mesh": {"cells_per_wavelength": 30}}, "mesh.cells_per_wavelength"),
     ({"run": {"time": 1e-9}}, "run.time"),
     ({"run": {"shutoff": 1e-3}}, "run.shutoff"),
-    ({"boundaries": {"x": "periodic"}}, "periodic"),
-    ({"background": {"permeability": 2}}, "magnetic materials"),
-    ({"objects": [{"shape": "box", "center": [0, 0, 0], "size": [2, 2, 0],
-                   "material": {"sheet_resistance": 50}}]}, "resistive films"),
+    ({"background": {"ferrite": {"saturation": 0.3, "field": [0, 0, 0.2]}}}, "ferrites"),
     ({"ports": [{"name": "a", "center": [0, 0, 0.5], "size": [1, 2, 1], "voltage_axis": "z"}]}, "volume"),
     ({"ports": [], "sources": [{"type": "dipole", "center": [0, 0, 0], "polarization": "z"}]}, "dipole"),
-    ({"ports": [{"name": n, "type": "wave", "center": [0, 0, z], "size": [4, 4, 0], "direction": d}
-                for n, z, d in (("a", -5, "+"), ("b", 5, "-"))], "drive": {"together": ["a", "b"]}},
-     "driven together"),
     ({"ports": [], "sources": [{"type": "plane_wave", "axis": "z", "polarization": "x", "position": 9}]},
      '"box"')])
 def test_what_finite_elements_refuse(change, said):
@@ -1152,6 +1198,26 @@ def test_what_finite_elements_refuse(change, said):
          "ports": [{"name": "a", "center": [0, 0, 4], "size": [0, 1, 2], "voltage_axis": "z"}]}
     with pytest.raises(sp.SpecError, match=said):
         sp.normalize({**d, **change})
+
+
+def test_a_wave_at_an_angle_for_finite_elements():
+    """They take a band that is too wide for a pulse, down to where the wave runs along the cells."""
+    d = {"frequency": {"min": 8, "max": 12}, "solver": "fem",
+         "objects": [{"shape": "sphere", "center": [0, 0, 0], "radius": 3, "material": "pec"}],
+         "sources": [{"type": "plane_wave", "axis": "z", "direction": "-", "position": 5, "polarization": "y",
+                      "angle": 50, "towards": "x"}],
+         "domain": {"center": [0, 0, 0], "size": [10, 10, 30]},
+         "boundaries": {"x": "periodic", "y": "periodic"}}
+    built = sp.build(d)
+    assert built.sim.boundary_spec.x.minus.bloch_vec == pytest.approx(
+        np.sin(np.radians(50)) * 10e9 * 10e-3 / sp.C0)
+    assert any("73.2" in note and "degrees" in note for note in built.notes)        # asin(sin 50 * 10 / 8)
+    with pytest.raises(sp.SpecError, match="up to 7.66044 GHz"):
+        sp.build({**d, "frequency": {"min": 7.6, "max": 12.4}})
+    with pytest.raises(sp.SpecError, match="too wide"):
+        sp.build({**d, "solver": "fdtd"})
+
+
 def test_a_band_that_starts_very_low_does_not_list_its_steps():
     """Thirty periods of 1 MHz are 2e10 steps of a mesh for 50 GHz, 145 GiB as a list."""
     low = {**patch(), "frequency": {"min": 0.001, "max": 50, "unit": "GHz", "points": 11}}

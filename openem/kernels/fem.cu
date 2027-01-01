@@ -123,7 +123,7 @@ extern "C" __global__ void fem_curved(
     const double2* __restrict__ e, double k2, int functions, int points, const double* __restrict__ weights,
     const double* __restrict__ shape, const double* __restrict__ slopes, const double* __restrict__ products,
     const int* __restrict__ pair, const double* __restrict__ low, const double* __restrict__ high,
-    double depth, double strength, const int* __restrict__ start, const int* __restrict__ columns,
+    double depth, double2 strength, const int* __restrict__ start, const int* __restrict__ columns,
     double* values) {
     __shared__ double2 m[POINTS][12], turned[FUNCTIONS][6];
     double2 sum[PAIRS / THREADS + 1];      // of every THREADS-th pair, those of this thread
@@ -142,8 +142,8 @@ extern "C" __global__ void fem_curved(
         }
         double2 s[3];
         for (int c = 0; c < 3; c++) {
-            double beyond = strength == 0.0 ? 0.0 : fmax(fmax(low[c] - x[c], x[c] - high[c]), 0.0) / depth;
-            s[c] = make_double2(1.0, strength * beyond * beyond);
+            double beyond = fmax(fmax(low[c] - x[c], x[c] - high[c]), 0.0) / depth;
+            s[c] = make_double2(1.0 - strength.y * beyond * beyond, strength.x * beyond * beyond);
         }
         tensors(j, weights[q], k2, v + 6 * body, e + 6 * body, s, m[q]);
     }

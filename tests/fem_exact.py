@@ -125,3 +125,42 @@ def sphere(points, k, radius, eps=None, mu=1.0, reach=1.0):
     C, S, zero = np.cos(phi), np.sin(phi), np.zeros_like(phi)
     turn = np.array([[sin * C, sin * S, cos], [cos * C, cos * S, -sin], [-S, C, zero]])
     return [np.einsum("pc,cxp->px", np.where(outside, x, y), turn) for x, y in zip(fields, inside)]
+
+
+def grating(period, height, filling, eps, below, angle, electric_across, orders=30):
+    """The powers that go back and through, each as ``{order: part of what arrives}``, of ridges of the
+    permittivity ``eps`` on a half-space of ``below``, for a wave of wavelength 1 that arrives through empty
+    space at ``angle`` in the plane across them. ``electric_across`` says whether the electric field lies in
+    that plane or along the ridges.
+
+    The fields are sums over the orders, and between the ridges the modes of such sums, which are found as
+    eigenvectors (M. G. Moharam et al., J. Opt. Soc. Am. A 12, 1068 (1995)), with the rules for products of
+    L. Li, ibid. 13, 1870 (1996).
+    """
+    from scipy.linalg import toeplitz
+    k0, m = 2 * np.pi, np.arange(-orders, orders + 1)
+    along = np.sin(angle) + m / period                                     # in units of k0
+    above, under = (np.sqrt(e - along ** 2 + 0j) for e in (1, below))
+    far = np.arange(1, 2 * orders + 1)
+    steps = np.concatenate([[filling], np.sin(np.pi * far * filling) / (np.pi * far)])
+    unit, kx = np.eye(len(m)), np.diag(along)
+
+    def of(value):                                                         # a product with a function
+        return unit + (value - 1) * toeplitz(steps)
+    if electric_across:                                         # of the magnetic field, and its slope / eps
+        slope = np.linalg.inv(of(1 / eps))
+        square, under = slope @ (kx @ np.linalg.solve(of(eps), kx) - unit), under / below
+    else:                                                       # of the electric one, and its slope
+        slope, square = unit, kx @ kx - of(eps)
+    q, w = np.linalg.eig(square)
+    q = np.sqrt(q + 0j)
+    v, decay = np.linalg.solve(slope, w * q), np.exp(-q * k0 * height)
+    start = (m == 0) * 1.0
+    # u and its slope are the same on both sides of the top and of the bottom of the ridges
+    system = np.block([[w, w * decay, -unit, 0 * unit], [-v, v * decay, 1j * np.diag(above), 0 * unit],
+                       [w * decay, w, 0 * unit, -unit], [-v * decay, v, 0 * unit, -1j * np.diag(under)]])
+    one = above[orders]
+    found = np.linalg.solve(system, np.concatenate([start, 1j * one * start, 0 * start, 0 * start]))
+    back, through = found[2 * len(m):].reshape(2, -1)
+    return [{int(n): float(abs(a) ** 2 * k.real / one.real) for n, a, k in zip(m, side, ks) if k.real > 0}
+            for side, ks in ((back, above), (through, under))]

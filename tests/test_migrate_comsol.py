@@ -184,10 +184,13 @@ def test_what_is_not_supported_is_an_error_that_names_all_of_it(tmp_path):
     assert len(out.report.missing) == 2 and len(out.description["ports"]) == 2
 
 
-@pytest.mark.parametrize("dimension, says", [(1, "1D"), (2, "three components")])
-def test_models_on_a_line_or_with_three_components_in_a_plane_are_refused(tmp_path, dimension, says):
-    with pytest.raises(NotImplementedError, match=says):
-        read(tmp_path, start(dimension=dimension), study())
+def test_models_on_a_line_or_with_a_field_that_turns_along_z_are_refused(tmp_path):
+    with pytest.raises(NotImplementedError, match="1D"):
+        read(tmp_path, start(dimension=1), study())
+    with pytest.raises(NotImplementedError, match="turns along z"):
+        read(tmp_path, drawing(rectangle("r1", (0, 0), (40, 20))),
+             [f'{E}.prop("outofplanewavenumber").set("kz", "100[rad/m]");'],
+             material("air", "all()", relpermittivity="1"), study())
 
 
 def test_a_study_without_frequencies_asks_for_them(tmp_path):
@@ -708,6 +711,50 @@ def test_a_periodic_structure_is_a_cell_lit_by_a_plane_wave(tmp_path, monkeypatc
     assert got["transmitted"] == pytest.approx(1 - fresnel(40, kind), abs=4e-3)
 
 
+@pytest.mark.parametrize("lit, hand", [
+    (made(E, "ps1", "PeriodicStructure", alpha1_inc="40[deg]", Polarization="CircularPol"), "right"),
+    ({"Polarization": "CircularPol"}, "right"),
+    ({"Eampl": ("i*cos(40[deg])", "-1", "-i*sin(40[deg])")}, "right"),
+    ({"Eampl": ("-i*cos(40[deg])", "-1", "i*sin(40[deg])")}, "left")])
+def test_a_wave_that_turns_falls_on_a_cell(tmp_path, lit, hand):
+    """A periodic structure gives the wave that falls in; a port gives the one that it sends back, whose hand
+    is the other one."""
+    if isinstance(lit, dict):
+        faces = (((0, 0, 6), (4, 4, 6)), ((0, 0, -6), (4, 4, -6)), ((0, 0, -6), (0, 4, 6)),
+                 ((4, 0, -6), (4, 4, 6)), ((0, 0, -6), (4, 0, 6)), ((0, 4, -6), (4, 4, 6)))
+        lit = [*(line for n, (a, b) in enumerate(faces) for line in within(f"face{n}", a, b, 2)),
+               *condition("port1", "Port", 'named("face0")', PortType="Periodic", alpha1_inc="40[deg]",
+                          **lit),
+               *condition("port2", "Port", 'named("face1")', PortType="Periodic"),
+               *(line for n in range(2, 6) for line in condition(
+                   f"pc{n}", "PeriodicCondition", f'named("face{n}")', PeriodicType="Floquet",
+                   Floquet_source="FromPeriodicPort"))]
+    else:
+        lit[0] = lit[0].replace('");', '", 3);')
+    d = read(tmp_path, *cell(lit)).description
+    wave = d["sources"][0]
+    assert (wave["direction"], wave["polarization"], wave["angle"], wave["towards"]) == ("-", hand, 40, "x")
+
+
+def test_ports_of_a_round_guide_with_a_direction_of_their_field(tmp_path):
+    """Two ports on one face, each with two points that say where its field points."""
+    ends = [((8, 0, z), (12, 20, z)) for z in (0, 20)], [((0, 8, z), (20, 12, z)) for z in (0, 20)]
+    ports = []
+    for n, (z, side) in enumerate(((0, "in"), (0, "in"), (20, "out"), (20, "out")), 1):
+        ports += within(f"pair{n}", *ends[n % 2][z > 0], 0)
+        ports += condition(f"port{n}", "Port", f'named("{side}")', PortType="Circular",
+                           PortExcitation="on" if n == 1 else "off")
+        ports += [f'{E}.feature("port{n}").create("cportv1", "CircularPortReferenceAxis", 0);',
+                  f'{E}.feature("port{n}").feature("cportv1").selection().named("pair{n}");']
+    model = (start(), made(G, "cyl1", "Cylinder", r=10, h=20, pos=(10, 10, 0)), [f'{G}.run();'],
+             within("in", (0, 0, 0), (20, 20, 0)), within("out", (0, 0, 20), (20, 20, 20)),
+             material("air", "all()", relpermittivity="1"), ports, study("10[GHz]"))
+    d = read(tmp_path, *model).description
+    assert [p["polarization"] for p in d["ports"]] == [0, 90, 0, 90]
+    assert [p["direction"] for p in d["ports"]] == ["+", "+", "-", "-"] and d["drive"] == ["port 1"]
+    spec.build(d)
+
+
 def test_a_frequency_goes_into_a_table_in_the_unit_of_its_column(tmp_path):
     """The index of a material over the wavelength in micrometres, 10 mm at 30 GHz."""
     N = f'{C}.material("glass").propertyGroup("RefractiveIndex")'
@@ -996,12 +1043,22 @@ def test_a_port_in_the_middle_of_a_guide_does_not_say_where_it_leads(tmp_path):
 
 def drawn(*shapes):
     """A drawing, carried out and lifted by one."""
+    return carried_out(drawing(*shapes))
+
+
+def carried_out(lines: list):
+    """The finished geometry of a model."""
     from openem.migrate.comsol_geometry import build
     from openem.migrate.expressions import Names
     from openem.migrate.java import calls
     from openem.migrate.tree import grow
-    model, _, _ = grow(calls(wrap(*drawing(*shapes))))
+    model, _, _ = grow(calls(wrap(*lines)))
     return build(model.all("component")["comp1"].all("geom")["geom1"], model, Names())
+
+
+def modelled(*shapes):
+    """Bodies, carried out."""
+    return carried_out([*start(), *(line for shape in shapes for line in shape)])
 
 
 def areas(built, name) -> list:
@@ -1048,6 +1105,151 @@ def test_a_bent_curve_whose_points_are_set_one_by_one():
                   quarter("qb3", (-3, -3, 0), (0, -3, -3)), quarter("qb4", (0, 3, 3), (-3, -3, 0)),
                   made(G, "csol1", "ConvertToSolid"), picked("csol1", "qb1", "qb2", "qb3", "qb4"))
     assert areas(built, "csol1") == [pytest.approx(9 * np.pi, rel=1e-4)]
+
+
+def test_a_polygon_that_crosses_itself():
+    built = drawn(made(G, "pol1", "Polygon", source="vectors", x="0 2 2 0", y="0 2 0 2"))
+    assert areas(built, "pol1") == [pytest.approx(1)] * 2 and len(built.shape.domains) == 2
+
+
+def test_what_curves_enclose_becomes_faces():
+    """A circle in another one: the disc and the ring around it."""
+    circle = [made(G, f"c{r}", "Circle", r=r, type="curve") for r in (1, 2)]
+    built = drawn(*circle, made(G, "csol1", "ConvertToSolid"), picked("csol1", "c1", "c2"))
+    assert areas(built, "csol1") == [pytest.approx(np.pi, rel=1e-6), pytest.approx(3 * np.pi, rel=1e-6)]
+
+
+@pytest.mark.parametrize("more", [{}, {"chirality": "left"}, {"endcaps": "perpspine"}])
+def test_a_helix(more):
+    """Its volume is the area of the disc times the way on which it moves straight ahead: around the axis for
+    a disc in a plane with the axis, along the line for one across it."""
+    built = modelled(made(G, "hel1", "Helix", turns=1.25, rmaj=5, rmin=0.5, axialpitch=3, **more))
+    body, = built.shape.domains
+    way = np.hypot(10 * np.pi, 3) if "endcaps" in more else 10 * np.pi
+    assert body["measure"] == pytest.approx(np.pi * 0.25 * 1.25 * way, rel=2e-4)
+    # it starts at (5, 0, 0) and ends a quarter of a turn further on, 3.75 above
+    side = -1 if more.get("chirality") == "left" else 1
+    ends = [f for f in built.shape.faces if f["form"] == "Plane"]
+    assert [f["measure"] for f in ends] == pytest.approx([np.pi / 4] * 2, rel=1e-6)
+    assert sorted(np.round([f["center"] for f in ends], 6).tolist()) == [[0, side * 5, 3.75], [5, 0, 0]]
+
+
+def test_a_bent_wire_goes_on_from_a_helix_without_a_step():
+    """An arc of the same wire on the end of a helix: one body, whose round end has no edge left on it."""
+    built = modelled(made(G, "hel1", "Helix", turns=1, rmaj=5, rmin=0.5, axialpitch=3),
+                     made(G, "tor1", "Torus", rmaj=2.5, rmin=0.5, angle=180, pos=[2.5, 0, 3]),
+                     made(G, "uni1", "Union", intbnd=False), picked("uni1", "hel1", "tor1"))
+    assert len(built.shape.domains) == 1 and sum(f["form"] == "Plane" for f in built.shape.faces) == 2
+
+
+def _layer(tmp_path, at="xy", **settings):
+    """A plate in open space, covered by a layer that is thin against the wave."""
+    return read(tmp_path, *open_model(plate("wp4", at, 10, (-4, -4), (8, 8)))[:-1],
+                within("sheet", (-4, -4, 10), (4, 4, 10)) if at == "xy" else within(
+                    "sheet", (10, -4, -4), (10, 4, 4)),
+                [f'{C}.variable().create("var1");', 'model.param().set("tau", "50[ps]");',
+                 f'{C}.variable("var1").set("sigma", "drude(emw.omega)");',
+                 f'{C}.func().create("an1", "Analytic");', f'{C}.func("an1").set("funcname", "drude");',
+                 f'{C}.func("an1").set("expr", "S0/(1+j*w*tau)");', f'{C}.func("an1").set("args", "w");',
+                 'model.param().set("S0", "integrate(6[mS/s^2]*t,t,0[s],1[s])");'],
+                condition("trans1", "TransitionBoundaryCondition", 'named("sheet")', **settings), study())
+
+
+def test_a_thin_layer_is_a_film(tmp_path):
+    """Graphene with the conductivity of free charges by a formula: 1 / S0 in ohm and tau / S0 in henry. The
+    parameter is an integral, 3 mS."""
+    own = dict(epsilonr_mat="userdef", murbnd_mat="userdef", sigmabnd_mat="userdef")
+    d = _layer(tmp_path, d="1[nm]", sigmabnd="sigma/1[nm]", **own).description
+    film, = (o for o in d["objects"] if "sheet_resistance" in d["materials"].get(o["material"], {}))
+    assert film["size"] == [8, 8, 0] and film["center"] == [0, 0, 10]
+    assert d["materials"][film["material"]] == pytest.approx(
+        {"sheet_resistance": 1000 / 3, "sheet_inductance": 5e-8 / 3}, rel=1e-6)
+    spec.build(d)
+    with pytest.raises(migrate.NotSupported, match="thin layer of a dielectric"):
+        _layer(tmp_path, d="0.1[mm]", epsilonr="4", **own)
+    empty = _layer(tmp_path, d="0.1[mm]", epsilonr="1", **own)
+    assert "a layer of nothing" in str(empty.report)
+
+
+def test_a_thin_bent_wire_gets_cells_that_do_not_miss_it(tmp_path):
+    """A ring of a wire of 0.2 mm of radius, where the cells of the wave are larger: at most 0.2 mm there."""
+    d = read(tmp_path, *open_model(made(G, "tor1", "Torus", rmaj=3, rmin=0.2, pos=[0, 0, 10]))[:-1],
+             within("ring", (-3.2, -3.2, 9.8), (3.2, 3.2, 10.2), 3),
+             material("copper", 'named("ring")', electricconductivity="5.8e7[S/m]"), study()).description
+    ring, = (o for o in d["objects"] if o["material"] == "copper")
+    assert ring["shape"] == "mesh" and d["mesh"]["max_step"][ring["name"]] == pytest.approx(0.2, rel=0.03)
+    z = np.asarray(spec.build(d).sim.grid.boundaries.z) / 1000
+    there = (z[1:] > 9.8) & (z[:-1] < 10.2)
+    assert np.diff(z)[there].max() < 0.21 and np.diff(z).max() > 1
+
+
+@pytest.mark.parametrize("unite", [True, False])
+def test_a_loft_between_the_faces_of_two_bodies(unite):
+    """The stump of a pyramid between a small block and a large one above it."""
+    def end(name, body, number) -> list:
+        return [f'{G}.feature("loft1").selection("{name}").set("{body}", {number});']
+    built = modelled(made(G, "blk1", "Block", size=[2, 2, 1], pos=[-1, -1, -1]),
+                     made(G, "blk2", "Block", size=[4, 4, 1], pos=[-2, -2, 2]),
+                     made(G, "loft1", "Loft", unite=unite), end("startprofile", "blk1", 4),
+                     end("endprofile", "blk2", 1))        # of a block, 1 is the bottom and 4 the top
+    assert sorted(d["measure"] for d in built.shape.domains) == pytest.approx([4, 16, 2 / 3 * (4 + 16 + 8)])
+    assert len(built.objects["loft1"]) == (3 if unite else 1)
+
+
+def test_a_loft_between_two_discs_and_between_faces_that_do_not_fit():
+    """The stump of a cone; a square turned by 45 degrees over another, where it is not clear which corners
+    belong together; and a square under a triangle."""
+    def over(shape) -> list:
+        return [*made(G, "wp1", "WorkPlane"), *made(G + '.feature("wp1").geom()', "c1", "Circle", r=2),
+                *made(G, "wp2", "WorkPlane", quickz=3), *shape(G + '.feature("wp2").geom()'),
+                *made(G, "loft1", "Loft"), f'{G}.feature("loft1").selection("profile").set("wp1", "wp2");']
+    built = modelled(over(lambda g: made(g, "c1", "Circle", r=1)))
+    assert [d["measure"] for d in built.shape.domains] == [pytest.approx(7 * np.pi, rel=1e-6)]
+    with pytest.raises(Exception, match="with 4 corners to one with 3"):
+        modelled(over(lambda g: made(g, "pol1", "Polygon", source="vectors", x="0 1 0", y="0 0 1")))
+    square = [line.replace('"Circle"', '"Square"').replace('"r", 2', '"size", 2') for line in over(
+        lambda g: made(g, "sq1", "Square", size=2, rot=45, base="center"))]
+    with pytest.raises(Exception, match="which corners"):
+        modelled(square, [f'{G}.feature("wp1").geom().feature("c1").set("base", "center");',
+                          f'{G}.run();'])
+
+
+def _turned(*drawn, angle=360) -> list:
+    """What lies in the plane y = 0 of a work plane, turned around the z axis."""
+    return [*made(G, "wp1", "WorkPlane", quickplane="xz"),
+            *(line.replace(f"{G}.", f'{G}.feature("wp1").geom().', 1) for shape in drawn for line in shape),
+            *made(G, "rev1", "Revolve", angtype="specang", angle1=0, angle2=angle),
+            f'{G}.feature("rev1").set("pos", new String[]{{"0", "0"}});',
+            f'{G}.feature("rev1").set("axis", new String[]{{"0", "1"}});',
+            f'{G}.feature("rev1").selection("input").set("wp1");']
+
+
+@pytest.mark.parametrize("angle", [360, 200, 90])
+def test_faces_side_by_side_are_turned_into_bodies_side_by_side(angle):
+    built = modelled(_turned(rectangle("r1", (1, 0), (2, 1)), rectangle("r2", (2, 0), (3, 1)), angle=angle))
+    assert sorted(d["measure"] for d in built.shape.domains) == pytest.approx(
+        [3 * np.pi * angle / 360, 5 * np.pi * angle / 360])
+
+
+def test_a_face_with_a_point_on_the_axis_is_turned():
+    """Half a disc with a mark at its middle: a ball."""
+    built = modelled(_turned(made(G, "c1", "Circle", r=2, angle=180, rot=-90),
+                             made(G, "pt1", "Point", p=[0, 0]),
+                             [f'{G}.create("uni1", "Union");', f'{G}.feature("uni1").selection("input")'
+                                                              '.set("c1", "pt1");']))
+    assert [d["measure"] for d in built.shape.domains] == [pytest.approx(32 / 3 * np.pi, rel=1e-6)]
+
+
+def test_a_sphere_around_other_bodies():
+    built = modelled(made(G, "blk1", "Block", size=[2, 4, 4]),
+                     made(G, "sph1", "Sphere", definedby="bounding", centerdef="manual", pos=[0, 0, 0],
+                          margin=1),
+                     [f'{G}.feature("sph1").selection("input").set("blk1");'])
+    assert sorted(d["measure"] for d in built.shape.domains) == pytest.approx(
+        [32, 4 / 3 * np.pi * 7 ** 3 - 32], rel=1e-6)
+    with pytest.raises(Exception, match="where its centre is given"):
+        modelled(made(G, "blk1", "Block"), made(G, "sph1", "Sphere", definedby="bounding", margin=1),
+                 [f'{G}.feature("sph1").selection("input").set("blk1");'])
 
 
 def test_a_polygon_with_points_that_are_there_twice():
@@ -1143,3 +1345,122 @@ def test_a_wave_from_outside_in_a_plane_model_passes_a_rod(tmp_path, monkeypatch
     strength = np.vdot(near, ring(inside)) / np.vdot(near, near)
     assert np.abs(ring(inside) / strength - near).max() < 0.05 * np.abs(near).max()
     assert np.abs(ring(beyond) / strength - far).max() < 0.05 * np.abs(far).max()
+
+
+def flat(tag, low, high) -> list:
+    """A selection of the domains of a plane model that lie in a rectangle."""
+    return [v for v in within(tag, (*low, 0), (*high, 0)) if '"zm' not in v]
+
+
+def steps(*kinds) -> list:
+    """A study of steps, each ``(type, settings)``."""
+    return ['model.study().create("std1");', *(
+        v for n, (kind, settings) in enumerate(kinds)
+        for v in made('model.study("std1")', f"step{n}", kind, **settings))]
+
+
+def test_a_mode_analysis_of_a_cross_section(tmp_path):
+    """A hollow guide filled with two materials, one of them on half of its height, whose first mode has a
+    closed form: the field of a guide whose walls are 22.86 mm apart, TE10, in layers."""
+    a, b = 22.86, 10.16
+    parts = (drawing(rectangle("r1", (0, 0), (a, b))), material("air", "all()", relpermittivity="2.25"))
+    d = read(tmp_path, *parts, steps(("ModeAnalysis", {"modeFreq": "10[GHz]", "neigs": 2, "shift": "1.3"}))
+             ).description
+    assert d["modes"] == {"axis": "z", "number": 2, "near_index": 1.3}
+    assert not {"ports", "drive", "sources", "resonances"} & set(d)
+    studio.run(d, tmp_path)
+    first = studio.results(tmp_path)["modes"]["modes"][0]
+    k0 = 2 * np.pi * 10e9 / 299792458e3
+    assert first["index"][0] == pytest.approx(np.sqrt(2.25 - (np.pi / a / k0) ** 2), rel=2e-3)
+    out = read(tmp_path, *parts, steps(("ModeAnalysis", {"neigs": 2})))
+    assert out.description["frequency"]["max"] == 1 and "gives no frequency" in str(out.report)
+    assert out.description["modes"] == {"axis": "z", "number": 2}
+    out = read(tmp_path, *parts, steps(("ModeAnalysis", {})), band=(8e9, 9e9))
+    assert out.description["frequency"]["max"] == 9
+    with pytest.raises(NotImplementedError, match="not a plane cross-section"):
+        read(tmp_path, start(), block("blk1", (0, 0, 0), (a, b, 9)),
+             material("air", "all()", relpermittivity="1"), steps(("ModeAnalysis", {})))
+
+
+def silver(**looked_for) -> tuple:
+    """Air over a metal at 400 nm, with a port for the wave along its surface at each end."""
+    ends = {"left": ((0, -1400), (0, 1000)), "right": ((1500, -1400), (1500, 1000))}
+    return (drawing(rectangle("r1", (0, 0), (1500, 1000)), rectangle("r2", (0, -1400), (1500, 0)), unit="nm"),
+            *(edges(tag, *at) for tag, at in ends.items()), flat("below", (0, -1400), (1500, 0)),
+            material("air", "all()", relpermittivity="1"),
+            material("metal", 'named("below")', relpermittivity="-4.4223-0.21035*j"),
+            *(condition(f"port{n}", "Port", f'named("{tag}")', 1, PortType="Numeric", PortName=str(n),
+                        PortExcitation="on" if n == 1 else "off") for n, tag in enumerate(ends, 1)),
+            steps(*(("BoundaryModeAnalysis", {"PortName": str(n), "modeFreq": "749.48[THz]", **looked_for})
+                    for n in (1, 2)), ("Frequency", {"plist": "749.48[THz]"})))
+
+
+def test_a_port_on_the_mode_that_the_study_looks_for(tmp_path):
+    """A wave bound to a metal has an index above those that counting looks through."""
+    d = read(tmp_path, *silver(shift="1.1")).description
+    exact = np.sqrt((-4.4223 + 0.21035j) / (-3.4223 + 0.21035j)).real
+    assert [p["near_index"] for p in d["ports"]] == pytest.approx([exact] * 2, abs=0.03)
+    assert d["mesh"]["one_cell"] == "z" and d["boundaries"]["z"] == ["periodic", "periodic"]
+    with pytest.raises(NotImplementedError, match=r"does not say which mode the port .* means.*1\.1"):
+        read(tmp_path, *silver())
+    with pytest.raises(NotImplementedError, match="is the one that it looks for near the index 1.1"):
+        read(tmp_path, *silver(shift="1.1", eigwhich="li"))
+
+
+def test_a_port_of_a_usual_guide_needs_no_index(tmp_path):
+    def guide(**looked_for):
+        return read(tmp_path, drawing(rectangle("r1", (0, 0), (40, 22.86)), field="outofplane"),
+                    edges("left", (0, 0), (0, 22.86)), edges("right", (40, 0), (40, 22.86)),
+                    material("air", "all()", relpermittivity="1"),
+                    *(condition(f"port{n}", "Port", f'named("{tag}")', 1, PortType="Numeric", PortName=str(n),
+                                PortExcitation="on" if n == 1 else "off")
+                      for n, tag in ((1, "left"), (2, "right"))),
+                    steps(("BoundaryModeAnalysis", {"modeFreq": "15[GHz]", **looked_for}),
+                          ("Frequency", {"plist": "15[GHz]"}))).description["ports"]
+
+    assert not any("near_index" in p for p in (*guide(shift="1"), *guide()))
+    first, other = guide(shift="0.5")                        # the second mode, TE20, for the first port alone
+    assert first["near_index"] == pytest.approx(np.sqrt(1 - (299.792458 / 15 / 22.86) ** 2), abs=0.02)
+    assert "near_index" not in other
+
+
+def test_a_magnetic_material(tmp_path):
+    def given(**settings):
+        return read(tmp_path, drawing(rectangle("r1", (0, 0), (40, 20)), field="outofplane"),
+                    edges("left", (0, 0), (0, 20)), material("core", "all()", **settings),
+                    condition("port1", "Port", 'named("left")', 1, PortType="Rectangular"),
+                    study("10[GHz]")).description
+
+    (core,) = given(relpermittivity="9", relpermeability="2-0.1*j")["materials"].values()
+    assert core == {"permittivity": 9, "permeability": 2, "magnetic_loss_tangent": 0.05}
+    with pytest.raises(NotImplementedError, match="a relative permeability of -2"):
+        given(relpermittivity="9", relpermeability="-2")
+
+
+@pytest.mark.parametrize("flat_one", [False, True])
+def test_a_short_current_at_a_point(tmp_path, flat_one):
+    if flat_one:
+        shapes, field, at = (made(G, "pt1", "Point", p=["4", "7"]),), "outofplane", (4, 7)
+        parts = (drawing(rectangle("r1", (0, 0), (40, 20)), *shapes, field=field),
+                 [v for v in within("spot", (*at, 0), (*at, 0), 0) if '"zm' not in v])
+    else:
+        at = (4, 7, 2)
+        parts = (start(), block("blk1", (0, 0, 0), (40, 20, 10)),
+                 made(G, "pt1", "Point", p=[str(v) for v in at]), within("spot", at, at, 0))
+    rest = (material("air", "all()", relpermittivity="1"), study("10[GHz]"))
+    d = read(tmp_path, *parts, condition("epd1", "ElectricPointDipole", 'named("spot")', 0,
+                                         pI=["0", "0", "1[A*m]"]), *rest).description
+    (source,) = d["sources"]
+    assert source["type"] == "dipole" and source["polarization"] == "z"
+    assert source["center"][:2] == pytest.approx(at[:2])
+    with pytest.raises(NotImplementedError, match="not along x, y or z"):
+        read(tmp_path, *parts, condition("epd1", "ElectricPointDipole", 'named("spot")', 0,
+                                         pI=["0", "1[A*m]", "1[A*m]"]), *rest)
+
+
+def test_a_magnetic_wall_that_no_side_of_the_box_can_be(tmp_path):
+    """The rim of a round cross-section: the side of the box lies beyond it."""
+    with pytest.raises(NotImplementedError, match="a magnetic wall that is not on a side of the box"):
+        read(tmp_path, drawing(made(G, "c1", "Circle", r="20")),
+             material("air", "all()", relpermittivity="1"),
+             condition("pmc1", "PerfectMagneticConductor", "all()", 1), steps(("ModeAnalysis", {})))

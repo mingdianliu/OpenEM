@@ -173,6 +173,12 @@ class ModeSpec(Component):
     are asked for. ``precision`` is accepted and has no effect: the modes are always found in double
     precision. ``angle_rotation`` is refused by the mode solver: a tilted waveguide is always
     solved on the plane as it lies.
+
+    ``turned_pair`` is a number and an angle in radians. A round or a square guide carries pairs of modes
+    with the same index, and which two of their mixtures the solver finds is a matter of chance. The mode
+    of that number and the next one are then turned so that the mean electric field of the first points
+    along the angle, counted from the first axis of the plane towards the second, and that of the second
+    a quarter turn further. Two modes that are no such pair are refused.
     """
 
     num_modes: int = entry(integer(1), 1)
@@ -189,8 +195,15 @@ class ModeSpec(Component):
     angle_rotation: bool = entry(flag, False)
     sort_spec: ModeSortSpec = entry(instance("ModeSortSpec"), ModeSortSpec())
     interp_spec: ModeInterpSpec | None = entry(optional(instance("ModeInterpSpec")), None)
+    turned_pair: tuple | None = entry(optional(several(finite, 2)), None)
 
     def _check(self) -> None:
+        if self.turned_pair is not None:
+            first = self.turned_pair[0]
+            if first != int(first) or not 0 <= first < self.num_modes - 1:
+                raise ValueError("ModeSpec.turned_pair starts with the number of the first of two modes, "
+                                 f"counted from 0: with num_modes = {self.num_modes} that is 0 to "
+                                 f"{self.num_modes - 2}, got {first:g}")
         if self.filter_pol is not None and (
                 self.sort_spec.updated_copy(track_freq=None) != ModeSortSpec(track_freq=None)):
             raise ValueError("ModeSpec has both filter_pol and an order of its own in sort_spec: "

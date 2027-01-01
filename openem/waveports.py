@@ -64,10 +64,20 @@ class WavePort:
         size: Size of the plane, in um; 0 along the guide. It has to hold the whole mode: a closed
             guide to its walls, an open one (a microstrip line) with a few times its height around.
         direction: ``"+"`` or ``"-"``, the direction along the guide that leads into the structure.
-        mode_index: Which mode of the guide, counted from 0 in the order of falling effective index.
+        mode_index: Which mode of the guide, counted from 0 in the order of falling effective index, from the
+            highest refractive index of the transparent materials downwards.
+        near_index: Instead of that number: the mode whose effective index lies closest to this one, at each
+            frequency. For a wave bound to the surface of a metal, whose index lies above those of the
+            materials around it, where counting does not look.
         impedance: The number a Touchstone file gives for the port, in ohms. The S-parameters do
             not depend on it: they refer to the mode of the guide.
         closed: Whether the guide ends at the port, on a metal plate, and not in the absorber of the domain.
+        polarization: For a guide with two modes of the same index, as a round one has them: the
+            direction of the mean electric field of the mode of this port, in degrees from the first of
+            the two axes of the plane (in the order x, y, z) towards the second. ``mode_index`` is then the
+            number of the first mode of the pair. Two ports on the same plane, a quarter turn apart, take
+            the whole pair; driven together with the same amplitude and a quarter of a period apart
+            (:func:`openem.rf.solve`), they send in a wave that turns.
     """
 
     name: str
@@ -77,6 +87,8 @@ class WavePort:
     mode_index: int = 0
     impedance: float = 50.0
     closed: bool = False
+    near_index: float | None = None
+    polarization: float | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "center", tuple(float(v) for v in self.center))
@@ -88,10 +100,23 @@ class WavePort:
                              f"guide) and two greater than 0, got {self.size}")
         if self.direction not in ("+", "-"):
             raise ValueError(f"port '{self.name}': direction is '+' or '-', got {self.direction!r}")
+        if self.closed and self.polarization is not None:
+            raise ValueError(f"port '{self.name}': the plate of a closed port lets out one mode and sends the "
+                             "other one of a pair back, so a closed port has no polarization")
         if int(self.mode_index) != self.mode_index or self.mode_index < 0:
             raise ValueError(f"port '{self.name}': mode_index counts from 0, got {self.mode_index}")
+        if self.near_index is not None and (self.mode_index or not 0 < self.near_index < np.inf):
+            raise ValueError(f"port '{self.name}': near_index is a number above 0 that takes the place of "
+                             f"mode_index, got {self.near_index} and mode {self.mode_index}")
         if not self.impedance > 0:
             raise ValueError(f"port '{self.name}': the impedance must be positive")
+        if self.polarization is not None:
+            object.__setattr__(self, "polarization", float(self.polarization))
+            if not np.isfinite(self.polarization):
+                raise ValueError(f"port '{self.name}': the polarization is an angle in degrees")
+            if self.near_index is not None:
+                raise ValueError(f"port '{self.name}': a pair of modes is given by the number of its first one "
+                                 "(mode_index), not by an index that it lies near (near_index)")
 
     @property
     def axis(self) -> int:
@@ -100,6 +125,16 @@ class WavePort:
 
     def as_dict(self) -> dict:
         return asdict(self)
+
+    def mode_spec(self, lib, **more):
+        """What finds the mode of the port, as number ``mode_index`` of those it asks for."""
+        first = int(self.mode_index)
+        if self.near_index is not None:
+            more["target_neff"] = float(self.near_index)
+        if self.polarization is None:
+            return lib.ModeSpec(num_modes=first + 1, **more)
+        return lib.ModeSpec(num_modes=first + 2, turned_pair=(first, float(np.radians(self.polarization))),
+                            **more)
 
 
 def source_name(port_name: str) -> str:
@@ -169,10 +204,20 @@ def absorbers(sim, port: WavePort, freqs, lib) -> list:
     place = {"center": _moved(port, _in_front(sim, port, CLOSED_ABSORBER)), "size": port.size}
     edge = lib.ModeABCBoundary(
         plane=lib.Box(center=read_at(sim, port), size=port.size), mode_index=int(port.mode_index),
-        mode_spec=lib.ModeSpec(num_modes=int(port.mode_index) + 1),
+        mode_spec=port.mode_spec(lib),
         freq_spec=lib.BroadbandModeABCSpec(frequency_range=(low, high)) if wide else 0.5 * (low + high))
     back = "-" if port.direction == "+" else "+"
     return [lib.InternalAbsorber(direction=back, boundary_spec=edge, **place)]
+
+
+def modes_at(sim, port: WavePort, freqs, spec) -> tuple:
+    """``(cross-section, modes at each frequency)`` of the guide of a port in a simulation of
+    :mod:`openem.em`, as ``spec`` (a ``ModeSpec``) asks for them."""
+    from openem import em
+    from openem.scene import boundaries, guided
+
+    this = guided.cut(sim, boundaries.build_grid(sim), em.Box(center=read_at(sim, port), size=port.size))
+    return this, [guided.solve(this, spec, float(f)) for f in freqs]
 
 
 def _behind(sim, port: WavePort) -> float:
@@ -195,8 +240,7 @@ def _behind(sim, port: WavePort) -> float:
 
 def objects(sim, port: WavePort, freqs, source_time, lib) -> tuple[list, list]:
     """``(sources, monitors)`` of one port; no source where ``source_time`` is None."""
-    spec = {"num_modes": int(port.mode_index) + 1}
-    read = dict(spec)
+    read = {}
     if len(freqs) > SOLVED_AT:
         read["interp_spec"] = lib.ModeInterpSpec.cheb(SOLVED_AT)
     behind = _behind(sim, port)
@@ -204,13 +248,13 @@ def objects(sim, port: WavePort, freqs, source_time, lib) -> tuple[list, list]:
     if source_time is not None:
         sources.append(lib.ModeSource(
             center=_moved(port, behind), size=port.size, direction=port.direction, source_time=source_time,
-            mode_spec=lib.ModeSpec(**spec), mode_index=int(port.mode_index), num_freqs=SOURCE_FREQS,
+            mode_spec=port.mode_spec(lib), mode_index=int(port.mode_index), num_freqs=SOURCE_FREQS,
             name=source_name(port.name)))
     at = read_at(sim, port)
     inner = _inner(sim, replace(port, center=at))
     monitors = [
         lib.ModeMonitor(center=at, size=port.size, freqs=tuple(float(f) for f in freqs),
-                        mode_spec=lib.ModeSpec(**read), name=monitor_name(port.name)),
+                        mode_spec=port.mode_spec(lib, **read), name=monitor_name(port.name)),
         lib.FluxTimeMonitor(center=inner[0], size=inner[1], interval=1,
                             name=power_name(port.name))]
     return sources, monitors

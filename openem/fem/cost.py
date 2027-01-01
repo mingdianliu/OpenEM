@@ -31,6 +31,9 @@ class _Machine(NamedTuple):
 GPU = _Machine(memory=0.6e9, size=1.0e10, grows=1.15, once=5.0, each=0.3, work=1.5, slows=1.5)
 #: One core with the SuperLU of scipy, with 7 to 61 thousand unknowns
 CPU = _Machine(memory=0.2e9, size=1.6e11, grows=1.5, once=0.0, each=0.0, work=7.5e3, slows=2.0)
+#: Tetrahedra that Gmsh makes in a second from curved solids, with all that is done with them; from flat ones
+#: it makes several times as many
+MESHED = 20_000.0
 #: Solutions that the curve of a band usually takes (``sweep``)
 SWEEP = 15
 
@@ -40,21 +43,23 @@ class Cost(NamedTuple):
         cells, unknowns: Tetrahedra and unknowns.
         solutions: How many solutions.
         memory: Bytes: of the GPU, or of the machine without one.
-        seconds: All solutions together, without the mesh.
+        mesh: Seconds for the mesh.
+        seconds: Seconds for the mesh and all solutions together.
     """
 
     cells: int
     unknowns: int
     solutions: int
     memory: float
+    mesh: float
     seconds: float
 
 
-def cost(cells: int, unknowns: int, solutions: int, gpu: bool = True) -> Cost:
-    """The cost of ``solutions`` solutions with so many unknowns."""
+def cost(cells: int, unknowns: int, solutions: int, gpu: bool = True, mesh: float = 0.0) -> Cost:
+    """The cost of ``solutions`` solutions with so many unknowns, on a mesh that takes ``mesh`` seconds."""
     on, n = GPU if gpu else CPU, unknowns / 1e6
-    return Cost(cells, unknowns, solutions, on.memory + on.size * n ** on.grows,
-                on.once * n + solutions * (on.each + on.work * n ** on.slows))
+    return Cost(cells, unknowns, solutions, on.memory + on.size * n ** on.grows, mesh,
+                mesh + on.once * n + solutions * (on.each + on.work * n ** on.slows))
 
 
 def estimate(description, *, gpu: bool = True) -> Cost:
@@ -73,7 +78,7 @@ def estimate(description, *, gpu: bool = True) -> Cost:
     options = {name: built.fem[name] for name in ("order", "density", "sizes", "max_elements")
                if name in built.fem}
     band = [float(built.freqs.min()), float(built.freqs.max())]
-    cells, unknowns = mesh.count(sim, band, ports=ports, **options)
+    cells, unknowns, drawn = mesh.count(sim, band, ports=ports, **options)
     shown = np.unique(np.concatenate([np.empty(0), *(np.asarray(m.freqs, float) for m in built.sim.monitors
                                                      if hasattr(m, "freqs"))]))
     asked = np.union1d(built.freqs, shown)
@@ -83,4 +88,4 @@ def estimate(description, *, gpu: bool = True) -> Cost:
         solutions = min(len(asked), SWEEP + len(shown))
     else:
         solutions = len(asked)
-    return cost(cells, unknowns, solutions, gpu)
+    return cost(cells, unknowns, solutions, gpu, drawn + cells / MESHED)

@@ -38,6 +38,10 @@ class Cells(assembly.Cells):
                                                self.rows.astype(np.int32), self.bodies.astype(np.int32))]
         self.parts = [(name, cp.asarray(which.astype(np.int32))) for name, which in self.sets if len(which)]
 
+    def summed(self, c, t):
+        c, t = cp.asarray(c), cp.asarray(t)
+        return cp.asnumpy(c.real @ t + 1j * (c.imag @ t))
+
     def values(self, k, v, e, layers=None):
         """As :meth:`openem.fem.assembly.Cells.values`, a cupy array."""
         a, b = assembly.ENTRIES.T
@@ -56,5 +60,5 @@ class Cells(assembly.Cells):
             low, high = cp.asarray(box, dtype=np.float64)
             kernels()["fem_curved"]((len(which),), (THREADS,), (
                 *first, np.int32(self.points), *self.rule, self.pairs, low, high, np.float64(depth),
-                np.float64(strength), start, columns, out))
+                np.complex128(strength), start, columns, out))
         return out

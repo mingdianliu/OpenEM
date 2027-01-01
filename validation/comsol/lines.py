@@ -17,7 +17,7 @@ THIN = 0.508                            # 20 mil
 PUBLISHED = {
     "cpw_numeric_tem_port": {"s11_below_db": -30.0, "s21_above_db": -0.05},
     "microstrip_line_tem_via": {"s11_db": [-30.2, -21.8, -18.5], "s31_db": [-31.6, -22.3, -18.5]},
-    "polarized_circular_ports": {"values": {"passed to a port at 45 degrees dB": -3.0}},
+    "polarized_circular_ports": {"values": {"S31 at 12 GHz, dB": -3.0, "S41 at 12 GHz, dB": -3.0}},
     "microstrip_line_discontinuity": {"values": {
         "first step low": -0.131, "first step high": 0.108,
         "second step high": 0.119, "second step low": -0.094}},
@@ -77,8 +77,9 @@ def microstrip_line_tem_via(fine: float = 1.0) -> dict:
 
 
 def polarized_circular_ports(out, fine: float = 1.0) -> dict:
-    """"Polarized Circular Ports": both TE11 modes of a round guide of 10 mm of radius and 100 mm of length.
-    A port turned by 45 degrees takes half the power of either."""
+    """"Polarized Circular Ports": a round guide of 10 mm of radius and 100 mm of length with two ports on
+    either end, one for each of its two modes TE11. Those of one end are turned by 45 degrees against those of
+    the other, so that either takes half of the power: -3.01 dB."""
     from validation import run as cases
 
     wide = (-11, 11)
@@ -86,17 +87,19 @@ def polarized_circular_ports(out, fine: float = 1.0) -> dict:
         "polarized_circular_ports",
         [box("block", wide, wide, (-50, 50)),
          {**rod("bore", (0, 0), (0, 0), (-50, 50), 10.0, "z"), "material": "air"}],
-        [{**wave(f"{n + m}", (0, 0, z), (22, 22, 0), d), "mode": m}
-         for n, z, d in ((1, -50, "+"), (3, 50, "-")) for m in (0, 1)],
+        [{**wave(name, (0, 0, z), (22, 22, 0), d), "polarization": turn}
+         for name, z, d, turn in (("1", -50, "+", 0), ("2", -50, "+", 90),
+                                  ("3", 50, "-", 45), ("4", 50, "-", 135))],
         9, 15, 61, ("pec", "pec", "pml"), fine=fine, time=2e-8, conformal=True)
     built, data, seconds = cases.solve(description, out)
     back, on = (np.array([[data.s_param(o, i) for i in "12"] for o in ends]) for ends in ("12", "34"))
     passed = np.sum(np.abs(on) ** 2, axis=0)
-    turned = np.abs(on[0] + on[1]) / np.sqrt(2)          # into the polarization between the two that leave
+    at = int(np.argmin(np.abs(np.asarray(data.freqs) - 12e9)))
     return _result(out, "polarized_circular_ports", fine, built, seconds, {
         "largest reflection dB": float(20 * np.log10(np.abs(back).max())),
         "power passed, least": float(passed.min()), "power passed, most": float(passed.max()),
-        "passed to a port at 45 degrees dB": float(10 * np.log10(np.mean(turned ** 2)))}, {}, data)
+        **{f"S{o}1 at 12 GHz, dB": float(20 * np.log10(np.abs(data.s_param(o, "1")[at]))) for o in "34"}},
+        {}, data)
 
 
 def _result(out, which, fine, built, seconds, values, exact, data, **curves) -> dict:

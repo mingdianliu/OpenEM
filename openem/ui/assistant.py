@@ -458,7 +458,9 @@ def result_tools(folder, plot=None) -> tuple[list, dict]:
               "radar, scattering, absorption and extinction cross-sections (power over the intensity of the "
               "wave alone; over layers without end also the scattered power to each side of them and along "
               "them); of a description with "
-              "\"resonances\", the frequency, quality factor (null: no loss seen) and strength of each.",
+              "\"resonances\", the frequency, quality factor (null: no loss seen) and strength of each; of "
+              "one with \"modes\", the effective index, group index, loss in dB per metre, effective area "
+              "(unit of length squared) and line impedance of each at every frequency.",
               {}),
         _tool("get_curve",
               "Values of one port quantity at evenly spaced frequencies of a range.",
@@ -500,7 +502,8 @@ def result_tools(folder, plot=None) -> tuple[list, dict]:
         _tool("get_orders",
               "The diffraction orders of a diffraction monitor at recorded frequencies of a "
               "range: for each order that travels, the share of the incident power it carries "
-              "and its angle from the axis of the monitor.",
+              "and its angle from the axis of the monitor; for a circularly polarized wave also the part "
+              "of that power that turns to the right.",
               {"monitor": {"type": "string", "description": "Default: the first one."},
                "f_min_hz": {"type": "number"}, "f_max_hz": {"type": "number"},
                "points": {"type": "integer", "description": "At most 21, default 11."}},

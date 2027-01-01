@@ -147,7 +147,8 @@ The pieces behind the page also work on their own from Python:
 - **Wave ports** (`openem.rf.WavePort`): a mode of a rectangular or round waveguide, a coaxial cable, a
   microstrip or a coplanar line, sent into the structure, with the S-parameters relative to that mode.
   They work beside lumped ports in one simulation, and `rf.solve_together` drives several of either kind at
-  the same time. A guide may also feed an antenna from outside the domain:
+  the same time. Of the two modes that a round or a square guide has with the same index, a port takes the one
+  whose field points along its `polarization`. A guide may also feed an antenna from outside the domain:
   the far field then leaves out what runs inside the guide. `PortData.step_reflection` turns S-parameters
   into the reflection of a step and the impedance along the line, which shows where a connector or a bend
   reflects, and `rf.between` gives a smooth curve between a few frequencies. The port of a line gives the
@@ -163,10 +164,10 @@ The pieces behind the page also work on their own from Python:
   error, not a silent omission. So far it reads models with ports, periodic cells lit by a plane wave, a plane
   wave that falls on a body, also on or in layers without end, and studies for eigenfrequencies, in three
   dimensions, in a plane (one cell deep) or drawn in a plane and turned around an axis (a quarter of the turned
-  body). That is 54 of the 181 public RF and wave optics models as a whole (five of them, whose files give no
-  frequencies, need `--band`); finding faces needs `pip install gmsh`. Bodies that the file does not hold (imported ones, parts of a library) or
-  that the importer does not draw (a helix, a sweep) come from STEP files: `--shape imp1=body.step` for what one
-  feature leaves, `--geometry all.step` for the whole finished geometry. COMSOL writes STEP files with its CAD
+  body). That is 64 of the 181 public RF and wave optics models as a whole (five of them, whose files give no
+  frequencies, need `--band`); finding faces needs `pip install gmsh`. Bodies that the file does not hold
+  (imported ones, parts of a library) or that the importer does not draw come from STEP files:
+  `--shape imp1=body.step` for what one feature leaves, `--geometry all.step` for the whole geometry. COMSOL writes STEP files with its CAD
   Import Module, its Design Module or a LiveLink for a CAD program. Without those, `--geometry mesh.mphtxt` takes
   the mesh that COMSOL exports as text (Mesh > Export, with "Export selections"): it holds COMSOL's own numbers
   of the faces, so neither Gmsh nor a list of numbers is needed. Flat, round, conical and spherical faces come
@@ -181,6 +182,9 @@ The pieces behind the page also work on their own from Python:
   which its ports and conditions lie. Imported bodies, 3D components, lines with arcs or splines and finite arrays
   are refused, and so are designs that are not solved here, such as SBR+ or Q3D. The page of `openem serve` takes
   scripts and `.aedt` files.
+- **Modes of a cross-section** (`"modes": {"axis": "z"}` in a description): effective index, group index, loss
+  per metre, effective area and line impedance of what travels along a fibre, a guide or a cable, without a run
+  in time.
 - **Resonances** (`openem.resonance`, or `"resonances": {}` in a description): frequency and quality factor of
   everything that rings in a band (the eigenmodes), in cavities, filters, photonic crystals, periodic cells and
   ring resonators.
@@ -196,6 +200,7 @@ The pieces behind the page also work on their own from Python:
   field alone outside it, and from the far field the radar cross-section in every direction and the
   scattering, absorption and extinction cross-sections. The background may be any lossless medium. The
   wave may arrive at an angle, and the box may stand in layers: a substrate, a film or a conducting ground.
+  A plane wave, here and on periodic structures, may also be circularly polarized.
 - **Power absorbed in tissue** (`openem.sar`): the power per volume that a lossy body takes from the field, and
   the specific absorption rate averaged over a cube of a given mass, such as 1 g or 10 g. At the surface of
   a body the rule is simpler than that of IEC/IEEE 62704-1; the module says how.
@@ -240,15 +245,14 @@ down to 1 Hz. The mesh comes from Gmsh (`pip install gmsh`) and the system is so
 (`pip install nvidia-cudss-cu12`); both are optional, and without a GPU scipy solves small models. It suits
 structures with fine details or curved conductors and sharp resonances, and a second opinion on a result of
 the FDTD solver, which stays the default. On the chat page one click changes the solver of a model, and in a
-description `"solver": "fem"` does; the results come in the same form. Periodic sides and mode monitors are not
-supported yet. See
+description `"solver": "fem"` does; the results come in the same form. Mode monitors are not supported yet. See
 [`docs/finite_elements.md`](docs/finite_elements.md).
 
 ## What it covers
 
 | | |
 |---|---|
-| **Media** | `Medium` (with `conductivity`), anything that reduces to `PoleResidue` (`Lorentz`, `Drude`, `Sellmeier`, `Debye`, and the spatially varying `CustomPoleResidue`, `CustomLorentz`, `CustomDrude`, `CustomSellmeier`), `CustomMedium`, `AnisotropicMedium` (diagonal), `FullyAnisotropicMedium` (full tensor, staircased), `PECMedium` on structures, `LossyMetalMedium` (a perfect conductor whose surfaces lose power with the surface resistance of the middle of its band; `HammerstadSurfaceRoughness` and `HuraySurfaceRoughness` make them rough), sheets without a thickness (`Medium2D`, `PEC2D`, `Graphene`) through their volumetric equivalent, which a description also takes as a resistive film by its `sheet_resistance` in ohm per square, `PMCMedium`, time-modulated media (`modulation_spec`), and nonlinear ones (`nonlinear_spec`: `NonlinearSusceptibility`, `KerrNonlinearity`, `TwoPhotonAbsorption` with its free carriers, and in `openem.em` `SecondOrderSusceptibility`, which doubles the frequency of a wave). In `openem.em` a medium can also be magnetic: a `permeability`, one number or one per axis, with a `magnetic_conductivity` for the loss, one that depends on the frequency (`Lorentz`, `Drude`, any `PoleResidue`), or that of a `Ferrite` in a static field. One simulation can hold several of these kinds. `em.material_library` has the metals, glasses and crystals whose optical constants were published as a formula |
+| **Media** | `Medium` (with `conductivity`), anything that reduces to `PoleResidue` (`Lorentz`, `Drude`, `Sellmeier`, `Debye`, and the spatially varying `CustomPoleResidue`, `CustomLorentz`, `CustomDrude`, `CustomSellmeier`), `CustomMedium`, `AnisotropicMedium` (diagonal), `FullyAnisotropicMedium` (full tensor, staircased), `PECMedium` on structures, `LossyMetalMedium` (a perfect conductor whose surfaces lose power with the surface resistance of the middle of its band; `HammerstadSurfaceRoughness` and `HuraySurfaceRoughness` make them rough), sheets without a thickness (`Medium2D`, `PEC2D`, `Graphene`) through their volumetric equivalent, which a description also takes as a film by its `sheet_resistance` in ohm per square and, where the charges are slow to follow as in graphene, a `sheet_inductance` in henry per square, `PMCMedium`, time-modulated media (`modulation_spec`), and nonlinear ones (`nonlinear_spec`: `NonlinearSusceptibility`, `KerrNonlinearity`, `TwoPhotonAbsorption` with its free carriers, and in `openem.em` `SecondOrderSusceptibility`, which doubles the frequency of a wave). In `openem.em` a medium can also be magnetic: a `permeability`, one number or one per axis, with a `magnetic_conductivity` for the loss, one that depends on the frequency (`Lorentz`, `Drude`, any `PoleResidue`), or that of a `Ferrite` in a static field. One simulation can hold several of these kinds. `em.material_library` has the metals, glasses and crystals whose optical constants were published as a formula |
 | **Shapes** | `Box`, `Sphere`, `Cylinder` and `PolySlab` (with slanted side walls), `TriangleMesh`, `GeometryGroup`, `GeometryArray`, `ClipOperation` and `Transformed` |
 | **Grid** | `UniformGrid`, `CustomGrid`, `CustomGridBoundaries`, `QuasiUniformGrid` and `AutoGrid`, with `override_structures`, `snapping_points` and `layer_refinement_specs` |
 | **Boundaries** | `PML` / `StablePML` (CPML), `Absorber`, `Periodic`, `BlochBoundary`, `PECBoundary`, `PMCBoundary`, mirror `symmetry` planes, and absorbing planes for one wave or one mode: `ABCBoundary` and `ModeABCBoundary` on the outer walls, `InternalAbsorber` inside, and the `PECFrame` around a mode source |
@@ -462,6 +466,10 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   effective index of straight waveguides agrees to 6e-11 on the same grid and that of bent ones to
   3e-3 to 8e-3 at cells of 20 nm, and a waveguide that crosses the plane at an angle converges at
   first order.
+- **S-parameters at the low end of a very wide band** can be wrong without a warning, above all with
+  capacitors of a nanofarad and more or large inductors: in a band from 1 MHz to 10 GHz the pulse hardly
+  contains the lowest frequencies. Start the band at a few hundred megahertz and solve the lower frequencies
+  as a band of their own, or with `openem.fem`. A correction is in work.
 - **Magnetic media** are refused where a part of the program takes the medium for a dielectric one:
   plane waves, beams and boxes of incident waves that start in them, far fields through them, layered
   media with a fixed angle, and gradients. A permeability that depends on the frequency and a ferrite

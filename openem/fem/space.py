@@ -26,12 +26,14 @@ from openem.fem.element import EDGES, FACE_EDGES, FACES, Kind, element, moments,
 _MIDDLE = np.array([[0, 4, 6, 7], [4, 0, 5, 9], [6, 5, 0, 8], [7, 9, 8, 0]])
 
 
-def arranged(cells: np.ndarray) -> np.ndarray:
+def arranged(cells: np.ndarray, same: np.ndarray | None = None) -> np.ndarray:
     """Curved elements ``(n, 10)`` or triangles ``(n, 6)``, given in the order of Gmsh, with their corners
-    sorted and the nodes in the middle of the edges in the order of :data:`openem.fem.element.EDGES`."""
+    sorted and the nodes in the middle of the edges in the order of :data:`openem.fem.element.EDGES`. With
+    ``same`` the corners go by the numbers it gives them (:class:`Space`)."""
     cells = np.asarray(cells, dtype=np.int64)
     corners = 4 if cells.shape[1] == 10 else 3
-    turn = np.argsort(cells[:, :corners], axis=1)
+    names = cells[:, :corners]
+    turn = np.argsort(names if same is None else same[names], axis=1)
     pairs = EDGES[np.all(EDGES < corners, axis=1)]
     middle = _MIDDLE[turn[:, pairs[:, 0]], turn[:, pairs[:, 1]]] + corners - 4
     return np.take_along_axis(cells, np.hstack([turn, middle]), axis=1)
@@ -55,18 +57,25 @@ class Space:
     Args:
         nodes: ``(n, 3)``.
         cells: ``(elements, 10)``, from :func:`arranged`.
+        same: For every node the number of the one it is the same as, for two sides of the mesh with the same
+            fields: edges and faces whose corners are the same are one, and have one set of unknowns.
+        shifted: For every node how far it lies from that one: the sum of 1, 2 and 4 for a period along x, y
+            and z. The fields may grow by a factor over each of them (:meth:`turns`).
 
     Attributes:
-        edges, faces: Their corners, ``(n, 2)`` and ``(n, 3)``.
+        edges, faces: Their corners, ``(n, 2)`` and ``(n, 3)``, as ``same`` names them.
         count: The number of unknowns.
         unknowns: Those of every element, ``(elements, functions)``.
         kind: The :class:`openem.fem.element.Kind` of the functions.
     """
 
-    def __init__(self, nodes: np.ndarray, cells: np.ndarray, order: int, potentials: bool = False):
+    def __init__(self, nodes: np.ndarray, cells: np.ndarray, order: int, potentials: bool = False,
+                 same: np.ndarray | None = None, shifted: np.ndarray | None = None):
+        self.shifted = np.zeros(len(nodes), dtype=np.int8) if shifted is None else np.asarray(shifted)
         self.nodes, self.cells, self.order, self.kind = nodes, cells, order, Kind(order, potentials)
+        self.same = np.arange(len(nodes)) if same is None else np.asarray(same, dtype=np.int64)
         dimension = {10: 3, 6: 2}[cells.shape[1]]
-        corners = cells[:, :dimension + 1].astype(np.int64)
+        corners = self.same[cells[:, :dimension + 1]]
         pairs, sides = (c[np.all(c <= dimension, axis=1)] for c in (EDGES, FACES))
         self.size = int(corners.max()) + 1
         keys = corners[:, pairs[:, 0]] * self.size + corners[:, pairs[:, 1]]
@@ -103,6 +112,30 @@ class Space:
     def _of(which: np.ndarray, each: int, first: int) -> np.ndarray:
         return (first + each * which[:, :, None] + np.arange(each)).reshape(len(which), each * which.shape[1])
 
+    def shifts(self, cells: np.ndarray) -> np.ndarray:
+        """For elements or triangles with sorted corners the number in ``shifted`` of every function, in the
+        order of the unknowns: an edge or a face has what its corners share, as it lies on the sides that all
+        of them lie on."""
+        corners = 4 if cells.shape[1] == 10 else 3
+        at = self.shifted[cells[:, :corners]]
+
+        def of(which):
+            return np.bitwise_and.reduce(at[:, which], axis=2)
+        edges, faces = (of(c[np.all(c < corners, axis=1)]) for c in (EDGES, FACES))
+        out = [np.repeat(edges, self.on_edge, axis=1), np.repeat(faces, self.on_face, axis=1)]
+        if corners == 4:
+            out.append(np.zeros((len(cells), self.inside), dtype=at.dtype))
+        if self.kind.potentials:
+            out = [at, np.repeat(edges, self.node_on_edge, axis=1),
+                   np.repeat(faces, self.node_on_face, axis=1), *out]
+        return np.hstack(out)
+
+    def turns(self, cells: np.ndarray, factors) -> np.ndarray:
+        """What the unknowns of every element or triangle are multiplied with to give the field there, when it
+        grows by the three ``factors``, numbers of size 1, over a period along x, y and z."""
+        bits = np.arange(8)[:, None] >> np.arange(3) & 1
+        return np.prod(np.where(bits, np.asarray(factors), 1), axis=1)[self.shifts(cells)]
+
     def find_edges(self, corners: np.ndarray) -> np.ndarray:
         """Numbers of the edges with these sorted corners, -1 for what is no edge."""
         corners = np.asarray(corners, dtype=np.int64)
@@ -110,7 +143,7 @@ class Space:
 
     def find_faces(self, triangles: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Numbers of the three edges and of the face of triangles with sorted corners."""
-        corners = np.asarray(triangles, dtype=np.int64)[:, :3]
+        corners = self.same[np.asarray(triangles)[:, :3]]
         edges = np.stack([self.find_edges(corners[:, pair]) for pair in EDGES[:3]], axis=1)
         faces = _look_up(self._face_keys, edges[:, 0] * self.size + corners[:, 2])
         if edges.min(initial=0) < 0 or faces.min(initial=0) < 0:
@@ -153,7 +186,7 @@ class Space:
         if not self.kind.potentials:
             return out
         edges, faces = self.find_faces(triangles)
-        corners = np.asarray(triangles, dtype=np.int64)[:, :3]
+        corners = self.same[np.asarray(triangles)[:, :3]]
         return np.hstack([self._potentials(corners, edges, faces[:, None]), out])
 
     def split(self, fixed: np.ndarray, conductors: np.ndarray) -> np.ndarray:
@@ -164,7 +197,8 @@ class Space:
             conductors: The triangles on conductors, ``(n, 6)`` with sorted corners.
 
         A conductor has one potential. In every part of the mesh that hangs together one of them, the one with
-        the most corners, or else one corner, has the potential 0.
+        the most corners, or else one corner, has the potential 0. So has a conductor that goes on through two
+        sides whose fields differ by a factor: what charges it is left to the edge functions.
         """
         from scipy.sparse import coo_matrix
         from scipy.sparse.csgraph import breadth_first_order, connected_components
@@ -182,6 +216,11 @@ class Space:
         order = np.lexsort((-weight, part))
         zero = order[np.searchsorted(part[order], np.arange(parts))]
         zero = zero[weight[zero] > 0]
+        ends = self.cells[:, EDGES if self.shifted.any() else []].reshape(-1, 2)
+        ends = ends[self.shifted[ends[:, 0]] != self.shifted[ends[:, 1]]]
+        ends = np.sort(self.same[ends], axis=1)
+        through = np.unique(self.find_edges(ends)) if len(ends) else np.empty(0, dtype=np.int64)
+        zero = np.union1d(zero, name[self.edges[through[metal[through]], 0]])
         every = graph(np.concatenate([a, np.full(len(zero), count)]), np.concatenate([b, zero]), count + 1)
         before = breadth_first_order(every.tocsr(), count, directed=False)[1][:count]
         keys = np.minimum(a, b) * count + np.maximum(a, b)
@@ -209,7 +248,8 @@ class Space:
         on_edges.reshape(len(self.edges), -1)[metal] = potential[name[self.edges[metal, 0]]][:, None]
         if self.node_on_face and len(conductors):
             faces = self.find_faces(conductors)[1]
-            nodes[first - self.edge_count + len(on_edges):][faces] = potential[name[conductors[:, 0]]]
+            nodes[first - self.edge_count + len(on_edges):][faces] = potential[
+                name[self.same[conductors[:, 0]]]]
         nodes[:self.size][np.setdiff1d(np.arange(self.size), corners)] = -1
         free = np.nonzero(nodes == -2)[0]
         nodes[free] = len(reached) + np.arange(len(free))
@@ -218,10 +258,10 @@ class Space:
         equations[self.edge_count:] = nodes
         return equations
 
-    def interpolate(self, field, triangles: np.ndarray) -> np.ndarray:
+    def interpolate(self, field, triangles: np.ndarray, factors=(1, 1, 1)) -> np.ndarray:
         """The unknowns on triangles ``(n, 6)``, in the order of :meth:`along_triangles`, of a field given by
         a function of points ``(..., 3)`` that returns vectors ``(..., 3)``: its moments along the edges and
-        faces."""
+        faces. ``factors`` are those of :meth:`turns`."""
         x = self.nodes[triangles]
         corner = np.vstack([np.zeros(2), np.eye(2)])
         rows = []
@@ -233,7 +273,8 @@ class Space:
                 moved = np.einsum("nkd,sd,tkc->tnsc", slopes, along, x)
                 points = np.einsum("nk,tkc->tnc", values, x)
                 rows.append(np.einsum("mns,tnsc,tnc->tm", t, moved, field(points)))
-        return np.hstack(rows)
+        out = np.hstack(rows)
+        return out * self.turns(triangles, factors)[:, -out.shape[1]:].conj() if self.shifted.any() else out
 
 
 def gradients(rows: np.ndarray, order: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

@@ -23,6 +23,7 @@ which is what the equation needs. What no mode accounts for meets the wave imped
 
 from __future__ import annotations
 
+import math
 import warnings
 from dataclasses import dataclass
 
@@ -42,6 +43,8 @@ BELOW = 0.1
 SAME = 1e-3
 #: A sample of a field counts as one of the largest from this part of the largest
 LARGE = 0.9
+#: Modes whose b differ by less than this part are a pair that a port can turn
+PAIR = 0.01
 #: Modes that are looked for beyond the one of a port, to begin with
 MORE = 3
 
@@ -98,7 +101,8 @@ class Section:
 
     def __init__(self, space: Space, triangles: np.ndarray, axis: int, conducting: np.ndarray):
         self.space, self.axis, self.cells = space, axis, space.beside(triangles)
-        self.triangles, own = triangles, Space(space.nodes, triangles, space.order, potentials=True)
+        self.triangles, own = triangles, Space(
+            space.nodes, triangles, space.order, potentials=True, same=space.same)
         nodal, points = element(2, *own.kind).nodal, rule(2, space.order + 2)[0]
         w, at, slopes, values, curls = sampled(2, own.kind, space.order + 2)
         x = space.nodes[triangles]
@@ -161,9 +165,10 @@ class Section:
         return sparse.csc_matrix((small[use], (i[use], j[use])),
                                  shape=(int(rows.max()) + 1, int(columns.max()) + 1))
 
-    def modes(self, k: float, v: np.ndarray, e: np.ndarray, count: int) -> Modes:
+    def modes(self, k: float, v: np.ndarray, e: np.ndarray, count: int, near: float = 0.0) -> Modes:
         """The first ``count`` modes at the wave number ``k`` of empty space, with the inverse permeability
-        ``v`` and the permittivity ``e`` of every triangle, ``(triangles, 3, 3)``."""
+        ``v`` and the permittivity ``e`` of every triangle, ``(triangles, 3, 3)``. One that runs along the
+        surface of a metal may have a larger index than any medium: ``near`` is about that index."""
         z, others = self.axis, [a for a in range(3) if a != self.axis]
         for name, t in (("permittivity", e), ("permeability", v)):
             if np.abs(t[:, others, z]).max() > 1e-9 * np.abs(t).max():
@@ -186,7 +191,7 @@ class Section:
             """The integrals of the functions in ``parts`` times (E - grad f) v."""
             return parts[0] @ x - parts[1] @ inner.solve(G.T @ x) if holds else parts[0] @ x
         densest = np.max(np.abs(np.trace(e, axis1=1, axis2=2)) / np.abs(np.trace(v, axis1=1, axis2=2)))
-        start = -(1 + BELOW) * k * k * densest
+        start = -(1 + BELOW) * k * k * max(densest, near * near)
         whole, across = A - start * B, [B, G] if holds else [B]
         if holds:
             whole = sparse.bmat([[whole, start * G], [start * G.T, -start * D]])
@@ -260,11 +265,27 @@ class Section:
                     break
         return out
 
-    def enough(self, k: float, v: np.ndarray, e: np.ndarray, index: int) -> Modes:
+    def mixed(self, modes: Modes, first: int, angle: float) -> np.ndarray:
+        """How much of each mode is in the mixture of ``first`` and the next one whose electric field,
+        averaged over the cross-section, points along ``angle``: counted from the first of the two axes across
+        the guide, in the order x, y, z, towards the second."""
+        two, out = slice(first, first + 2), np.zeros(len(modes.b), dtype=np.complex128)
+        values = modes.fields[self.place][self.along][..., two]
+        mean = np.einsum("nimc,nir,nm->cr", self.only_edges, values, self.root, optimize=True)
+        mean, b = mean[[a for a in range(3) if a != self.axis]], modes.b[two]
+        if abs(b[1] - b[0]) > PAIR * abs(b[0]) or np.linalg.cond(mean) > 100.0:
+            raise ValueError(f"modes {first} and {first + 1} are no pair that can be turned: it takes two "
+                             "modes with the same index whose electric fields point in two directions, as "
+                             "TE11 of a round guide has them")
+        mix = np.linalg.solve(mean, [math.cos(angle), math.sin(angle)])
+        out[two] = mix / np.sqrt(mix @ mix)
+        return out if (mean @ out[two]).real @ [math.cos(angle), math.sin(angle)] > 0 else -out
+
+    def enough(self, k: float, v: np.ndarray, e: np.ndarray, index: int, near: float = 0.0) -> Modes:
         """The modes that a port for the mode ``index`` needs: all that propagate, and a few that fade."""
         count = index + 1 + MORE
         while True:
-            out = self.modes(k, v, e, min(count, self.size - 2))
+            out = self.modes(k, v, e, min(count, self.size - 2), near)
             if out.fades()[-1] or len(out.b) < count:
                 return out
             count *= 2

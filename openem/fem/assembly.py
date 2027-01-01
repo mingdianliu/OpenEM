@@ -162,16 +162,39 @@ class Layers:
     """Matched layers around a box: the coordinate beyond a side is stretched by
     ``1 + i strength (d / depth)^2`` at the distance d from it (W. C. Chew and W. H. Weedon, Microw. Opt.
     Technol. Lett. 7, 599 (1994)). A wave that crosses them, meets the wall behind them and comes back
-    is ``exp(-2 k strength depth / 3)`` of what it was, with its wave number k across the layers."""
+    is ``exp(-2 k strength depth / 3)`` of what it was, with its wave number k across the layers. Another
+    field, which dies away as exp(-q d) without them, does so faster with an imaginary part of the strength
+    below zero: to ``exp(2 q depth (imag / 3 - 1))`` of what it was."""
 
     low: np.ndarray
     high: np.ndarray
     depth: float
-    strength: float = 0.0
+    strength: complex = 0.0
 
     def __call__(self, points: np.ndarray) -> np.ndarray:
         beyond = np.maximum(np.maximum(self.low - points, points - self.high), 0.0)
         return 1 + 1j * self.strength * (beyond / self.depth) ** 2
+
+    def sources(self, of, k: float, curls, fields, xp=np) -> tuple:
+        """Two functions of points, as :func:`within` takes them, for what the tensors ``curls`` and
+        ``fields`` make of the curl of a wave and of the wave itself, which goes on along the stretched
+        coordinates."""
+        low, high = xp.asarray(self.low), xp.asarray(self.high)
+        curl, electric = of.curl(k, xp), of.electric(k, xp)
+
+        def at(x):
+            beyond = xp.maximum(x - high, 0.0) - xp.maximum(low - x, 0.0)
+            s = 1 + 1j * self.strength * (beyond / self.depth) ** 2
+            return x + (s - 1) * beyond / 3, s
+
+        def turning(x):
+            x, s = at(x)
+            return curl(x) @ curls * s
+
+        def driving(x):
+            x, s = at(x)
+            return electric(x) @ fields * s.prod(axis=-1, keepdims=True) / s
+        return turning, driving
 
 
 class Cells:
@@ -205,8 +228,11 @@ class Cells:
                 mine, straight = self.bodies[part], name == "flat"
                 c = coefficients(self.nodes[self.cells[part]], self.kind, k, v[mine], e[mine],
                                  straight=straight, stretch=layers if name == "matched" else None)
-                t = table(self.kind, straight)
-                yield part, c.real @ t + 1j * (c.imag @ t)
+                yield part, self.summed(c, table(self.kind, straight))
+
+    def summed(self, c: np.ndarray, t: np.ndarray) -> np.ndarray:
+        """The product of complex entries of the tensors with a table."""
+        return c.real @ t + 1j * (c.imag @ t)
 
     def values(self, *args) -> np.ndarray:
         """The entries of the matrix, with the arguments of :meth:`small`, and one more behind them that

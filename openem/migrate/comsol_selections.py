@@ -62,9 +62,11 @@ class Selections:
         #: selections by number, for the report: how many there were
         self.by_number = 0
         self.near = self.shape.sides()
+        #: how many parts of each dimension the model has; what the importer adds around them comes after
+        self.count = [len(self.shape.corners), *(len(self.shape.of(d)) for d in (1, 2, 3))]
 
     def all(self, dimension: int) -> set:
-        return set(range(len(self.shape.of(dimension)) if dimension else len(self.shape.corners)))
+        return set(range(self.count[dimension]))
 
     def faces_of(self, domains) -> set:
         rows = [self.shape.domains[i] for i in domains]
@@ -84,6 +86,8 @@ class Selections:
         if chosen is None or not chosen:
             return set(default or ())
         found = self._of(chosen, dimension)
+        if self.plane and dimension == 1:                    # of a drawing, the points that it has itself
+            return found
         return {j for i in found for j in self.plane.up[dimension][i]} if self.plane else found
 
     def _of(self, chosen: Chosen, dimension: int) -> set:

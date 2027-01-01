@@ -792,6 +792,7 @@ function renderMesh(fresh) {
   stats.replaceChildren();
   const row = (k, v) => stats.append(node("dt", { text: k }), node("dd", { text: v }));
   for (const b of $("solvers").children) b.classList.toggle("on", b.dataset.s === (r.solver || "fdtd"));
+  $("solvers").parentElement.classList.toggle("hide", !!pv.description.modes);      // no field is solved for
   $("show-grid").parentElement.classList.toggle("hide", !!r.solver);      // finite elements have no lines
   if (r.solver) {
     row(t("c.stat.solver"), t("c.stat.solver.v", { order: r.order }));
@@ -805,7 +806,7 @@ function renderMesh(fresh) {
     row(t("c.stat.cells"), `${r.cells.join(" × ")} = ${r.total_cells.toLocaleString()}  (${t("c.stat.withpml", { n: r.total_cells_with_absorber.toLocaleString() })})`);
     AX.split("").forEach((a, i) => row(t("c.stat.step", { a }), `${num(r.min_step[i], 3)} – ${num(r.max_step[i], 3)} ${unit}`));
     row(t("c.stat.ratio"), num(Math.max(...r.max_ratio), 3));
-    row(t("c.stat.time"), t("c.stat.time.v", { dt: num(r.time_step * 1e12, 3), n: r.time_steps.toLocaleString() }));
+    if (r.time_steps) row(t("c.stat.time"), t("c.stat.time.v", { dt: num(r.time_step * 1e12, 3), n: r.time_steps.toLocaleString() }));
   }
   if (r.runs > 1) row(t("c.stat.runs"), String(r.runs));
 
@@ -1335,7 +1336,9 @@ function fieldMap(fd, res) {
   const show = () => map.set(fd, +pick.value, res.objects || [], unit);
   pick.addEventListener("change", show);
   scales(); tell(null); show();
-  const fig = figure(t("c.res.field", { monitor: fd.monitor, axes: fd.axes }) + ofRun(fd), node("div", {}, canvas, read));
+  const mode = /^mode (\d+)$/.exec(fd.monitor === "modes" ? fd.run : "");     // of a cross-section
+  const fig = figure(mode ? t("c.res.modes.field", { n: mode[1], axes: fd.axes })
+    : t("c.res.field", { monitor: fd.monitor, axes: fd.axes }) + ofRun(fd), node("div", {}, canvas, read));
   fig.insertBefore(controls, fig.lastChild);
   return fig;
 }
@@ -1361,7 +1364,7 @@ function renderResults() {
       : t("c.run.running", { phase: stt.phase || "", s });
   }
   else if (stt.state === "error") { status.textContent = t("c.run.error", { error: stt.error }); status.classList.add("bad"); }
-  else status.textContent = t((stt.time_steps === 0 ? "c.run.done.fem" : "c.run.done") + (stt.where === "node" ? ".node" : ""), { cells: (stt.cells || 0).toLocaleString(), steps: (stt.time_steps || 0).toLocaleString(), s: stt.seconds });
+  else status.textContent = t((stt.time_steps !== 0 ? "c.run.done" : d.results && d.results.modes ? "c.run.done.modes" : "c.run.done.fem") + (stt.where === "node" ? ".node" : ""), { cells: (stt.cells || 0).toLocaleString(), steps: (stt.time_steps || 0).toLocaleString(), s: stt.seconds });
   if (stt.state !== "done" || !d.results) return;
 
   const res = d.results, plots = node("div", { class: "plots" });
@@ -1425,6 +1428,7 @@ function renderResults() {
   }
   for (const dd of res.diffraction || []) out.append(orders(dd));
   if (res.rings) out.append(rings(res.rings));
+  if (res.modes) out.append(guided(res.modes));
   for (const fl of res.flux) {
     const fu = freqUnit(Math.max(...fl.freq));
     const c = chart([{ x: fl.freq.map((f) => f / fu.scale), y: fl.value, color: "--s1" }], t("c.res.freq", { unit: fu.name }), t("c.res.flux"),
@@ -1449,7 +1453,7 @@ function renderResults() {
 function orders(dd) {
   const fu = freqUnit(Math.max(...dd.freq)), x = dd.freq.map((f) => f / fu.scale), colors = ["--s1", "--s2", "--s3", "--s4"];
   const share = t(dd.share_of === "port" ? "c.res.share.port" : "c.res.share.wave");
-  const rows = dd.orders.map((o, i) => ({ o, power: dd.power[i], angle: dd.angle[i], top: Math.max(...dd.power[i]) }))
+  const rows = dd.orders.map((o, i) => ({ o, power: dd.power[i], angle: dd.angle[i], right: dd.right ? dd.right[i] : null, top: Math.max(...dd.power[i]) }))
     .sort((p, q) => q.top - p.top);
   const box = node("div", {});
   if (x.length > 1) {
@@ -1466,11 +1470,12 @@ function orders(dd) {
   };
   const travels = (r) => x.filter((_, k) => r.angle[k] !== null);
   box.append(node("div", { class: "tablewrap" }, node("table", {},
-    node("thead", {}, node("tr", {}, ...[t("c.res.order", { axes: dd.axes.split("").join(", ") }), t("c.res.order.f", { unit: fu.name }), t("c.res.order.angle"), share].map((text) => node("th", { text })))),
+    node("thead", {}, node("tr", {}, ...[t("c.res.order", { axes: dd.axes.split("").join(", ") }), t("c.res.order.f", { unit: fu.name }), t("c.res.order.angle"), share, ...(dd.right ? [t("c.res.order.right"), t("c.res.order.left")] : [])].map((text) => node("th", { text })))),
     node("tbody", {}, ...rows.slice(0, 40).map((r) => node("tr", {},
       node("td", { text: `(${r.o[0]}, ${r.o[1]})` }), node("td", { text: range(travels(r), 5, "") }),
       node("td", { text: range(r.angle, 4, "°") }),
-      node("td", { text: range(r.power.filter((_, k) => r.angle[k] !== null), 4, "") })))))));
+      ...[r.power, ...(r.right ? [r.right, r.power.map((p, k) => p - r.right[k])] : [])].map((v) =>
+        node("td", { text: range(v.filter((_, k) => r.angle[k] !== null), 4, "") }))))))));
   const lgd = x.length > 1 ? legend(rows.slice(0, 8).map((r, i) => [`(${r.o[0]}, ${r.o[1]})`, colors[i % 4]])) : null;
   return figure(t("c.res.orders", { monitor: dd.monitor }) + ofRun(dd), box, lgd);
 }
@@ -1487,6 +1492,29 @@ function rings(list) {
       node("td", { text: r.quality_factor === null ? t("c.res.rings.lossless") : num(r.quality_factor, 4) }),
       node("td", { text: num(r.strength, 2) })))))),
   list.every((r) => r.sure) ? null : node("p", { class: "note", text: t("c.res.rings.unsure") }));
+}
+
+/** The modes of a cross-section: their numbers at the middle of the band, and the indices over it. */
+function guided(found) {
+  const k = Math.floor(found.freq.length / 2), fu = freqUnit(Math.max(...found.freq));
+  const share = `share_of_e_along_${found.axes[0]}`, line = found.modes.some((m) => m.impedance_ohm);
+  const heads = [t("c.res.modes.mode"), t("c.res.modes.index"), t("c.res.modes.group"), t("c.res.modes.loss"),
+    t("c.res.modes.share", { axis: found.axes[0] }), t("c.res.modes.area", { unit: `${found.unit}²` }),
+    ...(line ? [t("c.res.modes.impedance")] : [])];
+  const cell = (v, digits) => node("td", { text: v === null || v === undefined ? "–" : num(v, digits) });
+  const table = node("div", { class: "tablewrap" }, node("table", {},
+    node("thead", {}, node("tr", {}, ...heads.map((text) => node("th", { text })))),
+    node("tbody", {}, ...found.modes.map((m, i) => node("tr", {},
+      node("td", { text: String(i) }), cell(m.index[k], 6), cell(m.group_index[k], 5), cell(m.loss_db_per_m[k], 3),
+      cell(m[share][k], 2), cell(m.area[k], 4), ...(line ? [cell(m.impedance_ohm && m.impedance_ohm[k], 4)] : []))))));
+  const title = t("c.res.modes", { f: num(found.freq[k] / fu.scale, 5), unit: fu.name });
+  const ends = found.modes.map((m) => [Math.min(...m.index), Math.max(...m.index)]);
+  if (ends.every(([low, high]) => high - low < 1e-3 * high)) return figure(title, table);      // a flat line
+  const colors = ["--s1", "--s2", "--s3", "--s4"], x = found.freq.map((f) => f / fu.scale);
+  const c = chart(found.modes.map((m, i) => ({ x, y: m.index, color: colors[i % 4] })),
+    t("c.res.freq", { unit: fu.name }), t("c.res.modes.index"), undefined, { x: fu.name });
+  return figure(title, node("div", {}, table, c.svg),
+    legend(found.modes.slice(0, 8).map((_, i) => [String(i), colors[i % 4]])));
 }
 
 const isLive = () => !!S.runData && ["queued", "running"].includes(S.runData.status.state);

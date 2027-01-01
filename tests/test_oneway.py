@@ -253,3 +253,149 @@ def test_where_a_plane_is_made_one_that_gives_no_power(tmp_path, capsys):
                                            freq_spec=1.1 * np.sqrt(2) * em.C_0 / 24e3)
     tm = scene.from_simulation(sim.updated_copy(internal_absorbers=[part.updated_copy(boundary_spec=edge)]))
     assert layer not in tm.pec_ez and "can grow without end" in capsys.readouterr().out
+
+
+MM = 1e3
+#: A little above the cut-off of TE11 in a tube of 8 mm of radius, in Hz
+F_TUBE = 1.3 * 1.8412 * em.C_0 / (2 * np.pi * 8 * MM)
+
+
+def _tube(wall: float, x: float = 0.0, low: float = -em.inf, high: float = em.inf, pin: float = 0.0) -> list:
+    """A tube of 8 mm of radius along z, with a wire of the radius ``pin`` in it or none."""
+    middle, length = (0.0, em.inf) if np.isinf(high) else (MM * (low + high) / 2, MM * (high - low))
+    return [em.Structure(medium=medium, geometry=em.Cylinder(
+                center=(MM * x, 0, middle), radius=MM * r, length=length, axis=2))
+            for r, medium in ((8 + wall, em.PECMedium()), (8, em.Medium()), (pin, em.PECMedium())) if r]
+
+
+def _in_a_window(bodies: list, size=(20.0, 20.0), symmetry=(0, 0, 0), index: float = 0.64) -> em.Simulation:
+    """Guides along z that end in the domain at a plane of this size, which they may be smaller than."""
+    window = dict(size=(MM * size[0], MM * size[1], 0))
+    spec = em.ModeSpec(num_modes=1, target_neff=index)
+    edge = em.ModeABCBoundary(plane=em.Box(center=(0, 0, 0), **window), mode_spec=spec, freq_spec=F_TUBE)
+    return em.Simulation(
+        size=(60 * MM, 40 * MM, 24 * MM), run_time=1e-9, structures=bodies, symmetry=symmetry,
+        sources=[em.ModeSource(center=(0, 0, -4 * MM), direction="+", mode_spec=spec, mode_index=0,
+                               source_time=em.GaussianPulse(freq0=F_TUBE, fwidth=F_TUBE / 10), **window)],
+        internal_absorbers=[em.InternalAbsorber(center=(0, 0, -8 * MM), direction="-", boundary_spec=edge,
+                                                **window)],
+        subpixel=em.SubpixelSpec(pec=em.PECConformal()), attrs={"openem": {"conformal": True}},
+        grid_spec=em.GridSpec.uniform(MM), boundary_spec=em.BoundarySpec.all_sides(em.PML()))
+
+
+def _closed(sim, monkeypatch) -> tuple:
+    """The conductors of a scene with the rule for the parts of a plane and without it, and where the two
+    differ: ``(with, without, {component: places in the grid})``."""
+    from openem.scene import build, oneway
+    with_it = build.from_simulation(sim)
+    with monkeypatch.context() as m:
+        m.setattr(oneway, "_without_power", lambda *a: {})
+        without = build.from_simulation(sim)
+    shape = with_it.grid.shape
+    more = {c: np.array(np.unravel_index(np.setdiff1d(getattr(with_it, f"pec_{c}"), getattr(
+        without, f"pec_{c}")), shape)).T for c in ("ex", "ey", "ez")}
+    assert all(np.isin(getattr(without, f"pec_{c}"), getattr(with_it, f"pec_{c}")).all() for c in more)
+    return with_it, without, more
+
+
+@pytest.mark.parametrize("bodies, size, index", [
+    (_tube(8), (20, 20), 0.64),                                          # the corners end inside the wall
+    ([em.Structure(geometry=em.Box(size=(MM * 4, MM * 4, em.inf)), medium=em.Medium(permittivity=9))],
+     (20, 20), 2.0),                                                     # no walls at all
+    ([em.Structure(geometry=em.Box(center=(0, y * MM, 0), size=(x, MM * h, em.inf)), medium=em.PECMedium())
+      for x, y, h in ((em.inf, -9, 4), (MM * 4, -3.5, 1))], (20, 16), 1.0)])    # a strip over its ground
+def test_a_plane_with_one_part_stays_as_it_is(bodies, size, index, monkeypatch):
+    with_it, without, more = _closed(_in_a_window(bodies, size, index=index), monkeypatch)
+    for c, places in more.items():
+        assert not places.size and np.array_equal(getattr(with_it, f"pec_{c}"), getattr(without, f"pec_{c}"))
+
+
+@pytest.mark.parametrize("symmetry", [(0, 0, 0), (-1, 1, 0)])
+def test_the_corners_of_a_plane_outside_its_tube_are_closed(symmetry, monkeypatch):
+    from openem import oneway as stepped
+    from openem.scene import build, oneway
+    sim = _in_a_window(_tube(3), (20, 20), symmetry)
+    scene, _, more = _closed(sim, monkeypatch)
+    assert not more["ez"].size and len(more["ex"]) == len(more["ey"]) > 40
+    x, y, z = (0.5 * (a.edges[1:] + a.edges[:-1]) * 1e3 for a in scene.grid.axes)          # in mm
+    for c in ("ex", "ey"):
+        i, j, k = more[c].T
+        assert np.unique(k).size == 1 and abs(z[k[0]] + 8) < 1
+        assert np.hypot(np.abs(x[i]), np.abs(y[j])).min() > 10 and np.abs([x[i], y[j]]).max() < 11
+    _no_field_of_the_mode(sim, scene.grid, more)
+    # the plane leaves them alone, and the values that it steps are those inside the tube
+    table, size = stepped.table(scene), int(np.prod(scene.grid.shape))
+    i, j, _ = np.unravel_index(table.at % size, scene.grid.shape)
+    ends = [[x[n] for x in q] for q, n in (((x, scene.grid.axes[0].edges * 1e3), i),
+                                           ((y, scene.grid.axes[1].edges * 1e3), j))]
+    r = np.hypot(np.where(table.comp == 0, *ends[0]), np.where(table.comp == 1, *ends[1]))
+    assert r.size > 100 and r.max() < 9
+    # what it does to a mode without a field along the guide stays inside as well
+    monkeypatch.setattr(oneway, "_uneven", lambda *a: True)
+    repaired = build.from_simulation(sim).pec_ez
+    i, j, k = np.unravel_index(np.setdiff1d(repaired, scene.pec_ez), scene.grid.shape)
+    x, y = (a.edges * 1e3 for a in scene.grid.axes[:2])
+    assert i.size > 40 and np.unique(k).size == 1 and np.hypot(x[i], y[j]).max() <= 8 + 1e-9
+
+
+def _no_field_of_the_mode(sim, grid, more: dict) -> None:
+    """The mode of the port has none in the parts that are closed, so its source and its monitor, which weigh
+    with it, see the same parts as the plane."""
+    from openem.scene import guided
+    spec = sim.internal_absorbers[0].boundary_spec
+    this = guided.cut(sim, grid, spec.plane)
+    mode = guided.solve(this, spec.mode_spec, F_TUBE)
+    first = [lo for lo, _ in this.section.whole]
+    for d, c in enumerate(("ex", "ey")):
+        field = np.abs(mode.E[d, ..., 0])
+        i, j = (more[c][:, k] - first[k] for k in (0, 1))
+        inside = (i >= 0) & (i < field.shape[0]) & (j >= 0) & (j < field.shape[1])
+        assert inside.any() and field[i[inside], j[inside]].max() < 1e-9 * field.max()
+
+
+def test_two_cables_in_one_plane_both_keep_it(monkeypatch):
+    """With one mode on both: what lies between and around them is closed, and nothing in them."""
+    sim = _in_a_window(_tube(3, 13, pin=2) + _tube(3, -13, pin=2), (50, 24), (1, 0, 0), index=1.0)
+    scene, _, more = _closed(sim, monkeypatch)
+    x, y, _ = (0.5 * (a.edges[1:] + a.edges[:-1]) * 1e3 for a in scene.grid.axes)
+    for c in ("ex", "ey"):
+        i, j, _ = more[c].T
+        assert i.size > 100 and np.hypot(np.abs(x[i]) - 13, y[j]).min() > 10
+    _no_field_of_the_mode(sim, scene.grid, more)
+
+
+def _sent_back(wall: float, monkeypatch, opened: bool, uneven: bool) -> complex:
+    """S11 of a closed wave port at the foot of a tube, whose other end is open or has a plate with a hole and
+    a metal end behind it."""
+    from openem import rf
+    from openem.scene import oneway
+    monkeypatch.setattr(oneway, "_uneven", lambda *a: uneven)
+    disc = dict(axis=2, radius=MM * (8 + wall))
+    bodies = _tube(wall, low=-12, high=8) + [em.Structure(medium=em.PECMedium(), geometry=em.Cylinder(
+        center=(0, 0, -8 * MM), length=8 * MM, **disc))]
+    if not opened:
+        bodies += [em.Structure(geometry=em.Cylinder(center=(0, 0, 5.5 * MM), length=MM, **disc),
+                                medium=em.PECMedium()),
+                   em.Structure(medium=em.Medium(), geometry=em.Cylinder(
+                       center=(0, 0, 5.5 * MM), length=MM, axis=2, radius=4 * MM)),
+                   em.Structure(geometry=em.Cylinder(center=(0, 0, 9 * MM), length=2 * MM, **disc),
+                                medium=em.PECMedium())]
+    sim = em.Simulation(
+        size=(40 * MM, 40 * MM, 40 * MM), run_time=3e-9, shutoff=1e-9, structures=bodies, symmetry=(-1, 1, 0),
+        subpixel=em.SubpixelSpec(pec=em.PECConformal()), attrs={"openem": {"conformal": True}},
+        grid_spec=em.GridSpec.uniform(MM), boundary_spec=em.BoundarySpec.all_sides(em.PML()))
+    port = rf.WavePort(name="1", center=(0, 0, -4 * MM), size=(20 * MM, 20 * MM, 0), direction="+",
+                       closed=True)
+    data = rf.solve(sim, [port], [F_TUBE], verbose=False)
+    return complex(np.squeeze(data.s_param("1", "1")))
+
+
+def test_a_closed_port_sees_nothing_outside_its_tube(monkeypatch):
+    """Square ports around round tubes: how thick the wall is does not matter where nothing leaves the tube.
+    Where something does, the two kinds of plane give the same but for the waves below their cut-off that
+    reach from one to where S11 is read, 2.5e-5 also behind a thick wall; what a plane in the open did to
+    the field around the tube was 2.1e-3."""
+    thin, thick = (_sent_back(wall, monkeypatch, False, False) for wall in (3, 8))
+    assert abs(thin) > 0.9 and abs(thin - thick) < 1e-6
+    one, other = (_sent_back(3, monkeypatch, True, uneven) for uneven in (False, True))
+    assert 0.05 < abs(one) < 0.9 and abs(one - other) < 5e-5

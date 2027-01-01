@@ -22,13 +22,16 @@ class Pattern:
         groups: Arrays ``(n, m)`` with the equations that one small matrix each joins; -1 for none.
         size: The number of equations.
         xp: The array library, numpy or cupy.
+        mirrored: Whether the lower half has entries of its own, at the mirrored places: the values of a
+            matrix are then those of the upper half with those of the lower one behind them, each in the
+            order of the upper one (:meth:`add_turned`).
 
     Attributes:
         start, columns: The rows of the matrix, as in :class:`scipy.sparse.csr_matrix`.
     """
 
-    def __init__(self, groups, size: int, xp=np):
-        self.size, self.xp, self.whole = size, xp, None
+    def __init__(self, groups, size: int, xp=np, mirrored: bool = False):
+        self.size, self.xp, self.mirrored, self._whole = size, xp, mirrored, None
         keys = xp.zeros(0, dtype=np.int64)
         for rows in groups:
             i, j = np.triu_indices(rows.shape[1])
@@ -64,21 +67,46 @@ class Pattern:
         a, b = rows[:, i], rows[:, j]
         self.add(values, a, b, np.where((a == b) & (i != j), 2, 1) * small)
 
+    def add_turned(self, upper, lower, rows, small, turns) -> None:
+        """What changes in both halves, each with one entry more than it has, when small matrices as in
+        :meth:`add_small` have unknowns that are ``turns`` ``(n, m)``, numbers of size 1, times those of the
+        equations ``rows``, and sources that are the same conjugate numbers times what they were."""
+        i, j = np.triu_indices(rows.shape[1])
+        a, b, change = rows[:, i], rows[:, j], turns[:, i].conj() * turns[:, j] - 1
+        which, pair = np.nonzero(change)
+        a, b, small, change = (x[which, pair] for x in (a, b, small, change))
+        change = np.where(a <= b, change, change.conj())      # of the row with the smaller number
+        for half, factor in ((upper, change), (lower, change.conj())):
+            self.add(half, a, b, small * np.where(a == b, 2 * change.real, factor))
+
+    def whole(self) -> tuple:
+        """Both halves by rows: the place of every entry among the values, its column, and the starts of the
+        rows."""
+        if self._whole is None:
+            xp, rows = self.xp, self.keys // self.size
+            off = xp.nonzero(rows != self.columns)[0]
+            a = xp.concatenate([rows, self.columns[off]])
+            b = xp.concatenate([self.columns, rows[off]])
+            order = xp.argsort(a * self.size + b)
+            source = xp.concatenate([xp.arange(len(rows)), off + len(rows) * self.mirrored])
+            self._whole = source[order], b[order].astype(np.int32), xp.searchsorted(
+                a[order], xp.arange(self.size + 1)).astype(np.int32)
+        return self._whole
+
+    def scaled(self, values) -> tuple:
+        """Factors for the rows and columns that bring the entries of the matrix to about 1, and its entries
+        with them."""
+        rows, halves = self.keys // self.size, values.reshape(1 + self.mirrored, -1)
+        scale = scales(rows, self.columns, self.xp.abs(halves).max(axis=0), self.size, self.xp)
+        return scale, (halves * (scale[rows] * scale[self.columns])).ravel()
+
     def product(self, values):
         """The function that multiplies the whole matrix with ``(size, n)``."""
         if self.xp is np:
             from scipy import sparse as of
         else:
             from cupyx.scipy import sparse as of
-        if self.whole is None:                # both halves: a product with a transposed matrix is slow
-            rows = self.keys // self.size
-            off = self.xp.nonzero(rows != self.columns)[0]
-            a = self.xp.concatenate([rows, self.columns[off]])
-            b = self.xp.concatenate([self.columns, rows[off]])
-            order = self.xp.argsort(a * self.size + b)
-            self.whole = (self.xp.concatenate([self.xp.arange(len(rows)), off])[order], b[order],
-                          self.xp.searchsorted(a[order], self.xp.arange(self.size + 1)))
-        source, columns, start = self.whole
+        source, columns, start = self.whole()        # a product with a transposed matrix is slow
         whole = of.csr_matrix((values[source], columns, start), shape=(self.size, self.size))
         return lambda x: whole @ x
 
@@ -216,17 +244,12 @@ class SuperLU:
 
     def __init__(self, pattern: Pattern):
         self.pattern, self.residual, self.solves = pattern, 0.0, 0
-        rows = np.repeat(np.arange(pattern.size), np.diff(pattern.start))
-        off = np.nonzero(rows != pattern.columns)[0]
-        here = np.concatenate([np.arange(len(rows)), off])
-        full = sparse.csc_matrix((here + 1.0, (np.concatenate([rows, pattern.columns[off]]),
-                                              np.concatenate([pattern.columns, rows[off]]))),
-                                 shape=(pattern.size, pattern.size))
-        self.rows, self.full, self.source = rows, full, full.data.astype(np.int64) - 1
+        source, columns, start = pattern.whole()
+        self.full = sparse.csr_matrix((source + 1.0, columns, start), shape=(pattern.size,) * 2).tocsc()
+        self.source = self.full.data.astype(np.int64) - 1
 
     def factor(self, values) -> None:
-        full, self.scale = self.full, scales(self.rows, self.pattern.columns, values, self.pattern.size, np)
-        values = values * self.scale[self.rows] * self.scale[self.pattern.columns]
+        full, (self.scale, values) = self.full, self.pattern.scaled(values)
         self.times = self.pattern.product(values)
         matrix = sparse.csc_matrix((values[self.source], full.indices, full.indptr), shape=full.shape)
         self.factors = linalg.splu(matrix, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,

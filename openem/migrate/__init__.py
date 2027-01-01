@@ -17,7 +17,7 @@ A study over frequencies becomes a run that is driven through the ports, and a s
 that asks for the resonances, which the ports only load.
 
 A project does not hold the bodies that it imports or takes from a library, and some features are not drawn
-here, such as a sweep or a helix. ``shapes`` brings them as STEP files, one for what a feature leaves or one for
+here. ``shapes`` brings them as STEP files, one for what a feature leaves or one for
 the whole finished geometry. An imported file is also looked for beside the project, under its own name.
 
 The whole geometry can also come as the mesh that COMSOL exports as text (``.mphtxt``). Any COMSOL writes that
@@ -52,7 +52,7 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None,
     domains by COMSOL's own numbers, which ``comsol_numbers.java`` beside this file writes there; without it
     they are found by a rule. ``shapes``: STEP files by the tag of a feature of the geometry, each with
     what that feature leaves, for bodies that the project does not hold (imported ones, parts of a library) or
-    that are not drawn here (a sweep, a helix); ``{"geometry": file}`` brings the whole finished geometry, as a
+    that are not drawn here; ``{"geometry": file}`` brings the whole finished geometry, as a
     STEP file or as the exported mesh (``.mphtxt``).
 
     Of an HFSS design ``study`` counts the solution setups, and ``materials`` gives the properties of

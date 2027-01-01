@@ -185,7 +185,7 @@ def sma_connectorized_gcpw(out, fine: float = 1.0) -> dict:
             "objects": objects, "ports": ports, "drive": "1",
             "domain": {"center": [26, 15, 10], "size": [68, 40, 20]},
             "boundaries": {"x": "pml", "y": "pml", "z": ["pec", "pml"]}, "run": {"time": 2e-8},
-            "mesh": {"cells_per_wavelength": 20, "conformal": True, "min_cells": {
+            "mesh": {"cells_per_wavelength": 60, "conformal": True, "min_cells": {
                 "substrate": many((0, 0, 5), fine), "strip": many((0, 9, 0), fine)},
                 "max_step": {"filling": (np.array([0.5, 0.2, 0.2]) / fine).tolist(),
                              "flange": (np.array([0.5, 0.5, 0.5]) / fine).tolist(),

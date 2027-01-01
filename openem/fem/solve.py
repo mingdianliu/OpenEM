@@ -17,11 +17,11 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from openem.cpml import ETA_0
-from openem.em.constants import C_0
-from openem.em.data import FieldData, FluxData, SimulationData
-from openem.em import FluxDataArray, ScalarFieldDataArray
+from openem.em.constants import C_0, EPSILON_0
+from openem.em.data import (DiffractionData, DiffractionDataArray, FieldData, FluxData, FluxDataArray,
+                            ScalarFieldDataArray, SimulationData)
 from openem.em.grid import GridSpec
-from openem.em.monitor import AbstractFieldProjectionMonitor, FieldMonitor, FluxMonitor
+from openem.em.monitor import AbstractFieldProjectionMonitor, DiffractionMonitor, FieldMonitor, FluxMonitor
 from openem.em.source import TFSF, FixedInPlaneKSpec, PlaneWave
 from openem.em.lumped import CoaxialLumpedResistor, LinearLumpedElement
 from openem.fem import mesh as meshing
@@ -46,6 +46,12 @@ SMALL = 5e-2
 #: What a matched layer may send back of a wave that meets it straight on, as a part of its field, if it were
 #: not for the size of the elements
 REFLECTION = 1e-5
+#: The smallest part of its wave number that a wave has across the matched layers they are made for
+GRAZING = 0.25
+#: How much of the damping of a wave the matched layers add to what dies away by itself between periodic
+#: sides. More makes the waves in the layers too short for the elements there: on gratings the error was least
+#: with a quarter to a half
+SLOWER = 0.25
 
 
 # --- where the fields are wanted -----------------------------------------------------------------
@@ -170,7 +176,63 @@ def _projection_plan(sim, mon, samples: _Samples, shortest: float):
     return data
 
 
-def _plans(sim, samples: _Samples, freqs) -> list:
+def _diffraction_plan(sim, mon, samples: _Samples, shortest: float, medium, wave):
+    """The plane waves that leave a cell between periodic sides through a plane, by the integrals over the
+    plane of the fields along it. Of each the part that travels towards ``normal_dir`` is told from the other
+    by its magnetic field."""
+    axis = mon.size.index(0)
+    first, second = (a for a in range(3) if a != axis)
+    if any(meshing._sides(sim)[a] != ["periodic", "periodic"] for a in (first, second)):
+        raise NotImplementedError(f"diffraction monitor {mon.name!r} needs periodic sides along "
+                                  f"{'xyz'[first]} and {'xyz'[second]}")
+    low, high = _edges(sim)
+    rules = [(mon.center[a:a + 1], [1.0]) if a == axis else _gauss(low[a], high[a], PATCH * shortest)
+             for a in range(3)]
+    if medium.is_magnetic:
+        raise NotImplementedError(f"diffraction monitor {mon.name!r} lies in a medium with a permeability: "
+                                  "move it out of there")
+    at, shape = samples.grid(*(r[0] for r in rules))
+    way = 1.0 if mon.normal_dir == "+" else -1.0
+    handed = -way if axis == 1 else way                    # of the two axes and the way the waves go
+    freqs, size = [float(f) for f in mon.freqs], [sim.size[a] for a in (first, second)]
+    found = [_Orders(sim, axis, f, medium, wave) for f in freqs]
+    numbers = [np.unique(np.concatenate([o.numbers[n] for o in found])) for n in (0, 1)]
+
+    def waves_of(o: _Orders, fields):
+        """The fields of the orders at one frequency: along p, away from the normal, and along q, across it,
+        both in the plane, where a wave has E_p = Z_p H_q and E_q = -Z_q H_p."""
+        flat = np.moveaxis(fields.reshape(*shape, 6), axis, 0)[0]
+        sums = [np.exp(-1j * np.outer(k, rules[a][0] - mon.center[a])) * rules[a][1] / sim.size[a]
+                for a, k in ((first, o.first[:, 0]), (second, o.second[0]))]
+        e1, e2, h1, h2 = (sums[0] @ flat[..., c] @ sums[1].T for c in (first, second, 3 + first, 3 + second))
+        across = np.hypot(o.first, o.second)
+        one = np.where(across > 0, across, 1.0)
+        cos, sin = np.where(across > 0, o.first / one, 1.0), o.second / one
+        steep = np.where(o.travels, o.along, o.k) / o.k                     # the cosine with the normal
+        z = handed * ETA_0 / o.index
+        p = (cos * e1 + sin * e2 + z * steep * (cos * h2 - sin * h1)) / 2
+        q = (cos * e2 - sin * e1 - z / steep * (cos * h1 + sin * h2)) / 2
+        return p * o.travels, q * o.travels * steep, z
+
+    def data(fields):
+        made = np.zeros((4, *(len(n) for n in numbers), len(freqs)), dtype=np.complex128)
+        for n, o in enumerate(found):
+            p, q, z = waves_of(o, fields[n, at])
+            place = np.ix_(*(np.searchsorted(every, some) for every, some in zip(numbers, o.numbers)))
+            for part, values in zip(made, (p, q, -q / z, p / z)):
+                # the square is a power, and for the waves towards - the sign is the other one
+                part[..., n][place] = way * math.sqrt(size[0] * size[1]) * values
+        turns = [np.array([o.turns[n] for o in found]) for n in (0, 1)]
+        coords = dict(orders_x=numbers[0], orders_y=numbers[1], f=freqs)
+        return DiffractionData(
+            monitor=mon, sim_size=tuple(size), medium=medium,
+            bloch_vecs=tuple(float(t[0]) if np.all(t == t[0]) else t for t in turns),
+            **{name: DiffractionDataArray(values, coords=coords) for name, values in zip(
+                ("Etheta", "Ephi", "Htheta", "Hphi", "Er", "Hr"), (*made, 0 * made[0], 0 * made[0]))})
+    return data
+
+
+def _plans(sim, samples: _Samples, freqs, wave=None) -> list:
     """``[(monitor, function that makes its data), ...]``."""
     plans = []
     for mon in sim.monitors:
@@ -181,18 +243,20 @@ def _plans(sim, samples: _Samples, freqs) -> list:
         if isinstance(mon, FieldMonitor):
             plans.append((mon, _field_plan(sim, mon, samples)))
             continue
-        if not isinstance(mon, (FluxMonitor, AbstractFieldProjectionMonitor)):
+        if not isinstance(mon, (FluxMonitor, AbstractFieldProjectionMonitor, DiffractionMonitor)):
             raise NotImplementedError(f"openem.fem has no {type(mon).__name__} (monitor {mon.name!r}): "
-                                      "it takes field, flux and field projection monitors")
+                                      "it takes field, flux, diffraction and field projection monitors")
         medium = sim.medium
         try:
             medium = sim.monitor_medium(mon)
         except ValueError:                # it meets several: the densest sets the samples
             medium = max(sim.scene.mediums, key=lambda m: 0.0 if meshing.kind(m) != "solid" else
-                         abs(complex(m.eps_model(float(freqs[-1])))))
-        index = 1.0 if meshing.kind(medium) != "solid" else abs(
-            np.sqrt(complex(medium.eps_model(float(freqs[-1])))))
+                         meshing.index_of(m, float(freqs[-1])))
+        index = 1.0 if meshing.kind(medium) != "solid" else meshing.index_of(medium, float(freqs[-1]))
         shortest = C_0 / freqs[-1] / max(index, 1.0)
+        if isinstance(mon, DiffractionMonitor):
+            plans.append((mon, _diffraction_plan(sim, mon, samples, shortest, medium, wave)))
+            continue
         plan = _flux_plan if isinstance(mon, FluxMonitor) else _projection_plan
         plans.append((mon, plan(sim, mon, samples, shortest)))
     return plans
@@ -202,8 +266,8 @@ def _plans(sim, samples: _Samples, freqs) -> list:
 
 @dataclass
 class _Wave:
-    """A plane wave: per frequency the unit vectors along its way and its electric field, and the field
-    (V/um) at the centre of the domain."""
+    """A plane wave: per frequency the unit vector along its way, its electric field for a source of the
+    strength 1, and the strength (V/um) at the centre of the domain."""
 
     source: object
     index: float
@@ -212,12 +276,19 @@ class _Wave:
     strength: dict
 
     def outside(self, points) -> np.ndarray:
-        """Which points lie outside the box of a TFSF source, where only what is scattered is wanted."""
+        """Which points lie outside the box of a TFSF source or behind the plane of another one, where only
+        what is scattered is wanted."""
         if not isinstance(self.source, TFSF):
-            return np.zeros(len(points), dtype=bool)
+            axis = self.source.injection_axis
+            ahead = (points[:, axis] - self.source.center[axis]) * (1 if self.source.direction == "+" else -1)
+            return ahead < -1e-9 * np.abs(ahead).max(initial=0.0)
         low, high = (np.array(b) for b in self.source.bounds)
         slack = 1e-9 * np.max(np.where(np.isfinite(high - low), high - low, 0))
         return np.any((points < low - slack) | (points > high + slack), axis=1)
+
+    def turns(self, freq: float, axis: int, sim) -> float:
+        """The phase in turns that the wave gains over the length of the domain along an axis."""
+        return freq * self.index / C_0 * self.direction[freq][axis] * sim.size[axis]
 
     def fields(self, points, centre, freq: float) -> np.ndarray:
         """The six components of the wave at points in um, ``(n, 6)``."""
@@ -241,17 +312,27 @@ def _at(src, freq: float):
 
 
 def _wave(sim, freqs) -> _Wave:
-    """The only source of a simulation, as the plane wave it is."""
-    if len(sim.sources) != 1 or not isinstance(sim.sources[0], (PlaneWave, TFSF)):
+    """The only source of a simulation, as the plane wave it is, or several that are parts of one wave, such
+    as the two fields of a wave that turns. The results are for the pulse of the first one."""
+    if not sim.sources or not all(isinstance(s, (PlaneWave, TFSF)) for s in sim.sources):
         raise NotImplementedError("without ports openem.fem needs one source, a PlaneWave or a TFSF, "
                                   f"and the simulation has {[type(s).__name__ for s in sim.sources]}")
     if sim.normalize_index is None:
         raise NotImplementedError("with normalize_index=None the results hold the spectrum of the pulse, "
                                   "which openem.fem does not have: leave normalize_index at 0")
     src = sim.sources[0]
-    if any("shell" not in row or row[0] != row[1] for row in meshing._sides(sim)):
-        raise NotImplementedError("openem.fem sends a plane wave through open space only: all sides "
-                                  "must absorb")
+
+    def bare(s):
+        return s.updated_copy(name=None, pol_angle=0, source_time=s.source_time.updated_copy(
+            amplitude=1, phase=0))
+    if any(type(s) is not type(src) or bare(s) != bare(src) for s in sim.sources[1:]):
+        raise NotImplementedError("openem.fem takes one plane wave at a time: several sources may differ in "
+                                  "the direction of the field and the amplitude and phase of the pulse only")
+    shares = [s.source_time.amplitude / src.source_time.amplitude * np.exp(
+        1j * (s.source_time.phase - src.source_time.phase)) for s in sim.sources]
+    if sim.medium.is_magnetic:
+        raise NotImplementedError("openem.fem sends a plane wave only through a medium without a "
+                                  "permeability")
     eps = np.array([complex(sim.medium.eps_model(float(f))) for f in freqs])
     if np.abs(eps.imag).max() > 0 or np.ptp(eps.real) > 1e-12:
         raise NotImplementedError("openem.fem sends a plane wave through a medium without loss and "
@@ -259,11 +340,31 @@ def _wave(sim, freqs) -> _Wave:
     index = math.sqrt(eps[0].real)
     turned = {f: _at(src, float(f)) for f in freqs}
     direction = {f: waves.travel(s) for f, s in turned.items()}
-    polarization = {f: waves.polarization(s) for f, s in turned.items()}
-    for a, sign in enumerate(sim.symmetry):
-        if sign and any(abs(direction[f][a]) > 1e-9 or abs(abs(polarization[f][a]) - (sign < 0)) > 1e-9
-                        for f in freqs):
+    parts = {f: np.array([waves.polarization(_at(s, float(f))) for s in sim.sources]) for f in freqs}
+    found = _Wave(src, index, direction, {f: shares @ each for f, each in parts.items()}, {})
+    for a, (sign, row) in enumerate(zip(sim.symmetry, meshing._sides(sim))):
+        if sign and any(abs(direction[f][a]) > 1e-9 or np.any(np.abs(np.abs(parts[f][:, a]) - (sign < 0))
+                                                              > 1e-9) for f in freqs):
             raise ValueError(f"the plane wave does not have the symmetry {sign} along {'xyz'[a]}")
+        if a == src.injection_axis:
+            if row[0 if src.direction == "+" else 1] != "shell":
+                raise NotImplementedError(f"the side along {'xyz'[a]} from which the plane wave comes has to "
+                                          "absorb")
+        elif row == ["periodic", "periodic"]:
+            for f in direction:
+                turns = found.turns(f, a, sim)
+                if abs(np.exp(2j * np.pi * (turns - _turns(sim, a, f, found))) - 1) > 1e-6:
+                    raise ValueError(f"the plane wave gains a phase of {turns:.6g} turns over the period "
+                                     f"along {'xyz'[a]}, and the sides have another one: make them with "
+                                     "em.Boundary.bloch_from_source")
+        elif row != ["shell", "shell"]:
+            if any(abs(way[a]) > 1e-9 for way in direction.values()):
+                raise NotImplementedError("openem.fem sends a tilted plane wave through open space or "
+                                          f"between periodic sides, and the {'xyz'[a]} axis has walls")
+            if any(side in ("pec", "pmc") and np.any(np.abs(np.abs(each[:, a]) - (side == "pec")) > 1e-9)
+                   for side in row for each in parts.values()):
+                raise ValueError(f"the walls along {'xyz'[a]} shorten the plane wave out: an electric wall "
+                                 "stands across its electric field, a magnetic one along it")
     # the strength of the sources of OpenEM: a TFSF carries 1 W/um^2 along its axis, a PlaneWave 1 W
     # through the plane of the grid that it crosses, with its absorbing cells; the phase is zero at the
     # centre of the plane it enters by
@@ -282,9 +383,78 @@ def _wave(sim, freqs) -> _Wave:
         power = 1.0 / (np.ptp(lines[b]) * np.ptp(lines[c]))
     start = np.where(np.isfinite(start), start, sim.center)
     away = np.array(sim.center) - start
-    return _Wave(src, index, direction, polarization, {
-        f: math.sqrt(2 * ETA_0 * power / index / abs(way[axis]))
-        * np.exp(2j * np.pi * f * index / C_0 * (away @ way)) for f, way in direction.items()})
+    for f, way in direction.items():
+        found.strength[f] = math.sqrt(2 * ETA_0 * power / index / abs(way[axis])) * np.exp(
+            2j * np.pi * f * index / C_0 * (away @ way))
+    return found
+
+
+def _turns(sim, axis: int, freq: float, wave: _Wave | None) -> float:
+    """The phase in turns that the fields gain over the period along an axis. With a plane wave that keeps its
+    angle, between sides without a phase, it is that of the wave."""
+    turns = getattr(sim.boundary_spec.to_list[axis][0], "bloch_vec", 0.0)
+    if wave is not None and not turns and not isinstance(wave.source.angular_spec, FixedInPlaneKSpec):
+        turns = wave.turns(freq, axis, sim)
+    return turns
+
+
+def _factors(sim, freqs, wave: _Wave | None):
+    """What :class:`openem.fem.problem.Problem` takes for ``turns``, None where all fields are the same on
+    two periodic sides."""
+    axes = [a for a, row in enumerate(meshing._sides(sim)) if "periodic" in row]
+
+    def factors(freq: float) -> np.ndarray:
+        return np.exp(2j * np.pi * np.array([_turns(sim, a, freq, wave) if a in axes else 0.0
+                                             for a in range(3)]))
+    return factors if any(np.abs(factors(float(f)) - 1).max() > 1e-12 for f in freqs) else None
+
+
+class _Orders:
+    """The plane waves in a medium that travel away from a cell with periodic sides along the two axes other
+    than ``axis``.
+
+    Attributes:
+        k, index: The wave number (1/um) and the index of the medium.
+        turns: The phase in turns over the period along the two axes.
+        numbers: The numbers of the waves along the two axes, in ascending order.
+        travels: Which pairs of them travel, ``(first, second)``.
+        first, second, along: The parts of their wave vectors along the two axes, and that along ``axis``,
+            positive, and 0 for those that do not travel.
+        fades: How fast those die away along ``axis`` (1/um), 0 for the others.
+    """
+
+    def __init__(self, sim, axis: int, freq: float, medium, wave: _Wave | None = None, more: int = 0):
+        """With ``more`` numbers on either side of those with which waves can travel."""
+        self.index = np.sqrt(complex(medium.eps_model(freq)) * medium.mu_diagonal(freq)[0]).real
+        self.k = k = 2 * np.pi * freq * self.index / C_0
+        self.turns, self.numbers, parts = [], [], []
+        for a in (a for a in range(3) if a != axis):
+            turns, most = _turns(sim, a, freq, wave), k * sim.size[a] / (2 * np.pi)
+            self.turns.append(turns)
+            self.numbers.append(np.arange(math.ceil(-most - turns) - more,
+                                          math.floor(most - turns) + more + 1))
+            parts.append(2 * np.pi / sim.size[a] * (self.numbers[-1] + turns))
+        self.first, self.second = np.meshgrid(*parts, indexing="ij")
+        left = k ** 2 - self.first ** 2 - self.second ** 2
+        self.travels = left > 1e-9 * k ** 2
+        self.along = np.sqrt(np.where(self.travels, left, 0.0))
+        self.fades = np.sqrt(np.where(self.travels, 0.0, abs(left)))
+
+
+def _reaches_out(sim, m: meshing.Mesh) -> bool:
+    """Whether an object goes on into the matched layers, but for the one behind a stack of layers between
+    periodic sides that a plane wave meets."""
+    src = sim.sources[0]
+    layered = all("periodic" in row for a, row in enumerate(meshing._sides(sim)) if a != src.injection_axis)
+    for body, (medium, matched) in enumerate(m.volumes):
+        if matched and medium != sim.medium:
+            along = m.nodes[m.cells[m.bodies == body, :4], src.injection_axis].mean(axis=1)
+            if not layered or np.any(along < 0 if src.direction == "+" else along > 0):
+                return True
+    x = m.nodes[m.side("wall")[:, :3]]
+    at_side = np.any(np.all((np.abs(x - m.low) < 1e-6) | (np.abs(x - m.high) < 1e-6), axis=1), axis=1)
+    middle = x.mean(axis=1)
+    return bool(np.any(np.any((middle < m.low - 1e-6) | (middle > m.high + 1e-6), axis=1) & ~at_side))
 
 
 # --- running -------------------------------------------------------------------------------------
@@ -296,9 +466,9 @@ def _own(sim):
                         f"{type(sim).__module__}.{type(sim).__name__}")
     if sim.internal_absorbers:
         raise NotImplementedError("openem.fem has no internal_absorbers")
-    if any(medium.is_magnetic and meshing.kind(medium) == "solid" for medium in sim.scene.mediums):
-        raise NotImplementedError("openem.fem takes no medium with a permeability yet: solve this with "
-                                  "openem.run")
+    if any(medium.is_gyrotropic and meshing.kind(medium) == "solid" for medium in sim.scene.mediums):
+        raise NotImplementedError("openem.fem takes a permeability along x, y and z, not the tensor of a "
+                                  "Ferrite: solve this with openem.run")
     return sim
 
 
@@ -323,7 +493,8 @@ def _in_metal(sim, points) -> np.ndarray:
     """Which of the points lie in something that is not meshed."""
     found = np.zeros(len(points), dtype=bool)
     for s in sim.scene.sorted_structures:
-        found[np.asarray(s.geometry.inside(*points.T))] = meshing.kind(s.medium) != "solid"
+        if meshing.kind(s.medium) != "film":
+            found[np.asarray(s.geometry.inside(*points.T))] = meshing.kind(s.medium) != "solid"
     return found
 
 
@@ -356,6 +527,24 @@ def _permittivity(medium, sim):
         return eps
     held = eps(0.5 * (limits[0] + limits[1]))
     return lambda f: held
+
+
+def _permeability(medium):
+    """The relative permeability as a function of the frequency, a matrix."""
+    return (lambda f: np.diag(medium.mu_diagonal(f))) if medium.is_magnetic else lambda f: 1.0
+
+
+def _film(medium, m: meshing.Mesh, triangles) -> list[equations.Surface]:
+    """The surfaces of a film without a thickness: one, or one for each of its two directions."""
+    def along(part, **more):
+        # its permittivity minus one is that of a layer times its thickness, in um
+        return equations.Surface(triangles, lambda f: 1 / (-2j * np.pi * f * EPSILON_0 * (
+            complex(part.eps_model(f)) - 1)), **more)
+    if medium.ss == medium.tt:
+        return [along(medium.ss)]
+    across = np.argmin(np.ptp(m.nodes[triangles].reshape(-1, 3), axis=0))
+    return [along(part, direction=lambda p, a=a: np.broadcast_to(np.eye(3)[a], np.shape(p)))
+            for a, part in zip((a for a in range(3) if a != across), (medium.ss, medium.tt))]
 
 
 def _over_a_square(element):
@@ -425,30 +614,56 @@ def _shares(ports, sim) -> np.ndarray:
     return out
 
 
-def _problem(sim, m: meshing.Mesh, ports, order: int, freqs, *, wave: bool = False) -> equations.Problem:
+def _problem(sim, m: meshing.Mesh, ports, order: int, freqs, *, wave: _Wave | None = None
+             ) -> equations.Problem:
     """The equations of a simulation on its mesh."""
-    if any(k[0] == "periodic" for k in m.faces):
-        raise NotImplementedError("openem.fem has no periodic sides yet: solve this with openem.run")
-    surfaces = [equations.Surface(m.side(("guide", p.name)), lambda f: ETA_0) if isinstance(p, WavePort) else
-                _port(p, m) for p in ports]
+    turns = _factors(sim, freqs, wave)
+    for p in ports if turns else ():
+        if m.shifted[m.side(meshing._key(p))].any():
+            raise NotImplementedError(f"port {p.name!r} touches a periodic side with a phase: keep it "
+                                      "inside the domain")
+    surfaces = [equations.Surface(m.side(("guide", on[0].name)), lambda f: ETA_0) if isinstance(
+        on[0], WavePort) else _port(on[0], m) for on in meshing.planes(ports)]
     for e in sim.lumped_elements:
         surfaces.append(equations.Surface(m.side(("element", e.name)), _over_a_square(e), _along(e, m)))
     for kind in m.faces:
         if kind[0] == "metal":
             surfaces.append(equations.Surface(m.side(kind), lambda f, metal=kind[1]: complex(
                 metal.surface_impedance(f)), metal=True))
-    if wave and "pmc" in m.faces:       # only a wave from outside meets a magnetic wall with a source on it
+        if kind[0] == "film":
+            surfaces += _film(kind[1], m, m.side(kind))
+    if wave is not None and "pmc" in m.faces:             # only a wave from outside has a source there
         surfaces.append(equations.Surface(m.side("pmc"), lambda f: math.inf))
     layers, middle = None, math.sqrt(freqs[0] * freqs[-1])
     if m.depth:
-        index = math.sqrt(abs(complex(sim.medium.eps_model(middle))))
-        k = 2 * math.pi * middle * index / C_0 * m.unit
-        layers = Layers(m.low, m.high, m.depth, 3 * math.log(1 / REFLECTION) / (2 * k * m.depth))
+        k = 2 * math.pi * middle / C_0 * m.unit * m.depth
+        travels, dies = _across_layers(sim, m, freqs, wave)
+        layers = Layers(m.low, m.high, m.depth, 1.5 * math.log(1 / REFLECTION) / k * (
+            1 / travels - 1j * SLOWER / dies))
     return equations.Problem(
-        m.nodes, m.cells, m.bodies, [(_permittivity(medium, sim), lambda f: 1.0) for medium, _ in m.volumes],
+        m.nodes, m.cells, m.bodies, [(_permittivity(medium, sim), _permeability(medium)) for medium, _ in
+                                      m.volumes],
         unit=m.unit, order=order, conductors=m.side("pec", "wall"), ends=m.side("behind"), surfaces=surfaces,
         matched=[n for n, (_, matched) in enumerate(m.volumes) if matched], layers=layers, middle=middle,
+        same=m.same, shifted=m.shifted, turns=turns,
         potentials=2 * math.pi * min(freqs) / C_0 * m.edge_lengths()[0] < SMALL)
+
+
+def _across_layers(sim, m: meshing.Mesh, freqs, wave: _Wave | None) -> tuple[float, float]:
+    """What the strength of the matched layers is made for: the wave number across them, and how fast what
+    does not travel dies away, both in the wave number of empty space. With periodic sides they are the
+    smallest of all orders, but not below :data:`GRAZING`."""
+    sides, middle = meshing._sides(sim), math.sqrt(freqs[0] * freqs[-1])
+    across = [a for a, row in enumerate(sides) if "periodic" not in row]
+    usual = meshing.index_of(sim.medium, middle)
+    travels, dies = [usual], [math.inf]
+    if len(across) == 1:
+        for medium, matched in m.volumes:
+            for f in freqs if matched else ():
+                orders = _Orders(sim, across[0], float(f), medium, wave, more=1)
+                travels += list(orders.along[orders.travels] * orders.index / orders.k)
+                dies += list(orders.fades[~orders.travels] * orders.index / orders.k)
+    return max(min(travels), GRAZING * usual), max(min(dies), GRAZING * usual)
 
 
 class _Ports:
@@ -465,8 +680,9 @@ class _Ports:
                                        for given, usual in zip(together, (1.0, 0.0)))
         wave = np.array([isinstance(p, WavePort) for p in ports])
         self.guides, self.lumped = np.nonzero(wave)[0], np.nonzero(~wave)[0]
-        self.sections = [problem.section(m.side(("guide", ports[n].name)), ports[n].axis)
-                         for n in self.guides]
+        # ports on one plane have one cross-section, and are modes of it or mixtures of its modes
+        self.planes = meshing.planes([ports[n] for n in self.guides])
+        self.sections = [problem.section(m.side(("guide", on[0].name)), on[0].axis) for on in self.planes]
         self.flows = problem.flows()
         self.resistances = np.array([float(ports[n].impedance) for n in self.lumped])
         # a magnetic wall halves the current of a line and its power, an electric one the power only
@@ -480,22 +696,41 @@ class _Ports:
         problem, r = self.problem, self.resistances
         # the source is a current along the surface, so that the meshed part of a port has its part
         sides = problem.sources(freq, self.flows, np.conj(self.sources(freq))[self.lumped], r)
+        leaving = np.empty((len(self.guides), sides.shape[1]), dtype=np.complex128)
         if len(self.guides):
-            which = [self.ports[n].mode_index for n in self.guides]
-            modes = [problem.guided(freq, s, n) for s, n in zip(self.sections, which)]
-            for n, index, found in zip(self.guides, which, modes):
-                if found.fades()[index]:
-                    raise ValueError(f"mode {index} of port {self.ports[n].name!r} does not propagate at "
-                                     f"{freq:.6g} Hz: take higher frequencies, or a mode that does")
-            for n, index, half, found in zip(self.guides, which, self.halved, modes):
-                if found.line is not None:
-                    self.lines[self.ports[n].name][freq] = half * np.conj(found.line[index])
-            share = self.shares[self.guides, None]
-            found, leaving = problem.fed(freq, modes, which, self.driven[self.guides] / share, sides)
-            leaving = np.conj(leaving) * share
+            names, share = [self.ports[n].name for n in self.guides], self.shares[self.guides, None]
+            waves, modes, parts = np.conj(self.sources(freq))[self.guides] / share, [], []
+            rows = [[names.index(p.name) for p in on] for on in self.planes]
+            for on, section in zip(self.planes, self.sections):
+                modes.append(problem.guided(freq, section, max(p.mode_index + (p.polarization is not None)
+                                                               for p in on),
+                                            max(p.near_index or 0.0 for p in on)))
+                parts.append(np.array([self._taken(p, section, modes[-1], freq) for p in on]))
+            found, out = problem.fed(freq, modes, [p.T @ waves[n] for p, n in zip(parts, rows)], sides)
+            for n, part, each in zip(rows, parts, out):
+                leaving[n] = np.conj(part @ each) * share[n]
         else:
-            found, leaving = problem.solve(freq, sides), np.empty((0, sides.shape[1]))
+            found = problem.solve(freq, sides)
         return found, self.shares[self.lumped, None] * np.conj(self.flows.T @ found), leaving
+
+    def _taken(self, port: WavePort, section, modes, freq: float) -> np.ndarray:
+        """How much of each mode of its cross-section is in the wave of a port."""
+        first = int(port.mode_index)
+        if port.near_index is not None:
+            first = int(np.argmin(np.abs(modes.b / self.problem.wave_number(freq) - port.near_index)))
+        last = first + (port.polarization is not None)
+        if modes.fades()[last]:
+            raise ValueError(f"mode {last} of port {port.name!r} does not propagate at {freq:.6g} Hz: take "
+                             "higher frequencies, or a mode that does")
+        if last > first:
+            try:
+                return section.mixed(modes, first, math.radians(port.polarization))
+            except ValueError as error:
+                raise ValueError(f"port {port.name!r}: {error}") from None
+        if modes.line is not None:
+            half = self.halved[[self.ports[n].name for n in self.guides].index(port.name)]
+            self.lines[port.name][freq] = half * np.conj(modes.line[first])
+        return np.eye(len(modes.b))[first]
 
     def sources(self, freq: float) -> np.ndarray:
         """What drives every port in every case, ``(ports, cases)``."""
@@ -505,12 +740,13 @@ class _Ports:
 
     def scattering(self, volts: np.ndarray, leaving: np.ndarray, freqs) -> np.ndarray:
         """The S-parameters ``(frequencies, ports, cases)`` from voltages and amplitudes over frequency. Of
-        ports that are driven together it is the part of each voltage that they send back, as large as that
-        of a driven port that nothing leaves."""
-        if self.feeds is not None:
-            return 2 * volts - np.array([self.sources(f) for f in freqs])
+        ports that are driven together it is the wave that leaves each, and for a lumped one the part of its
+        voltage that it sends back, as large as that of a driven port that nothing leaves."""
         out = np.empty((len(volts), *self.driven.shape), dtype=np.complex128)
         out[:, self.guides] = leaving
+        if self.feeds is not None:
+            out[:, self.lumped] = 2 * volts - np.array([self.sources(f)[self.lumped] for f in freqs])
+            return out
         out[:, self.lumped] = volts / np.sqrt(2 * self.resistances[:, None])
         for case, k in enumerate(np.argmax(self.driven, axis=0)):
             if k in self.lumped:
@@ -525,15 +761,17 @@ class _Fields:
     def __init__(self, sim, m: meshing.Mesh, samples: _Samples, problem: equations.Problem):
         points, self.signs = samples.folded()
         self.problem, self.unit = problem, m.unit
-        self.points = Points(problem.space, m.inward(points))
+        self.points = Points(problem.space, m.inward(points), problem.pattern.xp)
         if len(points):
             _check_points(sim, m, points, self.points.cell < 0)
 
     def __call__(self, unknowns: np.ndarray, freq: float) -> np.ndarray:
         """Electric (V/um) and magnetic field (A/um) of every case, ``(cases, points, 6)``, from the unknowns
         ``(unknowns, cases)``."""
-        electric, curl = self.points.fields(unknowns)
-        magnetic = curl / (1j * self.problem.wave_number(freq) * ETA_0)
+        turns = self.problem.turns
+        electric, curl = self.points.fields(unknowns, turns(freq) if turns else (1, 1, 1))
+        inverse = self.problem.tensors(freq)[0][self.problem.bodies[self.points.cell]]
+        magnetic = np.einsum("pab,cpb->cpa", inverse, curl) / (1j * self.problem.wave_number(freq) * ETA_0)
         return np.concatenate([electric, magnetic], axis=2) * self.signs / self.unit
 
 
@@ -582,8 +820,9 @@ def run(sim, ports=None, freqs=None, drive=None, *, feeds: dict | None = None, d
         freqs: Frequencies in Hz. The ones of the monitors are always solved. Each costs a solution; see
             ``sweep``.
         drive: Names of the ports to drive; all by default.
-        feeds, delays: With one of them the driven ports, lumped ones, are driven at the same time, as
-            :func:`openem.rf.solve_together` does it, and the result is an :class:`openem.rf.ActiveData`.
+        feeds, delays: With one of them the driven ports are driven at the same time, as
+            :func:`openem.rf.solve_together` does it, and the result is an :class:`openem.rf.ActiveData`. The
+            wave of a wave port has its feed at the plane of the port itself.
         sweep: With ports: solve only at as many of ``freqs`` as it takes until two more solutions move no
             S-parameter at any of them by more than this, and draw the curve through those
             (:func:`openem.rf.between`). 1e-3 takes eight to fifteen for most bands. 0, the default, solves
@@ -636,20 +875,16 @@ def run(sim, ports=None, freqs=None, drive=None, *, feeds: dict | None = None, d
         raise ValueError(f"drive names {sorted(unknown)}, which are no ports")
     drive = [p.name for p in ports if p.name in drive]
     together = feeds is not None or delays is not None
-    if together and any(isinstance(p, WavePort) for p in ports):
-        raise NotImplementedError("only lumped ports are driven at the same time: drive wave ports one by "
-                                  "one, and add the results")
     sim, ports = _with_widths(_with_grid(sim, every_one), ports)
     wave = None if ports else _wave(sim, every_one)
     samples = _Samples(sim)
-    plans = _plans(sim, samples, every_one)
+    plans = _plans(sim, samples, every_one, wave)
     m = meshing.make(sim, every_one, ports=ports, order=order, per_wavelength=per_wavelength, density=density,
                      edges=edges, finest=finest, sizes=sizes, shell=shell, max_elements=max_elements)
-    if wave is not None and (any(matched and medium != sim.medium for medium, matched in m.volumes)
-                             or "wall" in m.faces and -1 not in sim.symmetry):
+    if wave is not None and _reaches_out(sim, m):
         raise NotImplementedError("a plane wave needs objects that end inside the domain: one of them "
                                   "reaches an absorbing side")
-    problem = _problem(sim, m, ports, order, every_one, wave=wave is not None)
+    problem = _problem(sim, m, ports, order, every_one, wave=wave)
     fields_of = _Fields(sim, m, samples, problem)
     text, answers, fields = _describe(m, problem), {}, {}
     if wave is None:
@@ -774,19 +1009,22 @@ def _port_data(solved_ports: _Ports, drive, freqs, answers: dict, data_of):
 def _active_data(solved_ports: _Ports, drive, freqs, answers: dict, data_of):
     """Ports that are driven together, as :func:`openem.rf.solve_together` gives them."""
     from openem import rf
-    volts, _ = _curves(answers, freqs)
+    lumped, guides, names = solved_ports.lumped, solved_ports.guides, [p.name for p in solved_ports.ports]
     source = np.array([solved_ports.sources(f)[:, 0] for f in freqs]).T
-    volts, names = volts[:, :, 0].T, [p.name for p in solved_ports.ports]
-    reference = source[names.index(drive[0])]
-    reflection = np.full(volts.shape, np.nan, dtype=np.complex128)
-    rows = [names.index(name) for name in drive]
-    reflection[rows] = 2 * volts[rows] / source[rows] - 1
+    volts, leaving = (each[:, :, 0].T for each in _curves(answers, freqs))
+    reflection, given, v, i = (np.full(source.shape, np.nan, dtype=np.complex128) for _ in range(4))
+    reference, driven = source[names.index(drive[0])], np.isin(names, drive)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        reflection[lumped] = 2 * volts / source[lumped] - 1
+        reflection[guides] = leaving / source[guides]
+    reflection[~driven] = np.nan
+    given[lumped], v[lumped] = source[lumped] / reference, volts / reference
+    i[lumped] = (source[lumped] - volts) / solved_ports.resistances[:, None] / reference
     return rf.ActiveData(
-        ports=solved_ports.ports, freqs=np.asarray(freqs), driven=drive, reflection=reflection,
-        source=source / reference, v=volts / reference,
-        i=(source - volts) / solved_ports.resistances[:, None] / reference,
-        voltage_time=(np.empty(0), np.empty((len(names), 0))), decayed=True, truncation=0.0,
-        sim_data=data_of(0))
+        ports=solved_ports.ports, freqs=np.asarray(freqs), driven=drive, reflection=reflection, source=given,
+        v=v, i=i, voltage_time=(np.empty(0), np.empty((len(lumped), 0))), decayed=True, truncation=0.0,
+        sim_data=data_of(0), waves={names[n]: np.stack([source[n], out]) / reference
+                                    for n, out in zip(guides, leaving)})
 
 
 @dataclass
@@ -959,6 +1197,8 @@ def modes(sim, near=None, count: int = 1, *, ports=None, at=None, weakest: float
     m = meshing.make(sim, (low, high), ports=ports, per_wavelength=per_wavelength, edges=edges, shell=shell,
                      **chosen)
     problem = _problem(sim, m, ports, chosen["order"], [low, high])
+    if problem.turns:
+        raise NotImplementedError("modes takes no phase between periodic sides: give them a bloch_vec of 0")
     fields_of = _Fields(sim, m, samples, problem)
     strength = None
     if band:

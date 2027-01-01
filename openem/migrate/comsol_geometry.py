@@ -255,6 +255,28 @@ def lifted(flat: Built, s: Solids, depth: float | None) -> Built:
         flat.frames, flat.notes, flat.steps, plane=Plane(flat, up, caps))
 
 
+def _meets_itself(points) -> bool:
+    """Whether the closed line through these points of a plane crosses or touches itself."""
+    a = np.array(points, float)
+    b, n = np.roll(a, -1, axis=0), len(a)
+    near = 1e-9 * np.ptp(a, axis=0).max()
+
+    def side(p, q, r):
+        """On which side of the line from p to q the point r is; 0 on it."""
+        (ux, uy), (vx, vy) = q - p, r - p
+        out = ux * vy - uy * vx
+        return 0 if abs(out) <= near * math.hypot(ux, uy) else math.copysign(1, out)
+
+    for i in range(n):
+        for j in range(i + 2, n if i else n - 1):
+            apart = (np.maximum(a[i], b[i]) < np.minimum(a[j], b[j]) - near) | (
+                np.maximum(a[j], b[j]) < np.minimum(a[i], b[i]) - near)
+            if not apart.any() and side(a[i], b[i], a[j]) * side(a[i], b[i], b[j]) <= 0 and side(
+                    a[j], b[j], a[i]) * side(a[j], b[j], b[i]) <= 0:
+                return True
+    return False
+
+
 class _Sequence:
     """The features of one geometry, or of the plane of one work plane, and the objects they leave."""
 
@@ -338,7 +360,8 @@ class _Sequence:
         what became of an object that they were made of."""
         for n in names if f else ():
             maker = self.node.all("feature").get(n.split("(")[0].split(".")[0])
-            named = maker and (maker.get("selresult") or maker.get("contributeto", "none") != "none")
+            named = maker and (maker.get("selresult") or maker.get("contributeto", "none") != "none"
+                               or maker.get("selcontributetodom"))
             self.used[n] = self.s.copied(self.objects[n]) if named else [], [f.tag]
         return [d for n in names for d in self.objects.pop(n)]
 
@@ -569,11 +592,13 @@ class _Sequence:
 
     def do_Sphere(self, f):
         if f.get("definedby", "") == "bounding" or "margin" in f.settings:
-            raise GeometryError(
-                "a sphere that is defined by what it encloses is not supported: give its radius"
-            )
-        self.make(f, [("", self._set_down(f, self.s.sphere(self.length(f.get("r", 1)), self._layers(
-            f, {"": True}).get("", ()))))])
+            if f.get("centerdef", "auto") != "manual":
+                raise GeometryError("a sphere around other objects is supported where its centre is given")
+            radius = self.length(f.get("margin", 0)) + self.s.reach(
+                [d for n in self.chosen(f) for d in self.objects[n]], self.vector(f, "pos", [0, 0, 0]))
+        else:
+            radius = self.length(f.get("r", 1))
+        self.make(f, [("", self._set_down(f, self.s.sphere(radius, self._layers(f, {"": True}).get("", ()))))])
 
     def do_Ellipsoid(self, f):
         axes = self.lengths(f.get("semiaxes", [1, 1, 1]))
@@ -630,7 +655,9 @@ class _Sequence:
             raise GeometryError("a polygon with fewer than two points")
         kind = f.get("type", "solid" if self.plane else "open") if len(points) > 2 else "open"
         same = math.dist(points[0], points[-1]) < 1e-9 * size
-        if kind == "solid":
+        if kind == "solid" and self.plane and _meets_itself(points[:-1] if same else points):
+            body = self.s.enclosed(self.s.polyline(points[:-1] if same else points, closed=True))
+        elif kind == "solid":
             body = self.s.polygon(points[:-1] if same else points)
         else:
             body = self.s.polyline(points[:-1] if same else points, closed=same or kind == "closed")
@@ -867,18 +894,41 @@ class _Sequence:
         self.make(f, [("", self.s.revolved(body, p, a, end - start))])
 
     def do_Loft(self, f):
+        ends = [f.selections.get(k) for k in ("startprofile", "endprofile")]
+        if all(s is not None and any(isinstance(i, int) for i in s.items) for s in ends):
+            return self._loft_on(f)
         names = self.chosen(f, "profile")
         faces = [d for n in names for d in self.objects.get(n, []) if d[0] == 2]
         if len(faces) != 2:
-            raise GeometryError("a loft is supported between two flat faces that are objects of their own")
+            raise GeometryError("a loft is supported between two flat faces")
         self.taken(names)
         self.make(f, [("", self.s.loft(*faces))])
+
+    def _loft_on(self, f):
+        """A loft between faces of objects, which become one with it."""
+        rows = [self.entities(f, k, 2) for k in ("startprofile", "endprofile")]
+        if [len(r) for r in rows] != [1, 1]:
+            raise GeometryError("a loft is supported from one face to one other")
+        between = self.s.loft(*(self.s.copied([(2, shape.of(2)[place]["tag"])])[0]
+                                for ((_, _, shape, place),) in rows))
+        if not f.get("unite", True):
+            return self.make(f, [("", between)])
+        self.make(f, [("", self.s.fragment(between + self.taken({r[0][0]: 0 for r in rows}, f)))])
 
     def do_Sweep(self, f):
         raise GeometryError("a sweep along a curve is not supported" + self._way_out(f))
 
     def do_Helix(self, f):
-        raise GeometryError("a helix is not supported" + self._way_out(f))
+        if self.length(f.get("radialpitch", 0)):
+            raise GeometryError("a helix that grows wider with every turn is not supported" + self._way_out(f))
+        # Ends parallel to the axis are round: an arc of the same wire goes on from them without a step, as the
+        # numbers of the faces in the example "Axial Mode Helical Antenna" show
+        ends = f.get("endcaps", "parallelaxis")
+        if ends not in ("parallelaxis", "perpspine"):
+            raise GeometryError("a helix with ends across its axis is not supported" + self._way_out(f))
+        self.make(f, [("", self._set_down(f, self.s.helix(
+            self.length(f.get("rmaj", 1)), self.length(f.get("rmin", 0.1)), self.length(f.get("axialpitch", 0.3)),
+            self.number(f.get("turns", 3)), f.get("chirality", "right") == "left", ends == "perpspine")))])
 
     # -- bodies from files --------------------------------------------------------------------
 
@@ -963,8 +1013,9 @@ class _Sequence:
                 self._in_place(f, seq, b)
         for group, names in seq.groups.items():
             keep = f.get("selcontributetodom", {}) or {}
-            if isinstance(keep, dict) and keep.get(f"{group}.dom"):
-                self.groups.setdefault(keep[f"{group}.dom"], []).append(f.tag)
+            for name, to in keep.items() if isinstance(keep, dict) else ():
+                if to and re.fullmatch(rf"(pi\d+_)?{re.escape(group)}\.dom", name):      # with the instance or not
+                    self.groups.setdefault(to, []).append(f.tag)
         self.make(f, [(str(i + 1) if len(bodies) > 1 else "", b) for i, b in enumerate(bodies)])
 
     def _in_place(self, f, part, body) -> None:
@@ -1086,10 +1137,11 @@ class _Sequence:
     def do_ConvertToSolid(self, f):
         names = self.chosen(f)
         body = self.taken(names)
-        if all(d[0] == 1 for d in body):
-            self.make(f, [("", self.s.filled(self.s.fragment(body)))])
-        else:
-            raise GeometryError("only closed curves are made solid")
+        if self.plane:
+            return self.make(f, [("", self.s.enclosed(body))])
+        if any(d[0] != 1 for d in body):
+            raise GeometryError("outside a work plane only closed curves are made solid")
+        self.make(f, [("", self.s.filled(self.s.fragment(body)))])
 
     def do_Delete(self, f):
         sel, top = f.selections.get("input"), 2 if self.plane else 3

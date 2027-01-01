@@ -134,6 +134,11 @@ class Problem:
         surfaces: Those with an impedance.
         matched: The bodies that lie in ``layers``, whose strength is that at the frequency
             ``middle``; it goes with 1 / frequency, which keeps what the layers absorb the same.
+        same: For every node the one it is the same as, for periodic sides (:class:`openem.fem.space.Space`).
+        shifted: For every node how far it lies from that one: the sum of 1, 2 and 4 for a period along x, y
+            and z.
+        turns: The factors by which the fields grow over a period along x, y and z, as a function of the
+            frequency (Hz): three numbers of size 1. By default the fields of two sides are the same.
         potentials: Whether to take the part of the field without a curl from potentials
             (:mod:`openem.fem.space`). That holds at any frequency down to zero, where the edge functions
             alone lose digits with elements much smaller than the wavelength.
@@ -142,16 +147,20 @@ class Problem:
 
     def __init__(self, nodes, cells, bodies, media, *, unit: float = 1.0, order: int = 2, conductors=None,
                  ends=None, surfaces=(), matched=(), layers: assembly.Layers | None = None,
-                 middle: float = 0.0, potentials: bool = False, gpu: bool | None = None):
+                 middle: float = 0.0, same=None, shifted=None, turns=None, potentials: bool = False,
+                 gpu: bool | None = None):
         self.nodes, self.order, self.unit = np.asarray(nodes, dtype=np.float64), order, unit
-        self.cells, self.bodies, self.media = arranged(cells), np.asarray(bodies), list(media)
+        self.cells, self.bodies, self.media = arranged(cells, same), np.asarray(bodies), list(media)
         self.layers, self.middle = layers, middle
         self.surfaces = list(surfaces)
-        self.space = Space(self.nodes, self.cells, order, potentials)
+        self.turns = turns
+        self.space = Space(self.nodes, self.cells, order, potentials, same, None if turns is None else
+                           shifted)
         kind = self.space.kind
-        self.length = np.linalg.norm(np.diff(self.nodes[self.space.edges], axis=1), axis=2).mean()
+        corner = self.nodes[self.cells[:, :4]]
+        self.length = np.linalg.norm(corner[:, 1:] - corner[:, :1], axis=2).mean()
         self.straight = assembly.flat(self.nodes, self.cells)
-        self.walls, self.ends = (arranged(np.empty((0, 6), dtype=int) if t is None else t)
+        self.walls, self.ends = (arranged(np.empty((0, 6), dtype=int) if t is None else t, same)
                                  for t in (conductors, ends))
         self.on_walls, self.on_ends = (self.space.along_triangles(t) for t in (self.walls, self.ends))
         self.fixed = np.zeros(self.space.count, dtype=bool)
@@ -166,12 +175,16 @@ class Problem:
         self.gather = sparse.csr_array((np.ones(len(self.free)), (self.equations[self.free], self.free)),
                                        shape=(self.size, self.space.count))
         rows = self.equations[self.space.unknowns]
-        self.triangles = [arranged(s.triangles) for s in self.surfaces]
+        self.triangles = [arranged(s.triangles, same) for s in self.surfaces]
         self.along = [self.space.on_triangles(t) for t in self.triangles]
         self.sheets = [assembly.surface(self.nodes[t], kind, s.direction)
                        for s, t in zip(self.surfaces, self.triangles)]
         xp, cells, solver = _machine(gpu)
-        self.pattern = linear.Pattern([rows, *(self.equations[a] for a in self.along)], self.size, xp)
+        self.pattern = linear.Pattern([rows, *(self.equations[a] for a in self.along)], self.size, xp,
+                                      turns is not None)
+        if turns is not None:                         # those with a part on a side that is not the same
+            self.beyond = np.any(self.space.shifts(self.cells), axis=1)
+        self.matched = set(matched)
         in_layers = np.isin(np.arange(len(self.media)), list(matched))
         self.volumes = cells(self.nodes, self.cells, kind, rows, self.bodies, in_layers, self.pattern)
         self.solver = solver(self.pattern)
@@ -198,7 +211,19 @@ class Problem:
                              "wavelength, too little for the edge functions alone: take potentials=True")
         out = self.volumes.values(k, *self.tensors(freq), self._layers(freq))
         self._add_surfaces(out, freq, k)
-        return out[:-1]
+        return out[:-1] if self.turns is None else self._turned(out, freq, k)
+
+    def _turned(self, values, freq: float, k: float):
+        """Both halves of the matrix from the upper one without the factors between periodic sides."""
+        lower = values.copy()
+        for part, small in self.volumes.small(k, *self.tensors(freq), self._layers(freq), self.beyond):
+            self.pattern.add_turned(values, lower, self.equations[self.space.unknowns[part]], small,
+                                    self._turns(self.cells[part], freq))
+        for s, t, rows, small in zip(self.surfaces, self.triangles, self.along, self.sheets):
+            i, j = np.triu_indices(rows.shape[1])
+            self.pattern.add_turned(values, lower, self.equations[rows], -1j * k * ETA_0 / s.impedance(
+                freq) * small[:, i, j], self._turns(t, freq))
+        return self.pattern.xp.concatenate([values[:-1], lower[:-1]])
 
     def _add_surfaces(self, values, freq: float, k: complex) -> None:
         for s, rows, small in zip(self.surfaces, self.along, self.sheets):
@@ -327,37 +352,37 @@ class Problem:
         conducting = self.fixed.copy()
         for s, t in zip(self.surfaces, self.triangles):
             conducting[self.space.along_triangles(t) if s.metal else []] = True
-        return Section(self.space, arranged(triangles), axis, conducting)
+        return Section(self.space, arranged(triangles, self.space.same), axis, conducting)
 
-    def guided(self, freq: float, section: Section, index: int) -> Modes:
-        """The modes of a cross-section that a port for the mode ``index`` needs."""
+    def guided(self, freq: float, section: Section, index: int, near: float = 0.0) -> Modes:
+        """The modes of a cross-section that a port for the mode ``index`` needs, or for one with about the
+        effective index ``near``."""
         v, e = self.tensors(freq)
         at = self.bodies[section.cells]
-        return section.enough(self.wave_number(freq), v[at], e[at], index)
+        return section.enough(self.wave_number(freq), v[at], e[at], index, near)
 
-    def fed(self, freq: float, modes: list, which: list, waves: np.ndarray, sides=0) -> tuple:
+    def fed(self, freq: float, modes: list, waves: list, sides=0) -> tuple:
         """The fields with waves that enter through the cross-sections of guides.
 
         Args:
             modes: The :class:`openem.fem.guide.Modes` of each cross-section.
-            which: The mode of each that the waves are in.
-            waves: Their amplitudes ``(cross-sections, cases)``, in the square root of a watt.
+            waves: For each of them the amplitudes of its modes that enter, ``(modes, cases)``, in the square
+                root of a watt.
             sides: Other right-hand sides, ``(unknowns, cases)``.
 
         Returns:
-            ``(unknowns, leaving)``: the fields ``(unknowns, cases)`` and the amplitudes ``(cross-sections,
-            cases)`` of the same modes that leave.
+            ``(unknowns, leaving)``: the fields ``(unknowns, cases)``, and the amplitudes of the modes that
+            leave, as ``waves`` has them.
         """
         k = self.wave_number(freq)
         parts = [m.port(k) for m in modes]
-        currents = [m.currents[:, n] for m, n in zip(modes, which)]
-        sides = np.zeros((self.space.count, waves.shape[1]), dtype=np.complex128) + sides
-        for m, current, wave in zip(modes, currents, waves):
-            sides[m.at] -= 2j * k * ETA_0 * np.outer(current, wave)
+        sides = np.zeros((self.space.count, waves[0].shape[1]), dtype=np.complex128) + sides
+        for m, wave in zip(modes, waves):
+            sides[m.at] -= 2j * k * ETA_0 * (m.currents @ wave)
         out = self.solve(freq, sides, more=(np.concatenate([m.at for m in modes]),
                                             block_diag(*(up for up, _ in parts)),
                                             block_diag(*(small for _, small in parts))))
-        return out, np.array([current @ out[m.at] for m, current in zip(modes, currents)]) / 2 - waves
+        return out, [m.currents.T @ out[m.at] / 2 - wave for m, wave in zip(modes, waves)]
 
     def scattered(self, freq: float, waves, around, at_ends=None) -> np.ndarray:
         """What bodies and surfaces scatter of plane waves, as unknowns ``(unknowns, waves)``.
@@ -371,9 +396,9 @@ class Problem:
         differs = [b for b in range(len(self.media)) if np.abs(v[b] - v0).max() > 1e-12 * np.abs(v0).max()
                    or np.abs(e[b] - e0).max() > 1e-12 * np.abs(e0).max()]
         sides = np.zeros((self.space.count, len(waves)), dtype=np.complex128)
-        given = np.zeros_like(sides)
+        given, factors = np.zeros_like(sides), self._factors(freq)
         if differs:
-            sides += self._differences(k, waves, {b: (v0 - v[b], k * k * (e[b] - e0)) for b in differs})
+            sides += self._differences(freq, waves, {b: (v0 - v[b], k * k * (e[b] - e0)) for b in differs})
         for n, wave in enumerate(waves):
             electric, curl = wave.electric(k), wave.curl(k)
             for s, t, rows in zip(self.surfaces, self.triangles, self.along):
@@ -387,26 +412,32 @@ class Problem:
                     return d * np.sum(d * electric(p), axis=-1, keepdims=True)
                 lost = assembly.along(x, self.space.kind, current)
                 small = small + 1j * k * ETA_0 / s.impedance(freq) * lost
-                np.add.at(sides[:, n], rows, small)
-            given[self.on_walls, n] = self.space.interpolate(lambda x: -electric(x), self.walls)
+                np.add.at(sides[:, n], rows, small * self._turns(t, freq).conj())
+            given[self.on_walls, n] = self.space.interpolate(lambda x: -electric(x), self.walls, factors)
         given[self.on_ends] = 0.0
         for n, field in enumerate(at_ends or ()):
-            given[self.on_ends, n] = self.space.interpolate(field, self.ends)
+            given[self.on_ends, n] = self.space.interpolate(field, self.ends, factors)
         return self.solve(freq, sides, given)
 
-    def _differences(self, k: float, waves, bodies: dict) -> np.ndarray:
+    def _differences(self, freq: float, waves, bodies: dict) -> np.ndarray:
         """The integrals over ``{body: (V, E)}`` of curl W . V curl Ei + W . E Ei for every wave Ei."""
-        xp = self.pattern.xp
+        xp, k = self.pattern.xp, self.wave_number(freq)
         out, straight = xp.zeros((len(waves), self.space.count), dtype=np.complex128), self.straight
         for (b, tensors), even in itertools.product(bodies.items(), (True, False)):
             curls, fields = (xp.asarray(t.T) for t in tensors)
+            if b in self.matched:
+                sources = [self._layers(freq).sources(w, k, curls, fields, xp) for w in waves]
+            else:
+                sources = [(lambda x, f=w.curl(k, xp): f(x) @ curls,
+                            lambda x, f=w.electric(k, xp): f(x) @ fields) for w in waves]
             which = np.nonzero((self.bodies == b) & (straight == even))[0]
             for part in np.split(which, np.arange(assembly.BLOCK, len(which), assembly.BLOCK)):
                 small = assembly.within(
                     xp.asarray(self.nodes[self.cells[part]]), self.space.kind,
-                    lambda x: xp.stack([w.curl(k, xp)(x) @ curls for w in waves], axis=-1),
-                    lambda x: xp.stack([w.electric(k, xp)(x) @ fields for w in waves], axis=-1),
+                    *(lambda x, at=at: xp.stack([pair[at](x) for pair in sources], axis=-1) for at in (0, 1)),
                     straight=even, xp=xp)
+                if self.turns is not None:
+                    small *= xp.asarray(self._turns(self.cells[part], freq).conj())[..., None]
                 rows = xp.asarray(self.space.unknowns[part])
                 for n, values in enumerate(out):
                     linear.add_at(values, rows, small[..., n], xp)
@@ -421,7 +452,17 @@ class Problem:
             rows, (i, j) = self.space.unknowns[part], assembly.pairs(self.space.kind)
             full = np.empty((len(part), rows.shape[1], rows.shape[1]), dtype=np.complex128)
             full[:, i, j] = full[:, j, i] = small
-            np.add.at(out, rows, full @ given[rows])
-        for s, rows, small in zip(self.surfaces, self.along, self.sheets):
-            np.add.at(out, rows, -1j * k * ETA_0 / s.impedance(freq) * (small @ given[rows]))
+            turns = self._turns(self.cells[part], freq)[..., None]
+            np.add.at(out, rows, turns.conj() * (full @ (turns * given[rows])))
+        for s, t, rows, small in zip(self.surfaces, self.triangles, self.along, self.sheets):
+            turns = self._turns(t, freq)[..., None]
+            np.add.at(out, rows, -1j * k * ETA_0 / s.impedance(freq) * turns.conj() * (
+                small @ (turns * given[rows])))
         return out
+
+    def _turns(self, cells: np.ndarray, freq: float) -> np.ndarray:
+        """:meth:`openem.fem.space.Space.turns` at a frequency."""
+        return self.space.turns(cells, self._factors(freq))
+
+    def _factors(self, freq: float):
+        return (1, 1, 1) if self.turns is None else self.turns(freq)

@@ -378,6 +378,9 @@ class _Model(comsol._Model):
 
     # -- solutions ----------------------------------------------------------------------------
 
+    def _modes_meant(self, out: dict) -> None:
+        """A design numbers the modes of its ports, and no study looks for them."""
+
     def _band(self, setup: int) -> dict:
         """The frequencies of a setup in GHz: from the lowest to the highest one of its sweeps."""
         rows = self.design.setups

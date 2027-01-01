@@ -23,12 +23,12 @@ from functools import lru_cache
 import cupy as cp
 import numpy as np
 
-from openem.fem.linear import AIM, RESIDUAL, corrected, scales, with_more
+from openem.fem.linear import AIM, RESIDUAL, corrected, with_more
 
 # cudss_data_types.h and library_types.h of version 1
 ANALYSIS, FACTORIZATION, REFACTORIZATION, SOLVE = 3, 4, 8, 1008
 FLOAT_COMPLEX, DOUBLE_COMPLEX, INT = 4, 5, 10
-SYMMETRIC, UPPER, FROM_ZERO, BY_COLUMNS = 1, 2, 0, 0
+GENERAL, SYMMETRIC, FULL, UPPER, FROM_ZERO, BY_COLUMNS = 0, 1, 0, 2, 0, 0
 HOST_THREADS = 14
 #: CPU threads for the analysis, at most
 THREADS = 8
@@ -96,7 +96,10 @@ class _Factors:
     def __init__(self, pattern, single: bool):
         self.pattern = pattern
         self.kind, self.type = (FLOAT_COMPLEX, np.complex64) if single else (DOUBLE_COMPLEX, np.complex128)
-        self.values = cp.zeros(len(pattern.columns), dtype=self.type)
+        # both halves where they differ
+        self.source, columns, start = pattern.whole() if pattern.mirrored else (
+            slice(None), pattern.columns, pattern.start)
+        self.values = cp.zeros(len(columns), dtype=self.type)
         self.handle, self.config, self.data, self.matrix = (ctypes.c_void_p() for _ in range(4))
         ref, long = ctypes.byref, ctypes.c_int64
         _call("cudssCreate", ref(self.handle))
@@ -106,10 +109,9 @@ class _Factors:
             count = ctypes.c_int(min(THREADS, os.cpu_count() or 1))
             _call("cudssSetThreadingLayer", self.handle, _threads())
             _call("cudssConfigSet", self.config, HOST_THREADS, ref(count), ctypes.c_size_t(4))
-        start = self._at(pattern.start)
         _call("cudssMatrixCreateCsr", ref(self.matrix), long(pattern.size), long(pattern.size),
-              long(len(pattern.columns)), start, None, self._at(pattern.columns), self._at(self.values),
-              INT, INT, self.kind, SYMMETRIC, UPPER, FROM_ZERO)
+              long(len(columns)), self._at(start), None, self._at(columns), self._at(self.values),
+              INT, INT, self.kind, *((GENERAL, FULL) if pattern.mirrored else (SYMMETRIC, UPPER)), FROM_ZERO)
         self.done = False
 
     @staticmethod
@@ -120,7 +122,7 @@ class _Factors:
         _call("cudssExecute", self.handle, phase, self.config, self.data, self.matrix, solution, sides)
 
     def factor(self, values) -> None:
-        self.values[...] = values
+        self.values[...] = values[self.source]
         cp.cuda.get_current_stream().synchronize()
         cp.get_default_memory_pool().free_all_blocks()       # cuDSS takes its memory from the GPU itself
         if not self.done:
@@ -173,13 +175,11 @@ class CuDSS:
 
     def __init__(self, pattern, single: bool = True):
         self.pattern, self.single, self.factors = pattern, single, None
-        self.rows = (pattern.keys // pattern.size).astype(np.int32)
         self.residual, self.solves = 0.0, 0
 
     def factor(self, values) -> None:
         # rows and columns scaled to entries of about 1, which single precision needs most
-        self.scale = scales(self.rows, self.pattern.columns, values, self.pattern.size, cp)
-        self.values = values * self.scale[self.rows] * self.scale[self.pattern.columns]
+        self.scale, self.values = self.pattern.scaled(values)
         self.times = self.pattern.product(self.values)
         if self.factors is None:
             self.factors = _Factors(self.pattern, self.single)
