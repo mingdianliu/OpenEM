@@ -109,6 +109,13 @@ def _avg_speed(eps: np.ndarray, ax: int, side: str, n_layers: int) -> float:
     return float(1.0 / np.sqrt(np.mean(eps[tuple(sl)])))
 
 
+def _mean_mu(magnets, shape: tuple, ax: int, side: str, n_layers: int) -> float:
+    """Mean relative permeability inside the PML, over the three components of H."""
+    layer = unravel_cells(magnets.cell, shape)[ax]
+    inside = layer < n_layers if side == "lo" else layer >= shape[ax] - n_layers
+    return 1.0 + float(np.sum(magnets.mu[inside] - 1.0)) / (3 * n_layers * np.prod(shape) / shape[ax])
+
+
 #: The boundary topologies the kernel actually implements. Each axis is either periodic or
 #: absorbing, and the two ends must agree.
 PERIODIC = ("Periodic", "BlochBoundary")
@@ -408,7 +415,7 @@ def _cfs_coeffs(params: cpml.PMLParams, dl: float, side: str, dt: float,
 
 def build_pml(
     sim: td.Simulation, grid: Grid, eps_normal: np.ndarray,
-    poled: np.ndarray | None = None,
+    poled: np.ndarray | None = None, magnets=None,
 ) -> dict[tuple[int, str], cpml.PMLCoeffs]:
     """Recursion coefficients for each psi-PML face.
 
@@ -416,7 +423,8 @@ def build_pml(
     (Dispersion together with DispersionMix). A psi-PML face whose layer band contains pole cells
     and whose user alpha_max is 0 gets a CFS alpha injected (:data:`PML_DISP_ALPHA`, the fix for
     the scheme-level instability, at most :data:`PML_DISP_ALPHA_MOST`); every other face is bitwise
-    unchanged.
+    unchanged. ``magnets`` are the H components in media with a permeability
+    (:class:`openem.model.Permeability`), which slow the wave down as the permittivity does.
 
     ``dl`` is the representative step at that end (see :func:`_faces`).
 
@@ -428,6 +436,8 @@ def build_pml(
     omega = _source_omega(sim)
     for ax, side, params, dl in _faces(sim, grid, "psi"):
         speed = _avg_speed(eps_normal, ax, side, params.num_layers)
+        if magnets is not None and params.num_layers:
+            speed /= np.sqrt(_mean_mu(magnets, grid.shape, ax, side, params.num_layers))
         acoef = _pml_disp_alpha()
         if omega is not None:                                      # PML_DISP_ALPHA_MOST, in units of acoef
             acoef = min(acoef, PML_DISP_ALPHA_MOST * omega * dl / (cpml.C_0 * speed))

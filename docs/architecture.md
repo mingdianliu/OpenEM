@@ -52,6 +52,8 @@ openem/
 │   ├── graded.py          极点随位置变化的色散介质（CustomPoleResidue 这一类）：每格一组自己的极点
 │   ├── nonlinear.py       非线性介质（nonlinear_spec）：二阶和三阶极化率、Kerr、双光子吸收和它产生的自由载流子
 │   ├── magnetic.py        理想磁导体（PMCMedium）：里面的 H 保持为零
+│   ├── permeability.py    有磁导率的介质：界面上的平均、极点，以及还不认识磁导率的功能在这里报错
+│   ├── gyrotropy.py       静磁场里的铁氧体：每个格子里占多少、磁化强度作用在哪些 H 上
 │   ├── mirror.py          有对称面时，把只画在上半边的结构补成两边都有
 │   ├── images.py          有对称面时，给只放在一边的源补上另一边的镜像
 │   ├── balls.py           由上千个球组成的一组结构：用最近的球心判断一个点在不在里面
@@ -148,9 +150,20 @@ openem/
 │   ├── assistant.py       两个对话框背后的语言模型：chat-completions 接口，只能调用十一个工具
 │   ├── codex.py           改用 Codex 命令行工具回答（用它自己的登录），它自带的能力全部关掉
 │   ├── command.py         改用任意一个命令行程序回答
-│   └── api.py             对话页面的请求：项目、描述、对话、运行
+│   ├── importing.py       页面上传来的其他软件的工程：在单独的进程里转成仿真描述
+│   └── api.py             对话页面的请求：项目、描述、导入、对话、运行
 ├── autograd_hook.py       转发 shim → nb/autograd_hook.py
 ├── shapegrad.py           转发 shim → nb/shapegrad.py
+│
+├── migrate/               把其他软件的工程转成仿真描述，并报告每个特征怎么处理；工程文件只当数据读，不执行
+│   ├── files.py           一起给出的几个文件各是什么：工程本身、整个几何、某个特征的几何
+│   ├── comsol.py          COMSOL 模型 → 描述：材料、壁面、端口、频率、监视器
+│   ├── comsol_geometry.py、comsol_selections.py   按步骤画出几何，再按编号或名字找到面和体
+│   ├── java.py、tree.py、expressions.py           读 Java 文件里的调用、留下的特征树和表达式
+│   ├── solids.py          用 Gmsh 做实体的布尔运算，读 STEP 文件；用到时才加载
+│   ├── mesh_file.py       从 COMSOL 导出的网格（.mphtxt）还原几何，不需要 Gmsh
+│   ├── bodies.py          实体 → 描述里的长方体、圆柱、球、多边形或三角网格
+│   └── report.py          每个特征的处理结果
 │
 ├── fem/                   有限元求解器，在频域里解同一个仿真；网格用 Gmsh，方程组用 cuDSS 或 scipy，都是用到时才加载
 │   ├── solve.py           入口：run() 和 modes()，把端口、平面波和监视器接到方程上，结果和 FDTD 的是同一种对象
@@ -164,7 +177,7 @@ openem/
 │   ├── linear.py          稀疏矩阵、残差修正、scipy 的分解
 │   ├── cudss.py           cuDSS 的接口
 │   └── fields.py          从解里取出任意点上的场
-└── kernels/               23 个 .cu 文件，一共 80 个内核，全是 extern "C" __global__
+└── kernels/               25 个 .cu 文件，一共 85 个内核，全是 extern "C" __global__
     ├── yee.cu             通用非均匀 Yee 更新 + 三轴 CPML（每轴独立地是周期或吸收，介质可有损）
     ├── yee_lean.cu        内域瘦内核 + 边界壳分治（默认关，实测更慢）
     ├── yee_habs.cu        update_h 与 H 族吸收衰减融成一个内核
@@ -185,6 +198,8 @@ openem/
     ├── tilted.cu          固定角度的平面波多出来的那一步：从换过的未知量解出 E 和 H
     ├── surface.cu         真实金属的表面损耗：单个频率的表面电阻，以及整个频段上的表面阻抗（表面旁的 H、铜箔边缘上的 E）
     ├── conformal.cu       弯曲的导体表面：被表面切到的面，H 的增量按留在外面的面积补足
+    ├── permeability.cu    有磁导率的介质：H 步加进来的增量除以磁导率，磁导率可以有损耗、随频率变
+    ├── gyrotropy.cu       静磁场里的铁氧体：每个格子的磁化强度绕静磁场进动，再从 B 里减掉它得到 H
     ├── dft_sub.cu         远场投影的面监视器只累加切向分量
     └── tmon_batch.cu      时域监视器批量采样，一次发射处理全部监视器
 ```

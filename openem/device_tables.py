@@ -389,6 +389,58 @@ def _conformal_table(sc: Scene, d: Dims) -> dict | None:
     }
 
 
+def _permeability_tables(sc: Scene, d: Dims) -> list[dict]:
+    """The H components in media with a permeability, for the kernels of kernels/permeability.cu with
+    their state, zero at the start: those whose permeability is a number, and those with poles. Empty
+    without such a medium. ``extra`` is ``mu - 1``, for the energy of the field."""
+    if not sc.any_permeability:
+        return []
+    out, with_poles = [], sc.permeability.n_poles > 0
+    for some in (~with_poles, with_poles):
+        t = sc.permeability.taken(some)
+        if not t.n_entry:
+            continue
+        keep, gain = t.steps(sc.dt)
+        made = {
+            "n": np.int32(t.n_entry),
+            "flat": cp.asarray(_repitch_cells(np.ascontiguousarray(t.cell, np.int64), d.ny, d.nz, d.nzp)),
+            "comp": cp.asarray(np.ascontiguousarray(t.comp, dtype=np.int32)),
+            "keep": _f32(keep),
+            "gain": _f32(gain),
+            "prev": cp.zeros(t.n_entry, cp.float32),
+            "extra": _f32(t.mu - 1.0),
+            "launch": grid_1d(t.n_entry),
+            "poles": (),
+        }
+        if t.pole_ofs is not None:
+            made["poles"] = (cp.asarray(t.pole_ofs.astype(np.int32)),
+                             *(_f32(v) for v in (t.am1.real, t.am1.imag, t.b.real, t.b.imag)),
+                             *(cp.zeros(t.am1.size, cp.float32) for _ in range(2)))
+        out.append(made)
+    return out
+
+
+def _gyrotropy_table(sc: Scene, d: Dims) -> dict | None:
+    """The ferrites, for the kernels of kernels/gyrotropy.cu with their state, zero at the start; None
+    without one."""
+    if sc.gyrotropy is None:
+        return None
+    t = sc.gyrotropy
+    t.validate(sc.shape)
+    m, n = t.w0.size, t.comp.size
+    flat = cp.asarray(_repitch_cells(np.ascontiguousarray(t.cell, np.int64), d.ny, d.nz, d.nzp))
+    comp = cp.asarray(t.comp.astype(np.int32))
+    both, prev, s, mag = (cp.zeros(k, cp.float32) for k in (n, n, n, 2 * m))
+    return {
+        "faces": grid_1d(n), "cells": grid_1d(m), "mag": mag, "s": s,
+        "b": (flat, comp, prev, s, both, np.int32(n)),
+        "m": (both, cp.asarray(np.ascontiguousarray(t.faces, np.int32)),
+              *(_f32(v) for v in t.steps(sc.dt)), mag, np.int32(m)),
+        "h": (flat, comp, prev, s, cp.asarray(t.ofs.astype(np.int32)), cp.asarray(t.slot.astype(np.int32)),
+              _f32(t.weight), mag, np.int32(n)),
+    }
+
+
 def _one_way_table(sc: Scene, d: Dims) -> dict | None:
     """The values of E on the planes that let waves out (openem/oneway.py), for the kernels of
     kernels/oneway.cu with their state, zero at the start; None without such a plane."""

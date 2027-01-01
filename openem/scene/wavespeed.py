@@ -80,10 +80,11 @@ def _directions(sim: td.Simulation) -> np.ndarray:
 def recorded_frequencies(sim: td.Simulation, freqs) -> np.ndarray:
     """The frequencies (Hz) at which the wave on the grid of ``sim`` has the true wavelength of ``freqs``."""
     medium = sim.medium
-    if name_of(medium) != "Medium" or float(medium.conductivity) != 0:
+    if (name_of(medium) != "Medium" or float(medium.conductivity) != 0
+            or getattr(medium, "is_magnetic", False)):
         raise NotImplementedError(
             f"attrs['openem']['{COMPENSATE}'] needs a background that is the same in all directions, without "
-            f"a loss and at every frequency (Medium); this one is a {name_of(medium)}")
+            f"a loss or a permeability and at every frequency (Medium); this one is a {name_of(medium)}")
     freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
     speed = C_UM / np.sqrt(float(medium.permittivity))
     k, half = 2 * np.pi * freqs / speed, speed * float(sim.dt) / 2

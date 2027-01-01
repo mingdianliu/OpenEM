@@ -18,7 +18,12 @@ A project does not hold the bodies that it imports or takes from a library, and 
 here, such as a sweep or a helix. ``shapes`` brings them as STEP files, one for what a feature leaves or one for
 the whole finished geometry. An imported file is also looked for beside the project, under its own name.
 
-Finding faces and domains takes Gmsh (``pip install gmsh``)."""
+The whole geometry can also come as the mesh that COMSOL exports as text (``.mphtxt``). Any COMSOL writes that
+file, it holds COMSOL's own numbers of the faces and, if exported with them, the selections, and it needs no Gmsh.
+
+Finding faces and domains otherwise takes Gmsh (``pip install gmsh``).
+
+:func:`openem.migrate.files.sort_out` tells what each of the files of a project is to it."""
 
 from __future__ import annotations
 
@@ -45,7 +50,8 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None,
     domains by COMSOL's own numbers, which ``comsol_numbers.java`` beside this file writes there; without it
     they are found by a rule. ``shapes``: STEP files by the tag of a feature of the geometry, each with
     what that feature leaves, for bodies that the project does not hold (imported ones, parts of a library) or
-    that are not drawn here (a sweep, a helix); ``{"geometry": file}`` brings the whole finished geometry."""
+    that are not drawn here (a sweep, a helix); ``{"geometry": file}`` brings the whole finished geometry, as a
+    STEP file or as the exported mesh (``.mphtxt``)."""
     path = Path(path)
     kind = path.suffix.lower()
     if kind == ".java":

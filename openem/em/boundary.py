@@ -233,7 +233,11 @@ class Boundary(Component):
         turn = math.cos(source.angle_phi) if first else math.sin(source.angle_phi)
         along = math.sin(source.angle_theta) * turn * (1 if source.direction == "+" else -1)
         freq = source.source_time.freq0
-        index = 1.0 if medium is None else float(np.sqrt(medium.eps_model(freq)).real)
+        index = 1.0
+        if medium is not None:
+            if getattr(medium, "is_magnetic", False):
+                raise NotImplementedError("a plane wave in a medium with a permeability is not supported yet")
+            index = float(np.sqrt(medium.eps_model(freq)).real)
         return cls.bloch(freq * index / C_0 * along * domain_size)
 
 

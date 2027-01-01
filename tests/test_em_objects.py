@@ -125,6 +125,7 @@ def test_time_step():
     sim = simulation()
     assert sim.num_time_steps == math.ceil(1e-13 / sim.dt) + 1 == sim.tmesh.size
     assert sim.tmesh[0] == 0 and sim.tmesh[-1] >= sim.run_time
+    assert list(sim.steps) == sim.tmesh.tolist() and sim.steps[-1] == sim.tmesh[-1]
 
 
 def test_gaussian_pulse():
@@ -774,6 +775,8 @@ def to_tidy3d(obj):
         del fields["size"]                       # not an argument there
     if isinstance(obj, em.ModeSpec):
         del fields["precision"]                  # "auto" depends on what is installed there
+    for name in ("permeability", "magnetic_conductivity"):
+        fields.pop(name, None)                   # no medium has one there, and none here has another
     return getattr(td, type(obj).__name__)(**fields)
 
 

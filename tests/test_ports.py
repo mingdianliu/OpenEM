@@ -679,3 +679,63 @@ def test_the_note_on_ending_early_depends_on_what_ended_the_run():
     assert "Lower shutoff" in rf.truncation_note(3e-2, decayed=True)
     assert "Increase run_time" in rf.truncation_note(3e-2, decayed=False)
     assert rf.truncation_note(float("nan"), decayed=False) is None
+
+
+# --- the resistor of a port in an uneven gap --------------------------------------------------------------
+
+def _gap(impedance: float):
+    """A port in the gap of 12 mm between the ends of two strips, in a closed box without any loss."""
+    from openem import spec
+
+    strip = {"shape": "box", "size": [4, 4, 0], "material": "pec"}
+    return spec.build({
+        "title": "a gap", "unit": "mm", "frequency": {"min": 1, "max": 2, "points": 5, "unit": "GHz"},
+        "objects": [{**strip, "name": "low", "center": [0, -8, 0]},
+                    {**strip, "name": "high", "center": [0, 8, 0]}],
+        "ports": [{"name": "p", "center": [0, 0, 0], "size": [4, 12, 0], "voltage_axis": "y",
+                   "impedance": impedance}],
+        "domain": {"center": [0, 0, 0], "size": [22, 26, 22]}, "boundaries": {a: "pec" for a in "xyz"},
+        "mesh": {"cells_per_wavelength": 100}, "run": {"time": 3e-9, "shutoff": 1e-9}})
+
+
+@pytest.mark.parametrize("resistance", [300.0, 1000.0])
+def test_a_resistor_takes_more_in_an_uneven_gap(resistance, monkeypatch, tmp_path):
+    from openem import rf
+
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.chdir(tmp_path)
+    built = _gap(resistance)
+    data = rf.solve(built.sim, built.ports, built.freqs, verbose=False)
+    more = resistance * np.real(1 / data.z_in("p"))     # without a loss in the box, all of it is the port's
+    about = ports.uneven_loss(4e-3, 1.0, resistance, built.freqs)
+    assert np.all((more > about) & (more < 2.5 * about))
+
+
+def test_a_port_says_when_its_resistor_hides_a_high_impedance():
+    from types import SimpleNamespace
+
+    from openem import rf
+
+    def note(resistance, z, name="p"):
+        built = _gap(resistance)
+        one = np.ones((1, built.freqs.size), dtype=complex)
+        return rf.uneven_gap_note(rf.PortData(
+            ports=built.ports, freqs=built.freqs, s=np.zeros((built.freqs.size, 1, 1), dtype=complex),
+            v={"p": one * z}, i={"p": one}, sim_data={"p": SimpleNamespace(simulation=built.sim)}), name)
+
+    assert note(50.0, 50.0) is None and note(50.0, 5e3) is None     # an ordinary port, and what it reads well
+    assert "Give the port" in note(50.0, 2e5)
+    assert "Give the port" in note(1000.0, 5e3)
+    assert note(1000.0, 50.0) is None                               # a low impedance does not suffer
+
+
+@pytest.mark.parametrize("resistance, read, told", [(300, 483, False), (1000, 442, True), (3000, 358, True),
+                                                    (1e4, 252, True)])
+def test_what_a_coil_read_through_ports_of_several_resistances(resistance, read, told):
+    """Of 504 kohm at 173.1 MHz, through a port 5 mm wide."""
+    from openem import rf
+
+    more = ports.uneven_loss(5e-3, 1.0, resistance, 173.1e6)
+    part = more * 504e3 / resistance
+    assert abs(504 / (1 + part) / read - 1) < 0.2
+    assert (part > rf.UNEVEN_NOTE) == told

@@ -69,6 +69,8 @@ def _index(medium, freq: float) -> float | None:
         eps = np.atleast_1d(np.asarray(medium.eps_diagonal(freq), dtype=complex))
     except Exception:
         return 1.0                        # no single value (it varies in space): no demand
+    if getattr(medium, "is_magnetic", False):
+        eps = eps * medium.mu_largest(freq)
     real, imag = float(np.max(eps.real)), float(np.max(np.abs(eps.imag)))
     if real < 1.0 or imag > 100.0 * max(real, 1.0):
         return None

@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from openem.model import Conformal
+from openem.model import Conformal, Permeability
 from openem.scene._util import yee_coords
 from openem.scene.kinds import is_a, name_of, pinned_grid
 from openem.scene.media import _assert_same_grid
@@ -82,6 +82,16 @@ def _refuse_in_mode_planes(sim: td.Simulation) -> None:
                 raise NotImplementedError(
                     f"a perfect magnetic conductor reaches into the plane of the {type(plane).__name__} "
                     f"{plane.name!r}, whose modes would not know of it: not supported yet")
+
+
+def without(table: Permeability | None, held: list | None, shape: tuple) -> Permeability | None:
+    """The media with a permeability less the H components in the magnetic conductors, which stay zero."""
+    if table is None or held is None:
+        return table
+    size = int(np.prod(shape))
+    gone = np.concatenate([c * size + cells for c, cells in enumerate(held)])
+    keep = ~np.isin(table.comp.astype(np.int64) * size + table.cell, gone)
+    return table.taken(keep)
 
 
 def faces(held: list | None, cut: Conformal | None) -> Conformal | None:

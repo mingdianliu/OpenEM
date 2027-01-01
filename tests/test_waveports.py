@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from openem import em, rf, spec
+from openem.scene import build
 
 C0 = em.C_0
 A, B = 22860.0, 10160.0                     # WR-90, um
@@ -260,3 +261,110 @@ def test_the_box_of_a_far_field_and_what_leaves_it():
     plate["center"][2], plate["size"][2] = -20, 100
     with pytest.raises(spec.SpecError, match="Only the guide of a wave port may leave"):
         spec.build(given)
+
+
+def _prism(outline, z):
+    """A body with this outline from z[0] to z[1], as triangles that share no corners, like an STL file."""
+    n, (low, high) = len(outline), z
+    faces = []
+    for k in range(n):
+        (a, b), (c, d) = outline[k], outline[(k + 1) % n]
+        faces += [[(a, b, low), (c, d, low), (c, d, high)], [(a, b, low), (c, d, high), (a, b, high)]]
+    for k in range(1, n - 1):
+        (a, b), (c, d), (e, f) = outline[0], outline[k], outline[k + 1]
+        faces += [[(a, b, low), (e, f, low), (c, d, low)], [(a, b, high), (c, d, high), (e, f, high)]]
+    return {"shape": "mesh", "name": "body", "material": "pec",
+            "vertices": [list(p) for t in faces for p in t],
+            "faces": [[3 * i, 3 * i + 1, 3 * i + 2] for i in range(len(faces))]}
+
+
+def _volume(o):
+    a, b, c = np.moveaxis(np.array(o["vertices"])[np.array(o["faces"])], 1, 0)
+    return float(np.einsum("ij,ij->", a, np.cross(b, c)) / 6)
+
+
+@pytest.mark.parametrize("side", [0, 1])
+@pytest.mark.parametrize("past", [0.0, 1.5])
+def test_a_mesh_goes_on_behind_a_port(side, past):
+    body = _prism([(0, 0), (4, 0), (4, 1), (2, 3), (0, 1)], (-3.0, 5.0))
+    more = spec._further(body, 2, side, (-3.0 + past, 5.0 - past)[side], 50.0)
+    lo, hi = spec.bounds(more)
+    assert (lo[2], hi[2]) == ((-53, 5), (-3, 55))[side]
+    assert _volume(more) == pytest.approx(_volume(body) * 58 / 8)
+    spec._surface(more["vertices"], more["faces"], "objects[0]")                        # it is closed
+    assert spec._further(body, 2, 1, 6.0, 50.0) == body and spec._further(body, 2, 0, 6.0, 50.0) == body
+
+
+def test_a_mesh_without_a_clean_cut_at_a_port_is_refused():
+    body = _prism([(0, 0), (4, 0), (4, 1), (2, 3), (0, 1)], (-3.0, 5.0))
+    for axis, at in ((0, 3.0), (1, 2.0)):                   # slanted sides behind the plane
+        with pytest.raises(spec.SpecError, match="cut it off flat"):
+            spec._further(body, axis, 1, at, 50.0)
+    assert spec._further(body, 1, 1, 3.0, 50.0) == body     # an edge that only touches the plane
+
+
+@pytest.mark.parametrize("outline, past", [
+    ([(5, -2), (8, -2), (8, 2), (5, 2)], True),                 # beside the window
+    ([(1.3, 0), (4, -3), (4, 3)], True),
+    ([(3, -3), (4, -3), (4, 4), (-3, 4), (-3, 3), (3, 3)], True),  # an angle around a corner of it
+    ([(1, -2), (4, -2), (4, 2), (1, 2)], False),                # touches its side
+    ([(1.05, 0), (4, -3), (4, 3)], False),                      # hardly misses it
+    ([(-9, -3), (9, 2), (9, 3), (-9, -2)], False),              # goes through it
+    ([(-5, -5), (5, -5), (5, 5), (-5, 5)], False),              # holds all of it
+    ([(-3, -3), (3, -3), (3, 1), (2, 1), (2, -2), (-2, -2), (-2, 2), (2, 2), (2, 1.5), (3, 1.5), (3, 3),
+      (-3, 3)], False)])                                        # goes round it, all but a slit
+@pytest.mark.parametrize("d", [0, 1, 2])
+def test_whether_a_mesh_has_to_do_with_the_guide_of_a_port(outline, past, d):
+    across = [a for a in range(3) if a != d]
+    port = {"center": [0.0] * 3, "size": [6.0 if a == across[0] else 1.0 if a == across[1] else 0.0
+                                          for a in range(3)]}
+    for low, high in ((-3.0, 5.0), (-3.0, 0.0), (0.0, 5.0)):    # through the plane, and with an end in it
+        body = _prism([(3 * u, v / 2) for u, v in outline], (low, high))
+        body["vertices"] = [[p[2] if a == d else p[across.index(a)] for a in range(3)]
+                            for p in body["vertices"]]
+        assert spec._passes_by(body, d, 0.0, 1e-6, port) is past
+
+
+def test_a_mesh_beside_the_window_stays_as_it_is():
+    given = _described()
+    port = given["ports"][0]
+    d = port["size"].index(0.0)
+    u, v = (a for a in range(3) if a != d)
+    at, out = port["center"][d], -1 if port["direction"] == "+" else 1
+
+    def slanted(shift):
+        """A body that leans outwards through the plane of the port."""
+        ends, size = [], port["size"]
+        for along, wide in ((at - out * size[u], 0.2), (at + out * 0.05 * size[u], 0.3)):
+            for p, q in ((-wide, -wide), (wide, -wide), (wide, wide), (-wide, wide)):
+                corner = list(port["center"])
+                corner[d], corner[u], corner[v] = along, corner[u] + (shift + p) * size[u], q * size[v]
+                ends.append(corner)
+        faces = [[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6]]
+        for i, j in ((0, 1), (1, 2), (2, 3), (3, 0)):
+            faces += [[i, i + 4, j], [j, i + 4, j + 4]]
+        return {"name": "horn", "shape": "mesh", "material": "pec", "vertices": ends, "faces": faces}
+
+    beside, before = slanted(2.0), slanted(0.6)
+    built = spec.build({**given, "objects": [*given["objects"], beside]})
+    low, high = built.sim.structures[-1].geometry.bounds
+    np.testing.assert_allclose(low, 1e3 * np.min(beside["vertices"], axis=0))
+    np.testing.assert_allclose(high, 1e3 * np.max(beside["vertices"], axis=0))
+    with pytest.raises(spec.SpecError, match="'horn' bounds the guide of a wave port"):
+        spec.build({**given, "objects": [*given["objects"], before]})
+
+
+def test_a_guide_drawn_as_a_mesh_is_the_guide_drawn_as_a_box():
+    wanted = _described()
+    size, center = wanted["objects"][1]["size"], wanted["objects"][1].get("center", [0, 0, 0])
+    x, y, z = ([c - s / 2, c + s / 2] for c, s in zip(center, size))
+    body = {**_prism([(x[0], y[0]), (x[1], y[0]), (x[1], y[1]), (x[0], y[1])], z),
+            **{k: wanted["objects"][1][k] for k in ("name", "material") if k in wanted["objects"][1]}}
+    meshed = {**wanted, "objects": [wanted["objects"][0], body, *wanted["objects"][2:]]}
+    a, b = (spec.build(d) for d in (wanted, meshed))
+    np.testing.assert_allclose(a.sim.structures[1].geometry.bounds, b.sim.structures[1].geometry.bounds)
+    pulse = rf.default_source_time(a.freqs, ports=a.ports)
+    a, b = (build.from_simulation(rf.attach(one.sim, one.ports, "1", pulse, freqs=one.freqs))
+            for one in (a, b))
+    for key in ("pec_ex", "pec_ey", "pec_ez"):
+        np.testing.assert_array_equal(np.sort(getattr(a, key)), np.sort(getattr(b, key)))

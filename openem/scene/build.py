@@ -18,8 +18,8 @@ from openem import normalize, tilted
 from openem.grid import unravel_cells
 from openem.model import Scene
 from openem.scene import (
-    boundaries, conformal, dispersion, magnetic, media, mirror, modulation, monitors, nonlinear, oneway,
-    ports, sources, surface, unread, wavespeed, wideband,
+    boundaries, conformal, dispersion, gyrotropy, magnetic, media, mirror, modulation, monitors, nonlinear,
+    oneway, permeability, ports, sources, surface, unread, wavespeed, wideband,
 )
 from openem.scene._util import E_KEYS
 from openem.scene.kinds import is_own
@@ -166,6 +166,7 @@ def _materials(sim: td.Simulation, grid) -> Materials:
     else:
         eps, sigma, pec = media.epsilon_and_sigma(plain, cut=cut)
     if cut is not None:
+        disp_mix = dispersion.settled(eps, disp_mix)
         conf = cut.table(sim, eps)
         _check_cut_edges(conf, cut.slower, disp, disp_mix)
         for key, (cells, factor) in cut.slower.items():
@@ -311,13 +312,17 @@ def _build(sim: td.Simulation, magnetic_cells: list | None = None) -> Scene:
     port_plan = ports.plan(sim)
     mats = _loss_over_the_band(sim, grid, plain, port_plan)
     eps, sigma = mats.eps, mats.sigma
+    magnets, cut = permeability.build(sim, mats.conformal, float(sim.dt))
+    magnets, cut = magnetic.without(magnets, magnetic_cells, grid.shape), magnetic.faces(magnetic_cells, cut)
+    ferrites = gyrotropy.build(sim, grid)
+    gyrotropy.check(sim, grid, ferrites, magnets, cut)
     disp_cells, disp_any = _poled_cells(mats.disp, mats.disp_mix, grid.shape)
     # The absorbing layers are told about the poles of dispersive media, which need a remedy
     # there (boundaries.PML_DISP_ALPHA), but not about the relaxation terms of a loss tangent:
     # those are passive and overdamped, and the remedy would cost the absorption at the low
     # frequencies of a structure that is small against the wavelength.
     pml = boundaries.build_pml(sim, grid, eps["ez"],
-                               disp_any if mats.disp is plain.disp else None)
+                               disp_any if mats.disp is plain.disp else None, magnets)
     srcs = sources.build(sim, grid,
                          sources.MediaTables(eps, sigma, disp_cells, disp_any, mats.disp,
                                              mats.disp_mix),
@@ -364,7 +369,9 @@ def _build(sim: td.Simulation, magnetic_cells: list | None = None) -> Scene:
         pec_ey=pec.get("ey"),
         pec_ez=pec.get("ez"),
         surface_loss=surface.build(sim, grid, mats.pec, mats.cut, mats.conformal),
-        conformal=magnetic.faces(magnetic_cells, mats.conformal),
+        conformal=cut,
+        permeability=magnets,
+        gyrotropy=ferrites,
         dispersion=mats.disp,
         dispersion_mix=mats.disp_mix,
         modulation=mats.mod,
@@ -388,6 +395,7 @@ def _build(sim: td.Simulation, magnetic_cells: list | None = None) -> Scene:
         box_flux_monitors=mons.box_flux,
         mode_monitors=mons.mode,
     )
+    permeability.check(sim, scene)
     if scene.tilt is not None:
         tilted.check(scene)
     scene = sources.on_one_scale(sim, scene)

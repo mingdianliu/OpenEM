@@ -22,6 +22,8 @@ COMPONENTS = ("Er", "Etheta", "Ephi", "Hr", "Htheta", "Hphi")
 
 def wave(medium, freqs) -> tuple[np.ndarray, np.ndarray]:
     """Wavenumber (1/um) and impedance (ohm) of a medium at each frequency, complex."""
+    if getattr(medium, "is_magnetic", False):
+        raise NotImplementedError("the far field in a medium with a permeability is not supported yet")
     freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
     n = np.sqrt(np.array([complex(medium.eps_model(float(f))) for f in freqs]))
     return 2 * np.pi * freqs * n / C_UM, ETA_0 / n

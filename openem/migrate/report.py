@@ -45,6 +45,24 @@ class Report:
         """The entries that are not supported."""
         return [e for e in self.entries if e[1] == NOT_SUPPORTED]
 
+    def markdown(self) -> str:
+        """The report for a chat or a web page: what needs a look with its reasons, the long ones cut, and what was
+        taken over as it is by its names."""
+        def one(text, most=400):
+            text = " ".join(str(text).split())
+            return text if len(text) <= most else text[:most] + " ..."
+        parts = []
+        for became in (NOT_SUPPORTED, CHANGED, LEFT_OUT):
+            rows = [f"- `{one(what)}`" + (f": {one(how)}" if how else "") for what, b, how in self.entries if b == became]
+            if rows:
+                parts.append(f"**{became.capitalize()}**\n\n" + "\n".join(rows))
+        same = [f"`{one(what)}`" for what, b, _ in self.entries if b == CONVERTED]
+        if same:
+            parts.append(f"**{CONVERTED.capitalize()}**\n\n" + ", ".join(same))
+        if self.remarks:
+            parts.append("**Notes**\n\n" + "\n".join(f"- {one(r)}" for r in self.remarks))
+        return "\n\n".join(parts)
+
     def __str__(self) -> str:
         lines = []
         for became in (NOT_SUPPORTED, CHANGED, CONVERTED, LEFT_OUT):

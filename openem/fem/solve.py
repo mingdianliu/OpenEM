@@ -283,6 +283,9 @@ def _own(sim):
                         f"{type(sim).__module__}.{type(sim).__name__}")
     if sim.internal_absorbers:
         raise NotImplementedError("openem.fem has no internal_absorbers")
+    if any(medium.is_magnetic and meshing.kind(medium) == "solid" for medium in sim.scene.mediums):
+        raise NotImplementedError("openem.fem takes no medium with a permeability yet: solve this with "
+                                  "openem.run")
     return sim
 
 

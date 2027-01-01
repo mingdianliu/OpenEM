@@ -62,12 +62,16 @@ class Medium2D(AbstractMedium):
     its plane, in the order x, y, z. Each is given as a medium whose permittivity minus 1 is
     ``(eps - 1) t`` in um, and whose conductivity is that of the surface, in S."""
 
+    takes_permeability = False
+
     ss: AbstractMedium = entry(instance("Medium", "DispersiveMedium", "PECMedium"))
     tt: AbstractMedium = entry(instance("Medium", "DispersiveMedium", "PECMedium"))
 
     def _check(self) -> None:
         if isinstance(self.ss, PECMedium) != isinstance(self.tt, PECMedium):
             raise ValueError("Medium2D.ss and .tt must both be perfect conductors, or neither")
+        if self.ss.is_magnetic or self.tt.is_magnetic:
+            raise ValueError("Medium2D.ss and .tt take no permeability: a sheet has no volume for it")
         for m in (self.ss, self.tt):
             if not m.is_spatially_uniform or getattr(m, "modulation_spec", None) is not None:
                 raise NotImplementedError("Medium2D takes media that do not vary in space or time")

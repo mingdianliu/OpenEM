@@ -30,6 +30,7 @@ from openem.em.boundary import (PML, ABCBoundary, Absorber, AbsorberParams, Bloc
 from openem.em.constants import C_0, EPSILON_0, ETA_0, MU_0, PEC_VAL, inf
 from openem.em.custom import (CustomDebye, CustomDispersiveMedium, CustomDrude, CustomLorentz,
                               CustomPoleResidue, CustomSellmeier)
+from openem.em.ferrite import Ferrite
 from openem.em.dispersive import (Debye, DispersiveMedium, Drude, Lorentz, PoleResidue, Sellmeier,
                                   medium_from_nk)
 from openem.em.geometry import (Box, ClipOperation, Cylinder, Geometry, GeometryArray,
@@ -103,7 +104,8 @@ __all__ = ["ABCBoundary", "Absorber", "AbsorberParams", "AdmittanceNetwork", "An
            "CustomDispersiveMedium", "CustomDrude", "CustomFieldSource", "CustomGrid",
            "CustomGridBoundaries", "CustomLorentz", "CustomMedium", "CustomPoleResidue",
            "CustomSampling", "CustomSellmeier", "CustomSourceTime", "Cylinder", "Debye",
-           "DiffractionMonitor", "DipoleEmissionMonitor", "DirectivityMonitor", "DispersiveMedium", "Drude", "EPSILON_0",
+           "DiffractionMonitor", "DipoleEmissionMonitor", "DirectivityMonitor", "DispersiveMedium", "Drude",
+           "EPSILON_0", "Ferrite",
            "ETA_0", "FieldDataset", "FieldMonitor", "FieldProjectionAngleMonitor",
            "FieldProjectionCartesianMonitor", "FieldProjectionKSpaceMonitor", "FieldTimeMonitor",
            "FixedAngleSpec", "FixedInPlaneKSpec", "FluxMonitor", "FluxTimeMonitor",

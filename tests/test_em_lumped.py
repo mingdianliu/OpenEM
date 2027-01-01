@@ -404,3 +404,76 @@ def test_an_inductor_beside_a_capacitor_has_no_loss(engine, monkeypatch, tmp_pat
     behind = line * (ahead - line * turned) / (line - ahead * turned)
     admittance = line / behind - 1
     np.testing.assert_allclose(admittance, line * np.conj(tank.admittance(freqs)), atol=0.003)
+
+
+def _on_two_boards(axis: int, conformal: bool, loads: str = "elements") -> dict:
+    """A resistor whose sheet lies half in one board and half in another, beside a round conductor whose
+    surface crosses that of a round dielectric. Lengths along the three axes are turned in a circle by
+    ``axis``."""
+    def turned(v):
+        return [v[(d - axis) % 3] for d in range(3)]
+
+    def box(name, center, size, material):
+        return {"name": name, "shape": "box", "center": turned(center), "size": turned(size),
+                "material": material}
+
+    load = {"name": "load", "center": turned([0, 0, -6]), "size": turned([4, 4, 0]),
+            "voltage_axis": "xyz"[axis]}
+    load["resistance" if loads == "elements" else "impedance"] = 50
+    port = {"name": "p", "center": turned([0, 0, 6]), "size": turned([4, 4, 0]), "voltage_axis": "xyz"[axis],
+            "impedance": 50}
+    return {
+        "unit": "mm", "frequency": {"min": 1, "max": 5, "points": 5, "unit": "GHz"},
+        "materials": {"one": {"permittivity": 2.2}, "two": {"permittivity": 6.0}},
+        "objects": [box("left", [0, -5, -1], [4, 10, 18], "one"),
+                    box("right", [0, 5, -1], [4, 10, 18], "two"),
+                    box("low", [-2.5, 0, 0], [1, 4, 16], "pec"), box("high", [2.5, 0, 0], [1, 4, 16], "pec"),
+                    {"name": "bead", "shape": "sphere", "center": turned([0.3, 5.9, 0.4]), "radius": 3.1,
+                     "material": "one"},
+                    {"name": "ball", "shape": "sphere", "center": turned([0.3, 7.2, 0.4]), "radius": 3.1,
+                     "material": "pec"}],
+        "ports": [port] if loads == "elements" else [port, load],
+        **({"elements": [load]} if loads == "elements" else {}), "drive": ["p"],
+        "domain": {"center": [0, 0, 0], "size": turned([14, 26, 26])},
+        "boundaries": {a: "pec" for a in "xyz"},
+        "mesh": {"cells_per_wavelength": 15, "conformal": conformal,
+                 "max_step": {n: [1, 1, 1] for n in ("left", "right", "ball")}},
+        "run": {"time": 3e-9, "shutoff": 1e-6}}
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_a_resistor_on_two_boards_beside_a_conformal_conductor(axis, monkeypatch, tmp_path):
+    """A resistor has no poles but one at 0, which is a conductivity: it is no dispersive medium, in whichever
+    direction it lies and whatever is around it, and gives what a port with its resistance gives."""
+    from openem import rf, spec
+    from openem.scene import build
+
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.chdir(tmp_path)
+    got = []
+    for loads in ("elements", "ports"):
+        built = spec.build(_on_two_boards(axis, True, loads))
+        pulse = rf.default_source_time(built.freqs)
+        scene = build.from_simulation(rf.attach(built.sim, built.ports, "p", pulse))
+        assert scene.conformal.n_edge and scene.dispersion is None and scene.dispersion_mix is None
+        data = rf.solve(built.sim, built.ports, built.freqs, drive=["p"], verbose=False)
+        got.append(data.s_param("p", "p"))
+    np.testing.assert_allclose(got[0], got[1], atol=0.03)     # the two share the current out differently
+
+
+def test_mixed_cells_without_poles_go_back_to_the_ordinary_update():
+    from openem.model import DispersionMix
+    from openem.scene import dispersion
+
+    one = np.ones(1, dtype=complex)
+    mix = DispersionMix(
+        comp=np.array([0, 2, 2], np.int32), cell=np.array([1, 3, 5], np.int32), p_ofs=np.array([0, 0, 1, 1]),
+        pa=-0.1 * one, pb=0.2 * one, q_ofs=np.zeros(4, int), qa=one[:0], qb=one[:0],
+        beta=np.array([0.0, 0.5, 0.25]), eps_inf=np.array([3.0, 4.0, 5.0]),
+        zeta_inf=np.array([0.5, 0.5, 0.4]))
+    eps = {key: np.full((2, 2, 2), 7.0) for key in ("ex", "ey", "ez")}
+    left = dispersion.settled(eps, mix)
+    assert left.cell.tolist() == [3] and left.pa.tolist() == mix.pa.tolist() and left.p_ofs.tolist() == [0, 1]
+    assert eps["ex"].ravel()[1] == 3.0 and eps["ez"].ravel()[5] == pytest.approx(0.75 * 5 + 0.25 / 0.4)
+    assert eps["ez"].ravel()[3] == 7.0 and np.all(eps["ey"] == 7.0)
+    assert dispersion.settled(eps, left) is left

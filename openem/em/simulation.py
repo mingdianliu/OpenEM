@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import math
 import pathlib
 import warnings
 from functools import cached_property
@@ -20,6 +21,7 @@ from openem.em.grid import (MARGIN, AutoGrid, Coords, CustomGridBoundaries, Grid
                             QuasiUniformGrid, UniformGrid, around, cells_of_span, extended, mirrored,
                             up_to_a_magnetic_wall)
 from openem.em.medium import AbstractMedium, AnisotropicMedium, LossyMetalMedium, Medium, PECMedium
+from openem.em.monitor import Steps
 from openem.em.sheet import Medium2D, on_the_grid, sheet_axis
 from openem.em.source import FixedAngleSpec, PlaneWave
 from openem.em.subpixel import SubpixelSpec
@@ -101,6 +103,8 @@ def _index_of(medium: AbstractMedium, freq: float) -> float:
     if _has_pec(medium) or isinstance(medium, (LossyMetalMedium, Medium2D)):
         return 1.0
     eps = np.stack([np.asarray(e) for e in medium.eps_diagonal(freq)])
+    if medium.is_magnetic:
+        eps = eps * medium.mu_largest(freq)
     return max(1.0, float(np.max(np.sqrt(eps[eps.real > 0]).real, initial=1.0)))
 
 
@@ -294,7 +298,7 @@ class Simulation(Component):
             treat.lossy_metal.timestep_reduction
             if any(isinstance(m, LossyMetalMedium) and not m.penetrable for m in media) else 0.0)
         stable = 1 / np.sqrt(np.sum([1 / d ** 2 for d in smallest]))
-        slowest = min(m.n_cfl for m in media)
+        slowest = min(m.n_cfl for m in media) * min(m.mu_cfl for m in media)
         for source in self.sources:
             if isinstance(source, PlaneWave) and source.angle_theta \
                     and isinstance(source.angular_spec, FixedAngleSpec):
@@ -329,8 +333,13 @@ class Simulation(Component):
                 + self.run_time.quality_factor * slowest * max(self.size) / C_0)
 
     @property
+    def steps(self) -> Steps:
+        """:attr:`tmesh` without its memory."""
+        return Steps(self.num_time_steps, self.dt)
+
+    @property
     def num_time_steps(self) -> int:
-        return len(self.tmesh)
+        return math.ceil((self._duration + self.dt) / self.dt)
 
     @property
     def frequency_range(self) -> tuple[float, float]:

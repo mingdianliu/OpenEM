@@ -166,7 +166,7 @@ def _time_window(sim: td.Simulation, mon) -> tuple[int, int, int, int]:
     The sampling window comes straight from Tidy3D's ``time_inds`` rather than being rewritten
     here.
     """
-    beg, end = (int(v) for v in mon.time_inds(np.asarray(sim.tmesh)))
+    beg, end = (int(v) for v in mon.time_inds(sim.steps if is_own(sim) else np.asarray(sim.tmesh)))
     interval = int(mon.interval or 1)
     num_slots = (max(end - beg, 0) + interval - 1) // interval
     return beg, end, interval, num_slots

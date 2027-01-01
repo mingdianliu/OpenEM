@@ -53,6 +53,11 @@ several placements on the grid, with 12, 24 and 48 cells across the hollow:
 - both walls of a coaxial line, the outer 2.3 times as wide as the inner: 4.3, 1.9 and 0.9 %, and 2.7,
   0.7 and 0.4 % as the root of the mean square. Most of it is the rod, which is 5, 10 and 21 cells thick:
   the slices over a thin rod are few. One of 8 cells is off by 3 %;
+- a wave that travels along a coaxial line, the attenuation between two planes (the validation case
+  ``coax_loss``), in the middle of the band: 3.8, 4.4, 2.0 and 2.5 % too high with 18, 24, 36 and 48 cells
+  across the outer wall and 8, 10, 16 and 20 across the rod. Staircases are off by -1.3, -2.7, -2.9 and
+  -0.7 % on the same grids. With the exact H the rule is off by 3.4, 1.1 and 1.5 % on the last three, and
+  by 0.3 % with 72 cells. Both treatments rise by about 1 % from the low to the high end of the band;
 - a hollow sphere, whose wall has every slope: 2.2, 0.9 and 0.6 %. The loss is always too high, and with
   96 cells it still is by 0.4 %. The rule is not the reason: with the exact H it is right to 0.04 % with
   48 cells. In the small faces that are altered for the sake of the time step (see

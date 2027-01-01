@@ -1690,14 +1690,15 @@ openEMS on OpenEM's grid.
 
 ## Structures from the public pages of COMSOL and HFSS
 
-`comsol/` holds 171 structures that the public application gallery of COMSOL Multiphysics describes:
-filters, couplers and dividers, antennas and arrays, waveguides, boards and lines, circuits of ideal
-lines, gratings, crystals and screens, bodies in a plane wave, guided modes, thin layers, lenses and bent
-guides, modulators and frequency doubling, telephones, tags, coils and heads beside an antenna, ovens. `hfss.py` holds 24 from the public guides of Ansys HFSS and the
-public examples of PyAEDT: antennas, connectors, waveguide junctions and filters, printed lines, spirals
-and periodic cells. The models are written for OpenEM from the dimensions and materials on those pages;
-nothing of the pages themselves is kept here. What OpenEM gives is set beside the numbers that a page
-prints in its text or that can be read off its plots.
+`comsol/` holds 174 structures that the public application gallery of COMSOL Multiphysics describes:
+filters, couplers and dividers, antennas and arrays, waveguides, boards and lines, circuits of ideal lines,
+gratings, crystals and screens, bodies in a plane wave, guided modes, thin layers, lenses and bent guides,
+modulators and frequency doubling, junctions with ferrites, a negative refractive index, telephones, tags,
+coils and heads beside an antenna, ovens. `hfss.py` holds 24 from the public guides of Ansys HFSS and the
+public examples of PyAEDT: antennas, connectors, waveguide junctions and filters, printed lines, spirals and
+periodic cells. The models are written for OpenEM from the dimensions and materials on those pages; nothing
+of the pages themselves is kept here. What OpenEM gives is set beside the numbers that a page prints in its
+text or that can be read off its plots.
 
 ```bash
 python -m validation.commercial list                       # the cases, each on several meshes
@@ -1715,17 +1716,19 @@ difference is larger they are called near.
 
 | Pages | Structures | Compared so far | Agree | Near | Open | Pictures only |
 |---|---|---|---|---|---|---|
-| COMSOL Multiphysics | 171 | 162 | 83 | 75 | 2 | 2 |
+| COMSOL Multiphysics | 174 | 166 | 85 | 75 | 4 | 2 |
 | Ansys HFSS, PyAEDT | 24 | 21 | 8 | 10 | 3 | 0 |
 
 Part of a difference comes from the page, whose own mesh may be coarse or whose plot can only be read to a
-percent, and part from OpenEM's mesh at round or very thin metal. Some pages take a shape from a file that is
-not public; it was then measured in the pictures of the page, and the docstring says so. Five do not agree yet:
-the frequency doubling in the time domain, the metalens whose shape is optimized, the dielectric resonator
-antenna, the microstrip low-pass filter and the spiral with eight sides. Nine of the COMSOL structures are
-still being compared, and two of the HFSS pages publish no result to compare with. These comparisons are work
-in progress: no result files are kept in `results/`, and a structure being here does not mean that it is
-confirmed.
+percent, and part from OpenEM's mesh at round or very thin metal. Some pages take a shape from a file that
+is not public; it was then measured in the pictures of the page, and the docstring says so. Seven do not agree
+yet: the frequency doubling in the time domain, the metalens whose shape is optimized, the dielectric
+resonator antenna, the microstrip low-pass filter, the spiral with eight sides and the three-port ferrite
+circulator, whose reflection hangs on the radius of a ferrite post that its page draws and does not state:
+0.03 mm decide between -12 and -33 dB. The seventh is the ring beside a straight guide, whose page ends the
+cladding 1 um from the guides and so loses more in every round trip. Eight of the COMSOL structures are still being compared,
+and two of the HFSS pages publish no result to compare with. These comparisons are work in progress: no
+result files are kept in `results/`, and a structure being here does not mean that it is confirmed.
 
 ## References
 

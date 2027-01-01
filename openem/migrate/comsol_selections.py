@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
 from .comsol_geometry import Built
@@ -92,9 +94,17 @@ class Selections:
         feature = self.geom.all("feature").get(name) if self.geom else None
         if feature is not None and feature.type.endswith("Selection"):
             return self._node(feature, dimension, self.geom.all("feature"))
+        if end in ENDINGS and base and b.labels:             # a file with the selections as COMSOL names them
+            node = self.geom.all("selection").get(base, feature or self.geom.all("feature").get(base))
+            number = re.search(r"\d*$", base)[0]
+            plain = re.sub(r"(?<!^)(?=[A-Z])", " ", node.type).capitalize() if node is not None else base
+            for label in (node.label if node is not None else "", f"{plain} {number}", base):
+                if (label, ENDINGS[end]) in b.labels:
+                    return set(b.labels[label, ENDINGS[end]])
         raise SelectionError(f"the selection {self.geom_tag}_{name} was made in the geometry " + (
             "in a way that is not supported" if b.tags else
-            "by its steps, which a geometry from a file does not have: bring files for single features instead"))
+            "by its steps, which a geometry from a file does not have. Export the mesh of the model with its "
+            "selections (.mphtxt) and give that, or bring files for single features"))
 
     def _objects(self, objects, dimension: int) -> set:
         parts = [p for o in objects for p in self._last(o)]

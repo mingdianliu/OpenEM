@@ -118,6 +118,8 @@ def test_what_is_refused_says_what_to_do():
         solve.run(_sim((1, 1, 1)), [em.PEC.updated_copy(name="a")], [1e14])
     with pytest.raises(ValueError, match="give freqs"):
         solve.run(_sim((1, 1, 1)))
+    with pytest.raises(NotImplementedError, match="permeability"):
+        solve.modes(_sim((1, 1, 1), medium=em.Medium(permeability=2)), near=1e14)
 
 
 def test_the_strength_and_phase_of_a_plane_wave():

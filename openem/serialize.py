@@ -26,9 +26,9 @@ from openem import cpml, waveform
 from openem.grid import Axis, Grid
 from openem.model import (
     AbsorberSlab, BoxFluxMonitor, ColumnWave, Conformal, Dispersion, DispersionMix, FieldMonitor,
-    FieldTimeMonitor, FluxMonitor, FluxTimeMonitor, ModeMonitorSpec, ModeSource, ModeTimeMonitor,
-    Nonlinearity, OneWay, PermittivityMonitor, PlaneWaveSource, PointDipole, ProjectionMonitor, Scene,
-    SurfaceLoss, TensorEps, TFSFSource, Tilt, TimeModulation)
+    FieldTimeMonitor, FluxMonitor, FluxTimeMonitor, Gyrotropy, ModeMonitorSpec, ModeSource,
+    ModeTimeMonitor, Nonlinearity, OneWay, Permeability, PermittivityMonitor, PlaneWaveSource,
+    PointDipole, ProjectionMonitor, Scene, SurfaceLoss, TensorEps, TFSFSource, Tilt, TimeModulation)
 
 #: From 2 on, conductivity; from 3 on, the dispersion CSR, absorber slabs and mode sources;
 #: from 4 on, TFSF sources, the transverse range of a FluxMonitor, and FieldMonitor /
@@ -47,11 +47,12 @@ from openem.model import (
 #: nonlinear media (Nonlinearity), the time of a plane wave with a fixed angle (Tilt) and the
 #: incident wave of a TFSF box as a column of cells (ColumnWave); from 15 on, whether lumped
 #: elements hold energy; from 16 on, the second order of nonlinear media; from 17 on, the part
-#: outside the conductor of the faces of a SurfaceLoss.
-#: Reading accepts 1..17, writing is always the newest version. The bloch_k of an old npz
+#: outside the conductor of the faces of a SurfaceLoss; from 18 on, media with a permeability; from
+#: 19 on, ferrites.
+#: Reading accepts 1..19, writing is always the newest version. The bloch_k of an old npz
 #: reads as all zeros: those could only ever be k=0 scenes (k≠0 already failed closed on the
 #: extraction side in v8 and earlier).
-FORMAT_VERSION = 17
+FORMAT_VERSION = 19
 
 _PML_FIELDS = ("a_E", "b_E", "inv_kappa_E", "a_H", "b_H", "inv_kappa_H")
 _DMIX_FIELDS = ("comp", "cell", "p_ofs", "pa", "pb", "q_ofs", "qa", "qb",
@@ -166,6 +167,13 @@ def _save_arrays(d: dict, sc: Scene) -> None:
                      "face_part"):
             d["conformal_" + name] = getattr(sc.conformal, name)
         d["conformal_limited"] = np.array(sc.conformal.limited)
+    if sc.any_permeability:
+        for name in ("comp", "cell", "mu", "sigma", "pole_ofs", "am1", "b"):
+            if (value := getattr(sc.permeability, name)) is not None:
+                d["permeability_" + name] = value
+    if sc.gyrotropy is not None:
+        for name in _GYROTROPY_FIELDS:
+            d["gyrotropy_" + name] = getattr(sc.gyrotropy, name)
     if sc.any_surface_loss:
         d["surface_loss_comp"] = sc.surface_loss.comp
         d["surface_loss_cell"] = sc.surface_loss.cell
@@ -213,6 +221,13 @@ def _load_arrays(z) -> dict:
                             "face_part")},
             limited=int(z["conformal_limited"]))
             if "conformal_edge_comp" in z else None),
+        "gyrotropy": (Gyrotropy(**{name: z["gyrotropy_" + name] for name in _GYROTROPY_FIELDS})
+                      if "gyrotropy_comp" in z else None),
+        "permeability": (Permeability(
+            **{name: z["permeability_" + name]
+               for name in ("comp", "cell", "mu", "sigma", "pole_ofs", "am1", "b")
+               if "permeability_" + name in z})
+            if "permeability_comp" in z else None),
     }
 
 
@@ -469,6 +484,7 @@ def _save_media(d: dict, sc: Scene) -> None:
 #: Columns of a TimeModulation that may be absent
 _MOD_OPTIONAL = ("which", "sigma_amp", "sigma_phase", "sigma_which")
 _NONLINEAR_FIELDS = ("comp", "cell", "which", "table", "scale")
+_GYROTROPY_FIELDS = ("w0", "wm", "damping", "inner", "faces", "comp", "cell", "ofs", "slot", "weight")
 _TILT_FIELDS = ("axis", "shift", "origin", "amp_e", "amp_h")
 
 

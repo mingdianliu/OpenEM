@@ -28,7 +28,12 @@ with one end in a conductor with a volume and the other in no conductor is cut, 
 by halving. A face takes
 its part from its four corners and the cuts of its edges, the surface being a straight line
 between them. Every other edge is what the staircase makes of it, which also keeps conductors
-thinner than a cell and sheets as they were: the treatment is for conductors with a volume.
+thinner than a cell and sheets as they were: the treatment is for conductors with a volume. One thing
+is set right: the corner of a hollow can poke through the middle of an edge whose two ends are in the
+conductor, and a round hollow can touch an edge there where it is widest. The staircase takes such an edge
+as open and with it a whole cell beyond the wall, so it is taken as conducting here
+(:meth:`_Window._tips`). Square tubes turned by 45 degrees resonated up to 1.5 % low with 22 cells a side,
+and a round guide 15 cells wide had its cut-off 1.8 % low.
 
 **Which conductors.** Perfect ones, and metals with a loss whose treatment gives up the time step this
 takes (``SurfaceImpedance.timestep_reduction`` above 0; 0.3 is what it needs). Without it a metal with
@@ -349,6 +354,7 @@ class _Window:
         cuts: per axis, the edges that are cut and their parts outside (:meth:`_cut`).
         held: per axis, the edges along a wall that are conducting whatever the staircase says of
             them: where the ``margins`` are wider than those of the staircase (``wide``).
+        tips: per axis, the edges that the corner of a hollow pokes through (:meth:`_tips`).
         part: per axis, the outside part of every edge.
     """
 
@@ -377,6 +383,7 @@ class _Window:
         self.cuts = [self._cut(parts, other, a) for a in range(3)]
         none = (np.zeros(0, dtype=np.int64),) * 3
         self.held = [self._beside_middle(parts, a) if wide else none for a in range(3)]
+        self.tips = self._tips(parts)
         self.part = [None, None, None]
 
     def _cut(self, parts: list, other: np.ndarray, a: int) -> tuple:
@@ -404,6 +411,40 @@ class _Window:
         for signs in BESIDE:
             held |= _kind_at(parts, *(x + s * m for x, s, m in zip(at, signs, self.margins))) == SOLID
         return tuple(i[held] for i in index)
+
+    def _tips(self, parts: list) -> list:
+        """Per axis, the edges that the corner of a hollow pokes through, or the side of a round one
+        touches: both ends are in a conductor and the middle is in none. The staircase takes such an edge
+        as open, and with it a whole cell beyond the wall. It is conducting where the face beyond has its
+        four corners in conductors and no other open edge, and the face on the near side has a corner
+        outside. Along a slot narrower than a cell the faces have more than one open edge, or all corners
+        in conductors on both sides: it stays open."""
+        gap = []                            # the edges with both ends in a conductor, open between them
+        for a in range(3):
+            both = _take(self.solid, {a: LO}) & _take(self.solid, {a: HI})
+            index = np.nonzero(both)
+            at = [self.at[d][index[d]] for d in range(3)]
+            at[a] = 0.5 * (self.coords[a][index[a]] + self.coords[a][index[a] + 1])
+            kinds = [_kind_at(parts, *(x + s * m for x, s, m in zip(at, signs, self.margins)))
+                     for signs in BESIDE]
+            both[index] = np.all(~np.isin(kinds, (SOLID, OTHER)), axis=0)
+            gap.append(both)
+        tips = [np.zeros(g.shape, dtype=bool) for g in gap]
+        for a, b in itertools.permutations(range(3), 2):        # the faces that an edge along a has across b
+            inside = np.logical_and.reduce(
+                [_take(self.solid, {a: s, b: t}) for s in (LO, HI) for t in (LO, HI)])
+            n_open = sum(_take(gap[of], {to: side}).astype(np.int8)
+                         for of, to in ((a, b), (b, a)) for side in (LO, HI))
+            last = inside & (n_open == 1)
+            # with the faces past the two ends of the window, where nothing is known of them but on a period
+            pad = [(1, 1) if d == b else (0, 0) for d in range(3)]
+            if b in self.wrap and self.box[b][0] == 0:
+                inside, last = np.pad(inside, pad, "wrap"), np.pad(last, pad, "wrap")
+            else:
+                inside, last = np.pad(inside, pad, constant_values=True), np.pad(last, pad)
+            tips[a] |= gap[a] & ((_take(last, {b: HI}) & ~_take(inside, {b: LO}))
+                                 | (_take(last, {b: LO}) & ~_take(inside, {b: HI})))
+        return [np.nonzero(t) for t in tips]
 
     def outside(self, parts: list, a: int, index: tuple, low_in: np.ndarray, aside=(0, 0, 0),
                 halvings: int = HALVINGS) -> np.ndarray:
@@ -455,6 +496,7 @@ class _Window:
         index, cut = self.cuts[a]
         part[index] = cut
         part[self.held[a]] = 0.0
+        part[self.tips[a]] = 0.0
         mask[self.cells(a)] = self.once(part, a) == 0.0
         self.part[a] = part
 

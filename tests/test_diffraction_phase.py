@@ -69,3 +69,19 @@ def test_the_sign_on_a_monitor_that_looks_down():
                             .item()) for d in "+-")
         assert abs(up) == pytest.approx(1.0, abs=1e-2)
         assert abs(up + down) < 1e-2
+
+
+@pytest.mark.parametrize("periods", [(1.9, 1.3), (1.9, 2.0), (1.3, 1.9)])
+def test_only_orders_that_travel_are_listed(periods):
+    """Order ``m`` of a period ``L`` travels in vacuum when ``|m| wavelength < L``: each axis lists
+    those, lowest first, and a period below the wavelength has the order 0 alone.
+
+    The cell of 1.9 um by 2.0 um at a wavelength of 1.5 um fixes the rule along both axes at once: -1, 0
+    and 1 on each. Tidy3D lists them in the same way: its archived output for the example
+    Autograd26DiffractiveBeamSplitter has -5 to 5 along both axes."""
+    amps = _amps(periods=periods)
+    for axis, period in zip("xy", periods):
+        most = int(period / (299.792458e12 / F0))
+        assert list(amps[f"orders_{axis}"].values) == list(range(-most, most + 1))
+    zero = amps.sel(polarization="p")[len(amps.orders_x) // 2, len(amps.orders_y) // 2]
+    assert abs(zero.item()) == pytest.approx(1.0, abs=1e-2)

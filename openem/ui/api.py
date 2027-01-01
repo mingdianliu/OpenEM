@@ -10,6 +10,8 @@
     POST /api/projects/<p>/patch      {frequency_ghz, permittivity, thickness_mm, ...}
                                                      a patch antenna from the design formulas
     POST /api/projects/<p>/example    {name}         a ready-made description, see EXAMPLES
+    POST /api/projects/<p>/import     {files, study, partial, band_ghz}
+                                                     a project of another program (:mod:`openem.ui.importing`)
     POST /api/projects/<p>/chat       {message}      one turn of the setup chat (see below)
     POST /api/projects/<p>/delete                    move the project to the trash folder
     POST /api/projects/<p>/runs                      queue a run of the current description
@@ -22,6 +24,7 @@ A chat message is answered in the background. The request waits a while for the 
 and the page reads the project (or the run) again until ``pending`` is gone. This keeps a slow
 model clear of the time limit that a proxy in front of the server puts on a request. An answer
 that failed after the request had returned is reported as ``chat_error`` until the next message.
+An import is answered in the same way, and its report becomes a part of the chat.
 Either way the page is told the reason and whether the language model is to blame (``model``),
 and the log of the server keeps one line with the reason.
 
@@ -45,7 +48,7 @@ import traceback
 from collections import OrderedDict, defaultdict
 
 from openem import spec as sp
-from openem.ui import assistant, studio
+from openem.ui import assistant, importing, studio
 from openem.ui import nodes as compute
 from openem.ui.store import Store, StoreError
 
@@ -65,7 +68,7 @@ _ROUTES = [(re.compile(pattern + "$"), name) for pattern, name in (
     (r"/api/studio", "info"),
     (r"/api/projects", "projects"),
     (r"/api/projects/([^/]+)", "project"),
-    (r"/api/projects/([^/]+)/(description|patch|example|chat|delete|runs)", "project_action"),
+    (r"/api/projects/([^/]+)/(description|patch|example|import|chat|delete|runs)", "project_action"),
     (r"/api/projects/([^/]+)/runs/([^/]+)", "run"),
     (r"/api/projects/([^/]+)/runs/([^/]+)/chat", "run_chat"),
     (r"/api/projects/([^/]+)/runs/([^/]+)/stop", "run_stop"),
@@ -128,7 +131,7 @@ def _why(error: Exception) -> dict:
     """What the page is told of a message that could not be answered: the reason, and whether it
     lies with the language model (then it has nothing to do with the simulation or the solver)."""
     model = isinstance(error, assistant.ModelError)
-    plain = model or isinstance(error, StoreError)
+    plain = model or isinstance(error, (StoreError, importing.ImportFailed))
     return {"error": str(error) if plain else f"{type(error).__name__}: {error}", "model": model}
 
 
@@ -169,6 +172,7 @@ class Studio:
         self._previews: dict = {}
         self._results: OrderedDict = OrderedDict()
         self._chat_locks: defaultdict = defaultdict(threading.Lock)
+        self._importing = threading.Lock()       # one conversion at a time
         self._queue: queue.Queue = queue.Queue()
         self._recover()
         threading.Thread(target=self._loop, daemon=True).start()
@@ -186,7 +190,7 @@ class Studio:
             return 200, getattr(self, "_" + name)(method, body or {}, *m.groups())
         except StoreError as exc:
             return 404, {"error": str(exc)}
-        except (sp.SpecError, _Refused) as exc:
+        except (sp.SpecError, importing.ImportFailed, _Refused) as exc:
             return 400, {"error": str(exc)}
         except assistant.ModelError as exc:
             return 502, _why(exc)
@@ -249,6 +253,8 @@ class Studio:
             if body.get("name") not in EXAMPLES:
                 raise _Refused(f"no such example; there are {sorted(EXAMPLES)}")
             self._put(project, getattr(antennas, EXAMPLES[body["name"]])())
+        elif action == "import":
+            self._import(project, *importing.received(body))
         elif action == "chat":
             self._chat(project, _message(body))
         elif action == "delete":
@@ -431,6 +437,36 @@ class Studio:
         return {"finished_runs": done, "run": run, "description": description,
                 "cells": status.get("cells"), "time_steps": status.get("time_steps"),
                 "results": studio.overview(folder)}
+
+    def _import(self, project: str, files: dict, options: dict) -> None:
+        """Make the project of another program the current description. What became of its features is
+        said in the chat, where the language model reads it too."""
+        text = "Import " + ", ".join(sorted(files))
+
+        def work(turn):
+            with self._importing:
+                out = importing.convert(files, options)
+            description, said = out["description"], []
+            if description is None:
+                said.append(f"The project was not imported: {out['error']}")
+            else:
+                said.append("The project is now the model of this page. Look at the mesh and at the list below "
+                            "before you run it.")
+                with self._chat_locks[project]:
+                    self.store.write(project, "description.json", description)
+                    self.store.touch(project, **({"title": str(description["title"])[:120]}
+                                                 if description.get("title") else {}))
+                try:
+                    self._preview(project, description)
+                except sp.SpecError as exc:
+                    said[0] = f"The project was read, but its model cannot be meshed yet: {exc}"
+            if out["report"]:
+                said.append(out["report"])
+            with self._chat_locks[project]:
+                self.store.append(project, "chat.jsonl", [{"role": "user", "content": text},
+                                                          {"role": "assistant", "content": "\n\n".join(said)}])
+
+        self._answer((project,), text, work)
 
     def _answer(self, key: tuple, text: str, work) -> None:
         """Answer a chat message in the background and wait a while for it.

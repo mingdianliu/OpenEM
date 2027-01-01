@@ -1022,3 +1022,16 @@ def test_a_port_wider_than_the_wire_it_feeds_is_pointed_out():
     assert warned(2.1) == [] and warned(0) == []
     wide = warned(3)
     assert len(wide) == 2 and "of its width only" in wide[0]
+
+
+def test_a_band_that_starts_very_low_does_not_list_its_steps():
+    """Thirty periods of 1 MHz are 2e10 steps of a mesh for 50 GHz, 145 GiB as a list."""
+    low = {**patch(), "frequency": {"min": 0.001, "max": 50, "unit": "GHz", "points": 11}}
+    built = sp.build(low)
+    assert sp.MOST_STEPS - 2 <= built.sim.num_time_steps <= sp.MOST_STEPS
+    assert any("0.001 GHz would need 3e+04 ns to ring down" in n for n in built.notes)
+    assert "tmesh" not in vars(built.sim)
+    with pytest.raises(sp.SpecError, match="run.time: 3e\\+04 ns are .* steps of this mesh"):
+        sp.build({**low, "run": {"time": 3e-5}})
+    plain = sp.build(patch())
+    assert not any("ring down" in n for n in plain.notes) and plain.sim.run_time == pytest.approx(200 / 7e9)

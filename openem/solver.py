@@ -14,6 +14,9 @@ Timing of one step (standard leapfrog; it matches the launch order in ``_step_bo
                  face (surface_wide_h), on the H of before and after the whole H step
     conformal    the faces partly in a perfect conductor (conformal_h): what the H step added
                  to them, over their part outside
+    permeability the H in media with a permeability (permeability_h): what the H step added, over
+                 the permeability
+    gyrotropy    the H in and beside ferrites (gyrotropy_b, _m, _h), less their new magnetization
     disp_pre     two-pass path only: advance the polarization to P_half with E^n, write the
                  history term
     update_e     after mix_pre / modulate_coeffs / tensor_dot, advance H^{n+1/2} to E^{n+1}
@@ -59,6 +62,8 @@ from openem.device_tables import (
     _step_clock,
     _conformal_table,
     _one_way_table,
+    _gyrotropy_table,
+    _permeability_tables,
     _surface_loss_table,
     _surface_wide_tables,
 )
@@ -194,6 +199,7 @@ def _shutoff_check(S: SimpleNamespace, step: int, e, h) -> bool:
         w_e += _held_by_poles(S)
         m_e2 = w_e
     w_h = sum(_sum2(v, a) for v, a in zip(vols, h))
+    w_h += sum(_held_by_magnets(t, vols, h) for t in S.plan.permeability) + _held_by_ferrites(S)
     m_u = 0.5 * (cpml.EPSILON_0 * w_e + cpml.MU_0 * w_h)
     # **axis must be passed**: every buffer is allocated in the shape of its own normal
     # ((n1, n2) are the two transverse axes), and the default axis=2 would multiply the
@@ -221,6 +227,31 @@ def _shutoff_check(S: SimpleNamespace, step: int, e, h) -> bool:
     if S.verbose and len(S.trace) % 25 == 0:
         print(f"  step {step:7d} / {S.n_total}  {pol.summary()}", flush=True)
     return stop
+
+
+def _held_by_magnets(t: dict, vols, h) -> float:
+    """The sum ``(mu - 1) |H|^2 V`` over the cells with a permeability, by which the energy in H is more
+    than that in vacuum. ``h`` are three components, each an array or a pair (real, imaginary)."""
+    out = 0.0
+    for c in range(3):
+        at = cp.flatnonzero(t["comp"] == c)
+        cells = t["flat"][at]
+        weight = t["extra"][at] * vols[c].ravel()[cells]
+        for part in (h[c] if isinstance(h[c], tuple) else (h[c],)):
+            out += float(cp.sum(weight * part.ravel()[cells] ** 2, dtype=cp.float64))
+    return out
+
+
+def _held_by_ferrites(S: SimpleNamespace) -> float:
+    """What the magnetization of the ferrites holds, as a part of the sum ``|H|^2 V``:
+    ``f V (N + w0 / wm) |M|^2 - V |B - H|^2`` (:mod:`openem.scene.gyrotropy`)."""
+    t = S.plan.gyrotropy
+    if t is None:
+        return 0.0
+    if "holds" not in t:
+        t["holds"] = [cp.asarray(v) for v in S.sc.gyrotropy.holds(S.sc.grid)]
+    of_m, of_s = t["holds"]
+    return float(cp.sum(of_m * t["mag"] ** 2) - cp.sum(of_s * t["s"] ** 2))
 
 
 def _held_by_poles(S: SimpleNamespace) -> float:
@@ -539,6 +570,8 @@ def run(
     P.surface = _surface_loss_table(sc, P.dims)
     P.wide_faces, P.wide_edges = _surface_wide_tables(sc, P.dims)
     P.conformal = _conformal_table(sc, P.dims)
+    P.permeability = _permeability_tables(sc, P.dims)
+    P.gyrotropy = _gyrotropy_table(sc, P.dims)
     P.mons, P.fmons, P.tmons, P.ftmons, P.dftab = _monitor_buffers(
         sc, P.dims, n_total, batch_cap=_dft_batch_cap(use_shutoff))
     P.update(_dual_volumes_eps(sc, P.dims, gpu=knobs.env("INIT_GPU") != "0"))   # vols eps_dev
@@ -642,6 +675,8 @@ def _bind_kernels(P: StepPlan) -> None:
     P.ksurface = k["surface_loss_h"]
     P.kwide_h, P.kwide_e = k["surface_wide_h"], k["surface_wide_e"]
     P.kconformal = k["conformal_h"]
+    P.kgyrotropy = [k["gyrotropy_" + part] for part in "bmh"]
+    P.kpermeability, P.kpermeability_poles = k["permeability_h"], k["permeability_poles_h"]
     P.kone_way = [k["oneway_h"], k["oneway_e"], k["oneway_keep"]]
     P.kbox = k["accumulate_dft_box"]
     P.ktab = k["dft_phase_table"]
@@ -793,7 +828,7 @@ def _plan_hefuse(P: StepPlan) -> None:
                 # (surface_wide_h)
                 and P.wide_faces is None and P.wide_edges is None
                 # and so has a conductor with faces that are partly inside it (conformal_h)
-                and P.conformal is None
+                and P.conformal is None and not P.permeability and P.gyrotropy is None
                 and _no_h_source(P.plane_src, P.tfsf, P.mode_srcs, P.dip_h)
                 and _plain_step(P.absb, P.abs_slabs, P.disp, P.mix, P.mod, P.ten, P.nl)
                 and nx >= 2 * _FNI and _plain_neighbors(nxt, prv, (nx, ny, nz)))
@@ -1035,6 +1070,10 @@ def _launch_h_phase(P: StepPlan) -> None:
                    w["terms"], w["prev"], w["total"], w["nterm"], w["n"]))
     if P.conformal is not None:
         _launch_conformal(P, P.conformal, P.h_arr)
+    for mu in P.permeability:
+        _launch_permeability(P, mu, P.h_arr)
+    if P.gyrotropy is not None:
+        _launch_gyrotropy(P, P.gyrotropy, P.h_arr)
 
 
 def _launch_e_phase(P: StepPlan) -> None:
@@ -1105,6 +1144,20 @@ def _launch_conformal(P: StepPlan, cf: dict, h3) -> None:
     """The faces partly in a perfect conductor: what the step added, over their part outside."""
     P.kconformal(cf["launch"][0], cf["launch"][1],
                  (*h3, cf["flat"], cf["comp"], cf["gain"], cf["prev"], cf["n"]))
+
+
+def _launch_permeability(P: StepPlan, t: dict, h3) -> None:
+    """The H in media with a permeability: what the step added, over the permeability."""
+    kernel = P.kpermeability_poles if t["poles"] else P.kpermeability
+    kernel(*t["launch"], (*h3, t["flat"], t["comp"], t["keep"], t["gain"], t["prev"], *t["poles"], t["n"]))
+
+
+def _launch_gyrotropy(P: StepPlan, t: dict, h3) -> None:
+    """Ferrites: the magnetization takes its step, and the H beside it what that leaves of B."""
+    of_b, of_m, of_h = P.kgyrotropy
+    of_b(*t["faces"], (*h3, *t["b"]))
+    of_m(*t["cells"], t["m"])
+    of_h(*t["faces"], (*h3, *t["h"]))
 
 
 def _launch_one_way_h(P: StepPlan, t: dict, h3) -> None:
@@ -1425,6 +1478,8 @@ def _refuse_unsupported_bloch(sc: Scene) -> None:
         bad.append("a TFSF source at normal incidence or with a fixed angle whose box has sides")
     if any(m.real_fields_only for m in sc.mode_sources):
         bad.append("mode sources with a profile that changes over the band")
+    if sc.gyrotropy is not None:
+        bad.append("ferrites")
     if bad:
         raise NotImplementedError(
             "the Bloch complex-field path does not support: " + ", ".join(bad))
@@ -1465,6 +1520,7 @@ def _run_bloch(
     k = kernels or Kernels()
     n_total = int(num_steps if num_steps is not None else sc.num_time_steps)
     P = StepPlan(sc=sc, k=k, n_total=n_total, verbose=verbose)
+    P.gyrotropy = None                         # refused above
 
     P.update(_alloc_fields_c(sc))
     P.tabs = [a.index_tables(bloch_k=kv)
@@ -1556,17 +1612,20 @@ def _run_bloch(
 
 def _parts_tables(sc: Scene, d) -> dict:
     """What keeps a state of its own on the complex path, once per part of the field (real,
-    imaginary): the terms of lossy conducting faces, the faces partly in a perfect conductor, the
-    poles of dispersive media and of slanted dispersive interfaces. The tables themselves are
-    those of the real path.
+    imaginary): the terms of lossy conducting faces, the faces partly in a perfect conductor, the H
+    in media with a permeability, the poles of dispersive media and of slanted dispersive interfaces.
+    The tables themselves are those of the real path.
 
-    Returns ``{"surface", "wide_parts", "conf_parts", "mix_parts", "disp", "disp_parts", "cw"}``:
+    Returns ``{"surface", "wide_parts", "conf_parts", "permeability", "mu_parts", "mix_parts",
+    "disp", "disp_parts", "cw"}``:
     ``wide_parts`` is two ``(faces, edges)`` pairs of :func:`_surface_wide_tables`,
-    ``conf_parts`` and ``mix_parts`` two tables each (empty when the scene has none),
+    ``conf_parts`` and ``mix_parts`` two tables each (empty when the scene has none), ``mu_parts`` two
+    lists of tables, of which ``permeability`` is the first,
     ``disp_parts`` two ``(p_re, p_im, lost)`` triples (the pole states and the per-entry history
     term of ``dispersion_pre_part``); ``disp`` is None without dispersion.
     """
     conf, mix = _conformal_table(sc, d), _mix_table(sc, d)
+    mu = [_permeability_tables(sc, d) for _ in range(2)]
     disp = _dispersion_entries(sc, d)
     disp_parts = []
     if disp is not None:
@@ -1577,6 +1636,7 @@ def _parts_tables(sc: Scene, d) -> dict:
     return {"surface": _surface_loss_table(sc, d),
             "wide_parts": [_surface_wide_tables(sc, d) for _ in range(2)],
             "conf_parts": [conf, {**conf, "prev": cp.zeros_like(conf["prev"])}] if conf else [],
+            "permeability": mu[0], "mu_parts": mu,
             "mix_parts": ([mix, {**mix, **{k: cp.zeros_like(mix[k]) for k in MIX_STATE}}]
                           if mix else []),
             "disp": disp, "disp_parts": disp_parts,
@@ -1606,6 +1666,7 @@ def _bind_kernels_c(P: StepPlan) -> None:
     P.knpre, P.knpost = k["nonlinear_pre"], k["nonlinear_post"]
     P.kmpre, P.kmpost = k["mix_pre"], k["mix_post"]
     P.kmod, P.kconformal = k["modulate_coeffs"], k["conformal_h"]
+    P.kpermeability, P.kpermeability_poles = k["permeability_h"], k["permeability_poles_h"]
     P.kone_way = [k["oneway_h"], k["oneway_e"], k["oneway_keep"]]
     P.ktdot, P.ktscat = k["tensor_dot_c"], k["tensor_scatter"]
 
@@ -1779,6 +1840,9 @@ def _step_body_c(P: StepPlan, n: int) -> None:
     _launch_wide_c(P, 0)
     for cf, h3 in zip(P.conf_parts, (P.hr3, P.hi3)):
         _launch_conformal(P, cf, h3)
+    for tables, h3 in zip(P.mu_parts, (P.hr3, P.hi3)):
+        for mu in tables:
+            _launch_permeability(P, mu, h3)
     if P.mod is not None:
         # first, because the dispersion takes its share of this step's cb off beforehand
         _launch_modulation(P)

@@ -61,7 +61,14 @@ frequency    {"min": 2, "max": 12, "unit": "GHz", "points": 201}; unit is Hz, kH
              (default) or THz. Or, instead, the free-space wavelength in the length unit:
 wavelength   {"min": 1.5, "max": 1.6, "points": 11}
 materials    {"board": {"permittivity": 4.4, "loss_tangent": 0.02}}; a material has a relative
-             permittivity (1 or more) and optionally a loss_tangent or a conductivity in S/m.
+             permittivity (1 or more) and optionally a loss_tangent or a conductivity in S/m. A
+             magnetic one has a relative "permeability" too (default 1) and optionally a
+             "magnetic_loss_tangent", the same for the magnetic loss. A ferrite in a static
+             magnetic field has {"permittivity": 12.9, "ferrite": {"saturation": 0.3, "field": [0,
+             0, 0.2], "line_width": 0.004, "line_width_at": 10}} instead: the saturation
+             magnetization, the static field inside the body, along x, y or z, and the full line
+             width of the resonance, all in tesla (0.1 is 1000 gauss or oersted); the last is the
+             frequency in GHz at which the line width was measured, and both may be left out.
              "air" and "pec" (perfect conductor) always exist. A material can also be written in
              place of its name.
 background   the material around the objects, default "air"
@@ -327,7 +334,8 @@ def _material(v, path: str, known: dict):
             raise SpecError(f"{path}: unknown material {v!r}; known are {sorted(known)}. Define "
                             "it under \"materials\" or give its properties in place of the name")
         return v
-    _keys(v, path, ("permittivity", "conductivity", "loss_tangent", "pec", "thickness", "solve_inside"))
+    _keys(v, path, ("permittivity", "conductivity", "loss_tangent", "pec", "thickness", "solve_inside",
+                    "permeability", "magnetic_loss_tangent", "ferrite"))
     if v.get("pec"):
         if set(v) - {"pec"}:
             raise SpecError(f"{path}: a perfect conductor takes no other property")
@@ -339,6 +347,19 @@ def _material(v, path: str, known: dict):
         out["conductivity"] = _num(v["conductivity"], f"{path}.conductivity", low=0.0)
     if "loss_tangent" in v:
         out["loss_tangent"] = _num(v["loss_tangent"], f"{path}.loss_tangent", low=0.0)
+    if "permeability" in v:
+        out["permeability"] = _num(v["permeability"], f"{path}.permeability", above=0.0)
+    if "magnetic_loss_tangent" in v:
+        if out.get("conductivity", 0.0) >= METAL_SIGMA:
+            raise SpecError(f"{path}.magnetic_loss_tangent: a metal (a conductivity of {METAL_SIGMA:g} "
+                            "S/m or more) takes a permeability, but no magnetic loss of its own")
+        out["magnetic_loss_tangent"] = _num(v["magnetic_loss_tangent"],
+                                            f"{path}.magnetic_loss_tangent", low=0.0)
+    if "ferrite" in v:
+        if out.get("conductivity", 0.0) >= METAL_SIGMA or {"permeability", "magnetic_loss_tangent"} & set(v):
+            raise SpecError(f"{path}.ferrite goes with a permittivity and its loss: the ferrite has a "
+                            "permeability and a magnetic loss of its own")
+        out["ferrite"] = _ferrite(v["ferrite"], f"{path}.ferrite")
     if "thickness" in v:
         if out.get("conductivity", 0.0) < METAL_SIGMA:
             raise SpecError(f"{path}.thickness is the thickness of the foil that a sheet of a "
@@ -351,6 +372,22 @@ def _material(v, path: str, known: dict):
                             f"conductivity of {METAL_SIGMA:g} S/m or more and without a thickness, which "
                             "belongs to sheets")
         out["solve_inside"] = True
+    return out
+
+
+def _ferrite(v, path: str) -> dict:
+    """The properties of a ferrite in a static field, in tesla and GHz."""
+    _keys(v, path, ("saturation", "field", "line_width", "line_width_at"), ("saturation", "field"))
+    out = {"saturation": _num(v["saturation"], f"{path}.saturation", above=0.0),
+           "field": _vec(v["field"], f"{path}.field")}
+    if sum(h != 0 for h in out["field"]) != 1:
+        raise SpecError(f"{path}.field must lie along x, y or z: exactly one of its entries is not 0")
+    if ("line_width" in v) != ("line_width_at" in v):
+        raise SpecError(f"{path}: line_width and line_width_at, the frequency in GHz at which it was "
+                        "measured, go together")
+    if "line_width" in v:
+        out["line_width"] = _num(v["line_width"], f"{path}.line_width", low=0.0)
+        out["line_width_at"] = _num(v["line_width_at"], f"{path}.line_width_at", above=0.0)
     return out
 
 
@@ -1019,8 +1056,10 @@ def material_label(mat) -> str:
     if mat.get("pec"):
         return "pec"
     extra = "".join(f", {k.replace('_', ' ')} {mat[k]:g}"
-                    for k in ("loss_tangent", "conductivity", "thickness") if mat.get(k))
+                    for k in ("loss_tangent", "conductivity", "thickness", "permeability",
+                              "magnetic_loss_tangent") if mat.get(k))
     extra += ", solved inside" if mat.get("solve_inside") else ""
+    extra += f", a ferrite of {mat['ferrite']['saturation']:g} T" if mat.get("ferrite") else ""
     return f"permittivity {mat.get('permittivity', 1.0):g}{extra}"
 
 
@@ -1040,7 +1079,7 @@ def _medium(mat, spec: dict, band: tuple[float, float]):
     if is_metal(mat, spec) and not solved_inside(mat, spec):
         foil = {"thickness": p["thickness"] * LENGTH[spec["unit"]]} if "thickness" in p else {}
         return em.LossyMetalMedium(conductivity=p["conductivity"] * 1e-6,       # S/m -> S/um
-                                   frequency_range=band, **foil)
+                                   permeability=p.get("permeability", 1.0), frequency_range=band, **foil)
     f0 = 0.5 * (band[0] + band[1])
     eps = p.get("permittivity", 1.0)
     tan = p.get("loss_tangent", 0.0)
@@ -1049,7 +1088,15 @@ def _medium(mat, spec: dict, band: tuple[float, float]):
     # it stands for and holds that over the band (openem.scene.wideband)
     mark = ({"attrs": {ATTRS_KEY: {wideband.TANGENT: tan}}}
             if tan and spec.get("loss") == "wideband" else {})
-    return em.Medium(permittivity=eps, conductivity=sigma * 1e-6, **mark)      # S/m -> S/um
+    mu = p.get("permeability", 1.0)
+    lost = p.get("magnetic_loss_tangent", 0.0) * 2 * math.pi * f0 * MU0 * mu
+    if "ferrite" in p:
+        ferrite, field = p["ferrite"], 1e-6 / MU0                                       # tesla -> A/um
+        mu = em.Ferrite(saturation=ferrite["saturation"] * field, bias=[h * field for h in ferrite["field"]],
+                        line_width=ferrite.get("line_width", 0.0) * field,
+                        frequency=ferrite.get("line_width_at", f0 * 1e-9) * 1e9)
+    return em.Medium(permittivity=eps, conductivity=sigma * 1e-6, permeability=mu,      # S/m -> S/um
+                     magnetic_conductivity=lost * 1e-6, **mark)                         # ohm/m -> ohm/um
 
 
 def _loss_tangent_over_the_band(name: str, p: dict, f_lo: float, f_hi: float) -> tuple:
@@ -1139,6 +1186,11 @@ def _boundary(name: str, layers: int | None = None):
         return em.PML(num_layers=layers)
     return {"pml": em.PML, "pec": em.PECBoundary, "pmc": em.PMCBoundary,
             "periodic": em.Periodic}[name]()
+
+
+#: The most time steps a description may ask for. The solver keeps several tables with a number per step, of
+#: 0.4 GB each at this many, whatever the size of the mesh.
+MOST_STEPS = 50_000_000
 
 
 def _duration(fwidth: float) -> float:
@@ -1759,13 +1811,16 @@ def _round_advice(spec: dict, lines: list, k: float) -> list:
     return out
 
 
-def _further(o: dict, d: int, side: int, at: float, by: float) -> dict:
+def _further(o: dict, d: int, side: int, at: float, by: float, port: dict | None = None) -> dict:
     """The object ``o`` continued by ``by`` along axis ``d``, on the low side (0) or the high one (1),
-    where it reaches the plane ``at`` and a flat face of it ends there or behind; else ``o`` itself."""
+    where it reaches the plane ``at`` and a flat face of it ends there or behind; else ``o`` itself. A mesh
+    that passes the window of ``port`` by is no part of its guide and stays as it is, too."""
     limits, out, tol = bounds(o), -1.0 if side == 0 else 1.0, 1e-9 * max(abs(at), by)
     end, start = limits[side][d], limits[1 - side][d]
-    if o["shape"] in ("sphere", "mesh") or out * (end - at) < -tol or out * (start - at) > tol:
+    if o["shape"] == "sphere" or out * (end - at) < -tol or out * (start - at) > tol:
         return o
+    if o["shape"] == "mesh":
+        return o if port and _passes_by(o, d, at, 10 * tol, port) else _further_mesh(o, d, out, at, by, tol)
     o = dict(o)
     if o["shape"] == "box":
         o["size"], o["center"] = list(o["size"]), list(o["center"])
@@ -1798,6 +1853,64 @@ def _further(o: dict, d: int, side: int, at: float, by: float) -> dict:
     return o
 
 
+def _passes_by(o: dict, d: int, at: float, near: float, port: dict) -> bool:
+    """Whether a mesh stays clear of the guide of a wave port: its cross-sections ``near`` before and behind
+    the plane ``at`` neither meet the window of the port nor go round it. The window reaches up to the
+    conductor of its guide; it counts as a tenth larger here, for one that stops a little short of it."""
+    points, across = np.array(o["vertices"], dtype=float), [a for a in range(3) if a != d]
+    flat = (points[:, across] - np.take(port["center"], across)) / (0.55 * np.take(port["size"], across))
+    a = np.array(o["faces"])[:, [0, 1, 2]].ravel()
+    b = np.array(o["faces"])[:, [1, 2, 0]].ravel()
+    for height in (points[:, d] - at - near, points[:, d] - at + near):
+        cut = (height[a] > 0) != (height[b] > 0)            # the two sides of a triangle that go through
+        share = (height[a] / np.where(cut, height[a] - height[b], 1.0))[cut, None]
+        p, q = (flat[a[cut]] * (1 - share) + flat[b[cut]] * share).reshape(-1, 2, 2).swapaxes(0, 1)
+        # a piece p-q of the outline and the square of -1 to 1 lie apart along an axis or across the piece
+        normal = (q - p)[:, ::-1] * [1, -1]
+        meets = ((np.minimum(p, q) <= 1) & (np.maximum(p, q) >= -1)).all(axis=1) & (
+            np.abs((normal * p).sum(axis=1)) <= np.abs(normal).sum(axis=1))
+        if meets.any():
+            return False
+        ways = 0                                            # from the middle that end at the outline
+        for u, v in ((0, 1), (1, 0)):
+            over = (p[:, v] > 0) != (q[:, v] > 0)
+            where = (p[over, u] * q[over, v] - q[over, u] * p[over, v]) / (q[over, v] - p[over, v])
+            ways += int((where > 0).any()) + int((where < 0).any())
+        if ways == 4:
+            return False
+    return True
+
+
+def _further_mesh(o: dict, d: int, out: float, at: float, by: float, tol: float) -> dict:
+    """:func:`_further` for a mesh: its flat end is moved on, and walls follow from the rim of it. One that
+    only touches the plane ``at`` stays as it is."""
+    points, faces = np.array(o["vertices"], dtype=float), np.array(o["faces"])
+    beyond = out * (points[:, d] - at)
+    a, b, c = (points[faces[:, i]] for i in range(3))
+    across = np.cross(b - a, c - a)
+    size = np.linalg.norm(across, axis=1)
+    end = (beyond >= beyond.max() - tol)[faces].all(axis=1) & (np.abs(across[:, d]) > 0.5 * size)
+    bent = (beyond > tol)[faces].any(axis=1) & ~end & (np.abs(across[:, d]) > 1e-6 * size)
+    if bent.any() or beyond.max() > tol and not end.any():
+        raise SpecError(
+            f"the mesh {o.get('name', '')!r} bounds the guide of a wave port at {'xyz'[d]} = {at:g}, but it "
+            "does not go straight on to one flat end behind it, so it cannot be continued into the absorber: "
+            "cut it off flat in that plane, or put a box, a cylinder or a polygon there")
+    if not end.any():
+        return o
+    _, same = np.unique(points, axis=0, return_inverse=True)    # triangles may have corners of their own
+    same = same.ravel()
+    sides = np.concatenate([faces[end][:, [i, (i + 1) % 3]] for i in range(3)])
+    _, which, count = np.unique(np.sort(same[sides], axis=1), axis=0, return_index=True, return_counts=True)
+    p, q = sides[which[count % 2 == 1]].T
+    far, n = points.copy(), len(points)
+    far[:, d] += out * by
+    faces[end] += n
+    walls = np.concatenate([np.stack([p, q, q + n], axis=1), np.stack([p, q + n, p + n], axis=1)])
+    return {**o, "vertices": np.concatenate([points, far]).tolist(),
+            "faces": np.concatenate([faces, walls]).tolist()}
+
+
 def _through_wave_ports(spec: dict, room: float) -> tuple[dict, dict]:
     """The description with everything that ends in the plane of a wave port or behind it continued far
     past it: a guide that stops before the end of the absorber reflects every wave. And
@@ -1813,7 +1926,7 @@ def _through_wave_ports(spec: dict, room: float) -> tuple[dict, dict]:
                             f"the {('low', 'high')[side]} {'xyz'[d]} side of the domain has to be \"pml\"")
         far = at + out * room
         ends[d, side] = (min, max)[side](ends.get((d, side), far), far)
-        objects = [_further(o, d, side, at, 100.0 * room) for o in objects]
+        objects = [_further(o, d, side, at, 100.0 * room, p) for o in objects]
     return ({**spec, "objects": objects} if ends else spec), ends
 
 
@@ -2037,6 +2150,12 @@ def build(spec: dict) -> Built:
                     "frequency, simulate a narrow band around it")
             else:
                 notes.append(text)
+        tan = properties(o["material"], spec).get("magnetic_loss_tangent")
+        if tan:
+            text = (f"{o.get('name', f'objects[{i}]')}: the magnetic loss tangent {tan:g} holds at "
+                    f"{f0 / 1e9:.4g} GHz, the middle of the band, and changes as the inverse of the "
+                    "frequency")
+            (warnings if f_hi > LOSS_BAND * f_lo else notes).append(text)
     told = set()
     sheets: dict = {}                  # per metal that some sheet is made of: its narrowest sheet
     for o in spec["objects"]:
@@ -2051,7 +2170,8 @@ def build(spec: dict) -> Built:
             continue
         told.add(label)
         if metal.get("solve_inside"):
-            depth = [1e6 / math.sqrt(math.pi * f * MU0 * sigma) for f in (f_lo, f_hi)]
+            depth = [1e6 / math.sqrt(math.pi * f * MU0 * metal.get("permeability", 1.0) * sigma)
+                     for f in (f_lo, f_hi)]
             notes.append(
                 f"{label}: a metal whose inside is part of the grid. Its skin depth is {depth[0]:.3g} um at "
                 f"{f_lo / 1e9:.4g} GHz and {depth[1]:.3g} um at {f_hi / 1e9:.4g} GHz; where the current "
@@ -2062,7 +2182,7 @@ def build(spec: dict) -> Built:
         # by the formula of the solver, which knows the thickness of a thin foil
         medium = _medium(o["material"], spec, (f_lo, f_hi))
         mohm = [1e3 * surface.surface_resistance(medium, f) for f in (f_lo, f0, f_hi)]
-        depth = 1e6 / math.sqrt(math.pi * f_lo * MU0 * sigma)
+        depth = 1e6 / math.sqrt(math.pi * f_lo * MU0 * metal.get("permeability", 1.0) * sigma)
         text = (f"{label}: a metal with a finite conductivity is a perfect conductor on the "
                 f"grid whose faces lose power with the surface resistance of the middle of the "
                 f"band, {mohm[1]:.3g} milliohm per square at {f0 / 1e9:.4g} GHz. This holds for "
@@ -2344,9 +2464,6 @@ def build(spec: dict) -> Built:
             time += max(0.0, _duration(pulse.fwidth) - _duration(0.1 * f0))
         if port_ends:
             time += _duration(pulse.fwidth)
-        if "resonances" not in spec:
-            notes.append(f"run time: up to {time * 1e9:.4g} ns; the run stops earlier once the "
-                         f"field has decayed to {spec['run']['shutoff']:g} of its peak")
     # Metal is a staircase unless the mesh asks for the conformal treatment
     # (openem/scene/conformal.py), which takes 30 % off the time step as Tidy3D's does. Without it
     # that would only add time steps.
@@ -2410,6 +2527,14 @@ def build(spec: dict) -> Built:
                                 edge_correction=msh["edge_correction"], gap_cells=gap_cells)
     except mesh.MeshError as exc:
         raise SpecError(f"mesh: {exc}") from exc
+    if spec["run"]["time"] == "auto" and "resonances" not in spec:
+        allowed = min(time, (MOST_STEPS - 2) * sim.dt)
+        if allowed < time:
+            sim = sim.updated_copy(run_time=allowed)
+        notes.append(f"run time: up to {allowed * 1e9:.4g} ns; the run stops earlier once the "
+                     f"field has decayed to {spec['run']['shutoff']:g} of its peak" + (
+                         f". Waves at {f_lo / 1e9:.3g} GHz would need {time * 1e9:.4g} ns to ring down, which "
+                         f"is more than {MOST_STEPS:,} steps" if allowed < time else ""))
     if held is not None:
         _check_incident_box(held, meshing.domain_lines(sim), k)
     warnings += _loose_ends(sim, flat, spec, k)
@@ -2430,5 +2555,8 @@ def build(spec: dict) -> Built:
     if ports:
         notes += _check_ports(sim, ports, drive if feeds else drive[0], pulse, k, spec["unit"], freqs,
                               feeds)
+    if sim.num_time_steps > MOST_STEPS:
+        raise SpecError(f"run.time: {sim.run_time * 1e9:.4g} ns are {sim.num_time_steps:,} steps of this mesh, and "
+                        f"{MOST_STEPS:,} is the most. Make run.time shorter or the smallest cells larger")
     return Built(spec=given, sim=sim, ports=ports, drive=drive, feeds=feeds, freqs=freqs,
                  scale=k, notes=notes, warnings=warnings, far_fields=far_fields)

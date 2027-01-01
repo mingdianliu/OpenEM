@@ -27,8 +27,8 @@ def _gmsh():
     try:
         import gmsh
     except (ImportError, OSError) as e:
-        raise ImportError("finding the faces and domains of a project takes Gmsh: pip install gmsh "
-                          f"({e})") from None
+        raise ImportError("finding the faces and domains of a project takes Gmsh (pip install gmsh) or, without it, "
+                          f"the mesh that COMSOL exports as text, .mphtxt ({e})") from None
     return gmsh
 
 
@@ -39,7 +39,7 @@ class Shape:
     ``high`` and, for edges and faces, ``form`` (``"Line"``, ``"Plane"``, ...); a face also has its ``edges``,
     a domain its ``faces`` and, where sheets float in it, those as ``within``. An edge has ``points`` along
     it, two degrees apart where it bends; a face has ``triangles`` once :meth:`Solids.skin` was asked for
-    them."""
+    them, an array of their corners."""
     corners: np.ndarray
     edges: list = field(default_factory=list)
     faces: list = field(default_factory=list)
@@ -325,7 +325,8 @@ class Solids:
         if not os.path.isfile(path):
             raise SolidsError(f"there is no file {path}")
         if not str(path).lower().endswith((".step", ".stp")):
-            raise SolidsError(f"{path} is not a STEP file")
+            raise SolidsError(f"{os.path.basename(path)}: bodies are read from STEP files (.step, .stp), and the "
+                              "finished geometry of a COMSOL model also from its mesh, exported as text (.mphtxt)")
         # a scale of its own after reading would turn every plane and cylinder into a surface of splines
         self.gmsh.option.setNumber("Geometry.OCCScaling", self.scale * millimetre)
         try:
@@ -541,10 +542,11 @@ class Solids:
         except Exception as e:                               # the kernel raises a plain Exception
             raise SolidsError(f"the surface of a body could not be divided into triangles: {e}") from None
         tags, points, _ = m.mesh.getNodes()
-        place = dict(zip(tags.tolist(), np.round(points.reshape(-1, 3) / self.scale, 12).tolist()))
+        points = np.round(points.reshape(-1, 3) / self.scale, 12)
+        order = np.argsort(tags)
         for k in faces:
             _, nodes = m.mesh.getElementsByType(2, shape.faces[k]["tag"])
-            shape.faces[k]["triangles"] = [[place[t] for t in row] for row in nodes.reshape(-1, 3).tolist()]
+            shape.faces[k]["triangles"] = points[order[np.searchsorted(tags, nodes, sorter=order)]].reshape(-1, 3, 3)
 
     def left_over(self, body, low, high) -> Shape:
         """What the box between two corners holds beside a body, as bodies of their own."""

@@ -42,6 +42,7 @@ from functools import partial
 
 import numpy as np
 
+from openem.ui import importing
 from openem.ui import nodes as compute
 from openem.ui import studio as chat_runs
 from openem.ui import templates as tpl
@@ -462,7 +463,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(404, {"error": "not found"})
         try:
             n = int(self.headers.get("Content-Length") or 0)
-            if n > (MAX_BODY if studio else 65536):
+            if n > (65536 if not studio else importing.MAX_BYTES if self.path.endswith("/import") else MAX_BODY):
                 return self._json(413, {"error": "the request is too large"})
             req = json.loads(self.rfile.read(n) or b"{}")
             if not isinstance(req, dict):

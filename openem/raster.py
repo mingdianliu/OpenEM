@@ -58,6 +58,9 @@ class Volumes:
         half_a: ``(n,)`` half length of each edge.
         minus, plus: ``(n, 2)`` half sizes of the base towards the low and the high side of the
             two transverse axes (in the order of :func:`transverse`).
+        low_a: ``(n,)`` the distance from the base to the apex on the low side, where that is not
+            ``half_a``: the edges of the dual grid, along which H lies, go from the middle of one
+            cell to the middle of the next, and their base is the grid line in between.
     """
 
     axis: int
@@ -65,6 +68,7 @@ class Volumes:
     half_a: np.ndarray
     minus: np.ndarray
     plus: np.ndarray
+    low_a: np.ndarray | None = None
 
     @property
     def n(self) -> int:
@@ -73,18 +77,29 @@ class Volumes:
     @property
     def volume(self) -> np.ndarray:
         w = self.minus + self.plus
-        return 2.0 * self.half_a * w[:, 0] * w[:, 1] / 3.0
+        length = 2.0 * self.half_a if self.low_a is None else self.low_a + self.half_a
+        return length * w[:, 0] * w[:, 1] / 3.0
 
     def take(self, idx) -> "Volumes":
         return Volumes(self.axis, self.center[idx], self.half_a[idx], self.minus[idx],
-                       self.plus[idx])
+                       self.plus[idx], None if self.low_a is None else self.low_a[idx])
+
+    def height(self, side: float) -> np.ndarray:
+        """The distance from the base to the apex on the low (``side < 0``) or the high side."""
+        return self.half_a if side > 0 or self.low_a is None else self.low_a
+
+    def weight(self, side: float):
+        """The share of one side in the volume, in units of a half."""
+        if self.low_a is None:
+            return 1.0
+        return 2.0 * self.height(side) / (self.low_a + self.half_a)
 
     def bounds(self) -> tuple[np.ndarray, np.ndarray]:
         """``(lo, hi)``, each ``(n, 3)``: the bounding box of every volume."""
         lo = self.center.copy()
         hi = self.center.copy()
         u, v = transverse(self.axis)
-        lo[:, self.axis] -= self.half_a
+        lo[:, self.axis] -= self.height(-1.0)
         hi[:, self.axis] += self.half_a
         lo[:, u] -= self.minus[:, 0]
         hi[:, u] += self.plus[:, 0]
@@ -101,14 +116,18 @@ def _overlap(c, m, p, s, lo, hi):
 def _axial_window(vol: Volumes, side: float, lo_a, hi_a) -> tuple[np.ndarray, np.ndarray]:
     """The range of ``s`` on one side of the base for which the slice lies inside ``[lo_a, hi_a]``
     along the edge. The slice at ``s`` sits at ``ca + side * ha * (1 - s)``."""
-    ca = vol.center[:, vol.axis]
+    ca, high = vol.center[:, vol.axis], vol.height(side)
+    if vol.low_a is not None:                     # a side without a height has no slice
+        high = np.where(high > 0, high, np.nan)
     with np.errstate(invalid="ignore"):
         if side > 0:
-            s1 = 1.0 - (hi_a - ca) / vol.half_a
-            s2 = 1.0 - (lo_a - ca) / vol.half_a
+            s1 = 1.0 - (hi_a - ca) / high
+            s2 = 1.0 - (lo_a - ca) / high
         else:
-            s1 = 1.0 - (ca - lo_a) / vol.half_a
-            s2 = 1.0 - (ca - hi_a) / vol.half_a
+            s1 = 1.0 - (ca - lo_a) / high
+            s2 = 1.0 - (ca - hi_a) / high
+    if vol.low_a is not None:
+        s1, s2 = np.nan_to_num(s1, nan=0.0), np.nan_to_num(s2, nan=0.0)
     return (np.broadcast_to(np.clip(s1, 0.0, 1.0), (vol.n,)),
             np.broadcast_to(np.clip(s2, 0.0, 1.0), (vol.n,)))
 
@@ -149,7 +168,7 @@ def box_fraction(vol: Volumes, lo, hi) -> np.ndarray:
 
         # the area is piecewise quadratic in s between the breakpoints: Simpson is exact
         simpson = (right - left) / 6.0 * (area(left) + 4.0 * area(mid) + area(right))
-        total += np.sum(np.where(inside, simpson, 0.0), axis=1)
+        total += vol.weight(side) * np.sum(np.where(inside, simpson, 0.0), axis=1)
     return np.clip(total * 3.0 / (2.0 * (mu + pu) * (mv + pv)), 0.0, 1.0)
 
 
@@ -193,7 +212,7 @@ def _slices(vol: Volumes, side: float, s1, s2):
     half = 0.5 * (s2 - s1)[:, None]
     s = 0.5 * (s2 + s1)[:, None] + half * _GL_NODES[None, :]
     w = half * _GL_WEIGHTS[None, :]
-    xa = vol.center[:, a][:, None] + side * vol.half_a[:, None] * (1.0 - s)
+    xa = vol.center[:, a][:, None] + side * vol.height(side)[:, None] * (1.0 - s)
     cu, cv = vol.center[:, u][:, None], vol.center[:, v][:, None]
     return (s, w, xa, cu - vol.minus[:, 0][:, None] * s, cu + vol.plus[:, 0][:, None] * s,
             cv - vol.minus[:, 1][:, None] * s, cv + vol.plus[:, 1][:, None] * s)
@@ -213,7 +232,8 @@ def sphere_fraction(vol: Volumes, center, radius: float) -> np.ndarray:
         s1, s2 = _axial_window(vol, side, center[a] - radius, center[a] + radius)
         _, w, xa, u1, u2, v1, v2 = _slices(vol, side, s1, s2)
         rho = np.sqrt(np.maximum(radius * radius - (xa - center[a]) ** 2, 0.0))
-        total += np.sum(w * disc_rect_area(center[u], center[v], rho, u1, u2, v1, v2), axis=1)
+        total += vol.weight(side) * np.sum(
+            w * disc_rect_area(center[u], center[v], rho, u1, u2, v1, v2), axis=1)
     return _normalize(total, vol)
 
 
@@ -244,7 +264,7 @@ def cylinder_fraction(vol: Volumes, center, radius: float, axis: int, lo_w: floa
                 across = np.maximum(0.0, np.minimum(u2, center[u] + chord)
                                     - np.maximum(u1, center[u] - chord))
             area = along * across
-        total += np.sum(w * area, axis=1)
+        total += vol.weight(side) * np.sum(w * area, axis=1)
     return _normalize(total, vol)
 
 
@@ -257,8 +277,8 @@ def sample_points(vol: Volumes, n: int = SAMPLES) -> tuple[np.ndarray, np.ndarra
     sequence, spread evenly over the volume.
 
     Returns:
-        ``(points, weights)``: ``(n_volumes, n, 3)`` positions and ``(n_volumes, n)`` equal
-        weights that add up to 1.
+        ``(points, weights)``: ``(n_volumes, n, 3)`` positions and ``(n_volumes, n)`` weights that
+        add up to 1, equal unless the two sides of a volume differ.
     """
     a = vol.axis
     u, v = transverse(a)
@@ -268,11 +288,17 @@ def sample_points(vol: Volumes, n: int = SAMPLES) -> tuple[np.ndarray, np.ndarra
     s = (2.0 * (t[:, 0] % 0.5)) ** (1.0 / 3.0)                # the volume up to s grows as s^3
     pts = np.empty((vol.n, n, 3))
     pts[:, :, a] = vol.center[:, a][:, None] + vol.half_a[:, None] * (side * (1.0 - s))[None, :]
+    wts = np.full((vol.n, n), 1.0 / n)
+    if vol.low_a is not None:
+        low = side < 0
+        pts[:, low, a] = vol.center[:, a][:, None] - vol.low_a[:, None] * (1.0 - s[low])[None, :]
+        wts[:, low] *= vol.weight(-1.0)[:, None]
+        wts[:, ~low] *= vol.weight(1.0)[:, None]
     for d, col in ((u, 0), (v, 1)):
         width = (vol.minus[:, col] + vol.plus[:, col])[:, None]
         pts[:, :, d] = (vol.center[:, d][:, None] - vol.minus[:, col][:, None] * s[None, :]
                         + width * (s * t[:, 1 + col])[None, :])
-    return pts, np.full((vol.n, n), 1.0 / n)
+    return pts, wts
 
 
 def sampled_fraction(vol: Volumes, inside, n: int = SAMPLES,
@@ -325,7 +351,7 @@ def halfspace_fraction(vol: Volumes, normal, offset) -> np.ndarray:
     nrm = np.broadcast_to(np.asarray(normal, dtype=np.float64), (vol.n, 3))
     off = np.broadcast_to(np.asarray(offset, dtype=np.float64), (vol.n,))
     # heights of the six vertices above the plane
-    apex = [-vol.half_a * nrm[:, a] - off, vol.half_a * nrm[:, a] - off]
+    apex = [-vol.height(-1.0) * nrm[:, a] - off, vol.half_a * nrm[:, a] - off]
     base = []
     for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1)):          # around the base, in order
         du = -vol.minus[:, 0] if su < 0 else vol.plus[:, 0]
@@ -605,7 +631,7 @@ def polyslab_fraction(vol: Volumes, vertices, axis: int, lo_w: float, hi_w: floa
             # the polygon's coordinates are (a, t) or (t, a), depending on the order of the axes
             verts_at = vert if ia == 0 else vert[:, ::-1]
             area = along * polygon_chord(verts_at, xa, t1, t2, grouped=True)
-        total += np.sum(w * area, axis=1)
+        total += vol.weight(side) * np.sum(w * area, axis=1)
     return _normalize(total, vol)
 
 
@@ -982,5 +1008,5 @@ def slanted_fraction(vol: Volumes, walls: Walls, axis: int, lo_w: float,
             _, w, xa, u1, u2, v1, v2 = _slices(vol, side, s1, s2)
             (w1, w2), (t1, t2) = ((u1, u2), (v1, v2)) if axis == u else ((v1, v2), (u1, u2))
             area = walls.section_area(xa, t1, t2, np.maximum(w1, lo_w), np.minimum(w2, hi_w))
-        total += np.sum(w * area, axis=1)
+        total += vol.weight(side) * np.sum(w * area, axis=1)
     return _normalize(total, vol)

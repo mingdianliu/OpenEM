@@ -127,7 +127,9 @@ class Lattice:
 
     The component along ``axis`` sits at the cell centre along its own axis and on the grid lines
     along the other two; index ``j`` along such an axis is grid line ``j`` (the last grid line
-    belongs to the next period, or to the boundary, and has no volume).
+    belongs to the next period, or to the boundary, and has no volume). With ``dual`` they are the
+    volumes of a component of H, which lies on the grid lines along its own axis and at the cell
+    centres along the other two.
 
     Args:
         edges: three arrays of grid lines.
@@ -143,8 +145,8 @@ class Lattice:
     """
 
     def __init__(self, edges, axis: int, periodic=(False, False, False), clip=None,
-                 magnetic=(False, False, False)):
-        self.axis = int(axis)
+                 magnetic=(False, False, False), dual: bool = False):
+        self.axis, self.dual = int(axis), bool(dual)
         self.edges = [np.asarray(e, dtype=np.float64) for e in edges]
         self.shape = tuple(e.size - 1 for e in self.edges)
         self.periodic = tuple(bool(p) for p in periodic)
@@ -161,7 +163,7 @@ class Lattice:
         for d in range(3):
             e = self.edges[d]
             dl = np.diff(e)
-            if d == self.axis:
+            if self._centred(d):
                 self.coord.append(0.5 * (e[1:] + e[:-1]))
                 self.minus.append(0.5 * dl)
                 self.plus.append(0.5 * dl)
@@ -176,10 +178,14 @@ class Lattice:
                 self.plus.append(0.5 * dl)
         self.node = self.coord
 
+    def _centred(self, d: int) -> bool:
+        """Whether the component sits at the cell centres along axis ``d``, and not on the lines."""
+        return (d == self.axis) != self.dual
+
     @classmethod
-    def _of(cls, axis: int, parts: list) -> "Lattice":
+    def _of(cls, axis: int, parts: list, dual: bool = False) -> "Lattice":
         lat = cls.__new__(cls)
-        lat.axis = axis
+        lat.axis, lat.dual = axis, dual
         lat.coord = [p.coord for p in parts]
         lat.minus = [p.minus for p in parts]
         lat.plus = [p.plus for p in parts]
@@ -212,11 +218,13 @@ class Lattice:
         center = np.stack([self.coord[d][idx[d]] for d in range(3)], axis=1)
         return Volumes(a, center, self.plus[a][idx[a]],
                        np.stack([self.minus[u][idx[u]], self.minus[v][idx[v]]], axis=1),
-                       np.stack([self.plus[u][idx[u]], self.plus[v][idx[v]]], axis=1))
+                       np.stack([self.plus[u][idx[u]], self.plus[v][idx[v]]], axis=1),
+                       self.minus[a][idx[a]] if self.dual else None)
 
     def seams(self, d: int) -> list[int]:
-        """The grid lines of a transverse axis whose volumes are held in two halves."""
-        if d == self.axis:
+        """The grid lines of an axis on whose lines the component sits whose volumes are held in two
+        halves."""
+        if self._centred(d):
             return []
         if self.periodic[d]:
             return [0]
@@ -238,7 +246,7 @@ class Lattice:
     def _stretches(self, d: int) -> list[_Stretch]:
         n, e = self.shape[d], self.edges[d]
         lo, hi = self.clip[d]
-        if d == self.axis:
+        if self._centred(d):
             # centres: a cell is on one side of a frozen line or on the other
             first, last = (0 if lo is None else lo), (n if hi is None else hi)
             out = [self._stretch(d, first, last)]
@@ -268,7 +276,7 @@ class Lattice:
         for parts in itertools.product(*(self._stretches(d) for d in range(3))):
             if any(p.coord.size == 0 for p in parts):
                 continue
-            out.append(_Zone(Lattice._of(self.axis, list(parts)), tuple(p.start for p in parts),
+            out.append(_Zone(Lattice._of(self.axis, list(parts), self.dual), tuple(p.start for p in parts),
                              [p.share for p in parts], [p.side for p in parts],
                              [(d, p.cut) for d, p in enumerate(parts) if p.cut is not None]))
         return out
@@ -1180,11 +1188,10 @@ def _merge(lat: Lattice, zones: list[_Zone], layers: list[Layer], n_media: int):
     normal is that of the interfaces inside the halves and, where two halves differ in what they
     hold, of the plane between them.
     """
-    a = lat.axis
     most = max((layer.medium for layer in layers), default=0)
     top = np.zeros(lat.shape, dtype=np.int16 if most < 2 ** 15 else np.int32)
     seam = np.zeros(lat.shape, dtype=bool)
-    seam_axes = [d for d in transverse(a) if lat.seams(d)]
+    seam_axes = [d for d in range(3) if lat.seams(d)]
     for d in seam_axes:
         index = [slice(None)] * 3
         index[d] = lat.seams(d)

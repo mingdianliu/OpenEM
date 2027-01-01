@@ -585,6 +585,8 @@ def _refuse_unsupported(sim) -> None:
     for spec, what in (("modulation_spec", "vary in time"), ("nonlinear_spec", "are nonlinear")):
         if any(getattr(m, spec, None) is not None for m in parts):
             raise NotImplementedError(f"gradients are not offered with media that {what}")
+    if any(getattr(m, "is_magnetic", False) for m in parts):
+        raise NotImplementedError("gradients are not offered with media that have a permeability")
     if any(type(getattr(s, "angular_spec", None)).__name__ == "FixedAngleSpec" for s in sim.sources):
         raise NotImplementedError("gradients are not offered with a plane wave of a fixed angle "
                                   "(FixedAngleSpec): its phase from one cell to the next goes with the "

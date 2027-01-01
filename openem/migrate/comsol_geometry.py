@@ -21,12 +21,15 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import mesh_file
 from .expressions import ExpressionError, Names
 from .solids import Shape, Solids, SolidsError
 from .tree import Node
 
 #: How the name of a file with finished bodies ends.
 FILES = (".step", ".stp")
+#: How the name of a mesh ends that COMSOL exported as text.
+MESH = ".mphtxt"
 #: The name that stands for the whole finished geometry among the ``shapes`` that a user brings.
 WHOLE = "geometry"
 #: Corners closer together than this part of the size of a shape count as having the same coordinate.
@@ -119,6 +122,8 @@ class Built:
     frames: dict = field(default_factory=dict)               # work plane -> (origin, x, z)
     notes: list = field(default_factory=list)
     steps: list = field(default_factory=list)                # (feature, objects it made)
+    labels: dict = field(default_factory=dict)               # (label of a selection, dimension) -> places
+    told: bool = False                                       # whether the numbers are COMSOL's own
 
 
 @contextmanager
@@ -128,6 +133,10 @@ def building(geom: Node, model: Node, names: Names, shapes=None, folder=None):
     :func:`openem.migrate.read` takes them. ``folder``: where the project lies, and perhaps the files that it
     imports."""
     unit = (geom.called("lengthUnit") or ["m"])[0]
+    whole = (shapes or {}).get(WHOLE, "")
+    if str(whole).lower().endswith(MESH):
+        yield _from_mesh(whole, unit)
+        return
     try:
         scale = {"m": 1e3, "cm": 10.0, "km": 1e6, "dm": 100.0}.get(unit, 1.0)
         with Solids(scale) as solids:
@@ -144,6 +153,24 @@ def building(geom: Node, model: Node, names: Names, shapes=None, folder=None):
             yield g.finished(), solids
     except (SolidsError, ExpressionError) as e:
         raise GeometryError(str(e)) from None
+
+
+def _from_mesh(path, unit: str) -> tuple:
+    """The finished geometry from the mesh that COMSOL exported, and what answers questions about it."""
+    try:
+        mesh, groups = mesh_file.read(path)
+        solids = mesh_file.Surfaces(mesh)
+    except SolidsError as e:
+        raise GeometryError(str(e)) from None
+    labels = {}
+    for g in groups:
+        order = solids.numbers.get(g.dimension, [])
+        first = 1 if g.dimension == 3 else 0
+        labels[g.label, g.dimension] = {order[n - first] for n in g.entities if n - first < len(order)} - {None}
+    return Built(solids.shape, unit, solids.numbers, labels=labels, told=True, notes=[
+        f"the geometry and the numbers of its parts are those of the mesh in {os.path.basename(path)}, whose "
+        f"lengths are taken to be in {unit}. Bent surfaces that are neither round nor spherical are as fine as "
+        "the mesh"]), solids
 
 
 def build(geom: Node, model: Node, names: Names, shapes=None) -> Built:
@@ -717,7 +744,7 @@ class _Sequence:
         if self.plane or self.node.all("feature").get(f.tag) is not f or self.folder is None:
             return ""
         return (f". Export what it leaves from COMSOL as a STEP file and give it with --shape {f.tag}=FILE, or "
-                "the whole finished geometry with --geometry FILE")
+                "the whole finished geometry, as a STEP file or as the exported mesh, with --geometry FILE")
 
     def _read(self, path) -> list:
         return self.s.read(path, self.length("1[mm]"))

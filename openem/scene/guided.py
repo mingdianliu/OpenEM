@@ -33,7 +33,7 @@ from openem.cpml import C_0
 from openem.flux import FLAT_AXIS_M
 from openem.em.mode import SORT_KEYS
 from openem.grid import YEE_ON_EDGE, cyclic_axes, normal_axis
-from openem.scene import conformal, media
+from openem.scene import conformal, media, permeability
 from openem.scene._util import COORD_KEYS, E_KEYS, plane_index
 from openem.scene.poles import is_pec_like
 from openem.waveports import NAME_PREFIX
@@ -116,6 +116,7 @@ class Cut:
     pec: tuple | None
     fixed: tuple | None          # the permittivities, where they do not depend on the frequency
     cut: tuple | None = None     # the parts of edges and faces outside round or slanted conductors
+    magnets: object = None       # the simulation with its conductors, when magnetic media reach the plane
 
     def eps(self, freq: float) -> tuple:
         """The permittivities at the positions of Eu, Ev and Ew."""
@@ -124,6 +125,15 @@ class Cut:
         s = self.section
         return tuple(s.turn(media.epsilon_complex(self.sim, COORD_KEYS[a], freq)[s.index])
                      for a in (*s.axes, s.normal))
+
+    def mu(self, freq: float) -> tuple | None:
+        """The permeabilities at the positions of Hu, Hv and Hw; None for those of vacuum."""
+        if self.magnets is None:
+            return None
+        s = self.section
+        planes = permeability.on_plane(self.magnets, s.normal, s.at, freq)
+        here = tuple(slice(*c) for _, c in sorted(zip(s.axes, s.cells)))
+        return tuple(s.turn(plane[here]) for plane in (planes[a] for a in (*s.axes, s.normal)))
 
 
 def _meets_tensor(sim, s: Section, lines, box) -> bool:
@@ -158,11 +168,12 @@ def cut(sim, grid, box) -> Cut:
                                   "structure, a box around the waveguide, and list the openings in it "
                                   "after it")
     pec = parts = None
+    magnets = sim if permeability.reaches(sim, s.normal, s.at) else None
     if media.has_pec(sim):
         copy, free = media.pec_point_sample_sim(sim), media.pec_free_sim(sim)
         pec, parts = _conductors(sim, copy, free, grid, s)
         sim = free
-    out = Cut(sim, grid, s, lines, pec, None, parts)
+    out = Cut(sim, grid, s, lines, pec, None, parts, magnets)
     if media.is_freq_independent(sim):
         out.fixed = out.eps(media.reference_freq(sim) or 1e14)
     return out
@@ -233,22 +244,23 @@ def solve(this: Cut, spec, freq: float, direction: str = "+") -> waveguide.Modes
     bend = spec.bend_radius
     eps = this.eps(freq)
     group = bool(spec.group_index_step)
-    slope = None
-    if group and this.fixed is None:
-        step = DEPS_STEP * freq
-        slope = tuple((hi - lo) / (2 * step)
-                      for hi, lo in zip(this.eps(freq + step), this.eps(freq - step)))
+    step = DEPS_STEP * freq
+    slope, slope_mu = (
+        tuple((hi - lo) / (2 * step) for hi, lo in zip(of(freq + step), of(freq - step))) if changes else None
+        for of, changes in ((this.eps, group and this.fixed is None),
+                            (this.mu, group and this.magnets is not None)))
     # a guide that leans the other way is one that leans by the same angle at the opposite azimuth
     theta, phi = float(spec.angle_theta), _azimuth(float(spec.angle_phi), s.normal)
     if theta < 0:
         theta, phi = -theta, phi + np.pi
     modes = waveguide.solve(
         *this.lines, eps, freq, num_modes=int(spec.num_modes), target_index=spec.target_neff,
-        symmetry=tuple(m or b for m, b in zip(s.mirror, s.below)), upper=s.above, pml=pml, pec=this.pec, cut=this.cut,
+        symmetry=tuple(m or b for m, b in zip(s.mirror, s.below)), upper=s.above, pml=pml,
+        pec=this.pec, cut=this.cut, mu=this.mu(freq),
         bend_radius=None if bend is None else float(bend) * UM,
         bend_axis=None if bend is None else place.index(int(spec.bend_axis)),
         angle_theta=theta, angle_phi=phi,
-        direction=direction, group_index=group, deps_dfreq=slope)
+        direction=direction, group_index=group, deps_dfreq=slope, dmu_dfreq=slope_mu)
     modes = _with_a_watt(this, _whole(modes, s), freq)
     return _picked(modes, _order(this, modes, spec)[0])
 

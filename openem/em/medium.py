@@ -30,6 +30,27 @@ def band(value) -> tuple:
     return low, high
 
 
+def per_axis(convert):
+    """One value, or three of them for the axes x, y and z; three equal ones are one."""
+    def convert_all(value):
+        if not isinstance(value, (tuple, list, np.ndarray)):
+            return convert(value)
+        values = several(convert, 3)(value)
+        return values[0] if values[0] == values[1] == values[2] else values
+    return convert_all
+
+
+def permeability_of(value):
+    """What a medium takes for its permeability: a number, a dispersive medium, three of them for the axes x,
+    y and z, or a :class:`openem.em.Ferrite`."""
+    return value if type(value).__name__ == "Ferrite" else per_axis(number_or_resonances)(value)
+
+
+def number_or_resonances(value):
+    """A finite number, or a dispersive medium whose ``eps_model(f)`` stands for the quantity."""
+    return instance("DispersiveMedium")(value) if isinstance(value, Component) else finite(value)
+
+
 @component
 class AbstractMedium(Component):
     """Any medium.
@@ -37,11 +58,85 @@ class AbstractMedium(Component):
     ``frequency_range`` (Hz) is where its numbers hold: a simulation whose sources reach outside
     gives a warning. A medium that amplifies is refused unless ``allow_gain`` is set, because the
     fields in it may grow without end.
+
+    ``permeability`` is the relative permeability and ``magnetic_conductivity`` (ohm/um) what takes
+    power out of the magnetic field: ``curl E = -mu0 mu dH/dt - s H``, which at a frequency is the
+    complex permeability ``mu + i s / (w mu0)``. Both are one number, or three for x, y and z. A
+    permeability that depends on the frequency is given by a medium whose permittivity depends on it in
+    the same way: ``permeability=Lorentz(eps_inf=1, coeffs=[(1.5, 2e9, 1e8)])`` is ``mu_inf`` and one
+    resonance. That of a ferrite in a static field is a :class:`openem.em.Ferrite`.
     """
 
     name: str | None = entry(optional(text), None)
     frequency_range: tuple | None = entry(optional(band), None)
     allow_gain: bool = entry(flag, False)
+    permeability: float | tuple = entry(permeability_of, 1.0)
+    magnetic_conductivity: float | tuple = entry(per_axis(finite), 0.0)
+
+    #: Whether the class takes a permeability at all
+    takes_permeability = True
+
+    def __post_init__(self):
+        super().__post_init__()
+        if not self.is_magnetic:
+            return
+        if not self.takes_permeability:
+            raise ValueError(f"a {type(self).__name__} takes no permeability and no magnetic_conductivity")
+        if self.is_gyrotropic and self.magnetic_conductivity:
+            raise ValueError("a Ferrite takes no magnetic_conductivity: its loss is the line_width")
+        for mu in self.axes_of("permeability"):
+            if not isinstance(mu, Component) and mu <= 0:
+                raise ValueError(f"{type(self).__name__}.permeability must be above 0, not {mu!r}: one below "
+                                 "that depends on the frequency, such as Drude or Lorentz")
+            if isinstance(mu, Component) and (mu.is_magnetic or not mu.is_spatially_uniform
+                                              or mu.modulation_spec or mu.nonlinear_spec):
+                raise ValueError(f"{type(self).__name__}.permeability takes a plain dispersive medium: "
+                                 "uniform, linear, steady and without a permeability of its own")
+        self._refuse_gain("magnetic_conductivity", min(self.axes_of("magnetic_conductivity")))
+
+    def axes_of(self, name: str) -> tuple:
+        """``permeability`` or ``magnetic_conductivity`` along x, y and z. That of a ferrite, a tensor, is
+        1 here."""
+        value = getattr(self, name)
+        if name == "permeability" and self.is_gyrotropic:
+            return (1.0,) * 3
+        return value if isinstance(value, tuple) else (value,) * 3
+
+    @property
+    def is_magnetic(self) -> bool:
+        """Whether its permeability differs from that of vacuum."""
+        return self.permeability != 1.0 or self.magnetic_conductivity != 0.0
+
+    @property
+    def is_gyrotropic(self) -> bool:
+        """Whether its permeability is the tensor of a :class:`openem.em.Ferrite`."""
+        return type(self.permeability).__name__ == "Ferrite"
+
+    @property
+    def mu_inf(self) -> tuple:
+        """Relative permeability along x, y and z at a frequency without end."""
+        return tuple(float(getattr(mu, "eps_inf", mu)) for mu in self.axes_of("permeability"))
+
+    def mu_diagonal(self, frequency) -> tuple:
+        """Relative permeability along x, y and z at a frequency (Hz), complex; None for a frequency
+        without end. Of a ferrite it is the diagonal of the tensor."""
+        if self.is_gyrotropic:
+            return tuple(complex(v) for v in np.diagonal(self.permeability.tensor(frequency)))
+        loss = 0.0 if frequency is None else 1j / (2 * np.pi * np.asarray(frequency) * MU_0)
+        out = ((mu.eps_model(frequency) if isinstance(mu, Component) else mu) + s * loss
+               for mu, s in zip(self.axes_of("permeability"), self.axes_of("magnetic_conductivity")))
+        return tuple(v if np.ndim(v) else complex(v) for v in out)
+
+    def mu_largest(self, frequency: float) -> float:
+        """The largest relative permeability, in size, that a wave can meet in it at a frequency (Hz)."""
+        if self.is_gyrotropic:
+            return float(np.max(np.abs(np.linalg.eigvals(self.permeability.tensor(frequency)))))
+        return float(np.max(np.abs(self.mu_diagonal(frequency))))
+
+    @property
+    def mu_cfl(self) -> float:
+        """The factor that the permeability puts on the time step, beside :attr:`n_cfl`."""
+        return min(1.0, float(np.sqrt(min(self.mu_inf))))
 
     @property
     def n_cfl(self) -> float:
@@ -185,6 +280,8 @@ class PECMedium(AbstractMedium):
     """A perfect electric conductor. Its permittivity is :data:`openem.em.PEC_VAL`, a mark and not
     a number to calculate with."""
 
+    takes_permeability = False
+
     def eps_model(self, frequency):
         return (np.full(np.shape(frequency), complex(PEC_VAL)) if np.ndim(frequency)
                 else complex(PEC_VAL))
@@ -198,6 +295,8 @@ PEC = PECMedium()
 class PMCMedium(AbstractMedium):
     """A perfect magnetic conductor: the magnetic field inside it is zero, and none runs along its
     surface."""
+
+    takes_permeability = False
 
     def eps_model(self, frequency):
         return np.ones(np.shape(frequency), dtype=complex) if np.ndim(frequency) else 1.0 + 0.0j
@@ -229,6 +328,9 @@ class LossyMetalMedium(Medium):
         super()._check()
         if self.modulation_spec is not None:
             raise NotImplementedError("a LossyMetalMedium cannot be modulated in time")
+        if not isinstance(self.permeability, float) or self.magnetic_conductivity:
+            raise NotImplementedError("a LossyMetalMedium takes one number for its permeability and no "
+                                      "magnetic_conductivity")
         low, high = self.frequency_range
         if low > high:
             raise ValueError("LossyMetalMedium.frequency_range must go from the lower to the "
@@ -240,11 +342,12 @@ class LossyMetalMedium(Medium):
         for a foil of thickness ``t`` with nothing behind it; ``eta`` for a thick conductor (S.
         Ramo, J. Whinnery, T. Van Duzer, Fields and Waves in Communication Electronics). A rough
         surface multiplies it."""
-        index = np.sqrt(self.eps_model(frequency))
-        eta = ETA_0 / index
+        mu = self.mu_diagonal(frequency)[0]
+        index = np.sqrt(self.eps_model(frequency) * mu)
+        eta = ETA_0 * mu / index
         k = 2 * np.pi * np.asarray(frequency) / C_0 * index
         if self.roughness is not None:
-            skin = np.sqrt(1 / (np.pi * np.asarray(frequency) * MU_0 * self.conductivity))
+            skin = np.sqrt(1 / (np.pi * np.asarray(frequency) * MU_0 * np.real(mu) * self.conductivity))
             eta = eta * self.roughness.factor(skin)
         if self.thickness is None:
             return eta
@@ -263,6 +366,9 @@ class AnisotropicMedium(AbstractMedium):
         if any(isinstance(m, LossyMetalMedium) for m in self.components.values()):
             raise NotImplementedError("a LossyMetalMedium cannot be a component of an "
                                       "AnisotropicMedium: use a Medium with its conductivity")
+        if any(m.is_magnetic for m in self.components.values()):
+            raise ValueError("the permeability of an AnisotropicMedium is its own field, with a number for "
+                             "each axis, and not one of its components")
 
     @property
     def components(self) -> dict:

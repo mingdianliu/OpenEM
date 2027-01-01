@@ -213,8 +213,9 @@ def _swap(a: np.ndarray) -> np.ndarray:
 
 def solve(u, v, eps, freq: float, *, num_modes: int = 1, target_index: float | None = None,
           symmetry: tuple = (0, 0), upper: tuple = (0, 0), pml: tuple = (0, 0),
-          bend_radius: float | None = None, bend_axis: int | None = None, angle_theta: float = 0.0, angle_phi: float = 0.0,
-          direction: str = "+", pec=None, cut=None, group_index: bool = False, deps_dfreq=None) -> Modes:
+          bend_radius: float | None = None, bend_axis: int | None = None, angle_theta: float = 0.0,
+          angle_phi: float = 0.0, direction: str = "+", pec=None, cut=None, mu=None,
+          group_index: bool = False, deps_dfreq=None, dmu_dfreq=None) -> Modes:
     """The modes of a cross-section.
 
     Args:
@@ -252,9 +253,12 @@ def solve(u, v, eps, freq: float, *, num_modes: int = 1, target_index: float | N
             (:mod:`openem.scene.conformal`): ``(edges, faces)`` with three arrays like ``eps``
             each, for the edges of Eu, Ev and Ew and for the faces of Hu, Hv and Hw; 1 where nothing
             is cut. The E returned on a cut edge is the average over the whole of it.
+        mu: Relative permeability at the places of Hu, Hv and Hw, three arrays like ``eps``; None
+            for that of vacuum. ``target_index`` then starts from the highest ``sqrt(eps mu)``.
         group_index: Also compute ``c / (group velocity)``.
         deps_dfreq: Derivative of ``eps`` with respect to the frequency (1/Hz), three arrays, for
             the group index of dispersive materials.
+        dmu_dfreq: The same of ``mu``.
 
     The group index is the derivative of ``n_eff freq`` on this very grid, from the first-order
     perturbation of the eigenvalue and without another solution; its real part is returned. Without
@@ -269,12 +273,12 @@ def solve(u, v, eps, freq: float, *, num_modes: int = 1, target_index: float | N
     if num_modes < 1:
         raise ValueError(f"num_modes must be at least 1, got {num_modes}")
 
-    def plane_at(f, permittivity):
+    def plane_at(f, permittivity, permeability):
         return _plane(u, v, permittivity, pec, cut, f, symmetry, upper, pml, bend_radius, bend_axis,
-                      angle_theta, angle_phi)
+                      angle_theta, angle_phi, permeability)
 
-    plane = plane_at(freq, eps)
-    target = _highest_index(plane) if target_index is None else float(target_index)
+    plane = plane_at(freq, eps, mu)
+    target = _highest_index(plane, mu) if target_index is None else float(target_index)
     if not target > 0.0:
         raise ValueError(f"target_index must be positive, got {target_index}")
     sign = 1 if direction == "+" else -1
@@ -288,8 +292,13 @@ def solve(u, v, eps, freq: float, *, num_modes: int = 1, target_index: float | N
         slopes = [np.zeros_like(part) for part in eps] if deps_dfreq is None else deps_dfreq
         if len(slopes) != 3 or any(np.shape(s) != np.shape(e) for s, e in zip(slopes, eps)):
             raise ValueError("deps_dfreq has to be three arrays like eps")
-        low, high = (plane_at(freq * (1.0 + d), [np.asarray(e) + d * freq * np.asarray(s)
-                                                 for e, s in zip(eps, slopes)]) for d in (-STEP, STEP))
+
+        def moved(parts, slopes, d):
+            if parts is None or slopes is None:
+                return parts
+            return [np.asarray(e) + d * freq * np.asarray(s) for e, s in zip(parts, slopes)]
+        low, high = (plane_at(freq * (1.0 + d), moved(eps, slopes, d), moved(mu, dmu_dfreq, d))
+                     for d in (-STEP, STEP))
         modes = replace(modes, group_index=_group_index(modes, plane, target, low, high))
     return modes
 
@@ -436,7 +445,8 @@ def _axis(name: str, lines, k0: float, symmetry: int, upper: int, npml: int, ind
                  at_line[:-1], at_centre, d_line, d_centre)
 
 
-def _plane(u, v, eps, pec, cut, freq, symmetry, upper, pml, bend_radius, bend_axis, theta, phi) -> _Plane:
+def _plane(u, v, eps, pec, cut, freq, symmetry, upper, pml, bend_radius, bend_axis, theta, phi,
+           mu=None) -> _Plane:
     if not (np.isfinite(freq) and freq > 0.0):
         raise ValueError(f"the frequency must be positive, got {freq}")
     shape = (np.size(u) - 1, np.size(v) - 1)
@@ -461,6 +471,18 @@ def _plane(u, v, eps, pec, cut, freq, symmetry, upper, pml, bend_radius, bend_ax
         raise NotImplementedError("a waveguide at an angle to its plane takes conductors in steps along "
                                   "the grid, not cut ones: turn the structure so that it runs along an axis, "
                                   "or leave the conformal treatment out")
+    if mu is not None:
+        mu = [np.array(part) for part in mu]
+        if len(mu) != 3 or any(part.shape != shape or not np.all(np.isfinite(part)) or np.any(part == 0.0)
+                               for part in mu):
+            raise ValueError(f"mu has to be three arrays of the shape {shape}, finite and not zero")
+        if theta:
+            raise NotImplementedError("a waveguide at an angle to its plane with a permeability is not "
+                                      "supported yet: turn the structure so that it runs along an axis")
+        if not any(np.iscomplexobj(part) and part.imag.any() for part in mu):
+            mu = [np.array(part.real, dtype=np.float64) for part in mu]
+        # Faraday's law takes the permeability and the part of a face outside conductors as one factor
+        face = [part * m for part, m in zip(face, mu)]
     # the walls on the first lines; those on the last lines carry no sample
     if shape[0] > 1 and symmetry[0] != 1:
         live[1][0, :] = live[2][0, :] = False
@@ -481,6 +503,8 @@ def _plane(u, v, eps, pec, cut, freq, symmetry, upper, pml, bend_radius, bend_ax
 
     k0 = 2.0 * np.pi * freq / C_0
     mean = np.sqrt(np.abs(sum(part.real for part in eps) / 3.0))
+    if mu is not None:
+        mean = mean * np.sqrt(np.abs(sum(part.real for part in mu) / 3.0))
     axes = [_axis(name, x, k0, int(s), int(w), int(p), (edge[0].mean(), edge[-1].mean()))
             for name, x, s, w, p, edge in zip("uv", (u, v), symmetry, upper, pml, (mean, mean.T))]
 
@@ -520,9 +544,12 @@ def _plane(u, v, eps, pec, cut, freq, symmetry, upper, pml, bend_radius, bend_ax
                   {key: part.ravel() for key, part in c.items()})
 
 
-def _highest_index(plane: _Plane) -> float:
+def _highest_index(plane: _Plane, mu=None) -> float:
     """The highest refractive index among the materials that are mostly transparent."""
     values = np.concatenate([part[alive] for part, alive in zip(plane.eps, plane.live)])
+    if mu is not None:
+        each = sum(np.asarray(part).ravel() for part in mu) / 3.0
+        values = values * np.concatenate([each[alive] for alive in plane.live])
     values = values[values.real > np.abs(values.imag)]
     if not values.size:
         raise ValueError("no transparent material in the plane: give target_index, the effective "

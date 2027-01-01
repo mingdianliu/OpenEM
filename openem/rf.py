@@ -863,10 +863,42 @@ def truncation_note(error: float, decayed: bool) -> str | None:
             f"off by up to about {error:.2g}. Increase run_time")
 
 
+#: Part of a high impedance that the resistor of a port may hide before something is said about it.
+UNEVEN_NOTE = 0.1
+
+
+def uneven_gap_note(data, name: str) -> str | None:
+    """What to tell the user when the resistance of the driven port ``name`` is too high for what it reads, or
+    None. The resistor fills the gap evenly, so where the field of the gap is uneven it takes more than
+    ``V^2 / R`` (:func:`openem.ports.uneven_loss`), and a high impedance comes out too low. ``data`` is a
+    :class:`PortData` or an :class:`ActiveData`; without its simulations nothing is said."""
+    from openem.scene import boundaries
+
+    port = data.ports[data.index(name)]
+    if isinstance(port, WavePort) or not data.sim_data:
+        return None
+    sim = data.sim_data[name].simulation if isinstance(data.sim_data, dict) else data.sim_data.simulation
+    cells = _core.locate(boundaries.build_grid(sim), port)
+    gap = library(sim).Box(center=port.center, size=port.extent)
+    eps = np.real(sim.epsilon(gap, coord_key="E" + "xyz"[cells.axis], freq=float(np.median(data.freqs))))
+    size = np.abs(data.z_in(name))
+    sides = [float(v) * UM for d, v in enumerate(port.extent) if d != cells.axis]
+    width = max(*sides, float(np.sqrt(np.median(cells.area[cells.taken]))))     # a line is a cell wide
+    share = (_core.uneven_loss(width, max(1.0, float(np.max(eps))), port.impedance, data.freqs)
+             * size / float(port.impedance))
+    k = int(np.nanargmax(share))
+    if not share[k] > UNEVEN_NOTE:
+        return None
+    lower = float(port.impedance) * UNEVEN_NOTE / 2 / share[k]
+    return (f"its resistor of {float(port.impedance):g} ohm fills the gap evenly and takes more than V^2/R "
+            f"where the field there is uneven: the {size[k]:.3g} ohm at {data.freqs[k] / 1e9:.4g} GHz may be "
+            f"too low by a part of about {share[k]:.2g}. Give the port {lower:.2g} ohm or less")
+
+
 def _nominal_samples(sim, monitor: str) -> int:
     """Number of samples a time monitor records when the run is not stopped early."""
     mon = next(m for m in sim.monitors if m.name == monitor)
-    beg, end = (int(v) for v in mon.time_inds(np.asarray(sim.tmesh)))
+    beg, end = (int(v) for v in mon.time_inds(sim.steps if is_own(sim) else np.asarray(sim.tmesh)))
     step = int(mon.interval)
     return (max(end - beg, 0) + step - 1) // step
 
@@ -1084,9 +1116,10 @@ def solve(sim, ports, freqs, drive=None, source_time=None, task_name: str = "por
                 print(f"[openem] port '{name}': a long run; the port voltages were recorded "
                       f"every {step} steps")
         for name in out.tail:
-            note = truncation_note(out.truncation[name], out.decayed[name])
-            if note:
-                print(f"[openem] port '{name}': {note}")
+            for note in (truncation_note(out.truncation[name], out.decayed[name]),
+                         uneven_gap_note(out, name)):
+                if note:
+                    print(f"[openem] port '{name}': {note}")
     return out
 
 
@@ -1163,4 +1196,7 @@ def solve_together(sim, ports, freqs, drive=None, delays: dict | None = None, so
     note = truncation_note(out.truncation, out.decayed) if verbose else None
     if note:
         print(f"[openem] ports {', '.join(out.driven)}: {note}")
+    for name in out.driven if verbose else ():
+        if note := uneven_gap_note(out, name):
+            print(f"[openem] port '{name}': {note}")
     return out

@@ -1380,6 +1380,146 @@ class Conformal:
 
 
 @dataclass(frozen=True)
+class Permeability:
+    """The H components in media whose permeability is not that of vacuum
+    (:mod:`openem.scene.permeability`):
+
+        mu0 mu dH/dt + sigma H = -curl E
+
+    The plain update, which takes every medium for vacuum, is corrected in these cells at the end of
+    the H step. A scene without such a medium has no table.
+
+    Attributes:
+        comp: ``(n,)`` component, 0/1/2 -> Hx/Hy/Hz.
+        cell: ``(n,)`` flat cell index ``(i*ny + j)*nz + k``; a pair (comp, cell) appears once.
+        mu: ``(n,)`` relative permeability, above 0; times the part of the face outside, where the
+            surface of a perfect conductor cuts the face (:class:`Conformal`).
+        sigma: ``(n,)`` magnetic conductivity in ohm/m.
+        pole_ofs / am1 / b: where a permeability depends on the frequency, ``mu`` is the one at a
+            frequency without end and the rest is a magnetization, stepped as the polarization of a
+            dispersive medium is: the poles of entry ``e`` are ``pole_ofs[e]:pole_ofs[e+1]`` of the
+            complex ``am1`` and ``b`` (:class:`Dispersion`). None without one.
+    """
+
+    comp: np.ndarray
+    cell: np.ndarray
+    mu: np.ndarray
+    sigma: np.ndarray
+    pole_ofs: np.ndarray | None = None
+    am1: np.ndarray | None = None
+    b: np.ndarray | None = None
+
+    def __post_init__(self) -> None:
+        if self.comp.ndim != 1 or not (self.comp.shape == self.cell.shape == self.mu.shape
+                                       == self.sigma.shape):
+            raise ValueError("the arrays of a Permeability table differ in length")
+        if self.mu.size and not (np.all(self.mu > 0.0) and np.all(np.isfinite(self.mu))):
+            raise ValueError("a permeability must be above 0")
+        if self.pole_ofs is not None and self.am1.shape != self.b.shape:
+            raise ValueError("Permeability.am1 and .b differ in length")
+
+    def validate(self, shape: tuple[int, int, int]) -> None:
+        """Index ranges, one entry for each (comp, cell), and the offsets of the poles."""
+        _check_csr("Permeability", shape, self.comp, self.cell,
+                   [] if self.pole_ofs is None else [("pole_ofs", self.pole_ofs, self.am1.size)])
+
+    @property
+    def n_entry(self) -> int:
+        return int(self.comp.size)
+
+    @property
+    def n_poles(self) -> np.ndarray:
+        """``(n,)`` the number of poles of every entry."""
+        return np.zeros(self.n_entry, dtype=int) if self.pole_ofs is None else np.diff(self.pole_ofs)
+
+    def taken(self, keep: np.ndarray) -> "Permeability":
+        """The table with the entries of the mask ``keep`` only."""
+        plain = (self.comp[keep], self.cell[keep], self.mu[keep], self.sigma[keep])
+        if self.pole_ofs is None or not self.n_poles[keep].any():
+            return Permeability(*plain)
+        of = np.repeat(keep, self.n_poles)
+        ofs = np.concatenate([[0], np.cumsum(self.n_poles[keep])]).astype(np.int32)
+        return Permeability(*plain, pole_ofs=ofs, am1=self.am1[of], b=self.b[of])
+
+    def steps(self, dt: float) -> tuple[np.ndarray, np.ndarray]:
+        """``(keep, gain)`` of one step: ``H' = keep H + gain (d - w)`` with ``d`` what the step adds in
+        vacuum and ``w`` what the magnetization gains from the old H alone. The loss is taken half with
+        the old and half with the new H."""
+        a, g = self.sigma * dt / (2.0 * cpml.MU_0), 0.0
+        if self.pole_ofs is not None:
+            g = np.zeros(self.n_entry)
+            np.add.at(g, np.repeat(np.arange(self.n_entry), self.n_poles), 2.0 * self.b.real)
+        return (self.mu - a) / (self.mu + a + g), 1.0 / (self.mu + a + g)
+
+
+@dataclass(frozen=True)
+class Gyrotropy:
+    """Ferrites in a static field: the cells in which the magnetization across the field precesses, and the
+    H components it acts on (:mod:`openem.scene.gyrotropy`, kernels/gyrotropy.cu).
+
+    With ``u, v`` the two axes after that of the static field, in the cyclic order, an entry of the first
+    table steps ``M_u`` and ``M_v`` at the middle of its cell:
+
+        dM_u/dt = -(w0 + N_v wm) M_v + wm B_v - damping dM_v/dt
+        dM_v/dt =  (w0 + N_u wm) M_u - wm B_u + damping dM_u/dt
+
+    with B the mean of the two faces of the cell.
+
+    Attributes:
+        w0 / wm / damping: ``(m,)`` rates in rad/s and a number, with the sign of the static field.
+        inner: ``(m, 2)`` ``N_u`` and ``N_v``: how much of M the field in the ferrite is less than B. 1 in
+            a full cell, and less than that along a surface that cuts the cell.
+        faces: ``(m, 4)`` the entries of the second table that are the faces below and above the cell
+            along u, and along v; -1 for one that lies on a conducting end of the domain.
+        comp / cell: ``(n,)`` component and flat cell index of every H that is changed.
+        ofs: ``(n + 1,)`` offsets into the next two.
+        slot / weight: the ``M`` that act on that H: twice the entry of the cell, and one more for
+            ``M_v``; and the part of the volume of the H component that the ferrite of that cell fills.
+    """
+
+    w0: np.ndarray
+    wm: np.ndarray
+    damping: np.ndarray
+    inner: np.ndarray
+    faces: np.ndarray
+    comp: np.ndarray
+    cell: np.ndarray
+    ofs: np.ndarray
+    slot: np.ndarray
+    weight: np.ndarray
+
+    def validate(self, shape: tuple[int, int, int]) -> None:
+        """Index ranges, one entry for each (comp, cell), and the offsets."""
+        _check_csr("Gyrotropy", shape, self.comp, self.cell, [("ofs", self.ofs, self.slot.size)])
+        if (self.faces.shape != (self.w0.size, 4) or self.faces.min() < -1
+                or self.faces.max() >= self.comp.size):
+            raise ValueError("Gyrotropy.faces does not fit the tables")
+        if self.inner.shape != (self.w0.size, 2):
+            raise ValueError("Gyrotropy.inner does not fit the cells")
+        if self.slot.min() < 0 or self.slot.max() >= 2 * self.w0.size:
+            raise ValueError("Gyrotropy.slot is out of range")
+
+    def steps(self, dt: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """``(turn, drive, q)`` of a step that takes both sides in its middle: with ``s`` the sum of B
+        before and after it, ``x`` and ``y`` what ``M_u`` and ``M_v`` gain,
+
+            x + q_v y = -turn_v M_v + drive s_v,        y - q_u x = turn_u M_u - drive s_u ."""
+        turn = (self.w0[:, None] + self.inner * self.wm[:, None]) * dt
+        return turn, self.wm * dt / 2.0, turn / 2.0 + self.damping[:, None]
+
+    def holds(self, grid: Grid) -> tuple[np.ndarray, np.ndarray]:
+        """What the magnetization holds of the energy, as a part of the sum ``|H|^2 V``: the factors
+        ``(2 m,)`` of every ``M^2``, to be added, and those ``(n,)`` of every ``(B - H)^2``, to be taken
+        off."""
+        at = np.unravel_index(self.cell, grid.shape)
+        volume = np.ones(self.comp.size)
+        for a, axis in enumerate(grid.axes):
+            volume *= np.where(self.comp == a, np.asarray(axis.dl_dual)[at[a]], np.asarray(axis.dl)[at[a]])
+        fill = np.bincount(self.slot, self.weight * np.repeat(volume, np.diff(self.ofs)), 2 * self.w0.size)
+        return fill * (self.inner + (self.w0 / self.wm)[:, None]).ravel(), volume
+
+
+@dataclass(frozen=True)
 class Scene:
     """Everything the solver takes as input. Pure numpy, no tidy3d objects."""
 
@@ -1418,6 +1558,12 @@ class Scene:
     #: Perfect conductors whose surfaces do not follow the grid. ``None`` means every conductor
     #: is a staircase, and then the solvers never run the step that this takes.
     conformal: Conformal | None = None
+
+    #: Media with a permeability. ``None`` means that of vacuum everywhere, and then the solvers
+    #: never run the step that this takes.
+    permeability: Permeability | None = None
+    #: Ferrites in a static field. ``None`` means there is none.
+    gyrotropy: Gyrotropy | None = None
 
     #: Dispersion pole data (E form). ``None`` means nothing in the domain is dispersive.
     dispersion: Dispersion | None = None
@@ -1563,6 +1709,11 @@ class Scene:
     def any_conformal(self) -> bool:
         """Whether a conductor has a surface that does not follow the grid."""
         return self.conformal is not None and (self.conformal.n_edge + self.conformal.n_face) > 0
+
+    @property
+    def any_permeability(self) -> bool:
+        """Whether a medium has a permeability other than that of vacuum."""
+        return self.permeability is not None and self.permeability.n_entry > 0
 
     @property
     def num_cells_cloud(self) -> int:

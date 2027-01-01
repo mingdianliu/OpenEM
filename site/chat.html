@@ -203,6 +203,23 @@ openem serve</code></pre>
               <span class="note" id="patch-note"></span>
             </div>
           </details>
+          <details class="form" id="import-form">
+            <summary data-i18n="c.import.h">Import a project from COMSOL</summary>
+            <p class="note" data-i18n="c.import.p">Save the model in COMSOL as "Model File for Java" and choose that file. Add the exported mesh
+              (Mesh > Export, as text, with its selections) when the geometry has imported bodies or parts of a library; the mesh
+              stands for the finished geometry. What OpenEM cannot take over is listed in the chat.</p>
+            <input type="file" id="import-files" multiple accept=".java,.mphtxt,.step,.stp">
+            <div class="fields">
+              <label><span data-i18n="c.import.study">Study</span><input type="number" id="import-study" value="1" step="1" min="1"></label>
+              <label><span data-i18n="c.import.lo">Lowest frequency (GHz), if the file has none</span><input type="number" id="import-lo" step="any" min="0"></label>
+              <label><span data-i18n="c.import.hi">Highest frequency (GHz)</span><input type="number" id="import-hi" step="any" min="0"></label>
+            </div>
+            <label class="note"><input type="checkbox" id="import-partial"> <span data-i18n="c.import.partial">Leave out what is not supported</span></label>
+            <div class="controls">
+              <button class="btn" id="import-go" type="button" data-i18n="c.import.go">Import</button>
+              <span class="note" id="import-note"></span>
+            </div>
+          </details>
         </div>
 
         <div class="card hide" id="w-json">

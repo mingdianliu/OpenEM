@@ -536,6 +536,8 @@ def faces_of(data, record: dict) -> list:
 
 def _index_of(medium, freq: float) -> float:
     """The refractive index of a medium that a wave crosses without loss; any other has no far field."""
+    if getattr(medium, "is_magnetic", False):
+        raise NotImplementedError("the far field in a medium with a permeability is not supported yet")
     index = complex(np.sqrt(complex(medium.eps_model(freq))))
     if abs(index.imag) > 1e-9 * index.real:
         raise NotImplementedError(f"the far field in a medium that absorbs (n = {index:.4g}): what "

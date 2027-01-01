@@ -65,6 +65,7 @@ VERSION = "native-13"
 _LOCK = threading.Lock()
 _MEDIA: OrderedDict = OrderedDict()          # key -> (media, medium index of every structure)
 _MIXES: OrderedDict = OrderedDict()          # (key, axis, how each medium is averaged) -> Mix
+_MIXES_OF_H: OrderedDict = OrderedDict()     # (key, axis, way) -> Mix
 _CACHE_SIZE = 3
 
 
@@ -260,9 +261,9 @@ def clip_lines(sim: td.Simulation) -> tuple:
     return tuple(out)
 
 
-def _build(sim: td.Simulation, axis: int, index: list[int], ways: tuple) -> mixing.Mix:
-    """The mix of one component. ``index`` is the medium index of every volumetric structure and
-    ``ways`` says, per medium index, how that medium is averaged."""
+def _build(sim: td.Simulation, axis: int, index: list[int], ways: tuple, dual: bool = False) -> mixing.Mix:
+    """The mix of one component of E, or of H with ``dual``. ``index`` is the medium index of every
+    volumetric structure and ``ways`` says, per medium index, how that medium is averaged."""
     layers = []
     for st, m in zip(sim.volumetric_structures, index):
         layers.extend(mixing.Layer(shape, m) for shape in shapes_of(st.geometry))
@@ -270,7 +271,7 @@ def _build(sim: td.Simulation, axis: int, index: list[int], ways: tuple) -> mixi
     periodic = tuple(type(sim.boundary_spec[a].plus).__name__ in ("Periodic", "BlochBoundary")
                      for a in "xyz")
     magnetic = tuple(type(sim.boundary_spec[a].minus).__name__ == "PMCBoundary" for a in "xyz")
-    lat = mixing.Lattice(edges, axis, periodic, clip_lines(sim), magnetic)
+    lat = mixing.Lattice(edges, axis, periodic, clip_lines(sim), magnetic, dual)
     return mixing.mix(lat, layers, n_media=len(ways), ways=ways)
 
 
@@ -315,6 +316,20 @@ def mix_of(sim: td.Simulation, coord_key: str, freq: float | None, key: str) -> 
         media, index = _kept(_MEDIA, key, lambda: _media(sim))
         ways = tuple(way(med) for med in media)
         return _kept(_MIXES, (key, axis, ways), build), media
+
+
+def mix_of_h(sim: td.Simulation, axis: int, key: str) -> tuple:
+    """``(Mix, media)`` of a component of H, for a permeability that differs from 1. Its rule of
+    averaging is that of the permittivity with the normal and the tangential field in the same
+    roles; conductors count like any other medium, for the caller to leave out."""
+    way = _ways(sim)[0]
+    if way not in (mixing.STAIRCASED, mixing.POLARIZED):
+        raise NotImplementedError("a magnetic medium together with the volume averaging of SubpixelSpec is "
+                                  "not supported yet: take subpixel=True or False")
+    with _LOCK:
+        media, index = _kept(_MEDIA, key, lambda: _media(sim))
+        return _kept(_MIXES_OF_H, (key, axis, way),
+                     lambda: _build(sim, axis, index, (way,) * len(media), dual=True)), media
 
 
 def epsilon(sim: td.Simulation, coord_key: str, freq: float | None, key: str) -> np.ndarray:

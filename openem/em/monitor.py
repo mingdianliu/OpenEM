@@ -9,6 +9,9 @@ position on the Yee grid.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+from collections.abc import Sequence
+
 import numpy as np
 
 from openem.em.base import (Component, array, component, entry, extent, finite, flag, instance, integer,
@@ -60,6 +63,21 @@ class FreqMonitor(Monitor):
     apodization: ApodizationSpec = entry(instance("ApodizationSpec"), ApodizationSpec())
 
 
+class Steps(Sequence):
+    """The times of ``count`` steps of ``dt`` from 0. A run may have billions, so they are not listed."""
+
+    def __init__(self, count: int, dt: float):
+        self.count, self.dt = count, dt
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __getitem__(self, i: int) -> float:
+        if not -self.count <= i < self.count:
+            raise IndexError(i)
+        return (i % self.count) * self.dt
+
+
 @component
 class TimeMonitor(Monitor):
     """A monitor of quantities in time: from ``start`` to ``stop`` (seconds; None for the end of
@@ -74,14 +92,13 @@ class TimeMonitor(Monitor):
             raise ValueError(f"{type(self).__name__}.stop lies before its start")
 
     def time_inds(self, tmesh) -> tuple[int, int]:
-        """First time step recorded and the one after the last, on the time steps ``tmesh``. A
-        span that falls between two steps records the one before it."""
-        tmesh = np.asarray(tmesh)
-        if not tmesh.size or self.start > tmesh[-1]:
-            return tmesh.size, tmesh.size
-        first = int(np.searchsorted(tmesh, self.start, side="left"))
-        after = (tmesh.size if self.stop is None
-                 else int(np.searchsorted(tmesh, self.stop, side="right")))
+        """First time step recorded and the one after the last, on the time steps ``tmesh``, an array or
+        :class:`Steps`. A span that falls between two steps records the one before it."""
+        count = len(tmesh)
+        if not count or self.start > tmesh[-1]:
+            return count, count
+        first = bisect_left(tmesh, self.start)
+        after = count if self.stop is None else bisect_right(tmesh, self.stop)
         return (max(first - 1, 0) if first == after else first), max(after, 1)
 
     def num_steps(self, tmesh) -> int:

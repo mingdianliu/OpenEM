@@ -57,7 +57,7 @@ from openem import grid as grid_mod
 from openem.grid import YEE_ON_EDGE
 from openem.model import COMPONENTS, MODE_PLANE_SUFFIX
 from openem import scene as scene_mod
-from openem.scene import derived, mode_ahead, poles as _poles, wavespeed
+from openem.scene import derived, mirror, mode_ahead, permeability, poles as _poles, wavespeed
 from openem.scene.kinds import is_a, is_own, library, name_of
 from openem.scene.sources import norm_source_time
 from openem.scene.unread import note
@@ -630,8 +630,9 @@ def _mode_solver_data(sim, verbose):
         key = _hl.sha1((_sim_cache_key(sim) + tag).encode()).hexdigest()[:20]
 
         def _solve():
+            # on a copy: the object remembers what it solved before, without OpenEM's permittivity
             with scene_mod.modes.own_eps(), scene_mod.modes.one_blas_thread():
-                return sim.data
+                return sim.copy().data
 
         return scene_mod.modes.disk_cached(key, _solve, ModeSolverData.from_file,
                                            default_dir=CACHE_DIR / "modes", miss_note="solved locally and written to disk")
@@ -639,7 +640,7 @@ def _mode_solver_data(sim, verbose):
         print(f"[openem] the mode cache is unavailable ({type(exc).__name__}: "
               f"{str(exc)[:80]}); solving directly")
     with scene_mod.modes.own_eps(), scene_mod.modes.one_blas_thread():
-        return sim.data
+        return sim.copy().data
 
 
 def _cached_simdata(sim, task_name, verbose):
@@ -1813,8 +1814,9 @@ def _perm_data(sim, sc, mon):
         out[key] = lib.ScalarFieldDataArray(
             sub.astype(complex), coords=dict(x=xc, y=yc, z=zc, f=fs))
     if is_a(mon, "MediumMonitor"):
-        # No medium here is magnetic but a perfect magnetic conductor, which is marked as the
-        # perfect electric one is
+        # a perfect magnetic conductor is marked as the perfect electric one is
+        magnetic = permeability.any_magnetic(sim)
+        whole = mirror.complete(sim) if magnetic else sim
         for a, comp in enumerate(("Hx", "Hy", "Hz")):
             at = _apply_interval_space(mon, *_comp_coords(grid, comp))
             held = np.zeros(sc.grid.shape, bool)
@@ -1824,7 +1826,9 @@ def _perm_data(sim, sc, mon):
             places = colocate_mod.sample_coords(sc.grid, (0, 0, 0), sc.grid.shape, comp)
             cells = [np.argmin(np.abs(x[None, :] - np.atleast_1d(c)[:, None] * 1e-6), axis=1)
                      for x, c in zip(places, at)]
-            values = np.where(held[np.ix_(*cells)], -1.0e8, 1.0)[..., None] * np.ones(len(fs))
+            mu = (np.stack([permeability.averaged(whole, a, float(f))[np.ix_(*cells)] for f in fs], axis=-1)
+                  if magnetic else np.ones(len(fs)))
+            values = np.where(held[np.ix_(*cells)][..., None], -1.0e8, mu)
             out[f"mu_{comp[1]}{comp[1]}"] = lib.ScalarFieldDataArray(
                 values.astype(complex), coords=dict(zip("xyzf", (*at, fs))))
         return lib.MediumData(monitor=mon, grid_expanded=grid, **out)
@@ -1968,8 +1972,9 @@ def _diffraction_data(sim, sc, mon, ours, pinc):
         ndir = 1.0 if str(mon.normal_dir) == "+" else -1.0
         # Assemble frequency by frequency
         nf = len(fs)
-        # The orders that travel at any of the frequencies
-        travels = np.zeros(n1, dtype=bool)
+        # The orders that travel at any of the frequencies. Along each axis only those are listed: a
+        # reader that takes the first entry of a line without a grating finds the order 0
+        travels1, travels2 = np.zeros(n1, dtype=bool), np.zeros(n2, dtype=bool)
         acc = {}
         for fi, f0 in enumerate(fs):
             k0 = n_mon * 2*np.pi*f0/C0          # wavenumber in the medium
@@ -2010,20 +2015,21 @@ def _diffraction_data(sim, sc, mon, ours, pinc):
                 Hzm = -(K1*H1m + K2*H2m)/kz
             # Power of each order along the normal (the normal Poynting component), times the whole face
             Szm = 0.5*np.real(E1m*np.conj(H2m) - E2m*np.conj(H1m)) * (Lt1*Lt2)
-            travels |= prop.any(1)
+            travels1 |= prop.any(1)
+            travels2 |= prop.any(0)
             acc[fi] = (E1m, E2m, Ezm, H1m, H2m, Hzm, Szm, prop, K1, K2, k0)
-        allowed_x = np.where(travels)[0]
-        ox = m1[allowed_x].astype(int); oy = m2.astype(int)
+        allowed_x, allowed_y = np.where(travels1)[0], np.where(travels2)[0]
+        ox, oy = m1[allowed_x], m2[allowed_y]
         nox, noy = len(ox), len(oy)
         Et = np.zeros((nox, noy, nf), complex); Ep = np.zeros_like(Et)
         Ht = np.zeros_like(Et); Hp = np.zeros_like(Et)
         for fi in range(nf):
             E1m, E2m, Ezm, H1m, H2m, Hzm, Szm, prop, K1, K2, k0 = acc[fi]
             for ii, ix in enumerate(allowed_x):
-                for jj in range(noy):
-                    if not prop[ix, jj]:
+                for jj, iy in enumerate(allowed_y):
+                    if not prop[ix, iy]:
                         continue
-                    th, phi = mon.kspace_2_sph(K1[ix,jj]/k0, K2[ix,jj]/k0, axis=2)
+                    th, phi = mon.kspace_2_sph(K1[ix,iy]/k0, K2[ix,iy]/k0, axis=2)
                     # (theta, phi) are the **local** angles of an axis=2 frame, which is how tidy3d's
                     # DiffractionData.compute_angles treats any normal: theta from the normal, phi
                     # from the first tangential axis t1 towards t2. So the components are fed to
@@ -2042,8 +2048,8 @@ def _diffraction_data(sim, sc, mon, ours, pinc):
                     # is the one along normal_dir. With the component along the +axis instead, P
                     # of a reflected order came out as cos(2 theta) of its size: the total power
                     # was kept by the rescaling below, the shares of S and P were not.
-                    _, et, ep = mon.car_2_sph_field(E1m[ix,jj], E2m[ix,jj], ndir*Ezm[ix,jj], th, phi)
-                    _, ht, hp = mon.car_2_sph_field(H1m[ix,jj], H2m[ix,jj], ndir*Hzm[ix,jj], th, phi)
+                    _, et, ep = mon.car_2_sph_field(E1m[ix,iy], E2m[ix,iy], ndir*Ezm[ix,iy], th, phi)
+                    _, ht, hp = mon.car_2_sph_field(H1m[ix,iy], H2m[ix,iy], ndir*Hzm[ix,iy], th, phi)
                     # tidy3d's DiffractionData.amps uses the wave impedance of the medium at the
                     # monitor, eta = eta0/n (monitor_data.py: eta = ETA_0/sqrt(eps)), with
                     # power = |amps|^2. This used to hardcode vacuum eta0, so in a medium the power
@@ -2053,7 +2059,7 @@ def _diffraction_data(sim, sc, mon, ours, pinc):
                     norm = 1.0/np.sqrt(2.0*eta)/np.sqrt(max(np.cos(th), 1e-9))
                     mag2 = abs(et)**2 + abs(ep)**2
                     _pi = float(pinc[fi] if pinc.size > 1 else pinc[0])
-                    eff = abs(Szm[ix,jj])/_pi
+                    eff = abs(Szm[ix,iy])/_pi
                     # scale makes |amps|^2 equal eff, preserving the s and p shares and the
                     # phase; a monitor that looks along the negative normal counts its amplitudes
                     # with the other sign (the archived runs of Tidy3D with such a monitor)

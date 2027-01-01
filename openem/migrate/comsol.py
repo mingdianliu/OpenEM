@@ -70,7 +70,8 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None, s
     study. ``numbers``: the file that ``comsol_numbers.java`` wrote in COMSOL. ``shapes``: files with what
     features of the geometry leave, or with all of it, as :func:`openem.migrate.read` takes them."""
     with open(path, encoding="utf-8", errors="replace") as f:
-        model, solved, geometries = grow(calls(f.read()), study)
+        done = calls(f.read())
+    model, solved, geometries = grow(done, study)
     if study > max(solved, 1):
         raise ComsolError(f"the file solves {solved} times, and study {study} was asked for")
     report = Report()
@@ -92,6 +93,9 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None, s
     component, geom = solid[0]
     out = _Model(model, component, geom, geometries, report, band, numbers,
                  shapes, os.path.dirname(os.path.abspath(path))).description()
+    titles = [chain[0][1][0] for _, chain in done if len(chain) == 1 and chain[0][0] == "title" and chain[0][1]]
+    if titles:                                               # given at the end of the file, after every study
+        out["title"] = str(titles[-1])
     if report.missing and not partial:
         raise NotSupported(report)
     return out, report
@@ -277,7 +281,7 @@ class _Model:
             "the mesh is a first guess: the settings of a mesh of tetrahedra say nothing about a grid. "
             "Refine it until the result stays"
         )
-        if self.chosen.by_number and self.numbers is None:
+        if self.chosen.by_number and not self.built.told:
             self.report.remark(
                 "faces and domains are named by number in the file. OpenEM finds them by a rule of its "
                 "own for COMSOL's numbers, which is not COMSOL's word: check the middle and the size "
@@ -406,7 +410,7 @@ class _Model:
     def _told(self, dimension: int, which) -> str:
         """The middle and the size of what was picked."""
         kind = {1: "edge", 2: "face", 3: "domain"}[dimension]
-        number = {int(p): n + 1 for n, p in enumerate(self.built.numbers[dimension])}
+        number = {int(p): n + 1 for n, p in enumerate(self.built.numbers[dimension]) if p is not None}
         rows = []
         for i in sorted(which, key=number.get):
             low, high = bodies.extent(self.shape, dimension, [i])
@@ -419,8 +423,10 @@ class _Model:
             return
         with open(self.numbers, encoding="utf-8") as f:
             told = listed(self.shape, f.read())
-        same = {d: sum(int(a) == b for a, b in zip(self.built.numbers[d], told[d])) for d in (2, 3)}
+        same = {d: sum(a is not None and int(a) == b for a, b in zip(self.built.numbers[d], told[d]))
+                for d in (2, 3)}
         self.built.numbers.update(told)
+        self.built.told = True
         self.report.remark(
             f"the numbers of faces and domains are COMSOL's own, from {self.numbers}. OpenEM's rule "
             f"gives the same for {same[2]} of {len(told[2])} faces and {same[3]} of {len(told[3])} "
@@ -973,6 +979,10 @@ class _Model:
         self.kind = {**{i: self.medium.get(i, "air") for i in solved}, **self.metal}
         for i in range(first, len(shape.domains)):
             around = [self.on.get(k, ("", None)) for k in shape.domains[i]["faces"]]
+            if "object" in shape.domains[i] and len({kind == "open" for kind, _ in around}) > 1:
+                self.report.refused("the space beside the domains", "the outside of the model is open in some "
+                                    "places and closed in others, and a mesh does not tell where the space "
+                                    "behind them parts: bring the geometry as a STEP file")
             layer = any(j in self.layers for k in shape.domains[i]["faces"] for j in near[k])
             if layer or any(kind == "open" for kind, _ in around):
                 beside = [self.kind[j] for k in shape.domains[i]["faces"] for j in near[k] if j in self.kind

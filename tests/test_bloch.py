@@ -118,7 +118,7 @@ def test_kernel_count_and_complex_variants(kernels):
     names = kernels.names
     # 37 + 4 (update_e_ade_lean / update_e_lut_shell / update_h_lean / update_h_shell:
     # the interior/boundary-shell split, measured)
-    assert len(names) == 80, names  # +4: sample_time_batch(P27), dft_*_sub(P33),
+    assert len(names) == 85, names  # +4: sample_time_batch(P27), dft_*_sub(P33),
                                     #     absorb_batch(P36)
                                     # +2: update_he_fused / update_e_lut_edge
                                     #     (P41 H/E fusion, off by default, measured)
@@ -141,6 +141,10 @@ def test_kernel_count_and_complex_variants(kernels):
                                     #     (planes that let waves of one direction out)
                                     # +1: tensor_dot_c
                                     #     (the averages of a full tensor, complex fields)
+                                    # +2: permeability_h / permeability_poles_h
+                                    #     (media with a permeability)
+                                    # +3: gyrotropy_b / gyrotropy_m / gyrotropy_h
+                                    #     (ferrites)
     for _n in ("surface_loss_h", "surface_wide_h", "surface_wide_e"):
         assert _n in names, _n
     assert "absorb_batch" in names

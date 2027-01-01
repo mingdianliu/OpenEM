@@ -410,6 +410,80 @@ def _conformal(sc: Scene, dtype=F32) -> list:
             for c in range(3) if np.any(conf.face_comp == c)]
 
 
+def _permeability(sc: Scene, dtype=F32) -> list:
+    """Per H component with cells in media with a permeability (:class:`openem.model.Permeability`;
+    as in kernels/permeability.cu): the cells, the two factors of a step, the H of the step before,
+    and ``mu - 1``, for the energy; the cells with poles on their own, with the poles and their state.
+
+    The magnetization of a cell is the sum of its poles and their conjugates: for real fields twice
+    the real part, for complex ones two states (the rows of ``p``)."""
+    if not sc.any_permeability:
+        return []
+    out, t, two = [], sc.permeability, np.issubdtype(dtype, np.complexfloating)
+    t.validate(sc.shape)
+    for c in range(3):
+        for with_poles in (False, True):
+            part = t.taken((t.comp == c) & ((t.n_poles > 0) == with_poles))
+            if not part.n_entry:
+                continue
+            keep, gain = (v.astype(F32) for v in part.steps(sc.dt))
+            made = SimpleNamespace(
+                comp=c, cells=np.ascontiguousarray(part.cell, dtype=np.int64), keep=keep, gain=gain,
+                extra=(part.mu - 1.0).astype(F32), prev=np.zeros(part.n_entry, dtype), p=None)
+            if with_poles:
+                am1, b = (np.stack([v, v.conj()] if two else [v]).astype(np.complex64)
+                          for v in (part.am1, part.b))
+                made.am1, made.b, made.p = am1, b, np.zeros(am1.shape, np.complex64)
+                made.first, made.owner = part.pole_ofs[:-1], np.repeat(np.arange(part.n_entry), part.n_poles)
+            out.append(made)
+    return out
+
+
+def _magnetize(t: SimpleNamespace, added: np.ndarray) -> np.ndarray:
+    """The new H of cells with a permeability, from what the step added in vacuum."""
+    if t.p is None:
+        return t.keep * t.prev + t.gain * added
+    change = t.am1 * t.p + t.b * t.prev[t.owner]
+    t.p += change
+    gained = np.add.reduceat(change.sum(axis=0) if len(change) == 2 else 2 * change[0].real, t.first)
+    new = t.keep * t.prev + t.gain * (added - gained)
+    t.p += t.b * new[t.owner]
+    return new
+
+
+def _gyrotropy(sc: Scene) -> SimpleNamespace | None:
+    """The ferrites (:class:`openem.model.Gyrotropy`, as in kernels/gyrotropy.cu) with their state."""
+    if sc.gyrotropy is None:
+        return None
+    t = sc.gyrotropy
+    t.validate(sc.shape)
+    turn, drive, q = (v.astype(F32) for v in t.steps(sc.dt))
+    return SimpleNamespace(
+        turn=turn, drive=drive, q=q, over=1 / (1 + q[:, 0] * q[:, 1]), mag=np.zeros((t.w0.size, 2), F32),
+        faces=np.where(t.faces < 0, t.comp.size, t.faces),                 # those without a field come last
+        places=[np.flatnonzero(t.comp == c) for c in range(3)], cell=t.cell, first=t.ofs[:-1],
+        slot=t.slot, weight=t.weight.astype(F32),
+        prev=np.zeros(t.comp.size, F32), s=np.zeros(t.comp.size, F32))
+
+
+def _precess(t: SimpleNamespace, h: list) -> None:
+    """One step of the magnetization of the ferrites, and the H that it leaves of B."""
+    now = np.empty(t.prev.size, F32)
+    for c, mine in enumerate(t.places):
+        now[mine] = h[c].reshape(-1)[t.cell[mine]]
+    both = np.append(now + t.prev + 2 * t.s, F32(0))[t.faces]
+    bu, bv = 0.5 * (both[:, 0] + both[:, 1]), 0.5 * (both[:, 2] + both[:, 3])
+    cu = t.drive * bv - t.turn[:, 1] * t.mag[:, 1]
+    cv = t.turn[:, 0] * t.mag[:, 0] - t.drive * bu
+    t.mag[:, 0] += (cu - t.q[:, 1] * cv) * t.over
+    t.mag[:, 1] += (cv + t.q[:, 0] * cu) * t.over
+    s = np.add.reduceat(t.weight * t.mag.reshape(-1)[t.slot], t.first)
+    t.prev[:] = now + (t.s - s)
+    t.s[:] = s
+    for c, mine in enumerate(t.places):
+        h[c].reshape(-1)[t.cell[mine]] = t.prev[mine]
+
+
 def _surface_wide(sc: Scene, dtype=F32) -> tuple[list, list]:
     """The loss of conductors that is stepped after the curl (:class:`openem.model.SurfaceLoss`
     with relaxation terms, or of one frequency with stiff faces; as in kernels/surface.cu):
@@ -895,6 +969,8 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
     """
     refuse_unsupported(sc)
     cplx = bool(sc.any_bloch or force_complex)
+    if cplx and sc.gyrotropy is not None:
+        raise NotImplementedError("ferrites together with a phase shift between the cells of a periodic axis")
     kind = C64 if cplx else F32
     n_total = int(num_steps if num_steps is not None else sc.num_time_steps)
     nx, ny, nz = sc.shape
@@ -930,6 +1006,8 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
     surface = [(h[c].reshape(-1), idx, g) for c, idx, g in _surface_loss(sc)]
     wide_faces, wide_edges = _surface_wide(sc, kind)
     cut_faces = _conformal(sc, kind)
+    magnets, ferrites = _permeability(sc, kind), _gyrotropy(sc)
+    ferrite_holds = sc.gyrotropy.holds(sc.grid) if ferrites is not None else None
     poles = {t.comp: t for t in _poles(sc, 2 if cplx else 1)}
     mixed = _mixed(sc, 2 if cplx else 1)
     # what a dispersive cell takes off its curl, for the averages of the tensor cells beside it
@@ -1026,6 +1104,14 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
             new += t.gain * (new - t.prev)
             flat[t.cells] = new
             t.prev[:] = new
+        for t in magnets:
+            # media with a permeability: what the step added, over the permeability
+            flat = h[t.comp].reshape(-1)
+            new = _magnetize(t, flat[t.cells] - t.prev)
+            flat[t.cells] = new
+            t.prev[:] = new
+        if ferrites is not None:
+            _precess(ferrites, h)
 
     def step_e(n: int) -> None:
         if changing is not None:
@@ -1142,6 +1228,11 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
             w_e += sum(float(np.sum(w * np.abs(t.p) ** 2, dtype=np.float64)) for t, w in held)
             m_e2 = w_e
         w_h = sum(_sum2(v, a) for v, a in zip(vols, h))
+        w_h += sum(_sum2(t.extra * vols[t.comp].reshape(-1)[t.cells], h[t.comp].reshape(-1)[t.cells])
+                   for t in magnets)
+        if ferrites is not None:
+            w_h += float(np.sum(ferrite_holds[0] * ferrites.mag.ravel() ** 2)
+                         - np.sum(ferrite_holds[1] * ferrites.s ** 2))
         m_u = 0.5 * (cpml.EPSILON_0 * w_e + cpml.MU_0 * w_h)
         if planes and not cplx:            # as solver._run_bloch: complex runs go without it
             fl = np.concatenate([

@@ -1,6 +1,6 @@
 # Per-notebook comparison data
 
-One page per notebook, 124 in all, holding every number and every figure that was compared between the reference implementation and OpenEM. Across the set that is **5,984 paired numbers** (5,206 of them compared; the rest are near-zero) and **1,090 figures**.
+One page per notebook, 123 in all, holding every number and every figure that was compared between the reference implementation and OpenEM. Across the set that is **5,984 paired numbers** (5,206 of them compared; the rest are near-zero) and **1,087 figures**.
 
 The notebooks belong to Flexcompute and are **not** redistributed here. Each page links to the notebook on the official example library; what this directory contains is our own measurement of the difference between the two runs.
 
@@ -22,7 +22,7 @@ Both sides run the same notebook top to bottom. The reference side is either the
 | `numbers[].reference` / `.openem` | the two values |
 | `numbers[].rel_diff` | `abs(reference - openem) / denominator`, as a **fraction**, not a percentage. The denominator is `max(abs(reference), 0.01 * L)` where `L` is the largest absolute value on that same printed line. Using the line maximum keeps a tiny value on a line of large ones from producing a meaningless ratio. |
 | `numbers[].near_zero` | true when `abs(reference) < 0.01 * L`, i.e. this value is at least 100 times smaller than the largest number on its line. These are **excluded** from `n_numbers_compared`, `max_rel_diff`, `n_over_5pct` and `n_over_20pct`. |
-| `figures[].pixel_diff` | fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. A **screening number, not a physical error**: an autoscaled colour bar, antialiasing, or a shifted tick label all register, so a figure can differ by tens of percent by this measure and still show the same physics. The figures were also looked at side by side, which has missed differences: a second check, which compares the curves and fields themselves, is under way and has taken four notebooks off this list so far (see the end of [`../validation.md`](../validation.md)). |
+| `figures[].pixel_diff` | fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. A **screening number, not a physical error**: an autoscaled colour bar, antialiasing, or a shifted tick label all register, so a figure can differ by tens of percent by this measure and still show the same physics. The figures were also looked at side by side, which has missed differences: a second check, which compares the curves and fields themselves, is under way and has taken five notebooks off this list so far (see the end of [`../validation.md`](../validation.md)). |
 | `cells.mismatched` | cells whose printed lines could not be aligned one to one |
 
 ## Why a scraped number can differ wildly while the notebook still agrees
@@ -33,13 +33,13 @@ The numbers below are **scraped automatically** from printed output. That is a s
 2. **The value is not a physical quantity.** `GeneticAlgorithmReflector` prints the index and bit string of each individual in a genetic algorithm. All 97 of its over-5% entries are those listings, which are stochastic by construction and carry no physics.
 3. **It is a per-iteration value of a non-convex optimization.** `grad_norm` and `objective` printed each iteration follow the optimization trajectory, and two trajectories separate even when the solver agrees step for step. The notebooks where this happens are judged on the first step: `Autograd5BoundaryGradients` on its initial objective, 0.722 against 0.721, and `Autograd21GaPLightExtractor` on its first-step objective, 9.46 against 9.463.
 
-Concretely: of the 95 notebooks judged **agree**, 13 contain at least one scraped number over 5%, and every one of those traces to a cause above. The conclusion quantity of each, which is what the verdict is set on, is in its row of [`../validation.md`](../validation.md) together with a note on what was found.
+Concretely: of the 94 notebooks judged **agree**, 13 contain at least one scraped number over 5%, and every one of those traces to a cause above. The conclusion quantity of each, which is what the verdict is set on, is in its row of [`../validation.md`](../validation.md) together with a note on what was found.
 
 ## The verdicts
 
 | Verdict | Notebooks | Meaning |
 |---|---:|---|
-| **agree** | 95 | largest relative difference at most 5% on every comparable number and conclusion quantity, with no real difference in any figure |
+| **agree** | 94 | largest relative difference at most 5% on every comparable number and conclusion quantity, with no real difference in any figure |
 | **close** | 11 | between 5% and 20%, or the difference sits on near-zero quantities or on a metric that does not itself converge |
 | **trajectory divergence** | 18 | the forward solve and the first-step gradient match, but after a full non-convex optimization the two sides reach different designs; this kind is inherently incomparable |
 
@@ -82,7 +82,7 @@ Concretely: of the 95 notebooks judged **agree**, 13 contain at least one scrape
 | [WaveguidePluginDemonstration](WaveguidePluginDemonstration.md) | agree | 32 | 3.92e-05% | 18 | 7.20% |
 | [WebAPI](WebAPI.md) | agree | 0 | - | 0 | - |
 
-### Example Library (66)
+### Example Library (65)
 
 | Notebook | Verdict | Numbers | Largest rel. diff | Figures | Largest pixel diff |
 |---|---|---:|---:|---:|---:|
@@ -146,7 +146,6 @@ Concretely: of the 95 notebooks judged **agree**, 13 contain at least one scrape
 | [TunableChiralMetasurface](TunableChiralMetasurface.md) | agree | 0 | - | 7 | 9.62% |
 | [VerticalGratingCoupler](VerticalGratingCoupler.md) | agree | 0 | - | 4 | 14.51% |
 | [VortexMetasurface](VortexMetasurface.md) | agree | 1 | 99.96% | 5 | 9.83% |
-| [WaveguideCrossing](WaveguideCrossing.md) | agree | 0 | - | 3 | 4.09% |
 | [WaveguideGratingAntenna](WaveguideGratingAntenna.md) | agree | 1 | 0 | 3 | 4.76% |
 | [WaveguideSizeConverter](WaveguideSizeConverter.md) | agree | 0 | - | 12 | 7.86% |
 | [WaveguideToRingCoupling](WaveguideToRingCoupling.md) | close | 5 | 378% | 6 | 19.73% |

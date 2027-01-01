@@ -190,6 +190,8 @@ function renderChat(waiting) {
     log.append(node("div", { class: "msg tool bad", text: "✗ " + unanswered(failed.error, failed.model) }));
   }
   log.scrollTop = log.scrollHeight;
+  const last = log.lastElementChild;             // an answer longer than the log is read from its beginning
+  if (last && last.classList.contains("assistant") && last.offsetHeight > log.clientHeight) log.scrollTop = last.offsetTop - log.offsetTop;
 
   const usable = !!S.model && (S.chat === "setup" || resultsReady);
   $("chat-input").disabled = !usable || S.busy || !!pending;
@@ -868,6 +870,37 @@ async function startFrom(path, body, note) {
     setWork("mesh");
   } catch (e) { note.textContent = e.message; note.classList.add("bad"); }
 }
+
+/** The files of a project of another program. The server converts them in the background, as it answers a
+ *  message, and the report becomes a part of the chat. */
+$("import-go").addEventListener("click", async () => {
+  const note = $("import-note"), files = [...$("import-files").files];
+  note.classList.toggle("bad", !files.length);
+  note.textContent = t(files.length ? "c.import.wait" : "c.import.none");
+  if (!files.length || S.busy || chatSide().pending) return;
+  const project = S.project, lo = +$("import-lo").value, hi = +$("import-hi").value;
+  S.busy = true;
+  S.chat = "setup";
+  $("import-go").disabled = true;
+  renderChat(files.map((f) => f.name).join(", "));
+  try {
+    const before = S.state.chat.length;
+    const body = { study: +$("import-study").value || 1, partial: $("import-partial").checked, band_ghz: lo && hi ? [lo, hi] : [],
+                   files: await Promise.all(files.map(async (f) => ({ name: f.name, text: await f.text() }))) };
+    const state = await api("POST", `api/projects/${project}/import`, body);
+    if (S.project === project) {
+      S.state = state;
+      renderProjects();
+      renderWork("new");
+      if (!state.pending && state.chat.length === before) throw new Error(t("c.chat.lost"));
+    }
+    note.textContent = "";
+  } catch (e) { note.textContent = e.message; note.classList.add("bad"); }
+  $("import-go").disabled = false;
+  S.busy = false;
+  renderChat();
+  followChat();
+});
 
 $("patch-go").addEventListener("click", () => startFrom("patch", {
   frequency_ghz: +$("pf").value, permittivity: +$("per").value, thickness_mm: +$("ph").value, loss_tangent: +$("ptan").value,

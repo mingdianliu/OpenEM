@@ -33,8 +33,7 @@ def extent(shape: Shape, dimension: int, which) -> tuple:
             shape.faces[k] for k in which] if dimension == 2 else []
         edges = {e for f in faces for e in f["edges"]} if dimension > 1 else set(which)
         at = points_of(shape, edges)
-        more = [t for f in faces for row in f.get("triangles", ()) for t in row]
-        at = np.concatenate([at, np.array(more, float).reshape(-1, 3)])
+        at = np.concatenate([at, *(f["triangles"].reshape(-1, 3) for f in faces if "triangles" in f)])
     return at.min(axis=0), at.max(axis=0)
 
 
@@ -227,19 +226,14 @@ def _one_way(rows) -> tuple:
 def _joined(shape: Shape, faces) -> tuple:
     """The triangles of faces over one list of points: ``(points, rows, part of each row)``, those of a part
     turned the same way. The faces need their triangles."""
-    place, points, rows = {}, [], []
-    for k in faces:
-        for t in shape.faces[k]["triangles"]:
-            ids = []
-            for p in t:
-                key = tuple(np.round(p, 9))
-                if key not in place:
-                    place[key] = len(points)
-                    points.append(key)
-                ids.append(place[key])
-            if len(set(ids)) == 3:
-                rows.append(ids)
-    return np.array(points, float), *_one_way(rows)
+    corners = np.round(np.concatenate([shape.faces[k]["triangles"].reshape(-1, 3) for k in faces]), 9) + 0.0
+    points, first, rows = np.unique(corners, axis=0, return_index=True, return_inverse=True)
+    order = np.argsort(first)                                # in the order in which they come
+    place = np.empty(len(order), int)
+    place[order] = np.arange(len(order))
+    rows = place[rows.ravel()].reshape(-1, 3)
+    whole = (rows[:, 0] != rows[:, 1]) & (rows[:, 1] != rows[:, 2]) & (rows[:, 2] != rows[:, 0])
+    return points[order], *_one_way(rows[whole].tolist())
 
 
 def shells(shape: Shape, faces, middle, thick: float, inward: bool) -> list:
@@ -304,7 +298,7 @@ class Levels:
             e["points"] = self(e["points"])
         for f in shape.faces:
             if "triangles" in f:
-                f["triangles"] = [self(t) for t in f["triangles"]]
+                f["triangles"] = np.reshape(self(f["triangles"]), (-1, 3, 3))
 
 
 class Cells:
@@ -380,6 +374,8 @@ class Cells:
         """``(object, held)``: the object for cell ``i``, and the cells inside it that the object covers as
         well and that have to follow it. The object is None when only a surface of triangles has the form."""
         shape, near = self.shape, self.tol
+        if "object" in shape.domains[i]:
+            return dict(shape.domains[i]["object"]), set(shape.domains[i]["covers"])
         skins = sorted(_groups({k: shape.faces[k]["edges"] for k in shape.domains[i]["faces"]}),
                        key=lambda g: -float(np.prod(np.subtract(*extent(shape, 2, g)[::-1]) + near)))
         outer, held = skins[0], set()

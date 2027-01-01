@@ -583,7 +583,7 @@ def _decompose_percell(sim: td.Simulation, coord_key: str, freqs: np.ndarray,
 
 def _static_null_vector(mat: np.ndarray, rep_meds: list) -> np.ndarray | None:
     """Return the null-space vector when the rank deficiency is 1 and the null space only involves
-    **non-dispersive** ``td.Medium`` (σ allowed).
+    **non-dispersive** media (σ allowed, :func:`_is_static`).
 
     Columns like these all lie in span{[1], [1/f]} (ε = ε_∞ + iσ/(ωε₀)), so three or more of them
     are necessarily linearly dependent (Dispersion, BroadbandPlaneWave and similar cases: ε=1,
@@ -602,9 +602,15 @@ def _static_null_vector(mat: np.ndarray, rep_meds: list) -> np.ndarray | None:
     _, _, vt = np.linalg.svd(mat)
     v = vt[-1]
     support = np.flatnonzero(np.abs(v) > 1e-6 * np.abs(v).max())
-    if all(name_of(rep_meds[i]) == "Medium" for i in support):
+    if all(_is_static(rep_meds[i]) for i in support):
         return v / np.linalg.norm(v)
     return None
+
+
+def _is_static(med) -> bool:
+    """Whether ``med`` is a permittivity and a conductivity: a ``Medium``, or poles at 0 only, as the
+    sheet of a lumped resistor has. Two such sheets on different substrates and the air are dependent."""
+    return name_of(med) == "Medium" or name_of(med) == "PoleResidue" and all(a == 0 for a, _ in med.poles)
 
 
 def _project_nonneg_along(w: np.ndarray, v: np.ndarray) -> np.ndarray:

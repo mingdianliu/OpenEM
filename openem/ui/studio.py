@@ -822,9 +822,10 @@ def overview(folder) -> dict:
                 z = data.z_in(name)
                 entry["lowest_reflection"]["input_impedance_ohm"] = [
                     float(np.interp(f_low, data.freqs, part)) for part in (z.real, z.imag)]
-            note = rf.truncation_note(float("nan") if error is None else error, decayed)
-            if note:
-                entry["warning"] = note
+            notes = [rf.truncation_note(float("nan") if error is None else error, decayed),
+                     rf.uneven_gap_note(data, name)]
+            if any(notes):
+                entry["warning"] = ". ".join(filter(None, notes))
             others = [p.name for p in data.ports
                       if p.name != name and not (_together(data) and p.name in data.driven)]
             if others:

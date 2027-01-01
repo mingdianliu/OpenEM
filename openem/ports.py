@@ -41,6 +41,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from openem.cpml import EPSILON_0
 from openem.grid import Grid, nearest_edge_index, ravel_cells
 from openem.units import UM
 
@@ -374,6 +375,23 @@ def locate(grid: Grid, port: LumpedPort) -> PortCells:
 def resistor_sigma(cells: PortCells, impedance: float) -> np.ndarray:
     """Conductivity [S/m] of each port cell for a port resistance of ``impedance`` ohms."""
     return cells.frac * cells.height / (float(impedance) * cells.area)
+
+
+#: How much more than ``V^2 / R`` the resistor of a port takes, in parts of it, over ``x^2``, where ``x`` is
+#: ``w R eps`` times the width of the port. The resistor is an even sheet, which an uneven field of the gap
+#: drives unevenly. A coil whose two strips stand side by side, with 504 kohm at 173 MHz, read 483, 442, 358
+#: and 252 kohm through ports of 300, 1000, 3000 and 10000 ohm in a gap of 15 mm and 5 mm wide: 0.12, 0.12,
+#: 0.12 and 0.09 times x^2, and for a large x 0.42 in all. The fields of a resistor, without waves, give 0.13
+#: there, 0.2 between two strips end to end, whatever the cells, 0.17 to 0.33 under the end of a strip over a
+#: ground plane, and 0.12 between two rods. Between two plates, where the field is even, there is nothing.
+UNEVEN, UNEVEN_MOST = 0.13, 0.42
+
+
+def uneven_loss(width: float, eps_r: float, impedance: float, freqs) -> np.ndarray:
+    """About what the resistor of a port takes beyond ``V^2 / R`` because the field of its gap is uneven, in
+    parts of ``V^2 / R``, for a port that is ``width`` meters wide in the relative permittivity ``eps_r``."""
+    x = 2 * np.pi * np.asarray(freqs, dtype=np.float64) * impedance * EPSILON_0 * eps_r * width
+    return UNEVEN * x ** 2 / (1.0 + UNEVEN * x ** 2 / UNEVEN_MOST)
 
 
 def source_coef(cells: PortCells, impedance: float) -> np.ndarray:

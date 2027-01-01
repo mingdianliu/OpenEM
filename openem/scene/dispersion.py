@@ -515,9 +515,26 @@ def without(disp: Dispersion | None, mix: DispersionMix | None, taken: list, sha
         disp = Dispersion(comp=disp.comp[keep], cell=disp.cell[keep], pole_ofs=ofs, am1=am1, b=b,
                           g=disp.g[keep])
     if mix is not None and not (keep := left(mix)).all():
-        p_ofs, pa, pb = _keep_rows(keep, mix.p_ofs, mix.pa, mix.pb)
-        q_ofs, qa, qb = _keep_rows(keep, mix.q_ofs, mix.qa, mix.qb)
-        mix = DispersionMix(comp=mix.comp[keep], cell=mix.cell[keep], p_ofs=p_ofs, pa=pa, pb=pb,
-                            q_ofs=q_ofs, qa=qa, qb=qb, beta=mix.beta[keep],
-                            eps_inf=mix.eps_inf[keep], zeta_inf=mix.zeta_inf[keep])
+        mix = _rows(mix, keep)
     return disp, mix
+
+
+def _rows(mix: DispersionMix, keep: np.ndarray) -> DispersionMix:
+    """The entries ``keep`` of ``mix``."""
+    p_ofs, pa, pb = _keep_rows(keep, mix.p_ofs, mix.pa, mix.pb)
+    q_ofs, qa, qb = _keep_rows(keep, mix.q_ofs, mix.qa, mix.qb)
+    return DispersionMix(comp=mix.comp[keep], cell=mix.cell[keep], p_ofs=p_ofs, pa=pa, pb=pb,
+                         q_ofs=q_ofs, qa=qa, qb=qb, beta=mix.beta[keep],
+                         eps_inf=mix.eps_inf[keep], zeta_inf=mix.zeta_inf[keep])
+
+
+def settled(eps: dict, mix: DispersionMix | None) -> DispersionMix | None:
+    """``mix`` without its cells that have no poles at all, which go back to the ordinary update: what such
+    a cell averages is one number, and it is put into ``eps`` (changed in place)."""
+    if mix is None or (keep := np.diff(mix.p_ofs) + np.diff(mix.q_ofs) > 0).all():
+        return mix
+    for c, key in enumerate(E_KEYS):
+        rows = ~keep & (mix.comp == c)
+        beta = mix.beta[rows]
+        eps[key].reshape(-1)[mix.cell[rows]] = (1 - beta) * mix.eps_inf[rows] + beta / mix.zeta_inf[rows]
+    return _rows(mix, keep) if keep.any() else None
