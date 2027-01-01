@@ -121,6 +121,13 @@ def _switched_off(model: Node) -> set:
     return set.intersection(*each) if each else set()
 
 
+def _scatters(physics: Node, first: Node) -> bool:
+    """Whether the field from outside that ``physics`` starts from is the one that ``first`` solves for."""
+    return any(p.tag == "BackgroundField" and p.get("SolveFor") == "scatteredField"
+               and [str(e).strip() for e in _list(p.get("Eb", []))] == [f"{first.tag}.E{a}" for a in "xyz"]
+               for p in physics.all("prop").values())
+
+
 def _table(rows, method: str):
     """A function through the points of a table, for the Interpolation functions of a model."""
     x, y = np.array(rows, float).T
@@ -230,9 +237,12 @@ class _Model:
             raise (
                 NotSupported(self.report) if self.report.missing else ComsolError("the model has no physics")
             )
-        if len(waves) > 1:
+        self.physics, self.first = waves[0], None
+        if len(waves) == 2:                                  # the wave of one is scattered in the other
+            self.physics, self.first = next(((p, q) for p, q in (waves[::-1], waves) if _scatters(p, q)),
+                                            (None, None))
+        if len(waves) > 2 or self.physics is None:
             raise NotImplementedError("the model solves for more than one electromagnetic wave")
-        self.physics = waves[0]
         self.band = self._band()
         self.middle = (self.band["min"] + self.band["max"]) / 2 * 1e9
         try:
@@ -882,6 +892,9 @@ class _Model:
         if self._put(f, what, "element", None):
             self.fed.append((f, what))
 
+    def _on_FarFieldDomainInhomogeneous(self, f, what):
+        self._on_FarFieldDomain(f, what)                     # OpenEM takes the layers from the objects
+
     def _on_FarFieldDomain(self, f, what):
         if self.rings:
             self.report.left_out(what, "there is no far field without a source")
@@ -1023,14 +1036,19 @@ class _Model:
                 raise _Refused(f"a field from outside of the type {kind}")
             if set(self.sides[:4 if plane else 6]) != {"pml"}:
                 raise _Refused("a wave from outside, and the model is not open on all sides")
-            wave = self._turned_wave(p) if kind == "LinearPolByAngle" else self._plane_wave(
-                p.get("Eb", ["0", "0", "0"]))
+            if kind == "LinearPolByAngle":
+                wave = self._turned_wave(p)
+            elif self.first is not None:
+                wave = self._through_layers()
+            else:
+                wave = self._plane_wave(p.get("Eb", ["0", "0", "0"]))
         except (_Refused, ExpressionError) as e:
             self.report.refused(what, str(e))
             return
         self.sources = [{"type": "plane_wave", **wave, "box": "auto"}]
-        self.report.converted(what, f"a plane wave along {wave['direction']}{wave['axis']} with its electric "
-                              f"field along {wave['polarization']}, in a box around the objects")
+        told = f", at {wave['angle']:g} degrees towards {wave['towards']}," if "angle" in wave else ""
+        self.report.converted(what, f"a plane wave along {wave['direction']}{wave['axis']}{told} with its "
+                              f"electric field along {wave['polarization']}, in a box around the objects")
         self.report.changed("its strength", "the results are shares of the power of the wave and "
                             "cross-sections, which do not depend on it")
         if plane:
@@ -1056,6 +1074,65 @@ class _Model:
         axis = int(np.argmax(np.abs(along)))
         return {"axis": "xyz"[axis], "direction": "+" if along[axis] > 0 else "-",
                 "polarization": "xyz"[int(np.argmax(np.abs(field)))]}
+
+    def _through_layers(self) -> dict:
+        """The plane wave that the first of two physics sends through layers without the bodies. OpenEM has
+        the wave in the layers by itself, so that the one that falls on them is all it needs."""
+        first, near = self.first, self.chosen.near
+        lit, around = [], set()
+        for f in first.features():
+            what = f"{first.tag} {f.name}"
+            if f.type == "Port" and f.get("PortType") == "Periodic":
+                on = str(f.get("PortExcitation", "on" if not lit else "off")).lower() in ("on", "true")
+                faces = self._pick(what, f.selections.get(""), 2)
+                if on:
+                    lit.append((f, faces))
+                self.report.converted(what, "where the wave comes from" if on else "the wave goes on there "
+                                      "into the absorber")
+            elif f.type == "PeriodicCondition":
+                around |= self._pick(what, f.selections.get(""), 2)
+                self.report.converted(what, "the layers go on without end along their sides")
+            elif f.type not in ("", "WaveEquationElectric"):
+                raise _Refused(f"a feature of the type {f.type} in the wave before the bodies")
+        if len(lit) != 1:
+            raise _Refused(f"{len(lit)} ports for plane waves are excited, and it takes one")
+        axis, low, _ = self._flat(lit[0][1])
+        if axis != 2:
+            raise _Refused("its ports for plane waves do not lie across z")
+        ends = set().union(*(k for s in range(4) for k in self.flush[s].values()))
+        if not ends <= around:
+            raise _Refused("a wave through layers takes periodic conditions on all four sides of them")
+        solved = self._pick(f"physics {first.name}", first.selections.get(""), 3, set(range(len(
+            self.shape.domains)))) - self.layers
+        media = self._without_bodies(solved)
+        for k, d in near.items():
+            inside = [i for i in d if i in solved]
+            if len(inside) == 2 and media[inside[0]] != media[inside[1]]:
+                lo, hi = bodies.extent(self.shape, 2, [k])
+                if hi[axis] - lo[axis] > self.near:
+                    raise _Refused("the wave before the bodies passes something other than layers across z")
+        for i in {i for k in ends for i in near[k] if i in solved}:
+            if i in self.metal or media[i] != self._made_of(self.medium.get(i, "air")):
+                raise _Refused("the layers of the wave before the bodies are not those around the bodies")
+        side = int(abs(low[axis] - self.high[axis]) < abs(low[axis] - self.low[axis]))
+        self.report.converted(f"physics {first.name}", "the wave in the layers without the bodies, which "
+                              "OpenEM has by itself from the layers among the objects")
+        return {"axis": "xyz"[axis], "direction": "+-"[side], **self._incidence(lit[0][0])}
+
+    def _made_of(self, name) -> tuple:
+        return tuple(sorted(self.materials.get(name, {"permittivity": 1.0}).items()))
+
+    def _without_bodies(self, solved: set) -> dict:
+        """What the domains are made of for the first of two physics, as :meth:`_made_of` gives it."""
+        keep = self.physics, self.materials, self.skins, self.report
+        self.physics, self.materials, self.report = self.first, {}, Report()
+        try:
+            media = self._media()
+            if self.report.missing or any(self._metal(media.get(i, "air")) for i in solved):
+                raise _Refused("the wave before the bodies passes a medium that is not taken over")
+            return {i: self._made_of(media.get(i, "air")) for i in solved}
+        finally:
+            self.physics, self.materials, self.skins, self.report = keep
 
     def _plane_wave(self, field) -> dict:
         """Direction and polarization of a field that is given by a formula in x, y and z."""

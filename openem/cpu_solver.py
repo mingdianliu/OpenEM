@@ -402,12 +402,18 @@ def _conformal(sc: Scene, dtype=F32) -> list:
     if conf is None or not conf.n_face:
         return []
     conf = conf.without(sc.surface_loss)
-    gain = conf.gains().astype(F32)
+    gain, left = conf.gains().astype(F32), _left_of_h(sc, conf.face_comp, conf.face_cell)
     return [SimpleNamespace(comp=c, cells=np.ascontiguousarray(conf.face_cell[conf.face_comp == c],
                                                                dtype=np.int64),
-                            gain=gain[conf.face_comp == c],
+                            gain=gain[conf.face_comp == c], left=left[conf.face_comp == c],
                             prev=np.zeros(int(np.count_nonzero(conf.face_comp == c)), dtype))
             for c in range(3) if np.any(conf.face_comp == c)]
+
+
+def _left_of_h(sc: Scene, comp: np.ndarray, cell: np.ndarray) -> np.ndarray:
+    """:meth:`openem.model.Scene.left_of_h`, with ones where there are no absorbers."""
+    left = sc.left_of_h(comp, cell)
+    return np.ones(comp.size, F32) if left is None else left.astype(F32)
 
 
 def _permeability(sc: Scene, dtype=F32) -> list:
@@ -493,7 +499,7 @@ def _surface_wide(sc: Scene, dtype=F32) -> tuple[list, list]:
     if loss is None or not loss.after_curl(sc.dt):
         return [], []
     am1, b, scale, total = loss.h_terms(sc.dt)
-    gain = loss.gains().astype(F32)
+    gain, left = loss.gains().astype(F32), _left_of_h(sc, loss.comp, loss.cell)
     faces = []
     for c in range(3):
         pick = loss.comp == c
@@ -502,7 +508,7 @@ def _surface_wide(sc: Scene, dtype=F32) -> tuple[list, list]:
         kb = (scale[pick][:, None] * b[None, :]).astype(F32)
         faces.append(SimpleNamespace(
             comp=c, cells=np.ascontiguousarray(loss.cell[pick], dtype=np.int64), kb=kb,
-            g=(scale[pick] * total).astype(F32), am1=am1.astype(F32), gain=gain[pick],
+            g=(scale[pick] * total).astype(F32), am1=am1.astype(F32), gain=gain[pick], left=left[pick],
             m=np.zeros(kb.shape, dtype), prev=np.zeros(kb.shape[0], dtype)))
     edges = []
     if not loss.wide:                              # edges of one frequency are in ca and cb
@@ -1096,14 +1102,14 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
             new -= (t.g * (new + t.prev) + t.m @ t.am1) / (F32(1.0) + t.g)
             t.m += t.m * t.am1 + t.kb * (new + t.prev)[:, None]
             flat[t.cells] = new
-            t.prev[:] = new
+            t.prev[:] = new * t.left
         for t in cut_faces:
             # faces partly in a perfect conductor: what the step added, over their part outside
             flat = h[t.comp].reshape(-1)
             new = flat[t.cells]
             new += t.gain * (new - t.prev)
             flat[t.cells] = new
-            t.prev[:] = new
+            t.prev[:] = new * t.left
         for t in magnets:
             # media with a permeability: what the step added, over the permeability
             flat = h[t.comp].reshape(-1)

@@ -1068,6 +1068,7 @@ def _launch_h_phase(P: StepPlan) -> None:
         P.kwide_h(w["launch"][0], w["launch"][1],
                   (P.hx, P.hy, P.hz, w["flat"], w["comp"], w["scale"], w["gain"], w["am1"], w["step"],
                    w["terms"], w["prev"], w["total"], w["nterm"], w["n"]))
+        _leave(w)
     if P.conformal is not None:
         _launch_conformal(P, P.conformal, P.h_arr)
     for mu in P.permeability:
@@ -1144,6 +1145,14 @@ def _launch_conformal(P: StepPlan, cf: dict, h3) -> None:
     """The faces partly in a perfect conductor: what the step added, over their part outside."""
     P.kconformal(cf["launch"][0], cf["launch"][1],
                  (*h3, cf["flat"], cf["comp"], cf["gain"], cf["prev"], cf["n"]))
+    _leave(cf)
+
+
+def _leave(t: dict) -> None:
+    """An absorber takes its part of the H that a table keeps, as it will of the field in the next step
+    (:meth:`openem.model.Scene.left_of_h`)."""
+    if t["left"] is not None:
+        t["prev"] *= t["left"]
 
 
 def _launch_permeability(P: StepPlan, t: dict, h3) -> None:
@@ -1752,6 +1761,7 @@ def _launch_wide_c(P: StepPlan, which: int) -> None:
             P.kwide_h(w["launch"][0], w["launch"][1],
                       (*h3, w["flat"], w["comp"], w["scale"], w["gain"], w["am1"], w["step"],
                        w["terms"], w["prev"], w["total"], w["nterm"], w["n"]))
+            _leave(w)
         if which == 1 and edges is not None:
             w = edges
             P.kwide_e(w["launch"][0], w["launch"][1],

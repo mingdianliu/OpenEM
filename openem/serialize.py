@@ -48,11 +48,12 @@ from openem.model import (
 #: incident wave of a TFSF box as a column of cells (ColumnWave); from 15 on, whether lumped
 #: elements hold energy; from 16 on, the second order of nonlinear media; from 17 on, the part
 #: outside the conductor of the faces of a SurfaceLoss; from 18 on, media with a permeability; from
-#: 19 on, ferrites; from 20 on, the oscillators with loss of the planes that let waves out.
-#: Reading accepts 1..20, writing is always the newest version. The bloch_k of an old npz
+#: 19 on, ferrites; from 20 on, the oscillators with loss of the planes that let waves out; from 21
+#: on, the perfect conductors in the column of cells of an incident wave.
+#: Reading accepts 1..21, writing is always the newest version. The bloch_k of an old npz
 #: reads as all zeros: those could only ever be k=0 scenes (k≠0 already failed closed on the
 #: extraction side in v8 and earlier).
-FORMAT_VERSION = 20
+FORMAT_VERSION = 21
 
 _PML_FIELDS = ("a_E", "b_E", "inv_kappa_E", "a_H", "b_H", "inv_kappa_H")
 _DMIX_FIELDS = ("comp", "cell", "p_ofs", "pa", "pb", "q_ofs", "qa", "qb",
@@ -330,7 +331,7 @@ def _load_mode_sources(z) -> list:
 
 
 #: The fields of a ColumnWave apart from its poles.
-_COLUMN_FIELDS = ("k_t", "kappa", "origin", "dl", "eps", "sigma", "first", "sheet", "drive")
+_COLUMN_FIELDS = ("k_t", "kappa", "origin", "dl", "eps", "sigma", "first", "sheet", "drive", "held")
 
 
 def _load_column(z, key: str) -> ColumnWave | None:

@@ -494,7 +494,7 @@ export class View3D {
     for (let d = 0; d < 3; d++) for (const s of [0, 1]) {
       const kind = bnd["xyz"[d]][s], plane = across(d, dom[d][s]);
       if (kind === "periodic") { const l = lines.count; lines.loop(plane); stroke(l, { color: accent, width: 1.6, dash: [7, 5] }); }
-      else if (kind !== "pml") {                       // a conducting wall: a sheet with a heavy rim
+      else if (kind === "pec" || kind === "pmc") {     // a conducting wall: a sheet with a heavy rim
         const f = faces.count, l = lines.count;
         faces.quad(...plane, axisVec(d, s ? 1 : -1));
         solid(f, { color: ink, alpha: 0.12, clip: false, lit: false, centre: mix(plane[0], plane[2], 0.5) });

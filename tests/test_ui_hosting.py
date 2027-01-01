@@ -302,12 +302,12 @@ def test_a_run_of_the_scene_builder_has_the_same_limits(monkeypatch):
     monkeypatch.setattr(server.tpl, "build", lambda name, values: _Sim)
     monkeypatch.setattr(server, "extract", lambda name, sim, data: {"spectra": []})
 
-    jobs = server.Jobs(max_cells=6000, max_seconds=0.05, solve=solve)
+    jobs = server.Jobs(max_cells=6000, max_seconds=0.5, solve=solve)
     job = jobs.submit("slab", {})
     st = _until(lambda: (lambda s: s if s.get("step") else None)(jobs.state[job]))
     assert st["state"] == "running" and st["steps"] == 400_000
     st = _until(lambda: (lambda s: s if s["state"] == "error" else None)(jobs.state[job]))
-    assert st["error"].startswith("the run was stopped after 0.000833333 minutes, the longest a run")
+    assert st["error"].startswith("the run was stopped after 0.00833333 minutes, the longest a run")
     assert solve_worker.on_progress is None
 
     small = server.Jobs(max_cells=4000, solve=solve)                       # 5,000 cells: too many

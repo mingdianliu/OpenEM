@@ -1455,8 +1455,9 @@ def _advise_on_growth(sim, ours) -> None:
         note("the energy of the fields rises again after the source has stopped, "
              f"{last / max(low[1], 1e-300):.2g} times from step {low[0]} to step {step}. In a guide, waves "
              "just below their cut-off can draw power from a PML, slowly and with any time step. Use "
-             "Absorber on the sides where a guide leaves, or end the run earlier; more layers only slow "
-             "the growth down")
+             "layers with a real loss on the sides where a guide leaves, em.PML(num_layers=30, loss=0.0017) "
+             "or \"absorber\" in a description, or end the run earlier; more layers alone only slow the "
+             "growth down")
 
 
 def _refuse_energy_growth(ours) -> None:

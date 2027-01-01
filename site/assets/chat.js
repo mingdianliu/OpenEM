@@ -557,7 +557,7 @@ class Viewer {
     // the walls of the domain: a conducting wall is a heavy line, a periodic side a dashed one
     const bnd = pv.description.boundaries;
     const side = (kind, x0, y0, x1, y1) => {
-      if (kind === "pml") return;
+      if (kind === "pml" || kind === "absorber") return;
       g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1);
       g.strokeStyle = kind === "periodic" ? css("--accent") : ink; g.lineWidth = kind === "periodic" ? 1.5 : 3;
       g.setLineDash(kind === "periodic" ? [6, 4] : []); g.stroke(); g.setLineDash([]);
@@ -1275,18 +1275,22 @@ function farField(ff, unit) {
     if (r.cross_sections) {               // a scatterer in a plane wave: areas in place of the numbers of an antenna
       const c = r.cross_sections, per = METRE[unit] ** 2;
       const area = (m2) => `${num(m2 / per, 4)} ${unit}²` + (m2 > 0 ? ` (${num(10 * Math.log10(m2), 4)} dBsm)` : "");
-      rows.splice(0, rows.length, [t("c.res.cs.back"), area(c.radar_back_m2)], [t("c.res.cs.forward"), area(c.radar_forward_m2)],
+      rows.splice(0, rows.length, [t("c.res.cs.back"), area(c.radar_back_m2)],
+        ...(c.radar_forward_m2 != null ? [[t("c.res.cs.forward"), area(c.radar_forward_m2)]] : []),
         [t("c.res.cs.largest", { theta: num(c.radar_largest_theta_deg, 3), phi: num(c.radar_largest_phi_deg, 3) }), area(c.radar_largest_m2)],
         [t("c.res.cs.scattering"), area(c.scattering_m2)],
+        ...(c.scattering_along_m2 != null ? ["low", "high", "along"].map((way) => [t(`c.res.cs.${way}`), area(c[`scattering_${way}_m2`])]) : []),
         ...(c.absorption_m2 != null ? [[t("c.res.cs.absorption"), area(c.absorption_m2)], [t("c.res.cs.extinction"), area(c.extinction_m2)]] : []),
         [t("c.res.far.d"), db(r.directivity_dbi)]);
     }
     const table = node("div", { class: "tablewrap" }, node("table", {}, node("tbody", {},
       ...rows.map(([a, b]) => node("tr", {}, node("td", { text: a }), node("td", { text: b }))))));
     body.replaceChildren(plots, table);
-    if (ff.ground.length) {
-      body.append(node("p", { class: "note", text: t("c.res.far.ground", { walls: ff.ground.map(([a, kind]) => `${a} (${kind})`).join(", ") }) }));
+    const walls = ff.ground.filter(([, kind]) => kind !== "layers"), layers = ff.ground.filter(([, kind]) => kind === "layers");
+    if (walls.length) {
+      body.append(node("p", { class: "note", text: t("c.res.far.ground", { walls: walls.map(([a, kind]) => `${a} (${kind})`).join(", ") }) }));
     }
+    if (layers.length) body.append(node("p", { class: "note", text: t("c.res.far.layers", { axis: layers[0][0] }) }));
   };
   pick.addEventListener("change", draw);
   draw();

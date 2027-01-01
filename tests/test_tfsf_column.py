@@ -158,6 +158,99 @@ def test_a_surface_between_the_grid_lines_lets_nothing_out():
         assert outside(sc, after(sc, in_the_box(sc))) < 5e-6
 
 
+def slab(z0, z1, medium):
+    return em.Structure(medium=medium, geometry=em.Box(center=(0, 0, (z0 + z1) / 2),
+                                                       size=(em.inf, em.inf, z1 - z0)))
+
+
+def uneven(n, half, start):
+    """``n`` cells from ``-half`` to ``half`` of which the largest is 1.6 times the smallest."""
+    cells = np.exp(0.25 * np.sin(0.9 * np.arange(n) + start))
+    return em.CustomGridBoundaries(coords=tuple(
+        np.concatenate([[0.0], np.cumsum(cells)]) * 2 * half / cells.sum() - half))
+
+
+GLASS = em.Medium(permittivity=2.25)
+STACKS = {"nothing": [], "layers": [slab(-0.4, -0.2, LOSSY), slab(-0.2, 0.1, LORENTZ), slab(0.1, 10, GLASS)],
+          "a conductor": [slab(0, 10, em.PEC)], "a sheet": [slab(0.1, 0.1, em.PEC)],
+          "glass on a conductor": [slab(-0.2, 0.1, GLASS), slab(0.1, 10, em.PEC)]}
+
+
+@pytest.mark.parametrize("name", list(STACKS))
+@pytest.mark.parametrize("graded", [False, True])
+def test_neither_uneven_cells_nor_a_conductor_lets_anything_out(name, graded):
+    grid = em.GridSpec(grid_x=uneven(36, 0.9, 1.0), grid_y=uneven(36, 0.9, 2.0),
+                       grid_z=em.UniformGrid(dl=0.05)) if graded else em.GridSpec.uniform(0.05)
+    for theta, pol in ((0.0, 0.0), (-1.0, 0.4)):
+        sim = simulation(box(size=(1.0, 1.0, 1.6), angle_theta=theta, pol_angle=pol), size=(1.8, 1.8, 2.6),
+                         structures=STACKS[name]).updated_copy(grid_spec=grid)
+        sc = scene.from_simulation(sim)
+        assert outside(sc, after(sc, in_the_box(sc))) < 2e-6
+        held = None if sc.tfsf_sources[0].column is None else sc.tfsf_sources[0].column.held
+        assert (held is not None) == ("conductor" in name or "sheet" in name)
+
+
+def test_the_wave_in_uneven_cells_is_still_the_plane_wave():
+    """At the middle of the box the field has the phase and the strength of the formula, and it turns
+    by the same angle from one side to the other as in even cells."""
+    points = [em.FieldMonitor(name=f"{x}", center=(x, 0, 0), size=(0, 0, 0), freqs=[F0])
+              for x in (-0.4, 0.0, 0.4)]
+    sim = simulation(box(size=(1.0, 1.0, 1.0), angle_theta=0.6, angle_phi=0.0, pol_angle=np.pi / 2),
+                     monitors=points)
+    data = openem.run(sim.updated_copy(grid_spec=em.GridSpec(
+        grid_x=uneven(40, 0.9, 1.0), grid_y=uneven(40, 0.9, 2.0), grid_z=em.UniformGrid(dl=0.04))))
+    k = 2 * np.pi * F0 / C_0 * 1e-6
+    for p in points:
+        got = complex(np.asarray(data[p.name].Ey).squeeze())
+        want = (np.sqrt(2 * ETA_0 / np.cos(0.6))
+                * np.exp(1j * k * (np.sin(0.6) * p.center[0] + np.cos(0.6) * 0.5)))
+        assert abs(got - want) < 0.02 * abs(want)
+
+
+@pytest.mark.parametrize("pol, name", [(0.0, "p"), (np.pi / 2, "s")])
+def test_a_conductor_sends_the_wave_back(pol, name):
+    """Before a perfect conductor the field across the axis is the standing wave ``2 sin(k_z d)``, and
+    that along it ``2 cos(k_z d)``, of the wave that arrives."""
+    theta, at = 0.6, -0.34
+    sim = simulation(box(size=(1.0, 1.0, 1.6), angle_theta=theta, angle_phi=0.0, pol_angle=pol),
+                     size=(1.8, 1.8, 2.56), dl=0.04, structures=[slab(0, 10, em.PEC)],
+                     monitors=[em.FieldMonitor(name="e", center=(0, 0, at), size=(0, 0, 0), freqs=[F0]),
+                               em.FluxMonitor(name="p", center=(0, 0, at), size=(0.6, 0.6, 0), freqs=[F0])])
+    data = openem.run(sim)
+    kz = 2 * np.pi * F0 / C_0 * 1e-6 * np.cos(theta)
+    e0 = np.sqrt(2 * ETA_0 / np.cos(theta))
+    got = {c: abs(complex(np.asarray(getattr(data["e"], c)).squeeze())) / e0 for c in ("Ex", "Ey", "Ez")}
+    across, along = 2 * abs(np.sin(kz * at)), 2 * abs(np.cos(kz * at))
+    want = ({"Ex": 0, "Ey": across, "Ez": 0} if name == "s" else
+            {"Ex": np.cos(theta) * across, "Ey": 0, "Ez": np.sin(theta) * along})
+    assert got == pytest.approx(want, abs=0.02)
+    assert abs(float(data["p"].flux.squeeze())) < 1e-3 * 0.36
+
+
+@pytest.mark.parametrize("structures, kw, message", [
+    ([em.Structure(medium=em.PEC, geometry=em.Box(center=(0.2, 0, 0.2), size=(1.2, 9, 0.2)))], {},
+     "cuts through a side"),
+    ([slab(0.9, 10, em.PEC)], {}, "begins or ends beyond the TFSF box"),
+    ([slab(-10, -0.5, em.PEC)], {}, "enters its box in a perfect conductor"),
+    ([slab(0.02, 10, em.PEC)], {"subpixel": em.SubpixelSpec(pec=em.PECConformal()),
+                                "attrs": {"openem": {"conformal": True}}},
+     "does not lie on a grid line"),
+    ([slab(0, 10, em.LossyMetalMedium(conductivity=1.0, frequency_range=(0.9 * F0, 1.1 * F0)))],
+     {"subpixel": em.SubpixelSpec(lossy_metal=em.SurfaceImpedance())}, "has a finite conductivity")])
+def test_conductors_that_the_incoming_wave_does_not_know(structures, kw, message):
+    with pytest.raises(NotImplementedError, match=message):
+        scene.from_simulation(simulation(box(size=(1.0, 1.0, 1.6)), size=(1.8, 1.8, 2.6),
+                                         structures=structures, **kw))
+
+
+def test_the_scene_file_keeps_the_conductor(tmp_path):
+    sc = scene.from_simulation(simulation(box(size=(1.0, 1.0, 1.6)), size=(1.8, 1.8, 2.6),
+                                          structures=STACKS["a conductor"]))
+    back = serialize.load(serialize.save(sc, str(tmp_path / "scene.npz")))
+    a, b = sc.tfsf_sources[0].column.held, back.tfsf_sources[0].column.held
+    assert a.any() and b.dtype == bool and np.array_equal(a, b)
+
+
 def test_the_scene_file_keeps_the_column(tmp_path):
     slab = em.Structure(medium=LORENTZ, geometry=em.Box(center=(0, 0, 0.03),
                                                         size=(em.inf, em.inf, 0.44)))
@@ -183,17 +276,17 @@ def test_a_box_at_normal_incidence_without_sides_is_a_plane_wave(phi):
     assert np.asarray(data["in"].flux) / 0.01 == pytest.approx(exact, abs=5e-3)
 
 
-@pytest.mark.parametrize("sides", [True, False])
-def test_the_gpu_solver_steps_like_the_numpy_solver(sides, monkeypatch):
+@pytest.mark.parametrize("sides, structures", [
+    (True, [slab(-0.19, 0.25, LORENTZ)]), (False, [slab(-0.19, 0.25, LORENTZ)]),
+    (True, STACKS["glass on a conductor"])])
+def test_the_gpu_solver_steps_like_the_numpy_solver(sides, structures, monkeypatch):
     pytest.importorskip("cupy")
     from openem import solver
-    slab = em.Structure(medium=LORENTZ, geometry=em.Box(center=(0, 0, 0.03),
-                                                        size=(em.inf, em.inf, 0.44)))
     size, across = (1.0, 1.8) if sides else (em.inf, 0.2)
     bloch = [em.Boundary.bloch(float(k)) for k in
              F0 / C_0 * 1e-6 * np.sin(0.5) * across * np.array([np.cos(0.4), np.sin(0.4)])]
     sc = scene.from_simulation(simulation(
-        box(size=(size, size, 1.0)), size=(across, across, 2.2), structures=[slab],
+        box(size=(size, size, 1.0)), size=(across, across, 2.2), structures=structures,
         sides=None if sides else bloch))
     got = solver.run(sc, num_steps=400, use_shutoff=False, verbose=False, return_fields=True).fields
     want = after(sc, 400)

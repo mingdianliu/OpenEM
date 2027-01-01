@@ -26,9 +26,10 @@ from types import SimpleNamespace
 
 import numpy as np
 
-__all__ = ["ETA0", "Pattern", "PatternData", "angles", "beamwidth", "box", "far_field", "from_data",
-           "lobes", "mirror", "near_field", "over_substrate", "pattern", "pattern_data",
-           "slopes_of_faces", "summary", "transform", "trapezoid_weights"]
+__all__ = ["ETA0", "Pattern", "PatternData", "angles", "arrival", "beamwidth", "box", "far_field",
+           "from_data", "lobes", "mirror", "near_field", "outflow", "over_layers", "over_substrate", "pattern",
+           "pattern_data", "pattern_over_layers", "slopes_of_faces", "summary", "transform",
+           "trapezoid_weights"]
 
 C0 = 299_792_458.0
 ETA0 = 376.730313668
@@ -199,52 +200,127 @@ def over_substrate(faces: list, freq: float, theta: np.ndarray, phi: np.ndarray,
                    below: float, height: float = 0.0, origin=(0.0, 0.0, 0.0)
                    ) -> tuple[np.ndarray, np.ndarray]:
     """The far field of a box that stands in or near the plane ``z = height`` between two
-    transparent media with the refractive indices ``above`` and ``below`` it. The box may reach
-    through the plane.
+    transparent media with the refractive indices ``above`` and ``below`` it: :func:`over_layers` for
+    these two."""
+    return over_layers(faces, freq, theta, phi, (below ** 2, above ** 2), (height,), 2, origin)
+
+
+def over_layers(faces: list, freq: float, theta: np.ndarray, phi: np.ndarray, permittivity,
+                edges, axis: int = 2, origin=(0.0, 0.0, 0.0)) -> tuple[np.ndarray, np.ndarray]:
+    """The far field of a box that stands in or near layers without end across ``axis``. The box may
+    reach through them.
 
     By reciprocity the field sent towards a direction is what the currents on the faces pick up
-    from a plane wave that arrives from there, together with what the plane reflects of it and lets
-    through (the Fresnel equations). Faces and units are those of :func:`transform`, the directions
-    ``(theta[i], phi[i])`` as in :func:`far_field`.
+    from a plane wave that arrives from there, together with what the layers reflect of it and let
+    through (the Fresnel equations, and the sum of all reflections between the surfaces). What runs along
+    the layers, guided by them, is not in it: that never leaves them.
+
+    Args:
+        faces: The faces of the box and the field on them, as for :func:`transform`.
+        theta, phi: The directions ``(theta[i], phi[i])`` as in :func:`far_field`.
+        permittivity: The relative permittivity of every medium from the low end of ``axis`` to the high
+            end, for the time dependence ``exp(-i w t)`` (a loss is a positive imaginary part); None for a
+            perfect conductor, behind which there is no field. The first and the last one fill the half
+            spaces.
+        edges: The positions along ``axis`` (m) of the surfaces between them, one less than the media.
 
     Returns:
         ``(e_theta, e_phi)``: the far electric field times the distance, in volts, without the
         factor ``exp(i k r)`` of the medium a direction lies in. The power sent there per solid
-        angle is ``n (|e_theta|^2 + |e_phi|^2) / (2 ETA0)`` with the index ``n`` of that medium.
+        angle is ``n (|e_theta|^2 + |e_phi|^2) / (2 ETA0)`` with the index ``n`` of that medium. It is zero
+        in a half space that conducts or absorbs, and along the layers; only along a bare conductor there is
+        a field (on the high side of a conducting sheet with open space on both).
     """
-    k0 = 2.0 * np.pi * freq / C0
+    media = [None if e is None else complex(e) for e in permittivity]
+    edges = np.asarray(edges, dtype=float)
+    if len(media) != edges.size + 1 or np.any(np.diff(edges) < 0):
+        raise ValueError("over_layers takes the surfaces from the low end of the axis to the high end, "
+                         "and one medium more than surfaces")
     theta, phi = np.asarray(theta, dtype=float), np.asarray(phi, dtype=float)
-    st, ct, sp, cp = np.sin(theta), np.cos(theta), np.sin(phi), np.cos(phi)
-    side = np.where(ct >= 0, 1.0, -1.0)
-    own, other = np.where(ct >= 0, above, below), np.where(ct >= 0, below, above)
-    down = k0 * own * np.abs(ct) + 0j                       # along z, where the wave comes from
-    on = np.sqrt((k0 * other) ** 2 - (k0 * own * st) ** 2 + 0j)                 # and behind the plane
-    across = np.stack([-k0 * own * st * cp, -k0 * own * st * sp])
+    # the axes turned so that the layers lie across the third
+    order = [(axis + 1) % 3, (axis + 2) % 3, axis]
+    around, along_phi = np.stack([np.cos(phi), np.sin(phi)]), np.stack([-np.sin(phi), np.cos(phi), 0 * phi])
+    way = np.stack([*(np.sin(theta) * around), np.cos(theta)])
+    along_theta = np.stack([*(np.cos(theta) * around), -np.sin(theta)])
+    x, y, z = way[order]
+    turn = np.where(np.hypot(x, y) > 1e-12, np.arctan2(y, x), 0.0)
+    cosine = np.where(np.abs(z) > 1e-12, z, 0.0)
+    sine = np.sqrt(1.0 - cosine ** 2)
+    faces = [{**face, "axis": (int(face["axis"]) - axis + 2) % 3} for face in faces]
+    found = np.zeros((2, theta.size), dtype=np.complex128)
+    for side, stack, places in ((-1, media, edges), (1, media[::-1], edges[::-1])):
+        here = cosine * side >= 0
+        if here.any() and stack[0] is not None and stack[0].imag <= 1e-9 * abs(stack[0]):
+            found[:, here] = _from_one_side(faces, 2.0 * np.pi * freq / C0, side, sine[here], turn[here],
+                                            stack, places, np.asarray(origin, dtype=float)[order])
+    field = np.empty((3, theta.size), dtype=np.complex128)
+    field[order] = (found[0] * np.stack([cosine * np.cos(turn), cosine * np.sin(turn), -sine])
+                    + found[1] * np.stack([-np.sin(turn), np.cos(turn), 0 * turn]))
+    return np.sum(field * along_theta, axis=0), np.sum(field * along_phi, axis=0)
+
+
+def _from_one_side(faces: list, k0: float, side: int, sine, phi, media: list, places, origin) -> np.ndarray:
+    """:func:`over_layers` for directions on one side of layers across z: ``media`` and ``places`` go
+    from that side (+1 above, -1 below) inwards, and ``sine`` is that of the angle from z."""
+    own = np.sqrt(media[0].real)
+    conductor = next((i for i, e in enumerate(media) if e is None), None)
+    media = np.array(media[:conductor])
+    depth = side * (places[0] - places)                            # of the surfaces below the first one
+    thick = np.diff(depth, prepend=0.0)                            # of medium i, from surface i - 1 to i
+    sp, cp = np.sin(phi), np.cos(phi)
+    across = -k0 * own * sine * np.stack([cp, sp])
     along_phi = np.stack([-sp, cp, np.zeros_like(sp)])
-    start = np.exp(-1j * down * side * (height - origin[2]))
+    kz = np.sqrt(media[:, None] * k0 ** 2 - (k0 * own * sine) ** 2 + 0j)
+    kz[0] = k0 * own * np.sqrt(1.0 - sine ** 2)
+    start = np.exp(-1j * kz[0] * side * (places[0] - origin[2]))
+
+    def waves(ratio, mirror):
+        """The field along phi in every medium as ``(down, up)``, the amplitude of the two waves at the
+        surface where the medium begins (for the first one: where it ends), for what sets the reflection,
+        ``ratio``, and the reflection ``mirror`` of a conductor."""
+        count = len(media)
+        back = [None] * count                     # at the far surface of each medium
+        back[-1] = np.full(sine.size, mirror if conductor is not None else 0.0, dtype=np.complex128)
+        fresnel = [np.divide(a - b, a + b, out=np.zeros_like(a), where=a + b != 0)      # 0 / 0 between two
+                   for a, b in zip(ratio, ratio[1:])]                                   # alike: along them
+        turned = [np.exp(1j * kz[i] * (thick[i] if i < thick.size else 0.0)) for i in range(count)]
+        for i in range(count - 2, -1, -1):
+            inner = back[i + 1] * turned[i + 1] ** 2
+            back[i] = (fresnel[i] + inner) / (1.0 + fresnel[i] * inner)
+        down = [start]
+        for i in range(count - 1):
+            inner = back[i + 1] * turned[i + 1] ** 2
+            down.append(down[i] * turned[i] * (1.0 + fresnel[i]) / (1.0 + fresnel[i] * inner))
+        return [(d, d * t * b) for d, t, b in zip(down, turned, back)]
 
     def wave(z):
         """E and ETA0 H at the heights ``z``, for a wave along theta and one along phi:
         (2, 3, directions, heights)."""
-        d = side[:, None] * (z + origin[2] - height)
-        front = d >= 0
-        e, h = (np.zeros((2, 3, side.size, z.size), dtype=np.complex128) for _ in range(2))
-        # the share of each wave by its field along phi: H where E is along theta, E otherwise
-        p, q = down / own ** 2, on / other ** 2
-        shares = ((-own, (p - q) / (p + q), 2 * p / (p + q)),
-                  (np.ones(side.size), (down - on) / (down + on), 2 * down / (down + on)))
-        for kz, index, which, here in ((-down, own, None, front), (down, own, 1, front),
-                                       (-on, other, 2, ~front)):
-            vector = np.stack([*across, side * kz]) / k0
-            phase = here * np.exp(1j * np.where(here, kz[:, None] * d, 0.0)) * start[:, None]
-            for field, second, sign, share in ((h[0], e[0], -1 / index ** 2, shares[0]),
-                                               (e[1], h[1], np.ones(side.size), shares[1])):
-                size = share[0] * (1.0 if which is None else share[which]) * along_phi
-                field += size[..., None] * phase
-                second += (sign * np.cross(vector, size, axis=0))[..., None] * phase
+        below = side * (places[0] - origin[2] - z)                 # under the first surface
+        e, h = (np.zeros((2, 3, sine.size, z.size), dtype=np.complex128) for _ in range(2))
+        near = 1e-9 * max(float(np.ptp(z)), 1e-30)
+        for pol, (ratio, mirror) in enumerate(((kz / media[:, None], 1.0), (kz, -1.0))):
+            for i, (down, up) in enumerate(waves(ratio, mirror)):
+                top = depth[i - 1] if i else -np.inf
+                end = depth[i] if i < depth.size else np.inf
+                # on a surface the mean of both sides; the whole where one side is a conductor
+                share = np.where((below > top - near) & (below < end + near), 1.0, 0.0)
+                share[np.abs(below - top) <= near] = 0.5
+                share[np.abs(below - end) <= near] = 1.0 if i == len(media) - 1 else 0.5
+                inside = np.where(share > 0, below - (top if i else 0.0), 0.0)
+                left = np.where(share > 0, (end if np.isfinite(end) else 0.0) - below, 0.0)
+                for way, size, run in ((-1, down, inside), (1, up, left)):
+                    if way == 1 and i == len(media) - 1 and conductor is None:
+                        continue                                   # nothing comes back from a half space
+                    vector = np.stack([*across.astype(complex), way * side * kz[i]]) / k0
+                    phase = share * np.exp(1j * kz[i][:, None] * run) * size[:, None]
+                    first = (-own if pol == 0 else 1.0) * along_phi
+                    second = np.cross(vector, first, axis=0) * (-1.0 / media[i] if pol == 0 else 1.0)
+                    for field, part in zip((h, e) if pol == 0 else (e, h), (first, second)):
+                        field[pol] += part[..., None] * phase
         return e, h
 
-    out = np.zeros((2, side.size), dtype=np.complex128)
+    out = np.zeros((2, sine.size), dtype=np.complex128)
     for face in faces:
         a, b, c = int(face["axis"]), *CYCLIC[int(face["axis"])]
         u, v, wu, wv = _samples(face, origin)
@@ -257,7 +333,7 @@ def over_substrate(faces: list, freq: float, theta: np.ndarray, phi: np.ndarray,
                 cube = values[None].transpose(np.argsort((a, b, c)))
                 out += sign * unit * np.einsum("dx,dy,pdz,xyz->pd", px, py, field[:, axis], cube,
                                                optimize=True)
-    return tuple(1j * k0 / (4.0 * np.pi) * out)
+    return 1j * k0 / (4.0 * np.pi) * out
 
 
 def _samples(face: dict, origin) -> tuple:
@@ -337,9 +413,15 @@ class Pattern:
         intensity: Radiation intensity in watts per steradian, ``index (|E_theta|^2 + |E_phi|^2) /
             (2 eta0)``.
         radiated_power: Its integral over all directions, in watts.
+        halves: Over layers without end (:func:`pattern_over_layers`), the part of it that goes out
+            on the low and on the high side of the axis across them; otherwise None.
+        outflow: With these layers, the power through the faces of the box; otherwise None. What is more
+            than ``radiated_power`` runs along the layers, or is lost in them.
     """
 
-    def __init__(self, theta, phi, e_theta, e_phi, walls=(), index: float = 1.0) -> None:
+    halves = outflow = None
+
+    def __init__(self, theta, phi, e_theta, e_phi, walls=(), index=1.0) -> None:
         self.theta, self.phi = np.asarray(theta), np.asarray(phi)
         self.e_theta, self.e_phi = np.asarray(e_theta), np.asarray(e_phi)
         self.intensity = index * (np.abs(self.e_theta) ** 2 + np.abs(self.e_phi) ** 2) / (2.0 * ETA0)
@@ -461,6 +543,87 @@ def pattern(faces: list, freq: float, origin=(0.0, 0.0, 0.0), walls=(), step_deg
     return Pattern(theta, phi, e_theta, e_phi, () if whole else walls, index_around(faces))
 
 
+def outflow(faces: list) -> float:
+    """The power in watts that the field on ``faces`` carries out of the box, by Poynting's vector."""
+    out = 0.0
+    for face in faces:
+        across = np.real(np.asarray(face["e"]["u"]) * np.conj(face["h"]["v"])
+                         - np.asarray(face["e"]["v"]) * np.conj(face["h"]["u"]))
+        wu, wv = (trapezoid_weights(np.asarray(face[name], dtype=float), *ends)
+                  for name, ends in zip("uv", face["bounds"]))
+        out += 0.5 * float(face["sign"]) * float(wu @ across @ wv)
+    return out
+
+
+def pattern_over_layers(faces: list, freq: float, permittivity, edges, axis: int = 2,
+                        origin=(0.0, 0.0, 0.0), walls=(), step_deg: float = 3.0, whole: bool = False
+                        ) -> Pattern:
+    """The radiation pattern of the currents on ``faces`` among layers without end across ``axis``,
+    which are given as for :func:`over_layers`; the rest is as for :func:`pattern`, with ``walls`` that
+    the layers run into."""
+    theta, phi = angles(step_deg)
+    th, ph = np.meshgrid(theta, phi, indexing="ij")
+    e_theta, e_phi = (e.reshape(th.shape) for e in over_layers(
+        faces, freq, th.ravel(), ph.ravel(), permittivity, edges, axis, origin))
+    for d, side, kind in walls:
+        e_theta, e_phi = mirror(e_theta, e_phi, d, side, kind, whole)
+    along = (np.sin(th) * np.cos(ph), np.sin(th) * np.sin(ph), np.cos(th))[axis]
+    low, high = (None if e is None else float(np.sqrt(complex(e)).real)
+                 for e in (permittivity[0], permittivity[-1]))
+    upper = along > -1e-12 if high is not None else along > 1e-12
+    bounds = () if whole else list(walls)
+    if low is None or high is None:                      # the pattern ends at the surface of a conductor
+        bounds = [*bounds, (axis, -1 if low is None else 1, "pec")]
+    out = Pattern(theta, phi, e_theta, e_phi, bounds, np.where(upper, high or 1.0, low or 1.0))
+    out.halves = _power_beside(faces, freq, permittivity, edges, axis, origin, walls)
+    out.radiated_power, out.outflow = sum(out.halves), outflow(faces)
+    return out
+
+
+def _power_beside(faces: list, freq: float, permittivity, edges, axis: int, origin, walls) -> tuple:
+    """The power (W) that goes out on the low and on the high side of layers, as in :func:`over_layers`.
+
+    Its density has a kink at the angle from the axis beyond which the medium of the other side takes no
+    wave, so that a grid of equal steps is off by a few percent. Here it is a sum by Gauss' rule on both sides
+    of that angle, with the points closer to each other there, and over equal steps around the axis."""
+    media = [None if e is None else complex(e) for e in permittivity]
+    index = [0.0 if e is None or e.imag > 1e-9 * abs(e) else np.sqrt(e.real) for e in (media[0], media[-1])]
+    across = float(max(np.ptp(np.concatenate([f["bounds"][i] for f in faces])) for i in (0, 1)))
+    out = []
+    for side, n, other in ((-1, *index), (1, *index[::-1])):
+        if n == 0.0:
+            out.append(0.0)
+            continue
+        orders = 2 * np.pi * freq / C0 * n * across          # of the waves around the largest side of the box
+        x, w = np.polynomial.legendre.leggauss(12 + int(0.6 * orders))
+        x, w = 0.5 * (x + 1), 0.5 * w
+        kink = np.arcsin(other / n) if 0 < other < n else 0.5 * np.pi
+        tilt, weight = kink * (1 - x ** 2), kink * 2 * x * w
+        if kink < 0.5 * np.pi:
+            rest = 0.5 * np.pi - kink
+            tilt, weight = np.r_[tilt, kink + rest * x ** 2], np.r_[weight, rest * 2 * x * w]
+        count = 2 * (12 + int(1.5 * orders))
+        turn = 2 * np.pi * np.arange(count) / count
+        way = np.zeros((3, tilt.size, count))
+        way[axis] = side * np.cos(tilt)[:, None]
+        way[CYCLIC[axis][0]] = np.outer(np.sin(tilt), np.cos(turn))
+        way[CYCLIC[axis][1]] = np.outer(np.sin(tilt), np.sin(turn))
+        theta, phi = np.arccos(np.clip(way[2], -1, 1)), np.arctan2(way[1], way[0])
+        e_theta, e_phi = (e.reshape(theta.shape) for e in over_layers(
+            faces, freq, theta.ravel(), phi.ravel(), permittivity, edges, axis, origin))
+        out_z = np.array([np.cos(phi), np.sin(phi), np.zeros_like(phi)])        # from the z axis outwards
+        field = (e_theta * (np.cos(theta) * out_z - np.sin(theta) * np.array([0.0, 0.0, 1.0])[:, None, None])
+                 + e_phi * np.array([-np.sin(phi), np.cos(phi), np.zeros_like(phi)]))
+        for d, _, kind in walls:                             # the images, over all directions: twice the power
+            turned = ((count // 2 if d == CYCLIC[axis][0] else 0) - np.arange(count)) % count
+            image = field[:, :, turned] * (-1.0 if kind == "pec" else 1.0)
+            image[d] *= -1.0
+            field = (field + image) / np.sqrt(2.0)
+        density = n * np.sum(np.abs(field) ** 2, axis=0) / (2 * ETA0)
+        out.append(float(np.sum(density * (weight * np.sin(tilt))[:, None]) * 2 * np.pi / count))
+    return tuple(out)
+
+
 def cut_field(faces: list, freq: float, phi: float, origin=(0.0, 0.0, 0.0), walls=(),
               step_deg: float = 0.25) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The far field along the half circle of constant ``phi`` from the +z axis to the -z axis.
@@ -562,7 +725,13 @@ def from_data(data, record: dict, step_deg: float = 3.0) -> list:
     """
     origin = np.asarray(record["origin"], dtype=float) * 1e-6
     walls = [tuple(w) for w in record["walls"]]
-    return [pattern(faces, freq, origin, walls, step_deg, record.get("whole", False))
+    layers, whole = record.get("layers"), record.get("whole", False)
+    if layers:
+        edges = np.asarray(layers["edges"], dtype=float) * 1e-6
+        return [pattern_over_layers(faces, freq, media, edges, layers["axis"], origin, walls, step_deg, whole)
+                for faces, freq, media in zip(faces_of(data, record), record["freqs"],
+                                              layers["permittivity"])]
+    return [pattern(faces, freq, origin, walls, step_deg, whole)
             for faces, freq in zip(faces_of(data, record), record["freqs"])]
 
 
@@ -603,15 +772,49 @@ def summary(pat: Pattern, freq: float, available: float | None = None,
     return out
 
 
-def cross_sections(pat: Pattern, wave: dict, outflow: float | None = None) -> dict:
+def arrival(wave: dict, freq: float | None = None) -> tuple[np.ndarray, float]:
+    """The unit vector along which a plane wave travels at ``freq`` (Hz), and its intensity in W/m^2: the
+    power through a square metre across its way.
+
+    ``wave`` is as in :func:`cross_sections`. ``w_per_m2`` is the power through a square metre across its
+    ``axis``, so that a wave at the angle ``t`` from the axis is stronger by ``1 / cos t``. With the wave
+    vector across the axis the same at all frequencies, ``sin t`` goes as ``1 / freq``.
+    """
+    way = np.zeros(3)
+    way["xyz".index(wave["axis"])] = 1.0 if wave["direction"] == "+" else -1.0
+    if not wave.get("angle"):
+        return way, wave["w_per_m2"]
+    sine = np.sin(np.radians(wave["angle"])) * (1.0 if freq is None else wave["middle_hz"] / freq)
+    cosine = np.sqrt(1.0 - sine ** 2)
+    way *= cosine
+    way["xyz".index(wave["towards"])] = sine
+    return way, float(wave["w_per_m2"] / cosine)
+
+
+def cross_sections(pat: Pattern, wave: dict, outflow: float | None = None,
+                   freq: float | None = None) -> dict:
     """What an object does with a plane wave that meets it, as areas in square metres.
+
+    Every area is a power over the intensity of the wave that arrives, alone: the power through a square
+    metre across its way, and not across a surface that it meets at an angle. Where the object stands on
+    a layer, the wave that the layer sends back is not counted in that intensity, though it meets the
+    object as well.
+
+    Over layers without end the scattered power is that through the box around the object. Of it
+    ``scattering_low_m2`` and ``scattering_high_m2`` leave into the half spaces on the low and the high side
+    of the axis, and ``scattering_along_m2``, the rest, runs along the layers or is lost in them. There is
+    no value straight on, since the layers turn the wave or stop it.
 
     Args:
         pat: The far field of what the object scatters.
         wave: ``axis`` ("x", "y" or "z") and ``direction`` ("+" or "-") of the wave, and the power
-            ``w_per_m2`` that it carries through a square metre.
+            ``w_per_m2`` that it carries through a square metre across the axis. For a wave at an angle
+            also ``angle`` in degrees, ``towards`` and ``middle_hz``, the frequency of that angle.
+            ``layers_absorb`` says that layers around the object take power out of the wave without it.
         outflow: The power in watts that the whole field, the wave included, carries out of a closed
-            surface around the object.
+            surface around the object. Layers that absorb in it would count as the object, so it is
+            then left out.
+        freq: The frequency of the pattern in Hz, by default ``middle_hz``.
 
     Returns:
         The scattering cross-section (the power scattered over the intensity of the wave), and the
@@ -620,19 +823,25 @@ def cross_sections(pat: Pattern, wave: dict, outflow: float | None = None) -> di
         ``theta`` and ``phi`` in degrees. With ``outflow`` also the absorption and the extinction
         cross-section.
     """
-    area = 4.0 * np.pi * pat.intensity / wave["w_per_m2"]
-    d, sign = "xyz".index(wave["axis"]), 1.0 if wave["direction"] == "+" else -1.0
+    way, intensity = arrival(wave, freq)
+    area = 4.0 * np.pi * pat.intensity / intensity
     theta, phi = np.meshgrid(pat.theta, pat.phi, indexing="ij")
-    along = sign * np.stack([np.sin(theta) * np.cos(phi), np.sin(theta) * np.sin(phi), np.cos(theta)])[d]
+    along = np.tensordot(way, np.stack([np.sin(theta) * np.cos(phi), np.sin(theta) * np.sin(phi),
+                                        np.cos(theta)]), 1)
     top = np.unravel_index(int(np.argmax(area)), area.shape)
-    out = {"scattering_m2": pat.radiated_power / wave["w_per_m2"],
+    out = {"scattering_m2": (pat.radiated_power if pat.outflow is None else pat.outflow) / intensity,
            "radar_back_m2": float(area.flat[np.argmin(along)]),
-           "radar_forward_m2": float(area.flat[np.argmax(along)]),
            "radar_largest_m2": float(area[top]),
            "radar_largest_theta_deg": float(np.degrees(pat.theta[top[0]])),
            "radar_largest_phi_deg": float(np.degrees(pat.phi[top[1]]))}
-    if outflow is not None:
-        out["absorption_m2"] = -float(outflow) / wave["w_per_m2"]
+    if pat.halves is None:
+        out["radar_forward_m2"] = float(area.flat[np.argmax(along)])
+    else:
+        low, high = (power / intensity for power in pat.halves)
+        out |= {"scattering_low_m2": low, "scattering_high_m2": high,
+                "scattering_along_m2": out["scattering_m2"] - low - high}
+    if outflow is not None and not wave.get("layers_absorb"):
+        out["absorption_m2"] = -float(outflow) / intensity
         out["extinction_m2"] = out["scattering_m2"] + out["absorption_m2"]
     return out
 
@@ -736,6 +945,8 @@ def slopes_of_faces(data, record: dict, found: dict, step_deg: float = 3.0) -> d
     ``found = {array: dJ/dRe z + i dJ/dIm z}``, to that with respect to the fields on the faces,
     ``{(monitor, array): ...}`` in the shape of the data: :func:`transform` and :func:`mirror`
     backwards."""
+    if record.get("layers"):
+        raise NotImplementedError("the gradient of a far field over layers without end is not supported yet")
     if record.get("guides") or record.get("whole"):
         raise NotImplementedError("the gradient of a far field whose box a guide goes through, or of a whole "
                                   "structure of which the model holds a part")

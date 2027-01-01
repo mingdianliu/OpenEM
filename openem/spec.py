@@ -67,7 +67,8 @@ solver       "fdtd" (the default) steps the fields through time and gives the wh
              default for wide bands and for structures of many wavelengths. With "fem" the losses follow
              the frequency by themselves, a sheet of a lossy metal is best drawn as a box with the
              thickness of the foil, and there are no magnetic materials, no films with a
-             "sheet_resistance", no dipole sources, no plane waves with a "position" (take "box"), no
+             "sheet_resistance", no dipole sources, no plane waves with a "position" (take "box", with
+             objects that end inside the domain), no
              "periodic" sides and no diffraction monitors. The entries of "mesh" and "run" are its own, and
              "max_step" for the largest element in and at an object:
              "mesh": {"order": 2, "density": 1, "max_elements": 3000000}: the order of the elements (1 to
@@ -162,9 +163,13 @@ sources      instead of ports, for scattering and optics:
               starting at a "position" it fills a box around the objects, and outside the box
               there is only what they scatter. A far_field monitor then gives the radar
               cross-section and the scattering and absorption cross-sections. "box": {"center":
-              [x, y, z], "size": [sx, sy, sz]} says where the box lies. The wave runs along its
-              axis ("angle" is not for it), and there is open space ("pml") around the objects;
-              an axis across the wave may be "periodic", for something without an end that way.
+              [x, y, z], "size": [sx, sy, sz]} says where the box lies. There is open space
+              ("pml") around the objects; an axis across the wave may be "periodic", for
+              something without an end that way. "angle" and "towards" tilt the wave as above,
+              with "pml" sides as well. Layers across the axis that go through the whole domain
+              (a substrate, a metal ground) may cross the box: the wave in it is then the one that
+              arrives together with what the layers send back and let through, and the angle is
+              the one in the medium that it comes from.
              {"type": "dipole", "center": [x, y, z], "polarization": "z"}
 resonances   {} asks for the frequencies and quality factors of everything that rings in the band, in a
              cavity, a resonator, a filter or a periodic cell (the eigenmodes). It takes no sources
@@ -191,7 +196,10 @@ monitors     {"name": "cut", "type": "field", "center": [x, y, z], "size": [sx, 
               directivity, gain, radiation efficiency, beamwidths and pattern cuts. It takes no
               center or size: it encloses all objects. There has to be air between the objects
               and the absorber on every open side, except around the guide of a wave port that
-              feeds the antenna; a "pec" wall acts as an unbounded ground plane. With
+              feeds the antenna; a "pec" wall acts as an unbounded ground plane. Layers without
+              end (boxes that go beyond the domain on both sides of two axes, where "pml" follows:
+              a substrate, a film, a sheet of metal) may cross the domain: the pattern is then the
+              one in the half spaces beside them. What runs along them, guided, is not in it. With
               "whole": true the "pec" and "pmc" walls are planes of symmetry instead: the model is
               a half or a quarter of an antenna that radiates to all sides, and pattern, gain and
               efficiency are those of the whole antenna.
@@ -199,8 +207,11 @@ domain       {"padding": "auto"}  (default) a quarter wavelength of air around e
              {"padding": 10}; {"padding": [[x_low, x_high], [y_low, y_high], [z_low, z_high]]};
              or {"center": [x, y, z], "size": [sx, sy, sz]}
 boundaries   {"x": "pml", "y": "pml", "z": ["pec", "pml"]}  per axis "pml" (open space, the
-             default), "pec" (electric wall), "pmc" (magnetic wall) or "periodic"; a pair gives
-             the low side and the high side.
+             default), "absorber" (open space too), "pec" (electric wall), "pmc" (magnetic wall) or
+             "periodic"; a pair gives the low side and the high side. "absorber" is a "pml" of 30
+             cells instead of 12 with a little real loss in them (not the Absorber of openem.em,
+             which sends more back): slower, and no field can grow in it.
+             Take it on a side where a guide leaves if a run says that its energy rises again.
              "phase": {"x": 90} with ports or a dipole: one cell of a phased array, in which
               each cell along x is driven 90 degrees later than its neighbour on the low side.
               The S-parameters are then those of the element inside the scanned array (its
@@ -248,7 +259,9 @@ FREQUENCY = {"Hz": 1.0, "kHz": 1e3, "MHz": 1e6, "GHz": 1e9, "THz": 1e12}
 C0 = 299_792_458.0                       # m/s
 EPS0 = 8.8541878128e-12                  # F/m
 MU0 = 4e-7 * math.pi                     # H/m
-BOUNDARIES = ("pml", "pec", "pmc", "periodic")
+OPEN = ("pml", "absorber")                     # the kinds of a side that lets waves out
+ABSORBER = 30                                  # the cells of the second one
+BOUNDARIES = (*OPEN, "pec", "pmc", "periodic")
 BUILTIN_MATERIALS = {"air": {"permittivity": 1.0}, "vacuum": {"permittivity": 1.0},
                      "pec": {"pec": True}}
 #: A conductivity above this (S/m) makes a material a metal: it may be a sheet. Such a metal is
@@ -661,11 +674,12 @@ def _periodic_parts(out: dict, phase: dict) -> None:
     waves = [(i, s) for i, s in enumerate(out["sources"]) if s["type"] == "plane_wave"]
     for i, s in waves:
         for a in "xyz" if "box" in s else "":
-            if bnd[a] != ["pml", "pml"] and (a == s["axis"] or bnd[a][0] != "periodic"):
+            if not set(bnd[a]) <= set(OPEN) and (a == s["axis"] or bnd[a][0] != "periodic"):
                 raise SpecError(
-                    f'sources[{i}]: a plane wave in a box needs open space around it: "pml" boundaries '
-                    f'along its axis, and "pml" or "periodic" ones across it; boundaries.{a} is {bnd[a]}')
-        if "angle" not in s:
+                    f'sources[{i}]: a plane wave in a box needs open space around it: "pml" or '
+                    f'"absorber" along its axis, and one of them or "periodic" across it; boundaries.{a} is '
+                    f'{bnd[a]}')
+        if "angle" not in s or "box" in s:
             continue
         open_axes = [a for a in across(s["axis"]) if bnd[a][0] != "periodic"]
         if open_axes:
@@ -817,9 +831,6 @@ def normalize(spec: dict) -> dict:
             if "towards" in s and _choice(s["towards"], f"{path}.towards", "xyz") == src["axis"]:
                 raise SpecError(f"{path}.towards: a plane wave is tilted towards one of the two "
                                 "axes across its own")
-            if angle != 0.0 and "box" in s:
-                raise SpecError(f"{path}: a plane wave in a box runs along its axis. For another angle "
-                                "turn the objects instead of the wave")
             if angle != 0.0:               # a wave head on is written as it always was
                 if "towards" not in s:
                     raise SpecError(f'{path}: a plane wave at an angle needs "towards", the axis '
@@ -986,6 +997,8 @@ def _for_elements(out: dict, msh: dict, run: dict) -> None:
             (any("position" in s for s in out["sources"]),
              'a plane wave that starts from a plane: give it a "box" around the objects'),
             (any("periodic" in out["boundaries"][a] for a in "xyz"), "periodic sides"),
+            (any("absorber" in out["boundaries"][a] for a in "xyz"), 'an "absorber": take "pml", in which '
+             "nothing can grow at one frequency after another"),
             (any(m["type"] == "diffraction" for m in out["monitors"]), "a diffraction monitor"),
             (any(p.get("type") != "wave" and 0.0 not in p["size"] for p in out["ports"]),
              "a lumped port with a volume: make one of its sizes across the voltage 0"),
@@ -1060,7 +1073,8 @@ class Built:
         far_fields: One record per ``far_field`` monitor: the box whose faces record the field
             and the conducting walls that are replaced by images (see :func:`far_field_box`). With a
             plane wave in a box also ``wave``: its ``axis``, ``direction`` and intensity ``w_per_m2``, and
-            ``taken``, the name of the flux monitor around the objects.
+            ``taken``, the name of the flux monitor around the objects. Over layers without end also
+            ``layers`` (see :func:`_over_layers`).
         fem: With ``"solver": "fem"`` what the description asks of :func:`openem.fem.run`; otherwise empty.
     """
 
@@ -1326,6 +1340,8 @@ def _boundary(name: str, layers: int | None = None):
     not the usual one."""
     from openem import em
 
+    if name == "absorber":                       # an em.Absorber reflects far more of slanted waves
+        return em.PML(num_layers=ABSORBER, loss=0.05 / ABSORBER)
     if name == "pml" and layers is not None:
         return em.PML(num_layers=layers)
     return {"pml": em.PML, "pec": em.PECBoundary, "pmc": em.PMCBoundary,
@@ -1371,6 +1387,8 @@ def _tilted_pulse(s: dict, f_lo: float, f_hi: float, f0: float, spec: dict, note
     from openem import em
 
     theta = math.radians(s["angle"])
+    keeps = ("It keeps its wave vector along the sides of the box" if "box" in s else
+             "The cells keep one phase between them")
     try:
         width = oblique.pulse_width(f_lo, f_hi, theta)
     except ValueError:
@@ -1378,8 +1396,8 @@ def _tilted_pulse(s: dict, f_lo: float, f_hi: float, f0: float, spec: dict, note
         unit = spec["frequency"]["unit"] if "frequency" in spec else "Hz"
         per = FREQUENCY[unit]
         raise SpecError(
-            f"the band is too wide for a plane wave at {abs(s['angle']):g} degrees. The cells "
-            "keep one phase between them at every frequency, so the wave is steeper at lower "
+            f"the band is too wide for a plane wave at {abs(s['angle']):g} degrees. {keeps} "
+            "at every frequency, so the wave is steeper at lower "
             f"frequencies and runs along the surface at {oblique.grazing(f0, theta) / per:.6g} "
             f"{unit}. Around the middle of this band, {f0 / per:.6g} {unit}, one run covers "
             f"{(f0 - reach) / per:.6g} to {(f0 + reach) / per:.6g} {unit} at most: narrow the "
@@ -1388,7 +1406,7 @@ def _tilted_pulse(s: dict, f_lo: float, f_hi: float, f0: float, spec: dict, note
         low, high = (math.degrees(float(oblique.angle(f, f0, theta))) for f in (f_lo, f_hi))
         notes.append(
             f"plane wave: {s['angle']:g} degrees from {s['axis']} at {f0 / 1e9:.6g} GHz, the "
-            "middle of the band. The cells keep one phase between them, so the angle changes "
+            f"middle of the band. {keeps}, so the angle changes "
             f"with the frequency: {low:.4g} degrees at {f_lo / 1e9:.6g} GHz and {high:.4g} "
             f"degrees at {f_hi / 1e9:.6g} GHz")
     return em.GaussianPulse(freq0=f0, fwidth=width)
@@ -1489,7 +1507,8 @@ def _incident_box(wave: dict, spec: dict, boxes: list, d_lo, d_hi) -> tuple:
     ``boxes`` are the corners of the objects. One that reaches through the whole domain on the open axes
     across the wave, such as the substrate under a particle, is a layer that the wave passes as well:
     the box cuts it at the sides, and only its faces across the wave have to lie in the box. Around the rest
-    the box keeps a third of the room there is up to the absorber ("auto").
+    the box keeps a third of the room there is up to the absorber ("auto"); with nothing but layers it
+    takes the middle third of the domain across the wave.
     """
     w = "xyz".index(wave["axis"])
     endless = np.array([spec["boundaries"][a][0] == "periodic" for a in "xyz"])
@@ -1498,6 +1517,9 @@ def _incident_box(wave: dict, spec: dict, boxes: list, d_lo, d_hi) -> tuple:
     bodies = [b for b, layer in zip(boxes, layers) if not layer] or boxes
     low, high = np.min([b[0] for b in bodies], axis=0), np.max([b[1] for b in bodies], axis=0)
     faces = [x for lo, hi in boxes for x in (lo[w], hi[w]) if d_lo[w] < x < d_hi[w]]
+    if all(layers):                                # nothing but layers: the box is in the middle of them
+        low, high = 0.5 * (d_lo + d_hi), 0.5 * (d_lo + d_hi)
+        low[w], high[w] = min(faces, default=low[w]), max(faces, default=high[w])
     low[w], high[w] = min([low[w], *faces]), max([high[w], *faces])
     unit = spec["unit"]
     for d, a in enumerate("xyz"):
@@ -1522,6 +1544,19 @@ def _incident_box(wave: dict, spec: dict, boxes: list, d_lo, d_hi) -> tuple:
     return box_lo, box_hi, low, high
 
 
+def _entered(wave: dict, held: tuple, spec: dict, boxes: list, d_lo, d_hi):
+    """The name or the properties of the material in which the plane wave ``wave`` enters its box, whose
+    corners are the first two of ``held``: that of the last layer there, or the background."""
+    w = "xyz".index(wave["axis"])
+    at = held[0 if wave["direction"] == "+" else 1][w]
+    across = [d for d in range(3) if d != w]
+    out = spec["background"]
+    for o, (lo, hi) in zip(spec["objects"], boxes):
+        if lo[w] < at < hi[w] and all(lo[d] <= d_lo[d] and hi[d] >= d_hi[d] for d in across):
+            out = o["material"]
+    return out
+
+
 def _check_incident_box(held: tuple, lines: list, k: float) -> None:
     """Raise where the grid ``lines`` (um) leave too few cells beside a face of the box of a plane wave: one
     to keep the objects off it, and three more for the faces that record the far field."""
@@ -1541,6 +1576,104 @@ def _check_incident_box(held: tuple, lines: list, k: float) -> None:
                     "and 3. Give the domain more padding, or the mesh more cells per wavelength")
 
 
+def _endless(spec: dict, boxes: list, d_lo, d_hi, towards: str | None = None) -> tuple | None:
+    """The layers without end among the objects: ``(axis across them, their indices in the order they
+    are placed)``, or None.
+
+    A layer is a box that goes beyond the domain on both sides of the two axes along it, where the absorber
+    goes on with it, or up to a conducting wall there. ``boxes`` are the corners of the objects; ``towards``
+    names the axis, by default the first one that has such a layer, from z to x.
+    """
+    def leaves(i: int, d: int) -> bool:
+        low, high = spec["boundaries"]["xyz"[d]]
+        lo, hi = boxes[i]
+        return ((lo[d] <= d_lo[d] if low in ("pec", "pmc") else low in OPEN and lo[d] < d_lo[d])
+                and (hi[d] >= d_hi[d] if high in ("pec", "pmc") else high in OPEN and hi[d] > d_hi[d]))
+
+    flat = [i for i in placing_order(spec) if spec["objects"][i]["shape"] == "box"]
+    for w in ("xyz".index(towards),) if towards else (2, 1, 0):
+        found = [i for i in flat if all(leaves(i, d) for d in range(3) if d != w)]
+        if found and set(OPEN) & set(spec["boundaries"]["xyz"[w]]):
+            return w, found
+    return None
+
+
+def _stack(spec: dict, axis: int, layers: list, boxes: list, d_lo, d_hi) -> tuple[list, list]:
+    """``(surfaces, materials)`` along ``axis`` from the low end to the high end, for layers from
+    :func:`_endless`: the positions, in the unit of the description, and the material between them, one more
+    than positions. A layer that leaves the domain fills the half space; a conducting wall is one too."""
+    parts = [(-math.inf, math.inf, spec["background"])]
+    for i in layers:
+        lo, hi = float(boxes[i][0][axis]), float(boxes[i][1][axis])
+        lo, hi = (-math.inf if lo < d_lo[axis] else lo), (math.inf if hi > d_hi[axis] else hi)
+        cut = []
+        for a, b, material in parts:
+            if a == b and (a <= lo or a >= hi):
+                cut.append((a, b, material))                       # a sheet beside the new layer
+            cut += [(x, y, material) for x, y in ((a, min(b, lo)), (max(a, hi), b)) if x < y]
+        parts = sorted([*cut, (lo, hi, spec["objects"][i]["material"])], key=lambda part: part[:2])
+    low, high = spec["boundaries"]["xyz"[axis]]
+    if low not in OPEN:
+        parts = [(-math.inf, d_lo[axis], "pec"), *((max(a, d_lo[axis]), b, m) for a, b, m in parts
+                                                   if b > d_lo[axis])]
+    if high not in OPEN:
+        parts = [*((a, min(b, d_hi[axis]), m) for a, b, m in parts if a < d_hi[axis]),
+                 (d_hi[axis], math.inf, "pec")]
+    return [a for a, _, _ in parts[1:]], [m for _, _, m in parts]
+
+
+def _permittivity(material, spec: dict, band: tuple, freq: float) -> complex | None:
+    """The relative permittivity of a layer at ``freq`` (Hz) for ``exp(-i w t)``; None for a metal."""
+    p = properties(material, spec)
+    if p.get("pec") or (is_metal(material, spec) and not solved_inside(material, spec)):
+        return None
+    if "sheet_resistance" in p or p.get("permeability", 1.0) != 1.0 or p.get("ferrite"):
+        raise SpecError(f"a far_field monitor over a layer without end of {material_label(material)}: it "
+                        "takes dielectrics and metals, without a permeability, and no resistive films")
+    medium = _medium({**p, "loss_tangent": 0.0} if spec.get("loss") == "wideband" else p, spec, band)
+    tangent = p.get("loss_tangent", 0.0) if spec.get("loss") == "wideband" else 0.0
+    return complex(medium.eps_model(freq)) + 1j * tangent * p.get("permittivity", 1.0)
+
+
+def _beside_layers(endless: tuple, surfaces: list, boxes: list, d_lo, d_hi) -> tuple:
+    """The corners of what the box of a far field holds among the layers ``endless`` (:func:`_endless`):
+    everything else, and the ``surfaces`` of the layers inside the domain."""
+    axis, layers = endless
+    rest = [b for i, b in enumerate(boxes) if i not in layers]
+    low = np.min([lo for lo, _ in rest], axis=0) if rest else 0.5 * (d_lo + d_hi)
+    high = np.max([hi for _, hi in rest], axis=0) if rest else 0.5 * (d_lo + d_hi)
+    inside = [z for z in surfaces if d_lo[axis] < z < d_hi[axis]]
+    low[axis], high[axis] = min([low[axis], *inside]), max([high[axis], *inside])
+    return low, high
+
+
+def _over_layers(name: str, axis: int, surfaces: list, stack: list, record: dict, spec: dict, band: tuple,
+                 k: float, notes: list, warnings: list) -> dict:
+    """What the record of a ``far_field`` monitor has more with layers without end across ``axis``
+    (:func:`_stack`): ``layers``, with the ``axis``, the ``edges`` in um and the ``permittivity`` of every
+    medium at every frequency as :func:`openem.farfield.over_layers` takes them. A conducting wall on the
+    axis is one of the layers and no longer one of the ``walls``."""
+    if any(d == axis and kind != "pec" for d, _, kind in record["walls"]):
+        raise SpecError(f"monitor {name!r}: layers without end on a \"pmc\" wall are not supported")
+    media = [[_permittivity(m, spec, band, f) for m in stack] for f in record["freqs"]]
+    clear = [e is not None and e.imag <= 1e-9 * abs(e) for e in (media[0][0], media[0][-1])]
+    if not any(clear):
+        raise SpecError(f"monitor {name!r}: the media on both sides of the layers absorb or conduct, so "
+                        "nothing gets far away")
+    labels = [material_label(m) for m in stack]
+    text = (f"monitor {name!r}: {' / '.join(labels)} along {'xyz'[axis]}, from the low side to the high "
+            "side, go on without end beyond the domain. The far field is that on the "
+            + " and the ".join(side for side, ok in zip(("low", "high"), clear) if ok) + " side")
+    most = max(e.real for e, ok in zip((media[0][0], media[0][-1]), clear) if ok)
+    notes.append(text)
+    if any(e is not None and e.real > most * (1 + 1e-9) for e in media[0][1:-1]):
+        warnings.append(f"monitor {name!r}: a layer is denser than the media on both sides, so a part of the "
+                        "power can run along the layers, guided by them. It is not in the pattern, the "
+                        "radiated power and the radiation efficiency")
+    return {"layers": {"axis": axis, "edges": [float(z) * k for z in surfaces], "permittivity": media},
+            "walls": [w for w in record["walls"] if w[0] != axis]}
+
+
 def far_field_box(name: str, freqs, spec: dict, parts_lo, parts_hi, d_lo, d_hi, k: float,
                   lib=None, feeds=None):
     """The box of a ``far_field`` monitor and the plane monitors on its faces.
@@ -1554,7 +1687,7 @@ def far_field_box(name: str, freqs, spec: dict, parts_lo, parts_hi, d_lo, d_hi, 
         name: Name of the monitor.
         freqs: Its frequencies in Hz.
         spec: Read for ``spec["boundaries"]`` only: per axis the kinds of the low and the high
-            side ("pml", "pec", "pmc" or "periodic").
+            side (one of :data:`BOUNDARIES`).
         parts_lo, parts_hi: Corners of the box that holds all objects, ports and dipoles. On a side
             with ``feeds``, where the face goes through.
         d_lo, d_hi: Corners of the domain.
@@ -2070,9 +2203,10 @@ def _through_wave_ports(spec: dict, room: float) -> tuple[dict, dict]:
             continue
         d, side = p["size"].index(0.0), 0 if p["direction"] == "+" else 1
         at, out = p["center"][d], -1.0 if side == 0 else 1.0
-        if spec["boundaries"]["xyz"[d]][side] != "pml":
+        if spec["boundaries"]["xyz"[d]][side] not in OPEN:
             raise SpecError(f"port {p['name']!r}: the guide of a wave port goes on into the absorber, so "
-                            f"the {('low', 'high')[side]} {'xyz'[d]} side of the domain has to be \"pml\"")
+                            f"the {('low', 'high')[side]} {'xyz'[d]} side of the domain has to be \"pml\" or "
+                            "\"absorber\"")
         far = at + out * room
         ends[d, side] = (min, max)[side](ends.get((d, side), far), far)
         objects = [_further(o, d, side, at, 100.0 * room, p) for o in objects]
@@ -2549,11 +2683,19 @@ def build(spec: dict) -> Built:
     for s in spec["sources"]:
         if "box" in s:
             held = _incident_box(s, spec, others, d_lo, d_hi)
+            through = [called(i) for i, _ in enumerate(spec["objects"]) if any(
+                others[i][0][d] <= d_lo[d] or others[i][1][d] >= d_hi[d] for d in range(3))]
+            if fem and through:
+                raise SpecError('"solver": "fem" does not have a plane wave that passes '
+                                f'{", ".join(through)}: with it every object ends inside the domain. Or '
+                                'leave "solver" out, which solves this with FDTD')
             frame = em.Box.from_bounds(*(tuple(x * k) for x in held[:2]))
             first = [a for a in "xyz" if a != s["axis"]][0]
+            turn = ({name: v for name, v in _tilt(s).items() if name != "num_freqs"} if "angle" in s
+                    else {"pol_angle": 0.0 if s["polarization"] == first else np.pi / 2})
             sources.append(em.TFSF(center=frame.center, size=frame.size, source_time=pulse,
                                    injection_axis="xyz".index(s["axis"]), direction=s["direction"],
-                                   pol_angle=0.0 if s["polarization"] == first else np.pi / 2))
+                                   **turn))
         elif s["type"] == "plane_wave":
             w = "xyz".index(s["axis"])
             pos = center * k
@@ -2578,24 +2720,26 @@ def build(spec: dict) -> Built:
     for d, a in enumerate("xyz"):
         low, high = spec["boundaries"][a]
         turns = spec["boundaries"].get("phase", {}).get(a, 0.0) / 360.0
-        if tilted is not None and a == tilted["towards"]:
+        if tilted is not None and a == tilted["towards"] and low == "periodic":
             # the phase the wave has across the cell at the middle of the band, as Tidy3D
             # counts it
             turns = float(em.Boundary.bloch_from_source(
                 source=sources[0], domain_size=float(size[d] * k), axis=d,
-                medium=background).minus.bloch_vec)
+                medium=background if held is None else _medium(
+                    _entered(tilted, held, spec, others, d_lo, d_hi), spec, (f_lo, f_hi))
+            ).minus.bloch_vec)
         if turns:
             edges[a] = em.Boundary.bloch(bloch_vec=turns)
             notes.append(f"boundaries: the fields of two neighbouring cells along {a} differ in "
                          f"phase by {360.0 * turns:.5g} degrees, at every frequency")
         else:
-            layers = (_absorber_layers(tilted, a, f_lo, f0, notes) if "pml" in (low, high)
+            layers = (_absorber_layers(tilted, a, f_lo, f0, notes) if "pml" in (low, high) and held is None
                       else None)
             edges[a] = em.Boundary(minus=_boundary(low, layers), plus=_boundary(high, layers))
         if low == "periodic":
             cell[a] = (turns, float(size[d] * k) * 1e-6)
     boundary_spec = em.BoundarySpec(**edges)
-    if cell and any("pml" in spec["boundaries"][a] for a in "xyz"):
+    if cell and any(set(OPEN) & set(spec["boundaries"][a]) for a in "xyz"):
         # what the pulse excites well: the band and one standard deviation of its spectrum more
         starts = _order_starts(cell, float(np.sqrt(complex(background.eps_model(f0))).real),
                                f_lo - pulse.fwidth, f_hi + pulse.fwidth)
@@ -2606,7 +2750,7 @@ def build(spec: dict) -> Built:
                 starts, sorted(cell),
                 lambda f: (f"{f / FREQUENCY[unit]:.4g} {unit}" if in_hz
                            else f"a wavelength of {C0 / f / (k * 1e-6):.4g} {unit}")))
-    if tilted is not None:
+    if tilted is not None and held is None:
         w = "xyz".index(tilted["axis"])
         inside = [called(i) for i, o in enumerate(spec["objects"])
                   if bounds(o)[0][w] < tilted["position"] < bounds(o)[1][w]
@@ -2636,11 +2780,33 @@ def build(spec: dict) -> Built:
             feeds = _feeds(spec, others, d_lo, d_hi)
             for (d, side), (at, _) in feeds.items():
                 (parts_lo, parts_hi)[side][d] = at
+            endless = _endless(spec, others, d_lo, d_hi,
+                               spec["sources"][0]["axis"] if held is not None else None)
+            if endless is not None:
+                if feeds:
+                    raise SpecError(f"monitor {m['name']!r}: the far field over layers without end is not "
+                                    "available for a structure that the guide of a wave port feeds")
+                if fem:
+                    raise SpecError('"solver": "fem" does not have the far field over layers without end '
+                                    f"(monitor {m['name']!r}). Or leave \"solver\" out, which solves this "
+                                    "with FDTD")
+                surfaces, stack = _stack(spec, *endless, others, d_lo, d_hi)
+                parts_lo, parts_hi = _beside_layers(endless, surfaces, others, d_lo, d_hi)
             if held is not None:
                 # around the box of the wave; a layer that leaves the domain still does so
                 parts_lo, parts_hi = np.minimum(parts_lo, held[0]), np.maximum(parts_hi, held[1])
             record, faces = far_field_box(m["name"], np.sort(mf), spec, parts_lo, parts_hi,
                                           d_lo, d_hi, k, feeds=feeds)
+            if endless is not None:
+                record |= _over_layers(m["name"], endless[0], surfaces, stack, record, spec, (f_lo, f_hi),
+                                       k, notes, warnings)
+                for i in endless[1]:                   # the absorber goes on with the layer
+                    at, (o_lo, o_hi) = order.index(i), others[i]
+                    far = 2 * float(np.max(size))
+                    o_lo = np.where(o_lo < d_lo, np.minimum(o_lo, d_lo - far), o_lo)
+                    o_hi = np.where(o_hi > d_hi, np.maximum(o_hi, d_hi + far), o_hi)
+                    structures[at] = structures[at].updated_copy(
+                        geometry=em.Box.from_bounds(tuple(o_lo * k), tuple(o_hi * k)))
             if m.get("whole"):
                 if not record["walls"]:
                     raise SpecError(f'monitor {m["name"]!r}: "whole" is for a model with "pec" or '
@@ -2651,6 +2817,13 @@ def build(spec: dict) -> Built:
                 wave = spec["sources"][0]
                 record["wave"] = {"axis": wave["axis"], "direction": wave["direction"],
                                   "w_per_m2": WAVE_INTENSITY, "taken": f"{m['name']}__taken"}
+                if "angle" in wave:
+                    record["wave"] |= {"angle": wave["angle"], "towards": wave["towards"], "middle_hz": f0}
+                if endless is not None and any(e is not None and e.imag > 1e-9 * abs(e)
+                                               for e in record["layers"]["permittivity"][0]):
+                    record["wave"]["layers_absorb"] = True
+                    notes.append(f"monitor {m['name']!r}: the layers absorb power of the wave with and "
+                                 "without the objects, so there is no absorption cross-section")
                 frame = em.Box.from_bounds(*(tuple(0.5 * (a + b) * k) for a, b in zip(held[:2], held[2:])))
                 faces = [*faces, em.FluxMonitor(center=frame.center, size=frame.size, freqs=record["freqs"],
                                                 name=record["wave"]["taken"])]
@@ -2688,7 +2861,7 @@ def build(spec: dict) -> Built:
     # that would only add time steps.
     # what the solver is asked to hold over the whole band
     over_band = {key: [f_lo, f_hi] for key, wanted in (
-        (wideband.BAND, spec.get("loss") == "wideband"), (oblique.BAND, tilted is not None))
+        (wideband.BAND, spec.get("loss") == "wideband"), (oblique.BAND, tilted is not None and held is None))
         if wanted}
     conformal = spec["mesh"]["conformal"]
     if conformal:

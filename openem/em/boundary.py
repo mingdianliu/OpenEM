@@ -92,6 +92,12 @@ class BroadbandModeABCSpec(Component):
             raise ValueError("BroadbandModeABCSpec.frequency_range must rise")
 
 
+def _share(value) -> float:
+    if not (value := finite(value)) >= 0.0:
+        raise ValueError(f"must be 0 or more, got {value:g}")
+    return value
+
+
 def _band(value):
     return instance("BroadbandModeABCSpec")(value) if isinstance(value, Component) else positive(value)
 
@@ -137,7 +143,25 @@ class AbsorbingEdge(BoundaryEdge):
 
 
 @component
-class PML(AbsorbingEdge):
+class MatchedEdge(AbsorbingEdge):
+    """Layers in which the coordinate across them is stretched.
+
+    ``loss`` adds a real loss, electric and magnetic alike, that rises from 0 to this value in the last
+    layer. Its unit is that of ``sigma_max``: the speed of the wave over the size of the cell. The layers
+    end on metal, and a TM wave just below the cut-off of a guide can draw power from the two together and
+    grow slowly. A loss of 0.05 / ``num_layers`` (0.004 for 12, 0.0017 for 30) stops that in the exact
+    solution for a guide with 11, 17 and 34 cells to a wavelength; coarser grids and more layers would do
+    with less, 12 layers on a finer grid may need more (tests/test_guide_layers.py). What meets 12 layers
+    head on comes back no stronger, what meets them at 45 degrees does by 4, 9 and 16 dB on these grids.
+    30 layers with the loss reflect no more than 12 without it on any of the three, and far less than an
+    :class:`Absorber`, whose 40 layers send back -14 dB of what meets them at 56 degrees with 34 cells to a
+    wavelength. In a medium with a permeability the magnetic loss is smaller by that permeability."""
+
+    loss: float = entry(_share, 0.0)
+
+
+@component
+class PML(MatchedEdge):
     """A perfectly matched layer."""
 
     num_layers: int = entry(integer(1), 12)
@@ -147,7 +171,7 @@ class PML(AbsorbingEdge):
 
 
 @component
-class StablePML(AbsorbingEdge):
+class StablePML(MatchedEdge):
     """A perfectly matched layer with more cells and a frequency shift, for structures that make
     the usual one grow."""
 

@@ -234,14 +234,24 @@ def _far_fields(built, run_name: str, data, ports, saved: list, arrays: dict) ->
             if "wave" in record:
                 flow = data[record["wave"]["taken"]].flux
                 rows[-1]["cross_sections"] = farfield.cross_sections(
-                    pat, record["wave"], float(flow.sel(f=freq, method="nearest").values))
+                    pat, record["wave"], float(flow.sel(f=freq, method="nearest").values), freq)
         arrays[f"{key}_theta"] = np.degrees(patterns[0].theta)
         arrays[f"{key}_phi"] = np.degrees(patterns[0].phi)
         arrays[f"{key}_d"] = np.stack([p.directivity for p in patterns]).astype(np.float32)
         saved.append({"key": key, "run": run_name, "monitor": record["name"],
                       "type": "far_field", "summary": rows,
-                      "ground": [] if record.get("whole") else [
-                          ["xyz"[w[0]], w[2]] for w in record["walls"]]})
+                      "ground": ([] if record.get("whole") else [
+                          ["xyz"[w[0]], w[2]] for w in record["walls"]]) + _layers(record)})
+
+
+def _layers(record: dict) -> list:
+    """What a pattern over layers without end has to say of them in place of a wall: the axis across them,
+    with "pec" on a conductor, and "layers" where both sides or a dielectric one take a part."""
+    layers = record.get("layers")
+    if not layers:
+        return []
+    ends = [layers["permittivity"][0][i] for i in (0, -1)]
+    return [["xyz"[layers["axis"]], "pec" if None in ends else "layers"]]
 
 
 def _orders(md, key: str, arrays: dict, ports, run_name: str) -> dict:

@@ -385,8 +385,15 @@ def _conformal_table(sc: Scene, d: Dims) -> dict | None:
         "comp": cp.asarray(np.ascontiguousarray(conf.face_comp, dtype=np.int32)),
         "gain": _f32(conf.gains()),
         "prev": cp.zeros(conf.n_face, cp.float32),
+        "left": _left_of_h(sc, conf.face_comp, conf.face_cell),
         "launch": grid_1d(conf.n_face),
     }
+
+
+def _left_of_h(sc: Scene, comp: np.ndarray, cell: np.ndarray):
+    """:meth:`openem.model.Scene.left_of_h` on the device."""
+    left = sc.left_of_h(comp, cell)
+    return None if left is None else _f32(left)
 
 
 def _permeability_tables(sc: Scene, d: Dims) -> list[dict]:
@@ -496,7 +503,7 @@ def _surface_wide_tables(sc: Scene, d: Dims) -> tuple[dict | None, dict | None]:
     if loss.n_entry:
         am1, b, scale, total = loss.h_terms(sc.dt)
         faces = table(loss.cell, loss.comp, scale, am1, b, total)
-        faces["gain"] = _f32(loss.gains())
+        faces.update(gain=_f32(loss.gains()), left=_left_of_h(sc, loss.comp, loss.cell))
     if loss.n_edge and loss.wide:
         am1, step, now, scale, q = loss.edge_terms(sc.dt, sc.rim_eps())
         # for an edge "total" is the resistance within one step over its scale

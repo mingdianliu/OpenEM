@@ -78,6 +78,8 @@ class ColumnWave:
             ``component * n1 + cell``; None without dispersion.
         mix: The cells of the column that a dispersive medium fills only in part, with 0, 1, 2 for
             the components along u, v and the axis; None without any.
+        held: ``(3, n1)`` which components lie in a perfect conductor, where E is zero; None
+            without one.
         first: The edge of the column that is the edge ``box_lo[axis]`` of the grid.
         sheet: The edge of the column with the current.
         drive: ``(2, N+1)`` the current along u and v at the half steps (A/m).
@@ -94,6 +96,7 @@ class ColumnWave:
     first: int
     sheet: int
     drive: np.ndarray
+    held: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -1716,6 +1719,21 @@ class Scene:
     def any_conformal(self) -> bool:
         """Whether a conductor has a surface that does not follow the grid."""
         return self.conformal is not None and (self.conformal.n_edge + self.conformal.n_face) > 0
+
+    def left_of_h(self, comp: np.ndarray, cell: np.ndarray) -> np.ndarray | None:
+        """The part of H that the absorbers leave in a step at these components and cells (flat indices),
+        None in a scene without absorbers. What divides the change of H in a step by the part of a face
+        compares with this part of the H from before, or it would divide the loss too."""
+        slabs = [s for s in self.absorbers if s.magnetic]
+        if not slabs:
+            return None
+        at, left = np.unravel_index(cell, self.shape), np.ones(np.size(cell))
+        for s in slabs:
+            depth = at[s.axis] - s.g0
+            inside = (depth >= 0) & (depth < s.decay_int.size)
+            factor = np.where(comp[inside] == s.axis, s.decay_int[depth[inside]], s.decay_half[depth[inside]])
+            left[inside] *= factor
+        return left
 
     @property
     def any_permeability(self) -> bool:

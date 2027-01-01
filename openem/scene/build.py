@@ -48,9 +48,10 @@ def _check_pec_placement(pec, shape, srcs) -> None:
     - **An injection plane crossing PEC cells** (plane-wave or mode source): the injection on those
       cells is quietly swallowed by cb=0, and the reference implementation's behavior for such a
       placement has never been verified.
-    - **TFSF**: the PEC has to sit at least 2 cells inside the box. A PEC outside the box (the
-      scattered-field region) is physically wrong to begin with, since what it constrains should be
-      the total field and not the scattered field; a PEC touching the box faces or the box columns
+    - **TFSF**: the PEC has to sit at least 2 cells inside the box, or to be a layer across the whole
+      domain that the column of cells of the incident wave has as well. Any other PEC outside the
+      box (the scattered-field region) is physically wrong to begin with, since what it constrains
+      should be the total field and not the scattered field; a PEC touching the box faces or the box columns
       makes the ε uniformity check read values the mask had already scrubbed to 1.0 and pass
       silently.
     - **PermittivityMonitor**: the ε of masked cells has been refilled with 1.0, so reporting it
@@ -77,6 +78,8 @@ def _check_pec_placement(pec, shape, srcs) -> None:
             print(f"[openem] the injection plane {'xyz'[m.axis]}={m.plane_index} of a mode source crosses "
                   f"{n_hit} PEC cells; injection on PEC cells is ignored as E≡0")
     for t in srcs.tfsf_srcs:
+        if t.column is not None and t.column.held is not None:
+            continue                       # layers that its wave knows (sources._conductors_around)
         inside = _inside_tfsf_box(ii, jj, kk, t)
         if not bool(inside.all()):
             (ilo, jlo, klo), (ihi, jhi, khi) = t.box_lo, t.box_hi
@@ -88,6 +91,23 @@ def _check_pec_placement(pec, shape, srcs) -> None:
     # (nb.backend._perm_data) uses the pec_ex/ey/ez masks of the Scene to restore those cells to
     # tidy3d's convention, constants.pec_val = -1e8 (measured on the client: sampling ε on a PEC
     # cell always gives -1e8, with no intermediate value).
+
+
+def _check_layers_of_a_box(scene) -> None:
+    """Fail closed where a layer of conductor that a TFSF box stands in or on is more than a mask: cut by
+    its surface between two grid lines, or with a loss on it. The incoming wave knows neither."""
+    for t in scene.tfsf_sources:
+        if t.column is None or t.column.held is None:
+            continue
+        for table, names, what in (
+                (scene.conformal, ("edge_cell", "face_cell"), "does not lie on a grid line"),
+                (scene.surface_loss, ("cell", "edge_cell"), "has a finite conductivity")):
+            for name in names if table is not None else ():
+                if not _inside_tfsf_box(*unravel_cells(getattr(table, name), scene.shape), t).all():
+                    raise NotImplementedError(
+                        f"the surface of a conductor that the TFSF box stands in or on {what}: the "
+                        "incoming wave of the box knows perfect conductors with their surface on a "
+                        "line of the grid only")
 
 
 def _check_tensor_placement(tensor, shape, srcs) -> None:
@@ -328,7 +348,7 @@ def _build(sim: td.Simulation, magnetic_cells: list | None = None) -> Scene:
                                disp_any if mats.disp is plain.disp else None, magnets)
     srcs = sources.build(sim, grid,
                          sources.MediaTables(eps, sigma, disp_cells, disp_any, mats.disp,
-                                             mats.disp_mix),
+                                             mats.disp_mix, mats.pec),
                          skip=port_plan.skip_sources if port_plan is not None else frozenset(),
                          allow_empty=port_plan is not None and port_plan.drive is not None)
     if port_plan is not None:
@@ -344,8 +364,8 @@ def _build(sim: td.Simulation, magnetic_cells: list | None = None) -> Scene:
     # plane wave treat the absorber conductivity as material loss, and the whole field of Metalens
     # came out 81 times too large (measured 2026-09-07). The absorber is a boundary, not a medium,
     # and the source is supposed not to see it.
-    sigma = boundaries.fold_absorber_sigma(sim, grid, sigma)
-    tensor = boundaries.fold_absorber_tensor(sim, grid, mats.tensor)
+    sigma = boundaries.fold_absorber_sigma(sim, grid, sigma, eps, magnets)
+    tensor = boundaries.fold_absorber_tensor(sim, grid, mats.tensor, eps["ez"], magnets)
     mons = monitors.build(sim, grid)
     _check_placements(sim, grid, mats, srcs)
     one_way, pec = oneway.build(sim, grid, mats.pec, cut)
@@ -357,7 +377,7 @@ def _build(sim: td.Simulation, magnetic_cells: list | None = None) -> Scene:
     scene = Scene(
         grid=grid,
         dt=float(sim.dt),
-        absorbers=boundaries.absorber_slabs(sim, grid),
+        absorbers=boundaries.absorber_slabs(sim, grid, eps["ez"], magnets),
         num_time_steps=int(sim.num_time_steps),
         shutoff=float(sim.shutoff),
         symmetry=tuple(int(v) for v in sim.symmetry),
@@ -398,6 +418,7 @@ def _build(sim: td.Simulation, magnetic_cells: list | None = None) -> Scene:
         box_flux_monitors=mons.box_flux,
         mode_monitors=mons.mode,
     )
+    _check_layers_of_a_box(scene)
     permeability.check(sim, scene)
     if scene.tilt is not None:
         tilted.check(scene)

@@ -202,12 +202,13 @@ def _plans(sim, samples: _Samples, freqs) -> list:
 
 @dataclass
 class _Wave:
-    """A plane wave: unit vectors, and per frequency its field (V/um) at the centre of the domain."""
+    """A plane wave: per frequency the unit vectors along its way and its electric field, and the field
+    (V/um) at the centre of the domain."""
 
     source: object
     index: float
-    direction: np.ndarray
-    polarization: np.ndarray
+    direction: dict
+    polarization: dict
     strength: dict
 
     def outside(self, points) -> np.ndarray:
@@ -220,10 +221,23 @@ class _Wave:
 
     def fields(self, points, centre, freq: float) -> np.ndarray:
         """The six components of the wave at points in um, ``(n, 6)``."""
-        k = 2 * np.pi * freq * self.index / C_0 * self.direction
+        direction, polarization = self.direction[freq], self.polarization[freq]
+        k = 2 * np.pi * freq * self.index / C_0 * direction
         phase = self.strength[freq] * np.exp(1j * (points - centre) @ k)
-        magnetic = np.cross(self.direction, self.polarization) * self.index / ETA_0
-        return phase[:, None] * np.concatenate([self.polarization, magnetic])
+        magnetic = np.cross(direction, polarization) * self.index / ETA_0
+        return phase[:, None] * np.concatenate([polarization, magnetic])
+
+
+def _at(src, freq: float):
+    """The source with the angle it has at ``freq``. With ``FixedInPlaneKSpec`` the wave vector across its
+    axis stays as it is at ``freq0``, so the sine of the angle goes as 1 / freq."""
+    if not src.angle_theta or not isinstance(src.angular_spec, FixedInPlaneKSpec):
+        return src
+    sine = math.sin(src.angle_theta) * src.source_time.freq0 / freq
+    if abs(sine) >= 1:
+        raise ValueError(f"the tilted wave of the source does not travel at {freq:.6g} Hz: its wave vector "
+                         "across the axis, the one it has at freq0, is longer than that of any wave there")
+    return src.updated_copy(angle_theta=math.asin(sine))
 
 
 def _wave(sim, freqs) -> _Wave:
@@ -243,14 +257,12 @@ def _wave(sim, freqs) -> _Wave:
         raise NotImplementedError("openem.fem sends a plane wave through a medium without loss and "
                                   "dispersion only")
     index = math.sqrt(eps[0].real)
-    direction, polarization = waves.travel(src), waves.polarization(src)
-    if src.angle_theta and isinstance(src.angular_spec, FixedInPlaneKSpec) and any(
-            abs(f / src.source_time.freq0 - 1) > 1e-9 for f in freqs):
-        raise NotImplementedError("a tilted plane wave with FixedInPlaneKSpec changes its angle with the "
-                                  "frequency: give it angular_spec=FixedAngleSpec(), or solve at its freq0")
+    turned = {f: _at(src, float(f)) for f in freqs}
+    direction = {f: waves.travel(s) for f, s in turned.items()}
+    polarization = {f: waves.polarization(s) for f, s in turned.items()}
     for a, sign in enumerate(sim.symmetry):
-        across = abs(polarization[a])
-        if sign and (abs(direction[a]) > 1e-9 or abs(across - (sign < 0)) > 1e-9):
+        if sign and any(abs(direction[f][a]) > 1e-9 or abs(abs(polarization[f][a]) - (sign < 0)) > 1e-9
+                        for f in freqs):
             raise ValueError(f"the plane wave does not have the symmetry {sign} along {'xyz'[a]}")
     # the strength of the sources of OpenEM: a TFSF carries 1 W/um^2 along its axis, a PlaneWave 1 W
     # through the plane of the grid that it crosses, with its absorbing cells; the phase is zero at the
@@ -259,7 +271,7 @@ def _wave(sim, freqs) -> _Wave:
     start = np.array(src.center, dtype=np.float64)
     if isinstance(src, TFSF):
         start[axis] = src.bounds[0 if src.direction == "+" else 1][axis]
-        power = 1.0 / abs(direction[axis])
+        power = 1.0
     else:
         b, c = (a for a in range(3) if a != axis)
         low, high = _edges(sim)
@@ -267,12 +279,12 @@ def _wave(sim, freqs) -> _Wave:
             raise NotImplementedError("openem.fem takes a PlaneWave only over the whole domain: give it an "
                                       "infinite size across its axis, or use a TFSF")
         lines = sim.grid.boundaries.to_list
-        power = 1.0 / (np.ptp(lines[b]) * np.ptp(lines[c])) / abs(direction[axis])
+        power = 1.0 / (np.ptp(lines[b]) * np.ptp(lines[c]))
     start = np.where(np.isfinite(start), start, sim.center)
-    amplitude = math.sqrt(2 * ETA_0 * power / index)
-    away = (np.array(sim.center) - start) @ direction
+    away = np.array(sim.center) - start
     return _Wave(src, index, direction, polarization, {
-        f: amplitude * np.exp(2j * np.pi * f * index / C_0 * away) for f in freqs})
+        f: math.sqrt(2 * ETA_0 * power / index / abs(way[axis]))
+        * np.exp(2j * np.pi * f * index / C_0 * (away @ way)) for f, way in direction.items()})
 
 
 # --- running -------------------------------------------------------------------------------------
@@ -659,7 +671,8 @@ def run(sim, ports=None, freqs=None, drive=None, *, feeds: dict | None = None, d
                 fields[f] = fields_of(found, f)
         else:
             strength = wave.strength[f]
-            incident = equations.PlaneWave(wave.direction, wave.polarization * strength * m.unit, wave.index)
+            incident = equations.PlaneWave(wave.direction[f], wave.polarization[f] * strength * m.unit,
+                                           wave.index)
             around = (_permittivity(sim.medium, sim), lambda f: 1.0)
             values = fields_of(problem.scattered(f, [incident], around), f)
             values[0, inner] += wave.fields(every[inner], centre, f)

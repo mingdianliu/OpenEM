@@ -60,7 +60,7 @@ class Report:
         if same:
             parts.append(f"**{CONVERTED.capitalize()}**\n\n" + ", ".join(same))
         if self.remarks:
-            parts.append("**Notes**\n\n" + "\n".join(f"- {one(r)}" for r in self.remarks))
+            parts.append("**Notes**\n\n" + "\n".join(f"- {one(r, 800)}" for r in self.remarks))
         return "\n\n".join(parts)
 
     def __str__(self) -> str:

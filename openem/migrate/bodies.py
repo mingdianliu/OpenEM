@@ -386,6 +386,10 @@ class Cells:
         size = high - low
         if abs(whole - np.prod(size)) <= EQUAL * np.prod(size):
             return {"shape": "box", "center": ((low + high) / 2).tolist(), "size": size.tolist()}, held
+        beside = self._cut_out(i, held, low, high)           # a box that bodies on its faces take a part of
+        if beside and abs(whole + self.volume(beside) - np.prod(size)) <= EQUAL * np.prod(size):
+            middle = (low + high) / 2
+            return {"shape": "box", "center": middle.tolist(), "size": size.tolist()}, held | beside
         r = float(size.mean() / 2)
         if np.ptp(size) < near and abs(whole - 4 / 3 * np.pi * r**3) <= EQUAL * whole:
             middle = (low + high) / 2
@@ -399,6 +403,17 @@ class Cells:
             if found:
                 return found
         return None, set()
+
+    def _cut_out(self, i, held, low, high) -> set:
+        """The other cells inside a box whose own boxes are smaller, so that they can be drawn after it."""
+        found = set()
+        for j in range(len(self.shape.domains)):
+            if j != i and j not in held:
+                lo, hi = self.box(j)
+                if np.all(lo >= low - self.tol) and np.all(hi <= high + self.tol) and np.prod(hi - lo) < (
+                        1 - EQUAL) * np.prod(high - low):
+                    found.add(j)
+        return found
 
     def _prism(self, i, outer, held, axis, low, high, whole) -> tuple | None:
         shape, near, ends = self.shape, self.tol, {0: [], 1: []}

@@ -165,7 +165,7 @@ openem/
 │   ├── hfss_design.py     HFSS 设计的记录，下面两种读法都填它
 │   ├── script.py、pyaedt.py   按语法树读 PyAEDT 脚本，只认识列出来的操作，不执行
 │   ├── layout.py          脚本用 PyEDB 一层一层画的电路板
-│   ├── aedt.py            读 HFSS 保存的工程文件（.aedt）
+│   ├── aedt.py            读 HFSS 保存的工程文件（.aedt、.aedtz）
 │   ├── solids.py          用 Gmsh 做实体的布尔运算，读 STEP 文件；用到时才加载
 │   ├── mesh_file.py       从 COMSOL 导出的网格（.mphtxt）还原几何，不需要 Gmsh
 │   ├── bodies.py          实体 → 描述里的长方体、圆柱、球、多边形或三角网格

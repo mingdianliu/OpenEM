@@ -667,6 +667,31 @@ def test_a_sphere_in_a_plane_wave(medium, eps, symmetry, recwarn):
     assert float(data["scattered"].flux[0]) == pytest.approx(exact, rel=0.02)
 
 
+def test_a_wave_at_an_angle_turns_with_the_frequency():
+    """A conducting sphere in a description with a tilted wave, whose wave vector across the axis is the same
+    at all frequencies: at each of them it travels where :func:`openem.farfield.arrival` says, and there and
+    back the sphere scatters what its series says."""
+    from test_scattering import mie
+
+    from openem import farfield, spec
+    _gmsh()
+    d = {"unit": "mm", "solver": "fem", "frequency": {"min": 8, "max": 12, "points": 3},
+         "objects": [{"name": "ball", "shape": "sphere", "center": [1, 2, 3], "radius": 5,
+                      "material": "pec"}],
+         "sources": [{"type": "plane_wave", "axis": "x", "direction": "-", "polarization": "y", "box": "auto",
+                      "angle": 30, "towards": "y"}],
+         "monitors": [{"name": "far", "type": "far_field", "frequencies": [8, 10, 12]}], "mesh": {"order": 3}}
+    built = spec.build(d)
+    data, (record,) = fem.run(built), built.far_fields
+    for pat, freq in zip(farfield.from_data(data, record), record["freqs"]):
+        got = farfield.cross_sections(pat, record["wave"], freq=freq)
+        k = 2 * np.pi * freq / farfield.C0
+        for name in ("scattering_m2", "radar_back_m2", "radar_forward_m2"):
+            assert got[name] == pytest.approx(mie(k * 5e-3)[name] / k ** 2, rel=0.03), (freq, name)
+    way = [farfield.arrival(record["wave"], f)[0][1] for f in record["freqs"]]
+    assert way == pytest.approx([0.5 * 10 / f for f in (8, 10, 12)])
+
+
 # --- descriptions ---------------------------------------------------------------------------------
 
 def _plates(**more):

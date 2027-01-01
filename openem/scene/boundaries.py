@@ -282,51 +282,76 @@ def _absorber_loss(sim: td.Simulation, grid: Grid):
             "H_across": loss(centre - 0.5), "H_along": loss(edge)}
 
 
-def fold_absorber_sigma(sim: td.Simulation, grid: Grid, sigma: dict) -> dict:
-    """Add the electric loss of the ``Absorber`` layers (:func:`_absorber_loss`) to the conductivity
-    arrays of the three E components, in S/m, and return the same dict.
+def _matched_loss(sim: td.Simulation, grid: Grid, eps_normal: np.ndarray, magnets=None):
+    """The same for the ``loss`` of a perfectly matched layer (:class:`openem.em.PML`): the loss per time
+    step rises linearly to ``loss * speed * dt / dl``, for E and for H at their own places. In a medium
+    both decay alike, so that nothing is reflected where it sets in."""
+    for ax, side, params, dl in _faces(sim, grid, "psi"):
+        if not (top := getattr(_boundary(sim, ax, side), "loss", 0.0)):
+            continue
+        n = int(params.num_layers)
+        top *= _speed(eps_normal, grid, ax, side, n, magnets) * cpml.C_0 * float(sim.dt) / dl
+        edge = np.arange(n, dtype=np.float64) if side == "hi" else np.arange(n, 0.0, -1.0)
+        centre = edge + (0.5 if side == "hi" else -0.5)
+        yield ax, 0 if side == "lo" else grid.axes[ax].n - n, {
+            "E_across": top * edge / n, "E_along": top * centre / n,
+            "H_across": top * centre / n, "H_along": top * edge / n}
+
+
+def fold_absorber_sigma(sim: td.Simulation, grid: Grid, sigma: dict, eps: dict, magnets=None) -> dict:
+    """Add the electric loss of the layers (:func:`_absorber_loss`, :func:`_matched_loss`) to the
+    conductivity arrays of the three E components, in S/m, and return the same dict.
 
     As a conductivity it goes through the update coefficients of every cell with the permittivity
     of that cell, and through the implicit coupling in cells with poles, so it is stable everywhere.
     """
-    for ax, g0, loss in _absorber_loss(sim, grid):
-        n = loss["E_along"].size
-        shape = [1, 1, 1]
-        shape[ax] = n
-        sl = [slice(None)] * 3
-        sl[ax] = slice(g0, g0 + n)
-        for c, key in enumerate(E_KEYS):
-            if sigma[key] is None:
-                sigma[key] = np.zeros(grid.shape, dtype=np.float64)
-            part = loss["E_along" if c == ax else "E_across"]
-            sigma[key][tuple(sl)] += part.reshape(shape) * cpml.EPSILON_0 / float(sim.dt)
+    for losses, matched in ((_absorber_loss(sim, grid), False),
+                            (_matched_loss(sim, grid, eps["ez"], magnets), True)):
+        for ax, g0, loss in losses:
+            n = loss["E_along"].size
+            shape = [1, 1, 1]
+            shape[ax] = n
+            sl = [slice(None)] * 3
+            sl[ax] = slice(g0, g0 + n)
+            for c, key in enumerate(E_KEYS):
+                if sigma[key] is None:
+                    sigma[key] = np.zeros(grid.shape, dtype=np.float64)
+                part = loss["E_along" if c == ax else "E_across"].reshape(shape)
+                if matched:
+                    part = part * eps[key][tuple(sl)]
+                sigma[key][tuple(sl)] += part * cpml.EPSILON_0 / float(sim.dt)
     return sigma
 
 
-def fold_absorber_tensor(sim: td.Simulation, grid: Grid, tensor: TensorEps | None) -> TensorEps | None:
-    """The cells of fully anisotropic media with the electric loss of the ``Absorber`` layers they
-    lie in: the same in every direction, so it goes on the diagonal of the conductivity."""
+def fold_absorber_tensor(sim: td.Simulation, grid: Grid, tensor: TensorEps | None, eps_normal: np.ndarray,
+                         magnets=None) -> TensorEps | None:
+    """The cells of fully anisotropic media with the electric loss of the layers they lie in: for
+    ``Absorber`` the same in every direction, so it goes on the diagonal of the conductivity, for a
+    matched layer in the proportions of the permittivity."""
     if tensor is None or not tensor.n_entry:
         return tensor
-    at, extra = unravel_cells(tensor.cell, grid.shape), np.zeros(tensor.n_entry)
-    for ax, g0, loss in _absorber_loss(sim, grid):
-        layer = at[ax] - g0
-        inside = (layer >= 0) & (layer < loss["E_along"].size)
-        layer = layer[inside]
-        extra[inside] += np.where(tensor.comp[inside] == ax, loss["E_along"][layer],
-                                  loss["E_across"][layer])
-    if not extra.any():
-        return tensor
-    return replace(tensor, sigma=tensor.sigma + (extra * cpml.EPSILON_0 / float(sim.dt))[:, None, None]
-                   * np.eye(3))
+    at, added = unravel_cells(tensor.cell, grid.shape), np.zeros_like(tensor.sigma)
+    for losses, like in ((_absorber_loss(sim, grid), np.eye(3)),
+                         (_matched_loss(sim, grid, eps_normal, magnets), tensor.eps)):
+        extra = np.zeros(tensor.n_entry)
+        for ax, g0, loss in losses:
+            layer = at[ax] - g0
+            inside = (layer >= 0) & (layer < loss["E_along"].size)
+            layer = layer[inside]
+            extra[inside] += np.where(tensor.comp[inside] == ax, loss["E_along"][layer],
+                                      loss["E_across"][layer])
+        added += (extra * cpml.EPSILON_0 / float(sim.dt))[:, None, None] * like
+    return replace(tensor, sigma=tensor.sigma + added) if added.any() else tensor
 
 
-def absorber_slabs(sim: td.Simulation, grid: Grid) -> list[AbsorberSlab]:
-    """The magnetic loss of the ``Absorber`` layers (:func:`_absorber_loss`) as the factor that H
-    is multiplied by in every step."""
+def absorber_slabs(sim: td.Simulation, grid: Grid, eps_normal: np.ndarray,
+                   magnets=None) -> list[AbsorberSlab]:
+    """The magnetic loss of the layers (:func:`_absorber_loss`, :func:`_matched_loss`) as the factor
+    that H is multiplied by in every step."""
     return [AbsorberSlab(axis=ax, g0=g0, decay_int=np.exp(-loss["H_along"]),
                          decay_half=np.exp(-loss["H_across"]), magnetic=True)
-            for ax, g0, loss in _absorber_loss(sim, grid)]
+            for losses in (_absorber_loss(sim, grid), _matched_loss(sim, grid, eps_normal, magnets))
+            for ax, g0, loss in losses]
 
 
 #: The CFS alpha coefficient injected into the psi recursion when the PML band contains cells with
@@ -413,6 +438,15 @@ def _cfs_coeffs(params: cpml.PMLParams, dl: float, side: str, dt: float,
     return cpml.PMLCoeffs(**out)  # type: ignore[arg-type]
 
 
+def _speed(eps_normal: np.ndarray, grid: Grid, ax: int, side: str, n_layers: int, magnets=None) -> float:
+    """The mean speed of the wave in the layers over that in vacuum (:func:`_avg_speed`), in media with a
+    permeability too."""
+    speed = _avg_speed(eps_normal, ax, side, n_layers)
+    if magnets is not None and n_layers:
+        speed /= np.sqrt(_mean_mu(magnets, grid.shape, ax, side, n_layers))
+    return speed
+
+
 def build_pml(
     sim: td.Simulation, grid: Grid, eps_normal: np.ndarray,
     poled: np.ndarray | None = None, magnets=None,
@@ -435,9 +469,7 @@ def build_pml(
     pml: dict[tuple[int, str], cpml.PMLCoeffs] = {}
     omega = _source_omega(sim)
     for ax, side, params, dl in _faces(sim, grid, "psi"):
-        speed = _avg_speed(eps_normal, ax, side, params.num_layers)
-        if magnets is not None and params.num_layers:
-            speed /= np.sqrt(_mean_mu(magnets, grid.shape, ax, side, params.num_layers))
+        speed = _speed(eps_normal, grid, ax, side, params.num_layers, magnets)
         acoef = _pml_disp_alpha()
         if omega is not None:                                      # PML_DISP_ALPHA_MOST, in units of acoef
             acoef = min(acoef, PML_DISP_ALPHA_MOST * omega * dl / (cpml.C_0 * speed))

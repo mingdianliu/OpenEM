@@ -161,10 +161,10 @@ The pieces behind the page also work on their own from Python:
   COMSOL model saved as "Model File for Java" into a description: bodies, materials, walls, ports and
   frequencies, with a report on what became of every feature. A feature that it cannot take over is an
   error, not a silent omission. So far it reads models with ports, periodic cells lit by a plane wave, a plane
-  wave that falls on a body, and studies for eigenfrequencies, in three dimensions, in a plane (one cell deep)
-  or drawn in a plane and turned around an axis (a quarter of the turned body). That is 52 of the 181 public RF
-  and wave optics models as a whole (five of them, whose files give no frequencies, need `--band`); finding
-  faces needs `pip install gmsh`. Bodies that the file does not hold (imported ones, parts of a library) or
+  wave that falls on a body, also on or in layers without end, and studies for eigenfrequencies, in three
+  dimensions, in a plane (one cell deep) or drawn in a plane and turned around an axis (a quarter of the turned
+  body). That is 54 of the 181 public RF and wave optics models as a whole (five of them, whose files give no
+  frequencies, need `--band`); finding faces needs `pip install gmsh`. Bodies that the file does not hold (imported ones, parts of a library) or
   that the importer does not draw (a helix, a sweep) come from STEP files: `--shape imp1=body.step` for what one
   feature leaves, `--geometry all.step` for the whole finished geometry. COMSOL writes STEP files with its CAD
   Import Module, its Design Module or a LiveLink for a CAD program. Without those, `--geometry mesh.mphtxt` takes
@@ -176,10 +176,11 @@ The pieces behind the page also work on their own from Python:
   a description with its bodies, sheets, lumped and wave ports, boundary conditions, setups and sweeps, for driven
   and eigenmode solutions. A layout that the script draws layer by layer with PyEDB comes along, with the ports
   between its layers. The script is read and never run. Parts from 3D components, imported CAD files or an
-  existing project are not in a script. A project file, `python -m openem.migrate project.aedt`, is read as far as
-  its bodies are drawn in one step, or moved, turned and mirrored after it, and its conditions lie on whole bodies
-  and sheets; united, subtracted and copied bodies are refused. This second reader has not been tried on a file
-  saved by HFSS yet, only on files written for its tests. The page of `openem serve` takes both kinds of files.
+  existing project are not in a script. A project file, `python -m openem.migrate project.aedt` or `.aedtz`, comes
+  with its variables, its materials, bodies that were united, subtracted, copied, moved or swept, and the faces on
+  which its ports and conditions lie. Imported bodies, 3D components, lines with arcs or splines and finite arrays
+  are refused, and so are designs that are not solved here, such as SBR+ or Q3D. The page of `openem serve` takes
+  scripts and `.aedt` files.
 - **Resonances** (`openem.resonance`, or `"resonances": {}` in a description): frequency and quality factor of
   everything that rings in a band (the eigenmodes), in cavities, filters, photonic crystals, periodic cells and
   ring resonators.
@@ -188,11 +189,13 @@ The pieces behind the page also work on their own from Python:
   cells that differ by at most a factor of 1.4, and grid lines placed around the edges of thin
   conducting sheets so that a strip acts as wide as it is drawn.
 - **Far field** (`openem.farfield`): radiation pattern, directivity, gain and radiation efficiency
-  from the field on a box around the structure, with image theory for a ground plane. For a structure on
-  a transparent substrate, `farfield.over_substrate` gives the field that goes out into either side.
+  from the field on a box around the structure, with image theory for a ground plane. For a structure in
+  or on layers without end across any axis (substrates, films, a conductor, with or without a loss) it is
+  the field in the half spaces on their two sides, in a description as well (`farfield.over_layers`).
 - **Scattering** in a description: a plane wave that fills a box around an object, which leaves the scattered
   field alone outside it, and from the far field the radar cross-section in every direction and the
-  scattering, absorption and extinction cross-sections. The background may be any lossless medium.
+  scattering, absorption and extinction cross-sections. The background may be any lossless medium. The
+  wave may arrive at an angle, and the box may stand in layers: a substrate, a film or a conducting ground.
 - **Power absorbed in tissue** (`openem.sar`): the power per volume that a lossy body takes from the field, and
   the specific absorption rate averaged over a cube of a given mass, such as 1 g or 10 g. At the surface of
   a body the rule is simpler than that of IEC/IEEE 62704-1; the module says how.
@@ -262,11 +265,11 @@ quietly substituting something else.
 
 **Optical examples, with the results of Tidy3D's solver as the reference.**
 
-- **121 notebooks** from the Tidy3D example library, each run end to end and compared number by number
-  and figure by figure with the reference output: **85 agree**, **16 agree within a wider band**, and
+- **123 notebooks** from the Tidy3D example library, each run end to end and compared number by number
+  and figure by figure with the reference output: **87 agree**, **16 agree within a wider band**, and
   **20 differ only in the trajectory** a non-convex optimizer walks (forward results and the first-step
   gradient still line up). The per-notebook table, with the actual numbers, is in
-  [`docs/validation.md`](docs/validation.md); 18 further notebooks are held back and the reasons are
+  [`docs/validation.md`](docs/validation.md); 16 further notebooks are held back and the reasons are
   listed there too.
 - **23 golden simulations** (`tools/golden.py`) compared **bit for bit** against the baseline. Only the
   flux-objective gradient carries a tolerance, for the reason under Limitations.
@@ -577,9 +580,12 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   end on metal, and together they act on such a wave as a negative resistance. The exact solution for a guide
   with such layers grows at the rate of the solver, some 0.1 to 1 % per period and faster the closer the wave is
   held to the layers, so neither a shorter time step nor double precision changes it. 30 layers or a `StablePML`
-  slow it down, and `Absorber`, whose layers have a real loss, stops it but sends more of a wave back that
-  arrives at a slant. A run that ends soon after its pulse hardly sees it; where the energy does rise again,
-  the run says so.
+  slow it down. A little real loss in the layers stops it: `em.PML(num_layers=30, loss=0.0017)`, which is also
+  what "absorber" means in a description. They reflect less than the usual 12 layers up to 34 cells to a
+  wavelength. In 12 layers it takes `loss=0.004`, and waves at 45 degrees come back 4 to 16 dB stronger.
+  `Absorber` stops the growth as well, but on such fine grids it sends back much of what does not meet it head
+  on, as in a guide near its cut-off. A run that ends soon after its pulse hardly sees the growth; where the
+  energy does rise again, the run says so.
 - **An absorbing plane gives way to a guide that changes in front of it.** `ModeABCBoundary` and
   `InternalAbsorber`, and the wave ports that end in one, could give power to waves below their cut-off where
   the conductors are not the same all along the guide: a horn, a step, a round wall made of triangles. The
@@ -620,8 +626,8 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 | [`docs/chat.md`](docs/chat.md) | the chat interface of `openem serve`, the simulation description format, lumped ports, the mesher, OpenEM's own subpixel averaging, running without a GPU and sharing one machine behind a site's sign-in |
 | [`docs/finite_elements.md`](docs/finite_elements.md) | the finite element solver `openem.fem`: when to use it, how, what it supports and how it works |
 | [`docs/architecture.md`](docs/architecture.md) | directory tree, one line per module, and the import boundaries the tests lock down |
-| [`docs/validation.md`](docs/validation.md) | the 121-notebook comparison, one row per notebook |
-| [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 5,864 paired numbers and 1,095 figures, one page and one JSON file per notebook |
+| [`docs/validation.md`](docs/validation.md) | the 123-notebook comparison, one row per notebook |
+| [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 5,870 paired numbers and 1,112 figures, one page and one JSON file per notebook |
 | [`docs/performance.md`](docs/performance.md) | the time of every example beside that of Tidy3D, and the time of complete runs |
 | [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 42 runs of periodic cells (plane waves at an angle, phased-array cells, diffraction orders) against formulas, a row of cells and openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D; models of 198 structures from the public pages of COMSOL and HFSS, 194 of them compared with the pages so far |
 | [`evaluation/README.md`](evaluation/README.md) | the assistant of the chat interface measured on 30 tasks with two language models |

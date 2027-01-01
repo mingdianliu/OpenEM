@@ -84,6 +84,56 @@ def test_a_sphere_scatters_what_the_exact_series_says(material, outside, off):
     assert got["radar_largest_m2"] >= max(got["radar_back_m2"], got["radar_forward_m2"])
 
 
+@pytest.mark.parametrize("polarization", ["y", "z"])
+def test_a_wave_at_an_angle_finds_the_same_sphere(polarization):
+    """A sphere looks the same from everywhere: at 40 degrees from the axis it scatters what the series
+    says, and the strongest and the weakest direction turn with the wave."""
+    built = spec.build(ball("pec", angle=40.0, towards="y", polarization=polarization))
+    got = cross_sections(built)
+    k = 2 * np.pi * 1e10 / C0
+    want = {name: value / k ** 2 for name, value in mie(k * 5e-3).items()}
+    for name in ("scattering_m2", "radar_back_m2", "radar_forward_m2"):
+        assert got[name] == pytest.approx(want[name], abs=0.07 * max(want[name], 0.3 * want["scattering_m2"]))
+    assert abs(got["absorption_m2"]) < 1e-4 * got["scattering_m2"]
+    way, intensity = farfield.arrival(built.far_fields[0]["wave"], 1e10)
+    assert way == pytest.approx([-np.cos(np.radians(40)), np.sin(np.radians(40)), 0], abs=1e-9)
+    assert intensity == pytest.approx(spec.WAVE_INTENSITY / np.cos(np.radians(40)))
+    low, _ = farfield.arrival(built.far_fields[0]["wave"], 9.9e9)
+    assert low[1] == pytest.approx(np.sin(np.radians(40)) * 10 / 9.9)
+
+
+@pytest.mark.parametrize("ground", ["pec", {"permittivity": 4.0, "conductivity": 0.3}])
+def test_layers_alone_scatter_nothing(ground):
+    """A description with nothing but layers: the box holds the wave with all that the layers send back
+    and let through, on the grid that the description makes, and outside the box there is nothing."""
+    d = ball("pec", axis="z", direction="-", polarization="x", angle=35.0, towards="x")
+    d["domain"] = {"center": [0, 0, 0], "size": [50, 44, 40]}
+    d["objects"] = [{"name": "ground", "shape": "box", "center": [0, 0, -30], "size": [90, 90, 50],
+                     "material": ground},
+                    {"name": "coating", "shape": "box", "center": [0, 0, -2], "size": [90, 90, 6],
+                     "material": {"permittivity": 2.5}}]
+    d["monitors"] = [{"name": "above", "type": "flux", "center": [0, 0, 16], "size": [40, 40, 0]},
+                     {"name": "inside", "type": "flux", "center": [0, 0, 4], "size": [6, 6, 0]}]
+    d["mesh"] = {"cells_per_wavelength": 12, "max_step": {"coating": [1.1, 1.6, 2.0]}}
+    built = spec.build(d)
+    cells = [np.diff(x) for x in built.sim.grid.boundaries.to_list]
+    data = openem.run(built.sim, verbose=False)
+    through = {name: np.abs(np.asarray(data[name].flux)).max() for name in ("above", "inside")}
+    print(through, [round(float(c.max() / c.min()), 2) for c in cells])
+    share = 1.0 if ground == "pec" else through["inside"] / (36e-6 * spec.WAVE_INTENSITY)
+    assert through["above"] < 1e-9 * 1600e-6 * spec.WAVE_INTENSITY and 0.3 < share <= 1.0
+
+
+def test_finite_elements_take_no_layer_that_the_wave_passes():
+    """Theirs is the wave of a uniform medium, which a layer without end does not leave as it is."""
+    d = ball("pec", axis="z", direction="-", polarization="x", angle=35.0, towards="x")
+    d |= {"solver": "fem", "mesh": {"order": 2}, "domain": {"center": [0, 0, 0], "size": [50, 44, 40]}}
+    d["objects"].append({"name": "ground", "shape": "box", "center": [0, 0, -30], "size": [90, 90, 50],
+                         "material": {"permittivity": 2.25}})
+    with pytest.raises(spec.SpecError, match='"fem" does not have a plane wave that passes.*ground'):
+        spec.build(d)
+
+
 def test_the_box_lies_between_the_objects_and_the_absorber():
     built = spec.build(ball("pec"))
     source, = built.sim.sources
@@ -99,13 +149,17 @@ def test_the_box_lies_between_the_objects_and_the_absorber():
 
 def test_a_layer_goes_through_the_box_and_a_body_does_not():
     """A particle on a substrate without end: the box is around the particle and holds the faces of the
-    substrate across the wave. The far field of something without end is refused."""
+    substrate across the wave. The far field is that beside the sheet; a sheet that ends in the absorber has
+    none."""
     d = ball({"permittivity": 4.0}, axis="z", polarization="x")
     d["domain"] = {"center": [0, 0, 5], "size": [40, 40, 50]}
     d["objects"].append({"name": "sheet", "shape": "box", "center": [0, 0, -4], "size": [100, 100, 4],
                          "material": {"permittivity": 2.0}})
-    with pytest.raises(spec.SpecError, match="no air between the objects and the absorber"):
+    assert np.allclose(spec.build(d).far_fields[0]["layers"]["edges"], [-6e3, -2e3])
+    d["objects"][-1]["size"] = [40, 40, 4]
+    with pytest.raises(spec.SpecError, match="no air between the objects and the absorber|goes? through"):
         spec.build(d)
+    d["objects"][-1]["size"] = [100, 100, 4]
     d["monitors"] = []
     low, high = (np.asarray(b) * 1e-3 for b in spec.build(d).sim.sources[0].bounds)
     assert low[2] < -6 and high[2] > 8 and low[0] > -20 and high[0] < 20
@@ -124,7 +178,7 @@ def test_a_rod_without_end_takes_a_box_without_end():
 
 @pytest.mark.parametrize("change, message", [
     ({"position": 3.0}, 'takes either "position"'),
-    ({"angle": 20.0, "towards": "y"}, "runs along its axis"),
+    ({"angle": 20.0}, 'needs "towards"'),
     ({"box": {"center": [1, 2, 3], "size": [9, 20, 20]}}, "has to hold the objects"),
     ({"box": {"center": [1, 2, 3], "size": [200, 20, 20]}}, "has to hold the objects"),
     ({"box": {"center": [1, 2, 3], "size": [39.8, 20, 20]}}, "lines between the objects"),

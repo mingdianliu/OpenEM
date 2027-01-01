@@ -65,7 +65,7 @@ def refuse_unsupported(sc: Scene) -> None:
         (bool(sc.dipoles or sc.sources or sc.tfsf_sources or len(sc.mode_sources) != 1),
          "other sources"),
         (sc.any_bloch, "Bloch boundaries (use periodic ones: the angle is in the time)"),
-        (bool(sc.absorbers), "absorber boundaries (use PML)"),
+        (bool(sc.absorbers), "absorber boundaries or a PML with a loss (use a PML without)"),
         (sc.any_tensor, "fully anisotropic media"),
         (sc.any_modulation, "media that change in time"),
         (sc.any_nonlinear, "nonlinear media"),

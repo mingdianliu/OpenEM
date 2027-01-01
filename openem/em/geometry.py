@@ -346,7 +346,17 @@ class PolySlab(Geometry):
         within = (np.ones(w.shape, dtype=bool) if math.isinf(high)
                   else np.abs(w - (low + high) / 2) <= (high - low) / 2)
         if not self.sidewall_angle:
-            return within & _in_polygon(r[p], r[q], *self.reference_polygon.T)
+            # a point outside the rectangle around the polygon needs no look at every edge
+            a, b = np.broadcast_arrays(r[p], r[q])
+            least, most = self.reference_polygon.min(axis=0), self.reference_polygon.max(axis=0)
+            slack = 4 * ROUNDING * (np.abs(least) + np.abs(most) + most - least).sum()
+            near = ((a >= least[0] - slack) & (a <= most[0] + slack)
+                    & (b >= least[1] - slack) & (b <= most[1] + slack))
+            if near.shape == within.shape:
+                near &= within
+            held = np.zeros(near.shape, dtype=bool)
+            held[near] = _in_polygon(a[near], b[near], *self.reference_polygon.T)
+            return within & held
         growth = self._growth(w)
         corners = [[v0 + growth * v1 for v0, v1 in zip(self._outline[:, d],
                                                        self._corner_shift[:, d])] for d in (0, 1)]

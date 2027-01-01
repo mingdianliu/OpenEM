@@ -16,6 +16,7 @@ mesh, is the same for every program and comes from :mod:`openem.migrate.comsol`.
 
 from __future__ import annotations
 
+import json
 import re
 from types import SimpleNamespace
 
@@ -45,6 +46,8 @@ UNITS = {"nm": "nm", "um": "um", "mm": "mm", "cm": "cm", "meter": "m", "m": "m",
 FILM = 1e-9
 #: An eigenmode solution says its lowest frequency only: the band goes up to this times it.
 ABOVE = 1.5
+#: Where points on a face with a number are taken, along its sides: some may lie where a part was cut out.
+SPREAD = np.linspace(0.04, 0.96, 8)
 
 
 class HfssError(ValueError):
@@ -86,6 +89,21 @@ class _Values:
         return np.array([self.length(t) for t in texts])
 
 
+def _example(out: dict) -> str:
+    """What makes a description without a port run: a plane wave on a model that is open on all sides, and
+    otherwise a wave port across the low end of its longest axis."""
+    sides, size = out["boundaries"], out["domain"]["size"]
+    if all(s == "pml" for pair in sides.values() for s in pair):
+        return ('for a plane wave on it, "sources": [{"type": "plane_wave", "axis": "z", "direction": "-", '
+                '"polarization": "x", "box": "auto"}]')
+    n = int(np.argmax(size))
+    center, across = list(out["domain"]["center"]), list(size)
+    center[n], across[n] = center[n] - size[n] / 2, 0.0
+    port = {"name": "1", "type": "wave", "center": center, "size": across, "direction": "+"}
+    ends = {**sides, "xyz"[n]: ["pml", sides["xyz"[n]][1]]}
+    return f'for a wave port at one end, "ports": [{json.dumps(port)}], "boundaries": {json.dumps(ends)}'
+
+
 def _joined(text):
     """``"3 mm"`` as ``"3mm"``."""
     return re.sub(r"(?<=[\d.])\s+(?=[A-Za-z])", "", text) if isinstance(text, str) else text
@@ -98,12 +116,16 @@ class _Drawing:
         self.s, self.values, self.report = solids, values, report
         self.bodies: dict = {}
         self.upper: dict = {}                                # the normals of sheets whose upper side is known
+        self.faces: dict = {}                            # body -> number of a face -> (normal, points on it)
 
     def draw(self, steps: list) -> dict:
         # a region goes around everything else, whenever it was made
         for step in sorted(steps, key=lambda s: s.kind == "region"):
             try:
                 getattr(self, "do_" + step.kind)(step, **step.args)
+                self.faces.setdefault(step.body, {}).update({
+                    n: (None, np.array([at], float)) for n, at in step.faces.items()
+                    if isinstance(at, tuple)})
             except (ExpressionError, SolidsError) as e:
                 self.report.refused(step.told, str(e))
             except Exception as e:                           # the kernel raises a plain Exception
@@ -118,21 +140,43 @@ class _Drawing:
             raise SolidsError(f"there is no body {name!r} at this point")
         return self.s.copied(self.bodies[name]) if keep else self.bodies.pop(name)
 
-    def _upright(self, step: Step, body: list, origin, axis: str) -> None:
-        """Set down what was drawn around the z axis."""
+    def _upright(self, step: Step, body: list, origin, axis: str, **faces) -> None:
+        """Set down what was drawn around the z axis. ``faces``: the normal and points on each face."""
         x, z = np.zeros(3), np.zeros(3)
         z["xyz".index(axis)], x[("xyz".index(axis) + 1) % 3] = 1, 1
-        self.bodies[step.body] = self.s.placed(body, self.values.point(origin), x, z)
+        origin = self.values.point(origin)
+        self.bodies[step.body] = self.s.placed(body, origin, x, z)
+        self._number(step, faces)
+        self._carry(step.body, np.column_stack([x, np.cross(z, x), z]), origin)
+
+    def _number(self, step: Step, faces: dict) -> None:
+        self.faces[step.body] = {n: faces[name] for n, name in step.faces.items() if name in faces}
+
+    def _carry(self, body: str, turn, shift) -> None:
+        """Take the points on its faces along with a body: ``turn @ p + shift``."""
+        self.faces[body] = {n: (None if normal is None else turn @ normal, points @ turn.T + shift)
+                            for n, (normal, points) in self.faces.get(body, {}).items()}
 
     def do_box(self, step, origin, size):
         low, size = self.values.point(origin), self.values.point(size)
         if not np.all(size):
             raise SolidsError("a box without a thickness")
         self.bodies[step.body] = self.s.box(np.minimum(low, low + size), np.abs(size))
+        sides = {}
+        for n, c in enumerate("xyz" if np.all(size > 0) else ""):    # in which order others come is not known
+            for end in (0, 1):
+                at = np.insert(_grid(SPREAD, SPREAD), n, end, axis=1)
+                sides[c + "-+"[end]] = np.eye(3)[n], low + at * size
+        self._number(step, sides)
 
     def do_cylinder(self, step, origin, axis, radius, height):
         h, r = self.values.length(height), self.values.length(radius)
-        self._upright(step, self.s.moved(self.s.cone(r, r, abs(h)), (0, 0, min(h, 0.0))), origin, axis)
+        angle, along = _grid(2 * np.pi * SPREAD, SPREAD).T
+        up = np.array([0.0, 0, 1])
+        around = np.column_stack([r * np.cos(angle), r * np.sin(angle), h * along])
+        flat = np.column_stack([r * along * np.cos(angle), r * along * np.sin(angle), 0 * along])
+        self._upright(step, self.s.moved(self.s.cone(r, r, abs(h)), (0, 0, min(h, 0.0))), origin, axis, **(
+            {"round": (None, around), "start": (up, flat), "end": (up, flat + h * up)} if h > 0 else {}))
 
     def do_cone(self, step, origin, axis, bottom, top, height):
         h, r, t = (self.values.length(v) for v in (height, bottom, top))
@@ -149,12 +193,17 @@ class _Drawing:
         u, v = (self.values.length(t) for t in size)
         if not u or not v:
             raise SolidsError("a rectangle without an area")
-        self._upright(step, self.s.rectangle((min(u, 0), min(v, 0)), (abs(u), abs(v))), origin, axis)
+        at = np.column_stack([_grid(SPREAD, SPREAD) * (u, v), np.zeros(len(SPREAD) ** 2)])
+        self._upright(step, self.s.rectangle((min(u, 0), min(v, 0)), (abs(u), abs(v))), origin, axis,
+                      sheet=(np.array([0.0, 0, 1]), at))
         if u > 0 and v > 0:
             self.upper[step.body] = np.eye(3)["xyz".index(axis)]
 
     def do_circle(self, step, origin, axis, radius):
-        self._upright(step, self.s.filled(self.s.arcs((0, 0), self.values.length(radius))), origin, axis)
+        r, (angle, far) = self.values.length(radius), _grid(2 * np.pi * SPREAD, SPREAD).T
+        at = r * np.column_stack([far * np.cos(angle), far * np.sin(angle), 0 * far])
+        self._upright(step, self.s.filled(self.s.arcs((0, 0), r)), origin, axis,
+                      sheet=(np.array([0.0, 0, 1]), at))
         self.upper[step.body] = np.eye(3)["xyz".index(axis)]
 
     def do_polygon(self, step, points):
@@ -209,26 +258,50 @@ class _Drawing:
 
     def do_copy(self, step, of):
         self.bodies[step.body] = self.take(of, keep=True)
+        known = self.faces.get(of, {})
+        self.faces[step.body] = {n: known[old] for n, old in step.faces.items() if old in known}
         if of in self.upper:
             self.upper[step.body] = self.upper[of]
 
     def do_move(self, step, by):
         body = self.take(step.body)
         self.bodies[step.body] = self.s.moved(body, self.values.point(by))
+        self._carry(step.body, np.eye(3), self.values.point(by))
 
     def do_turn(self, step, axis, angle):
         way = np.eye(3)["xyz".index(axis)]
         body = self.take(step.body)
         self.upper.pop(step.body, None)
-        self.bodies[step.body] = self.s.rotated(body, (0, 0, 0), way, self.values(angle, "deg"))
+        angle = self.values(angle, "deg")
+        self.bodies[step.body] = self.s.rotated(body, (0, 0, 0), way, angle)
+        c, s, cross = np.cos(np.radians(angle)), np.sin(np.radians(angle)), np.cross(way, -np.eye(3))
+        self._carry(step.body, c * np.eye(3) + s * cross + (1 - c) * np.outer(way, way), np.zeros(3))
 
     def do_mirror(self, step, at, normal):
         body = self.take(step.body)
         self.upper.pop(step.body, None)
-        self.bodies[step.body] = self.s.mirrored(body, self.values.point(at), self.values.point(normal))
+        at, way = self.values.point(at), self.values.point(normal)
+        self.bodies[step.body] = self.s.mirrored(body, at, way)
+        way = way / np.linalg.norm(way)
+        self._carry(step.body, np.eye(3) - 2 * np.outer(way, way), 2 * (at @ way) * way)
 
     def do_extrude(self, step, by):
+        self.faces.pop(step.body, None)
         self.bodies[step.body] = self.s.extruded(self.take(step.body), self.values.point(by))
+
+    def do_sweep(self, step, along):
+        """Draw a sheet along a straight line, from the end at which it lies to the other one."""
+        line = np.array([self.values.point(p) for p in along])
+        way = line[-1] - line[0]
+        long = np.linalg.norm(way)
+        if not long or np.linalg.norm(np.cross(line - line[0], way / long), axis=1).max() > 1e-6 * long:
+            raise SolidsError("it is swept along a line that is not straight")
+        sheet = self.s.shape(self.bodies.get(step.body, []))
+        at = [(bodies.points_of(sheet, f["edges"]) - line[0]) @ way / long**2 for f in sheet.faces]
+        ends = {end for end in (0, 1) if at and max(np.abs(t - end).max() for t in at) < 1e-6}
+        if not ends:
+            raise SolidsError("the sheet does not lie across an end of the line along which it is swept")
+        self.do_extrude(step, [float(v) for v in (way if 0 in ends else -way)])
 
     def do_thicken(self, step, by, both):
         if both:
@@ -237,11 +310,14 @@ class _Drawing:
         if step.body not in self.upper:
             raise SolidsError("the file does not say which side of the sheet is the upper one")
         normal = self.upper.pop(step.body)
+        self.faces.pop(step.body, None)
         self.bodies[step.body] = self.s.extruded(self.take(step.body), self.values.length(by) * normal)
 
     def do_unite(self, step, others, keep):
         body = self.take(step.body)
         more = [d for n in others for d in self.take(n, keep)]
+        for n in others:
+            self.faces.setdefault(step.body, {}).update(self.faces.get(n, {}))
         self.bodies[step.body] = self.s.joined(body + more) if body[0][0] == 2 else self.s.fuse(body, more)
 
     def do_subtract(self, step, others, keep):
@@ -250,6 +326,10 @@ class _Drawing:
 
     def do_intersect(self, step, others, keep):
         self.bodies[step.body] = self.s.common([self.take(step.body), *(self.take(n, keep) for n in others)])
+
+
+def _grid(a, b) -> np.ndarray:
+    return np.stack(np.meshgrid(a, b), axis=-1).reshape(-1, 2)
 
 
 class _Model(comsol._Model):
@@ -274,8 +354,9 @@ class _Model(comsol._Model):
             self.band = self._band(self.setup)
             self.middle = (self.band["min"] + self.band["max"]) / 2 * 1e9
             with Solids() as self.solids:
-                drawn = _Drawing(self.solids, self.values, self.report).draw(self.design.steps)
-                self._cut(drawn)
+                drawing = _Drawing(self.solids, self.values, self.report)
+                self._cut(drawing.draw(self.design.steps))
+                self.numbered = drawing.faces
                 self._domains()
                 self._faces()
                 self._space()
@@ -285,6 +366,9 @@ class _Model(comsol._Model):
                 if not out["objects"]:                       # empty: a description names one body at least
                     out["objects"] = [{"name": "space", "shape": "box", **out["domain"],
                                        "material": out.get("background", "air")}]
+                if not self.rings and not self.fed:
+                    self.report.remark("nothing drives the design, which has no port. Draw one in HFSS, or add "
+                                       f"to the description, {_example(out)}")
                 return out
         except (HfssError, ExpressionError, SolidsError, comsol.ComsolError) as e:
             if not self.report.missing:
@@ -304,7 +388,8 @@ class _Model(comsol._Model):
         if self.given:
             low, high, points = (*self.given, 101)[:3]
         elif not 0 < setup <= len(rows):
-            raise HfssError(f"the design has {len(rows)} solution setups: give the band (band=, or --band)")
+            raise HfssError(f"the design has {len(rows)} solution setups: give the band, as --band 1 10 for 1 to "
+                            "10 GHz, or band=(1e9, 10e9)")
         else:
             low, high, points = self._swept(rows[setup - 1])
         if not 0 < low <= high:
@@ -336,6 +421,10 @@ class _Model(comsol._Model):
             ends += [a, b]
             if step is not None:
                 count = round((b - a) / (self.values(step, "GHz") * 1e9)) + 1
+            if a <= 0 < b and s.lowest is not None:
+                self.report.changed(what, f"its sweep begins at {first}: HFSS solves from {s.lowest} on and "
+                                    "continues its curves to there, and OpenEM begins with what is solved")
+                ends[-2] = self.values(s.lowest, "GHz") * 1e9
             points = max(points, int(count or 101))
         self.report.converted(what, f"{min(ends) / 1e9:g} to {max(ends) / 1e9:g} GHz")
         return min(ends), max(ends), points
@@ -436,6 +525,8 @@ class _Model(comsol._Model):
         if place.body not in self.parts:
             raise HfssError(f"there is no body {place.body!r}")
         skin = self._skin_of(place.body)
+        if place.face is not None:
+            return self._numbered(place, skin)
         if place.at is None and place.side is None:
             return skin
         if place.side is not None:
@@ -457,6 +548,25 @@ class _Model(comsol._Model):
         if not found.issuperset(on):
             raise HfssError(f"the point {comsol._short(p)} lies on an edge of body {place.body}")
         return found
+
+    def _numbered(self, place: Place, skin: set) -> set:
+        """What is left of a face that has a number, with what has grown onto it in the same plane."""
+        told = f"the face {place.face} of body {place.body}"
+        if place.face not in self.numbered.get(place.body, {}):
+            raise HfssError(f"the file does not say where {told} lies")
+        normal, points = self.numbered[place.body][place.face]
+        if len(points) == 1:
+            return self._at(Place(place.body, at=tuple(map(float, points[0]))))
+        like = {k for k in skin if (self.shape.faces[k]["form"] == "Plane") == (normal is not None) and (
+            normal is None or np.abs((bodies.points_of(self.shape, self.shape.faces[k]["edges"]) - points[0])
+                                     @ normal).max() <= self.near)}
+        on = {k for k in like if any(self.solids.holds(self.shape, k, p, self.near) for p in points)}
+        if normal is None and on:
+            return on
+        found = [c for c in bodies.clusters(self.shape, like) if on & set(c)]
+        if len(found) != 1:
+            raise HfssError(f"{told} is " + ("in several pieces" if found else "gone"))
+        return set(found[0])
 
     def _coplanar(self, a: int, b: int) -> bool:
         points = [bodies.points_of(self.shape, self.shape.faces[k]["edges"]) for k in (a, b)]
@@ -666,7 +776,18 @@ class _Model(comsol._Model):
         if side is None:
             raise HfssError("a port inside the model, and a wave port has to lie at its end")
         modes, to = int(c.args.get("modes", 1)), self.values(c.args.get("impedance", 50), "ohm")
-        if c.args.get("renormalize"):
+        ends = [self.values.point(p) for p in c.args.get("line") or () if not isinstance(c.args["line"], str)]
+        if any(np.any(p < low - self.near) or np.any(p > high + self.near) for p in ends):
+            raise HfssError("its line does not lie on it")
+        if c.args.get("shift"):
+            self.report.changed(f"wave port {c.name}", "HFSS refers its S-parameters to a plane that lies "
+                                f"{c.args['shift']} within the model, and OpenEM to the port: their phases "
+                                "differ")
+        if names := c.args.get("terminals"):
+            self.report.changed(f"wave port {c.name}", f"HFSS gives S-parameters between its terminals "
+                                f"{', '.join(names)}, at {to:g} ohm each, and OpenEM those between the modes "
+                                "of the port")
+        elif c.args.get("renormalize"):
             self.report.changed(f"wave port {c.name}", f"HFSS refers its S-parameters to {to:g} ohm, and "
                                 "OpenEM to the mode of the port itself: compare with \"Do Not Renormalize\"")
         out = {"type": "wave", "center": comsol._clean((low + high) / 2), "size": comsol._clean(high - low),

@@ -1,6 +1,6 @@
 # Per-notebook comparison data
 
-One page per notebook, 121 in all, holding every number and every figure that was compared between the reference implementation and OpenEM. Across the set that is **5,864 paired numbers** (5,102 of them compared; the rest are near-zero) and **1,095 figures**.
+One page per notebook, 123 in all, holding every number and every figure that was compared between the reference implementation and OpenEM. Across the set that is **5,870 paired numbers** (5,108 of them compared; the rest are near-zero) and **1,112 figures**.
 
 The notebooks belong to Flexcompute and are **not** redistributed here. Each page links to the notebook on the official example library; what this directory contains is our own measurement of the difference between the two runs.
 
@@ -22,7 +22,7 @@ Both sides run the same notebook top to bottom. The reference side is either the
 | `numbers[].reference` / `.openem` | the two values |
 | `numbers[].rel_diff` | `abs(reference - openem) / denominator`, as a **fraction**, not a percentage. The denominator is `max(abs(reference), 0.01 * L)` where `L` is the largest absolute value on that same printed line. Using the line maximum keeps a tiny value on a line of large ones from producing a meaningless ratio. |
 | `numbers[].near_zero` | true when `abs(reference) < 0.01 * L`, i.e. this value is at least 100 times smaller than the largest number on its line. These are **excluded** from `n_numbers_compared`, `max_rel_diff`, `n_over_5pct` and `n_over_20pct`. |
-| `figures[].pixel_diff` | fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. A **screening number, not a physical error**: an autoscaled colour bar, antialiasing, or a shifted tick label all register, so a figure can differ by tens of percent by this measure and still show the same physics. The figures were also looked at side by side, which has missed differences: a second check, which compares the curves and fields themselves, is under way; so far it has taken seven notebooks off this list and changed the verdict of seven (see the end of [`../validation.md`](../validation.md)). |
+| `figures[].pixel_diff` | fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. A **screening number, not a physical error**: an autoscaled colour bar, antialiasing, or a shifted tick label all register, so a figure can differ by tens of percent by this measure and still show the same physics. The figures were also looked at side by side, which has missed differences: a second check, which compares the curves and fields themselves, is under way; so far it has taken six notebooks off this list and changed the verdict of seven (see the end of [`../validation.md`](../validation.md)). |
 | `cells.mismatched` | cells whose printed lines could not be aligned one to one |
 
 ## Why a scraped number can differ wildly while the notebook still agrees
@@ -33,13 +33,13 @@ The numbers below are **scraped automatically** from printed output. That is a s
 2. **The value is not a physical quantity.** `GeneticAlgorithmReflector` prints the index and bit string of each individual in a genetic algorithm. All 97 of its over-5% entries are those listings, which are stochastic by construction and carry no physics.
 3. **It is a per-iteration value of a non-convex optimization.** `grad_norm` and `objective` printed each iteration follow the optimization trajectory, and two trajectories separate even when the solver agrees step for step. The notebooks where this happens are judged on the first step: `Autograd5BoundaryGradients` on its initial objective, 0.722 against 0.721, and `Autograd21GaPLightExtractor` on its first-step objective, 9.46 against 9.463.
 
-Concretely: of the 85 notebooks judged **agree**, 10 contain at least one scraped number over 5%, and every one of those traces to a cause above. The conclusion quantity of each, which is what the verdict is set on, is in its row of [`../validation.md`](../validation.md) together with a note on what was found.
+Concretely: of the 87 notebooks judged **agree**, 10 contain at least one scraped number over 5%, and every one of those traces to a cause above. The conclusion quantity of each, which is what the verdict is set on, is in its row of [`../validation.md`](../validation.md) together with a note on what was found.
 
 ## The verdicts
 
 | Verdict | Notebooks | Meaning |
 |---|---:|---|
-| **agree** | 85 | largest relative difference at most 5% on every comparable number and conclusion quantity, with no real difference in any figure |
+| **agree** | 87 | largest relative difference at most 5% on every comparable number and conclusion quantity, with no real difference in any figure |
 | **close** | 16 | between 5% and 20%, or the difference sits on near-zero quantities or on a metric that does not itself converge |
 | **trajectory divergence** | 20 | the forward solve, and the first-step gradient where there is one, match, but after a full non-convex optimization or a random search the two sides reach different designs; this kind is inherently incomparable |
 
@@ -82,7 +82,7 @@ Concretely: of the 85 notebooks judged **agree**, 10 contain at least one scrape
 | [VizData](VizData.md) | agree | 11 | 0.21% | 8 | 1.11% |
 | [WaveguidePluginDemonstration](WaveguidePluginDemonstration.md) | agree | 32 | 3.92e-05% | 18 | 7.20% |
 
-### Example Library (63)
+### Example Library (65)
 
 | Notebook | Verdict | Numbers | Largest rel. diff | Figures | Largest pixel diff |
 |---|---|---:|---:|---:|---:|
@@ -94,6 +94,7 @@ Concretely: of the 85 notebooks judged **agree**, 10 contain at least one scrape
 | [BilayerSiNSiGC](BilayerSiNSiGC.md) | close | 271 | 180% | 10 | 7.85% |
 | [BilevelPSR](BilevelPSR.md) | agree | 0 | - | 10 | 16.40% |
 | [BiosensorGrating](BiosensorGrating.md) | agree | 0 | - | 3 | 0.69% |
+| [BistablePCCavity](BistablePCCavity.md) | agree | 6 | 3.28% | 10 | 9.03% |
 | [BraggGratings](BraggGratings.md) | agree | 0 | - | 3 | 2.93% |
 | [BroadbandDirectionalCoupler](BroadbandDirectionalCoupler.md) | agree | 4 | 1.92e-09% | 13 | 11.67% |
 | [BullseyeCavityPSO](BullseyeCavityPSO.md) | agree | 12 | 0 | 7 | 62.26% |
@@ -142,6 +143,7 @@ Concretely: of the 85 notebooks judged **agree**, 10 contain at least one scrape
 | [StripToSlotConverters](StripToSlotConverters.md) | agree | 0 | - | 12 | 0.51% |
 | [THzDemultiplexerFilter](THzDemultiplexerFilter.md) | agree | 0 | - | 5 | 9.09% |
 | [TopoQuantumPhC](TopoQuantumPhC.md) | close | 0 | - | 6 | 10.00% |
+| [TunableChiralMetasurface](TunableChiralMetasurface.md) | agree | 0 | - | 7 | 4.22% |
 | [VerticalGratingCoupler](VerticalGratingCoupler.md) | trajectory divergence | 0 | - | 4 | 14.51% |
 | [VortexMetasurface](VortexMetasurface.md) | agree | 1 | 99.96% | 5 | 9.83% |
 | [WaveguideGratingAntenna](WaveguideGratingAntenna.md) | agree | 1 | 0 | 3 | 4.76% |

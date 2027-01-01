@@ -614,56 +614,39 @@ def orbital_angular_momentum(out, fine: float = 1.0) -> dict:
 
 # ------------------------------------------------------------------------------- on a substrate
 
-def _power(faces) -> float:
-    """The power that flows out of a box through its faces, W."""
-    total = 0.0
-    for face in faces:
-        u, v = (farfield.trapezoid_weights(face[k], *ends) for k, ends in zip("uv", face["bounds"]))
-        e, h = face["e"], face["h"]
-        flow = np.real(e["u"] * np.conj(h["v"]) - e["v"] * np.conj(h["u"]))
-        total += 0.5 * face["sign"] * float(u @ flow @ v)
-    return total
-
-
-def _lit(out, name, bodies, index, lam, tilt, turn, *, step, near, body, waist, symmetry) -> tuple:
+def _lit(out, name, structures, lam, tilt, turn, *, step, near, body, faces=(0.0, 0.0, 0.0)) -> tuple:
     """What a body at the plane z = 0 sends out in a plane wave from above, with its electric field along the
-    plane. ``index`` is that of the half space below, ``tilt`` and ``turn`` are the angles of incidence in
-    degrees, ``near`` the half widths (x, y, low, high) of the region with cells of ``step``, ``body`` those
-    of the box around the body. The wave is the middle of a beam with a wide ``waist`` that is aimed at the
-    body, and what the body sends out is the difference of two runs, with and without it.
+    plane, by one run with the wave in a box around the body. Of ``structures`` one is the half space below,
+    ``tilt`` and ``turn`` are the angles of incidence in degrees, ``near`` the half widths (x, y, low, high)
+    of the region with cells of ``step``, ``body`` those of the box that the wave fills. The grid has a line
+    at each of ``faces`` (x, y and up), where a body of a metal that the grid draws in steps ends.
 
     Returns:
-        ``(faces, strength, taken, cells)``: the fields that it sends out on the box, the electric field of
-        the incoming wave (V/m), and the power that it absorbs (W)."""
-    a, b = np.radians(tilt), np.radians(turn)
-    wide, high = lam / index / 13, body[3] + 0.5 * lam
-    half = [2.2 * waist / np.cos(a) + high * np.tan(a) * share for share in (np.cos(b), np.sin(b))]
-    x, y = (_both((0, step), (n, 2 * step), (n + 4 * step, wide), (h, 1))
-            for n, h in zip(near, half))
-    z = _lines((-body[2] - 0.4 * lam, wide), (-near[2] - 4 * step, 2 * step), (-near[2], step), (0, step),
-               (near[3], 2 * step), (near[3] + 4 * step, wide), (high + 0.3 * lam, 1))
-    f = C0 / lam
-    record, monitors = farfield.box("far", [f], (-body[0], -body[1], -body[2]), (body[0], body[1], body[3]))
-    beam = em.GaussianBeam(
-        center=(high * np.tan(a) * np.cos(b), high * np.tan(a) * np.sin(b), high), size=(em.inf, em.inf, 0),
-        direction="-", angle_theta=a, angle_phi=b, pol_angle=np.pi / 2, waist_radius=waist,
-        waist_distance=high / np.cos(a), source_time=em.GaussianPulse(freq0=f, fwidth=f / 10))
-    found = []
-    for kind, more in (("plane", lambda ground: [ground]), ("body", bodies)):
-        ground = em.Structure(geometry=em.Box.from_bounds((-em.inf, -em.inf, -99 * lam), (em.inf, em.inf, 0)),
-                              medium=em.Medium(permittivity=index ** 2))
-        data, cells = _run(
-            out, f"{name}_{kind}", **_grid(x, y, z), run_time=(60 + 2 * half[0] / lam) / f, shutoff=1e-7,
-            symmetry=symmetry, structures=more(ground), sources=[beam], boundary_spec=OPEN,
-            attrs={"openem": {"conformal": True}},
-            monitors=[*monitors, em.FieldMonitor(name="middle", size=(0, 0, 0), freqs=[f])])
-        found.append(farfield.faces_of(data, record)[0])
-        if kind == "plane":
-            middle = np.linalg.norm([getattr(data["middle"], k).values.item() for k in ("Ex", "Ey", "Ez")])
-            strength = 1e6 * middle * (np.cos(a) + np.sqrt(index ** 2 - np.sin(a) ** 2)) / (2 * np.cos(a))
-    sent = [{**one, **{k: {c: one[k][c] - two[k][c] for c in "uv"} for k in "eh"}}
-            for two, one in zip(*found)]
-    return sent, strength, _power(found[0]) - _power(found[1]), cells
+        ``(faces, strength, taken, cells)``: the fields that it sends out on a closed surface, the electric
+        field of the incoming wave (V/m), and the power that it absorbs (W)."""
+    wide, f, a = lam / 25, C0 / lam, np.radians(tilt)
+    x, y = (_both(*((0, step),) * (face > 0), (face, step), (n, 2 * step), (n + 4 * step, wide),
+                  (b + 0.5 * lam, 1)) for n, b, face in zip(near[:2], body, faces))
+    z = _lines((-body[2] - 0.5 * lam, wide), (-near[2] - 4 * step, 2 * step), (-near[2], step),
+               *((0, step),) * (faces[2] > 0), (faces[2], step), (near[3], 2 * step),
+               (near[3] + 4 * step, wide), (body[3] + 0.5 * lam, 1))
+
+    def around(grow):
+        low, high = [-b - grow for b in body[:3]], [b + grow for b in (*body[:2], body[3])]
+        return {"center": tuple((p + q) / 2 for p, q in zip(low, high)),
+                "size": tuple(q - p for p, q in zip(low, high))}, low, high
+
+    record, monitors = farfield.box("far", [f], *around(0.2 * lam)[1:])
+    wave = em.TFSF(**around(0)[0], injection_axis=2, direction="-", angle_theta=a, angle_phi=np.radians(turn),
+                   pol_angle=np.pi / 2, angular_spec=em.FixedInPlaneKSpec(),
+                   source_time=em.GaussianPulse(freq0=f, fwidth=f / 10))
+    data, cells = _run(
+        out, name, **_grid(x, y, z), run_time=100 / f, shutoff=1e-7, structures=structures, sources=[wave],
+        boundary_spec=OPEN, attrs={"openem": {"conformal": True}},
+        monitors=[*monitors, em.FluxMonitor(name="taken", **around(-4 * step)[0], freqs=[f])])
+    # the source sends 1 W/um^2 along z
+    strength = np.sqrt(2 * ETA0 * 1e12 / np.cos(a))
+    return farfield.faces_of(data, record)[0], strength, -data["taken"].flux.item(), cells
 
 
 def scatterer_on_substrate(out, fine: float = 1.0) -> dict:
@@ -673,6 +656,8 @@ def scatterer_on_substrate(out, fine: float = 1.0) -> dict:
     started, lam, r, flat = time.time(), 0.5, 0.1, 0.105
     gold = em.medium_from_nk(*(lambda q: (q.real, q.imag))(np.sqrt(-2.45 + 3.7j)), C0 / lam)
     corners = [(i * flat, j * flat) for i in (1, -1) for j in (1, -1)]
+    ground = em.Structure(geometry=em.Box.from_bounds((-em.inf, -em.inf, -99), (em.inf, em.inf, 0)),
+                          medium=em.Medium(permittivity=1.5 ** 2))
     body = em.Structure(medium=gold, geometry=em.GeometryGroup(geometries=[
         em.Box(size=(2 * flat, 2 * flat, 2 * r)), *(em.Sphere(center=(*at, 0), radius=r) for at in corners),
         *(em.Cylinder(center=(s * flat, 0, 0), radius=r, length=2 * flat, axis=1) for s in (1, -1)),
@@ -680,12 +665,11 @@ def scatterer_on_substrate(out, fine: float = 1.0) -> dict:
     values = {}
     for tilt, turn in ((0, 0), (30, 0), (30, 45), (45, 45)):
         sent, strength, taken, cells = _lit(
-            out, f"{tilt}_{turn}", lambda ground: [body, ground], 1.5, lam, tilt, turn, step=0.008 / fine,
-            near=(0.216, 0.216, 0.016, 0.112), body=(0.27, 0.27, 0.07, 0.17), waist=2.0,
-            symmetry=(0, 0, 0) if turn else (1 if tilt == 0 else 0, -1, 0))
+            out, f"{tilt}_{turn}", [body, ground], lam, tilt, turn, step=0.008 / fine,
+            near=(0.229, 0.229, 0.024, 0.124), body=(0.32, 0.32, 0.1, 0.22), faces=(r + flat, r + flat, r))
         light = strength ** 2 / (2 * ETA0)
         values |= {f"absorbed at {tilt} and {turn} deg, 1e-14 m2": 1e14 * taken / light,
-                   f"scattered at {tilt} and {turn} deg, 1e-14 m2": 1e14 * _power(sent) / light}
+                   f"scattered at {tilt} and {turn} deg, 1e-14 m2": 1e14 * farfield.outflow(sent) / light}
     return _result(out, "scatterer_on_substrate", fine, cells, started, values)
 
 
@@ -697,14 +681,15 @@ def embedded_scatterer_on_substrate(out, fine: float = 1.0, index: float = 1.7) 
     started, r = time.time(), 30e3
     lam = C0 / 2.3e9
     ball = em.Structure(geometry=em.Sphere(radius=r), medium=em.PECMedium())
+    ground = em.Structure(geometry=em.Box.from_bounds((-em.inf, -em.inf, -99 * lam), (em.inf, em.inf, 0)),
+                          medium=em.Medium(permittivity=index ** 2))
     critical = np.arcsin(1 / index)
     theta = np.radians(np.arange(0, 181.0))
     values, curves = {}, {"theta": np.degrees(theta)}
     for tilt in (0, 30, 45):
         sent, strength, _, cells = _lit(
-            out, f"{tilt}", lambda ground: [ground, ball], index, lam, tilt, 0, step=1.5e3 / fine,
-            near=(33e3, 33e3, 33e3, 33e3), body=(42e3, 42e3, 42e3, 42e3), waist=3 * lam,
-            symmetry=(1 if tilt == 0 else 0, -1, 0))
+            out, f"{tilt}", [ground, ball], lam, tilt, 0, step=1.5e3 / fine,
+            near=(33e3, 33e3, 33e3, 33e3), body=(50e3, 50e3, 50e3, 50e3))
         wave = np.sqrt(2 * ETA0 / np.cos(np.radians(tilt))) / (1.5e-6 * lam)
         for side, turn in (("on", 0.0), ("back", np.pi)):
             # the wave travels towards negative x

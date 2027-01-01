@@ -775,6 +775,8 @@ def to_tidy3d(obj):
         del fields["size"]                       # not an argument there
     if isinstance(obj, em.ModeSpec):
         del fields["precision"]                  # "auto" depends on what is installed there
+    if isinstance(obj, (em.PML, em.StablePML)):
+        assert fields.pop("loss") == 0.0         # nor here
     for name in ("permeability", "magnetic_conductivity"):
         fields.pop(name, None)                   # no medium has one there, and none here has another
     return getattr(td, type(obj).__name__)(**fields)

@@ -779,6 +779,70 @@ def test_a_wave_from_outside_falls_on_a_body(tmp_path):
             read(tmp_path, *model[:-1], outside(*other), model[-1])
 
 
+def on_glass(*first, field=("emw.Ex", "emw.Ey", "emw.Ez")) -> list:
+    """A body of metal on glass, in the wave that a first physics finds in the glass without the body."""
+    other = f'{C}.physics("emw2")'
+    sides = [within("sides", a, b, 2) for a, b in (
+        ((-20, -20, -20), (-20, 20, 20)), ((20, -20, -20), (20, 20, 20)),
+        ((-20, -20, -20), (20, -20, 20)), ((-20, 20, -20), (20, 20, 20)))]
+    for n, rows in enumerate(sides):
+        sides[n] = [r.replace('"sides"', f'"side{n}"') for r in rows]
+    return [start(), block("blk1", (-20, -20, -20), (20, 20, 0)), block("blk2", (-20, -20, 0), (20, 20, 20)),
+            block("blk3", (-3, -3, 0), (3, 3, 4)), [f'{G}.run();'],
+            within("below", (-20, -20, -20), (20, 20, 0), 3), within("body", (-3, -3, 0), (3, 3, 4), 3),
+            within("top", (-20, -20, 20), (20, 20, 20), 2), *sides,
+            material("air", "all()", relpermittivity="1"), material("glass", 'named("below")',
+                                                                    relpermittivity="2.25"),
+            condition("port1", "Port", 'named("top")', PortType="Periodic", Polarization="LinearPol",
+                      LinearPol="TM", alpha1_inc="30[deg]"),
+            *(condition(f"pc{n}", "PeriodicCondition", f'named("side{n}")', PeriodicType="Floquet",
+                        Floquet_source="FromPeriodicPort") for n in range(4)),
+            *first,
+            [f'{C}.physics().create("emw2", "ElectromagneticWaves", "geom1");',
+             f'{other}.create("sctr1", "Scattering", 2);', f'{other}.feature("sctr1").selection().all();',
+             f'{other}.create("pec2", "DomainPerfectElectricConductor", 3);',
+             f'{other}.feature("pec2").selection().named("body");',
+             f'{other}.create("ffi1", "FarFieldDomainInhomogeneous", 3);',
+             f'{other}.prop("BackgroundField").set("SolveFor", "scatteredField");',
+             f'{other}.prop("BackgroundField").set("Eb", {java(list(field))});'], study("5[GHz]")]
+
+
+def index_two(where) -> list:
+    """A wave equation of the first physics with its own permittivity."""
+    return [f'{E}.create("wee2", "WaveEquationElectric", 3);',
+            f'{E}.feature("wee2").selection().named("{where}");',
+            f'{E}.feature("wee2").set("epsilonr_mat", "userdef");',
+            f'{E}.feature("wee2").set("epsilonr", "4");']
+
+
+def test_the_wave_in_layers_is_solved_first_and_then_scattered(tmp_path):
+    done = read(tmp_path, *on_glass())
+    d = done.description
+    assert d["sources"] == [{"type": "plane_wave", "axis": "z", "direction": "-", "polarization": "x",
+                             "angle": 30, "towards": "x", "box": "auto"}]
+    assert [m["type"] for m in d["monitors"]] == ["far_field"]
+    built = spec.build(d)
+    layers = built.far_fields[0]["layers"]
+    assert layers["axis"] == 2 and layers["edges"] == [0.0]
+    assert np.allclose(layers["permittivity"], [[2.25, 1.0]])
+
+
+@pytest.mark.parametrize("model, message", [
+    (on_glass(condition("pec1", "PerfectElectricConductor", 'named("top")')),
+     "in the wave before the bodies"),
+    (on_glass(index_two("below")), "not those around the bodies"),
+    (on_glass(index_two("body")), "other than layers"),
+])
+def test_a_first_wave_that_is_not_one_in_the_same_layers_is_refused(tmp_path, model, message):
+    with pytest.raises(migrate.NotSupported, match=message):
+        read(tmp_path, *model)
+
+
+def test_two_waves_that_do_not_build_on_each_other_are_refused(tmp_path):
+    with pytest.raises(NotImplementedError, match="more than one electromagnetic wave"):
+        read(tmp_path, *on_glass(field=("emw.Ex", "0", "0")))
+
+
 @pytest.mark.parametrize("turn", [0, 30, -20, 120])
 def test_a_line_that_runs_across_the_axes_has_turned_ports(tmp_path, turn):
     """A strip over the floor of a closed box, turned about z, with a port from either end to the floor."""

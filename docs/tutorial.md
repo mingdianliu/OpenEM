@@ -456,5 +456,5 @@ print(found.freq, found.q, found.amplitude, found.error)
 
 ### 还想看什么
 
-- 121 本官方 notebook 的逐本对照结果：[validation.md](validation.md)
+- 123 本官方 notebook 的逐本对照结果：[validation.md](validation.md)
 - 代码结构与模块职责：[architecture.md](architecture.md)

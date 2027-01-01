@@ -11,9 +11,13 @@ and with the phase counted from the place of every component, the difference of 
 along ``u`` is ``i kappa_u F`` with ``kappa_u = 2 sin(k_u du / 2) / du``. What is left of the update
 of the cells is an update of one column. It is stepped here, with the same time step, the same cells
 along ``a`` and the same media as the box, so its fields satisfy the equations of the grid to the
-last digit where the cells along ``u`` and ``v`` are of one size: the box lets nothing out but
-rounding. This holds at every frequency of the pulse, for layers with loss and with poles, and for a
-box without sides (infinite along ``u`` and ``v``).
+last digit: the box lets nothing out but rounding. This holds at every frequency of the pulse, for
+layers with loss and with poles, for conducting ones, and for a box without sides (infinite along
+``u`` and ``v``) in cells of one size there.
+
+Cells of different sizes along ``u`` have such a wave too, only that it is no longer the exponential: what
+is asked of it is that every difference is ``i kappa_u`` times the value between, with one
+``kappa_u``, and from one edge on that gives all others (:func:`across`).
 
 The wave comes from a current sheet two cells before the box. A sheet sends waves both ways; the
 one that goes away from the box, and all that comes back from the layers, ends in absorbing cells
@@ -44,6 +48,52 @@ PLAIN, ABSORBING = 12, 60
 _GRADING = cpml.PMLParams(num_layers=ABSORBING, sigma_max=2.0, kappa_max=3.0, alpha_max=0.05)
 #: Below this ratio of the wave numbers along the axis and along the face a wave is left out.
 _GRAZING = 0.02
+
+
+def kappa_of(k: float, cells: np.ndarray) -> float:
+    """The :func:`kappa` of a wave that turns by ``k`` (rad/m) times their length over ``cells`` (m)
+    of different sizes: a cell ``d`` turns it by ``2 arcsin(kappa d / 2)``."""
+    out = k
+    for _ in range(50):
+        half = out * cells / 2.0
+        if np.abs(half).max() >= 1.0:
+            raise ValueError(f"the cells across a TFSF box, up to {cells.max():.3g} m, are too "
+                             "large for its wave: take more cells per wavelength")
+        step = ((2.0 * np.arcsin(half) - k * cells).sum()
+                / (cells / np.sqrt(1.0 - half ** 2)).sum())
+        out -= step
+        if abs(step) <= 1e-15 * abs(k):
+            break
+    return float(out)
+
+
+def across(edges: np.ndarray, kap: float, k: float, origin: float, lo: int, hi: int
+           ) -> tuple[np.ndarray, np.ndarray]:
+    """The wave along ``u`` on a grid of cells of different sizes, on all edges and at all centres; zero
+    further than a cell from the edges ``lo`` to ``hi``.
+
+    With ``E`` on the edges and ``H`` at the centres, ``H[i] - H[i-1] = i kappa (the distance of the
+    two centres) E[i]`` and ``E[i+1] - E[i] = i kappa (the cell) H[i]``. It starts at the edge nearest to
+    ``origin`` as ``exp(i k (u - origin))`` and runs from there to both sides.
+    """
+    cells = np.diff(edges)
+    e, h = np.zeros(edges.size, np.complex128), np.zeros(cells.size, np.complex128)
+    between = np.empty(cells.size)
+    between[1:] = 0.5 * (cells[1:] + cells[:-1])
+    between[0] = cells[0]
+    s = int(np.clip(np.argmin(np.abs(edges - origin)), lo, hi))
+    e[s] = np.exp(1j * k * (edges[s] - origin))
+    half = kap * between[s] / 2.0
+    h[s], h[s - 1] = (e[s] * (np.sqrt(1.0 - half ** 2) + sign * half) for sign in (1j, -1j))
+    for i in range(s + 1, hi + 2):
+        e[i] = e[i - 1] + 1j * kap * cells[i - 1] * h[i - 1]
+        if i <= hi:
+            h[i] = h[i - 1] + 1j * kap * between[i] * e[i]
+    for i in range(s - 1, lo - 2, -1):
+        e[i] = e[i + 1] - 1j * kap * cells[i] * h[i]
+        if i >= lo:
+            h[i - 1] = h[i] - 1j * kap * between[i] * e[i]
+    return e, h
 
 
 def _index_sq(w: ColumnWave, axis: int, omega: np.ndarray, dt: float) -> np.ndarray:
@@ -254,10 +304,18 @@ def tables(t: TFSFSource, dt: float, n_steps: int) -> tuple[np.ndarray, np.ndarr
         e += cb * curl
         if mixed is not None:
             mixed.after(e.reshape(-1), curl.reshape(-1))
+        if w.held is not None:
+            e[w.held] = 0.0
         if w.poles is not None:
             p += b * e.reshape(-1)[owner]
         e_tab[n + 1] = e[:, at_e].T
     return e_tab, h_tab
+
+
+def uneven(dl: np.ndarray, lo: int, hi: int) -> bool:
+    """Whether the cells from ``lo - 1`` to ``hi`` are of different sizes."""
+    dl = dl[lo - 1:hi + 1]
+    return bool(np.ptp(dl) > 1e-6 * dl.mean())
 
 
 def faces(t: TFSFSource, grid, ch: float) -> tuple[list[dict], list[dict]]:
@@ -273,31 +331,42 @@ def faces(t: TFSFSource, grid, ch: float) -> tuple[list[dict], list[dict]]:
     place = {u: 0, v: 1, a: 2}
     k = {u: w.k_t[0], v: w.k_t[1]}
     origin = {u: w.origin[0], v: w.origin[1]}
+    # an axis whose cells in the box are of different sizes: the wave there, on edges and centres
+    graded = {q: across(grid.axes[q].edges, kap, k[q], origin[q], t.box_lo[q], t.box_hi[q])
+              for q, kap in zip((u, v), w.kappa)
+              if k[q] and q not in t.open_axes and uneven(grid.axes[q].dl, t.box_lo[q], t.box_hi[q])}
     stored = dict(zip(("H", "E"), columns(t)))            # what adds to H is E, and the other way
     out = {"E": [], "H": []}
     for term in face_terms(a, (1.0,) * 3, (1.0,) * 3, t.box_lo, t.box_hi, grid, ch, t.open_axes):
-        comp, across, magnetic = term["comp"], term["fixed_ax"], term["kind"] == "H"
-        over = transverse_axes(across)
+        comp, normal, magnetic = term["comp"], term["fixed_ax"], term["kind"] == "H"
+        over = transverse_axes(normal)
         on_edge = yee_on_edge(comp, magnetic)
         shape = tuple(t.box_hi[q] - t.box_lo[q] + int(on_edge[q] and q not in t.open_axes)
                       for q in over)
         start = [0, 0, 0]
-        start[across] = term["fixed_idx"]
+        start[normal] = term["fixed_idx"]
         for q in over:
             start[q] = t.box_lo[q]
         beside = list(start)
-        beside[across] = term["inc_idx_n"]                # where the incident field is taken
+        beside[normal] = term["inc_idx_n"]                # where the incident field is taken
         phases = []
         for q, count in zip(over, shape):
             if q == a:
                 phases.append(np.ones(count, np.complex128))
                 continue
-            points = (grid.axes[q].edges if yee_on_edge(term["inc"], not magnetic)[q]
+            at_edge = yee_on_edge(term["inc"], not magnetic)[q]
+            if q in graded:
+                phases.append(graded[q][0 if at_edge else 1][beside[q]:beside[q] + count])
+                continue
+            points = (grid.axes[q].edges if at_edge
                       else grid.axes[q].centers)[beside[q]:beside[q] + count]
             phases.append(np.exp(1j * k[q] * (points - origin[q])))
-        if across != a:
-            x = coord(grid, term["inc"], not magnetic, beside)[across]
-            phases[0] = phases[0] * np.exp(1j * k[across] * (x - origin[across]))
+        if normal in graded:
+            at_edge = yee_on_edge(term["inc"], not magnetic)[normal]
+            phases[0] = phases[0] * graded[normal][0 if at_edge else 1][beside[normal]]
+        elif normal != a:
+            x = coord(grid, term["inc"], not magnetic, beside)[normal]
+            phases[0] = phases[0] * np.exp(1j * k[normal] * (x - origin[normal]))
         out[term["kind"]].append({
             "comp": comp, "inc": place[term["inc"]], "coef": term["coef"],
             "start": tuple(start), "over": over, "shape": shape,

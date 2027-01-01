@@ -30,7 +30,18 @@ that gives no power:
 
 This is exact where the conductors cut the edges on both sides of the layer alike. Where they do not,
 it rests on runs: 16 round tubes with uneven walls, 60,000 steps each, at one frequency and over a band.
-None grew; 7 and 6 of them did before."""
+None grew; 7 and 6 of them did before.
+
+In a straight round tube of 20 cells across, whose plane needs no repair, TE11 comes back 53, 59, 74 and 68 dB
+weaker at 1.05, 1.1, 1.2 and 1.5 times its cut-off, and 50, 54, 62 and 59 dB weaker with the repair. What the
+repair adds is 62 dB below the wave at each of the four, 74 dB with cells of half the size: it does not grow
+towards the cut-off.
+
+**The plane has to end inside the walls of its guide.** Where a corner of it reaches past a thin wall into the
+open, it acts on the field out there as well. The feed of a horn, 20 mm wide with walls of 3 mm, in a square
+plane of 24 mm: the repair moves the reflection of the horn by 4e-4, and without it the field of a dish before
+the horn grows. With walls that hold the corners neither happens, and both planes give the same eight
+digits."""
 
 from __future__ import annotations
 

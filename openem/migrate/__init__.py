@@ -60,14 +60,14 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None,
     ``design`` is the name of the one that is meant where a project has several."""
     path = Path(path)
     kind = path.suffix.lower()
-    if design is not None and kind != ".aedt":
+    if design is not None and kind not in (".aedt", ".aedtz"):
         raise ValueError("only an HFSS project has designs to choose from")
     if materials and kind == ".java":
         raise ValueError("materials are given by hand for HFSS designs, a COMSOL model holds its own")
     if kind == ".java":
         from . import comsol
         return Migrated(*comsol.read(path, study, partial, band, numbers, shapes))
-    if kind == ".aedt":
+    if kind in (".aedt", ".aedtz"):
         from . import aedt, hfss
         if numbers is not None or shapes:
             raise ValueError("lists of numbers and files with shapes are for COMSOL models")
@@ -93,4 +93,4 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None,
             f'{path.name} is a model in COMSOL\'s own format: save it there as a "Model File for Java"'
         )
     raise ValueError(f"{path.name}: only COMSOL models saved as .java files, PyAEDT scripts (.py) and HFSS "
-                     "projects (.aedt) can be read")
+                     "projects (.aedt, .aedtz) can be read")

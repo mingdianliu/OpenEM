@@ -650,7 +650,8 @@ class MediaTables(NamedTuple):
     all be None); ``disp_cells`` says of every component and cell, ``(3, ncell)``, whether it is
     dispersive (a plane wave source checks against its own polarization component), and
     ``disp_any``, ``(ncell,)``, whether any component is (used when checking the TFSF box shell);
-    ``disp`` and ``disp_mix`` have the poles themselves.
+    ``disp`` and ``disp_mix`` have the poles themselves. ``pec`` has the flat indices of the cells
+    of every component that lie in a perfect conductor, or is None.
     """
 
     eps: dict[str, np.ndarray]
@@ -659,6 +660,7 @@ class MediaTables(NamedTuple):
     disp_any: np.ndarray | None = None
     disp: Dispersion | None = None
     disp_mix: DispersionMix | None = None
+    pec: dict[str, np.ndarray] | None = None
 
 
 def _neg(arr):
@@ -1293,13 +1295,15 @@ def tfsf(sim: td.Simulation, src, grid: Grid, med: MediaTables) -> TFSFSource:
 
 def _beyond_one_line(src, grid: Grid, med: MediaTables, pol) -> bool:
     """Whether a box at normal incidence needs the column of :mod:`openem.tfsf_column`: it has no
-    sides along some axis, stands in a dispersive medium, or both polarizations of its wave see
-    a different permittivity. (With other sources beside it, it takes the column as well: the 1D
+    sides along some axis, stands in a dispersive medium or on a conductor, or both polarizations of
+    its wave see a different permittivity. (With other sources beside it, it takes the column as well: the 1D
     line runs a few steps late against its pulse, :func:`openem.normalize.field_norm`.)"""
     lo_e, hi_e, open_axes = tfsf_box_edges(src, grid)
     if open_axes:
         return True
     bx = _TfsfBox(int(src.injection_axis), lo_e, hi_e)
+    if _conductors_around(med, bx, open_axes, grid.shape) is not None:
+        return True
     if med.disp_any is not None:
         poled = bx.uva(np.asarray(med.disp_any).reshape(grid.shape))
         if poled[bx.ulo, bx.vlo, max(bx.c0, 0):bx.c1 + 1].any():
@@ -1308,6 +1312,45 @@ def _beyond_one_line(src, grid: Grid, med: MediaTables, pol) -> bool:
         eu, ev = (bx.uva(med.eps[E_KEYS[q]])[bx.ulo, bx.vlo] for q in (bx.u, bx.v))
         return bool(np.any(np.abs(eu - ev)[max(bx.c0, 0):bx.c1 + 2] > TFSF_EPS_RTOL))
     return False
+
+
+def _conductors_around(med: MediaTables, bx: _TfsfBox, open_axes, shape) -> np.ndarray | None:
+    """Where the layers of perfect conductor that the box stands in or on hold the field at zero:
+    ``(3, cells along the axis)`` for the components along u, v and the axis. None when every
+    conductor sits at least two cells inside the box.
+
+    Raises:
+        NotImplementedError: a conductor outside that region is not a whole layer across the axis, or
+            it begins or ends beyond the box, where the incoming wave does not see it.
+    """
+    if not med.pec:
+        return None
+    order, na = (bx.u, bx.v, bx.a), shape[bx.a]
+    across = [shape[q] if q in open_axes else max(bx.hi[q] - bx.lo[q] - 4, 0) for q in order[:2]]
+    layer = np.full(na, shape[bx.u] * shape[bx.v])              # the cells of a layer that count
+    layer[bx.alo + 2:max(bx.ahi - 2, bx.alo + 2)] -= across[0] * across[1]
+    held = np.zeros((3, na), dtype=bool)
+    for i, q in enumerate(order):
+        at = np.unravel_index(np.asarray(med.pec[E_KEYS[q]], dtype=np.int64), shape)
+        deep = np.ones(at[0].shape, dtype=bool)
+        for r in range(3):
+            if r not in open_axes:
+                deep &= (at[r] >= bx.lo[r] + 2) & (at[r] <= bx.hi[r] - 3)
+        many = np.bincount(at[bx.a][~deep], minlength=na)
+        held[i] = many > 0
+        if np.any(many[held[i]] != layer[held[i]]):
+            raise NotImplementedError(
+                "a perfect conductor cuts through a side of the TFSF box or lies outside it. It has to "
+                "be at least two cells inside the box, or a layer across the whole domain that the "
+                "box stands in or on")
+    if not held.any():
+        return None
+    lo, hi = max(bx.alo - 1, 0), min(bx.ahi + 1, na - 1)
+    if np.any(held[:, :lo] != held[:, [lo]]) or np.any(held[:, hi + 1:] != held[:, [hi]]):
+        raise NotImplementedError("a layer of perfect conductor begins or ends beyond the TFSF box, "
+                                  "where the incoming wave does not see it: move the face of the box "
+                                  "past its surface")
+    return held
 
 
 def _background_of(med: MediaTables, bx: _TfsfBox, open_axes, shape) -> tuple:
@@ -1428,6 +1471,7 @@ def _tfsf_column(sim, src, grid: Grid, med: MediaTables) -> TFSFSource:
             f"the TFSF box {lo_e}..{hi_e} is too close to the boundary of the grid ({shape}): it "
             "needs two cells around it")
     eps, sigma, plain, mixed = _background_of(med, bx, open_axes, shape)
+    held = _conductors_around(med, bx, open_axes, shape)
 
     direction, before = sign_of(src.direction), tfsf_column.BEFORE
     dt, n_steps = float(sim.dt), int(sim.num_time_steps)
@@ -1442,6 +1486,8 @@ def _tfsf_column(sim, src, grid: Grid, med: MediaTables) -> TFSFSource:
     if mix is not None and np.any(mix.cell == sheet):
         raise NotImplementedError("the surface of a dispersive layer lies two cells before the face "
                                   "where the wave enters the TFSF box: move that face a little")
+    if held is not None and held[:, cells[[sheet, sheet - 1]]].any():
+        raise NotImplementedError("the wave of a TFSF source enters its box in a perfect conductor")
 
     k_hat, e_hat = waves.travel(src), waves.polarization(src)
     origin = [float(src.center[q]) * UM for q in (bx.u, bx.v)]
@@ -1459,11 +1505,15 @@ def _tfsf_column(sim, src, grid: Grid, med: MediaTables) -> TFSFSource:
     k_t = tuple(k * float(k_hat[q]) if abs(k_hat[q]) > 1e-12 else 0.0 for q in (bx.u, bx.v))
     steps = [grid.axes[q].dl if q in open_axes else grid.axes[q].dl[lo_e[q] - 1:hi_e[q] + 1]
              for q in (bx.u, bx.v)]
+    kappa = []
     for q, kq, dl in zip((bx.u, bx.v), k_t, steps):
-        if kq and np.ptp(dl) > 1e-6 * dl.mean():
+        graded = bool(kq) and np.ptp(dl) > 1e-6 * dl.mean()
+        if graded and q in open_axes:
             print(f"[openem] the cells along {'xyz'[q]} in the TFSF box are {dl.min() / UM:.4g} to "
-                  f"{dl.max() / UM:.4g} um: with a wave at an angle a little of it leaves the box; "
-                  "cells of one size keep it in")
+                  f"{dl.max() / UM:.4g} um: with a wave at an angle a little of it leaves a box "
+                  "without sides there; cells of one size keep it in")
+        kappa.append(tfsf_column.kappa_of(kq, dl) if graded and q not in open_axes
+                     else tfsf_column.kappa(kq, float(dl.mean())))
         turns = kq * float(grid.axes[q].edges[-1] - grid.axes[q].edges[0]) / (2.0 * np.pi)
         if q in open_axes and grid.axes[q].is_periodic:
             off = turns - boundaries.bloch_vector(sim)[q]
@@ -1471,12 +1521,11 @@ def _tfsf_column(sim, src, grid: Grid, med: MediaTables) -> TFSFSource:
                 print(f"[openem] the TFSF source has no sides along {'xyz'[q]} and its wave turns "
                       f"by {turns:.4f} periods over the cell, but the Bloch vector there is "
                       f"{boundaries.bloch_vector(sim)[q]:.4f}: use Boundary.bloch_from_source")
-    kappa = tuple(tfsf_column.kappa(kq, float(dl.mean())) for kq, dl in zip(k_t, steps))
-
     wave = ColumnWave(
-        k_t=k_t, kappa=kappa, origin=tuple(origin),
+        k_t=k_t, kappa=tuple(kappa), origin=tuple(origin),
         dl=grid.axes[a].dl[cells].astype(np.float64), eps=eps[:, cells],
         sigma=None if sigma is None else sigma[:, cells], poles=poles, mix=mix,
+        held=None if held is None else held[:, cells],
         first=first, sheet=sheet, drive=np.zeros((2, 0)))
     n = np.arange(n_steps + 1, dtype=np.float64)
     half = np.asarray(src.source_time.amp_time((n + 0.5) * dt), dtype=np.complex128)

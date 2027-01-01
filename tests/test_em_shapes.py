@@ -57,6 +57,30 @@ def cube() -> em.TriangleMesh:
     )
 
 
+def test_points_far_from_a_polygon():
+    """Only points in the rectangle around a polygon are held against its edges. The answer is that of the
+    test of every point, on corners and edges, beside them by a rounding error, and for axes of any shape."""
+    from openem.em import geometry
+
+    turn = np.linspace(0, 2 * np.pi, 180, endpoint=False)
+    for center, size in (((0, 0), 1.0), ((1e4, -3e3), 0.1)):
+        corners = np.stack([np.cos(turn), np.sin(turn)], axis=1) * size * [1, 0.3] + center
+        slab = em.PolySlab(vertices=corners, slab_bounds=(-1, 1), axis=2)
+        edge = (corners + np.roll(corners, 1, axis=0)) / 2
+        far = RNG.uniform(-3, 3, (20_000, 2)) * size + center
+        sides = np.array([[corners[:, d].min(), corners[:, d].max()] for d in (0, 1)])
+        rim = np.stack(np.meshgrid(*sides), axis=-1).reshape(-1, 2)
+        x, y = np.concatenate([corners, edge, far, rim] + [q * (1 + s * 2e-16) for q in (corners, edge, rim)
+                                                            for s in (-4, -1, 1, 4)]).T
+        z = RNG.choice([-2.0, -1.0, 0.0, 1.0], x.size)
+        every = geometry._in_polygon(x, y, *slab.reference_polygon.T) & (np.abs(z) <= 1)
+        np.testing.assert_array_equal(slab.inside(x, y, z), every)
+        assert 0.05 < every.mean() < 0.9
+        x, y, z = x[:400, None, None], y[None, 300:600, None], np.array([-2.0, 0.0])
+        every = geometry._in_polygon(x, y, *slab.reference_polygon.T) & (np.abs(z) <= 1)
+        np.testing.assert_array_equal(slab.inside(x, y, z), every)
+
+
 def test_edges_that_are_arcs():
     q = RNG.uniform(-0.6, 1.6, (100_000, 2))
     held = em.PolySlab(vertices=SQUARE, slab_bounds=(-1, 1), bulges=[0.5, 0, 0, 0]).inside(

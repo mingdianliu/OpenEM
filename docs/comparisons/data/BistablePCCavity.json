@@ -1,0 +1,124 @@
+{
+ "notebook": "BistablePCCavity",
+ "category": "Example Library",
+ "verdict": "agree",
+ "reference_source": "official archived output",
+ "cells": {
+  "reference": 29,
+  "openem": 29,
+  "mismatched": 5
+ },
+ "summary": {
+  "n_numbers_total": 6,
+  "n_numbers_compared": 6,
+  "max_rel_diff": 0.032847925322068344,
+  "n_over_5pct": 0,
+  "n_over_20pct": 0,
+  "n_near_zero_over_5pct": 0,
+  "n_figures_reference": 10,
+  "n_figures_openem": 10,
+  "max_pixel_diff": 0.0902527442742919
+ },
+ "numbers": [
+  {
+   "cell": 11,
+   "label": "kappa =  0.16661322815252477",
+   "reference": 0.16661322815252477,
+   "openem": 0.1611403292765019,
+   "rel_diff": 0.032847925322068344,
+   "near_zero": false
+  },
+  {
+   "cell": 13,
+   "label": "109032284108908.83",
+   "reference": 109032284108908.83,
+   "openem": 109017794509638.6,
+   "rel_diff": 0.00013289274262805667,
+   "near_zero": false
+  },
+  {
+   "cell": 17,
+   "label": "Transmission at detuned frequency:  0.4375650882720947",
+   "reference": 0.4375650882720947,
+   "openem": 0.43825817762173924,
+   "rel_diff": 0.0015839685756957058,
+   "near_zero": false
+  },
+  {
+   "cell": 21,
+   "label": "value, which will set it to 1 internally. A value of 1 means that",
+   "reference": 1.0,
+   "openem": 1.0,
+   "rel_diff": 0.0,
+   "near_zero": false
+  },
+  {
+   "cell": 21,
+   "label": "value, which will set it to 1 internally. A value of 1 means that",
+   "reference": 1.0,
+   "openem": 1.0,
+   "rel_diff": 0.0,
+   "near_zero": false
+  },
+  {
+   "cell": 21,
+   "label": "explicitly setting 'interval=1' in the monitor.",
+   "reference": 1.0,
+   "openem": 1.0,
+   "rel_diff": 0.0,
+   "near_zero": false
+  }
+ ],
+ "figures": [
+  {
+   "cell": 5,
+   "index": 0,
+   "pixel_diff": 0.0
+  },
+  {
+   "cell": 7,
+   "index": 0,
+   "pixel_diff": 0.017556729264475743
+  },
+  {
+   "cell": 11,
+   "index": 0,
+   "pixel_diff": 9.892664589207102e-05
+  },
+  {
+   "cell": 15,
+   "index": 0,
+   "pixel_diff": 0.0
+  },
+  {
+   "cell": 18,
+   "index": 0,
+   "pixel_diff": 0.035753006110782574
+  },
+  {
+   "cell": 19,
+   "index": 0,
+   "pixel_diff": 0.013084534916595985
+  },
+  {
+   "cell": 23,
+   "index": 0,
+   "pixel_diff": 0.0
+  },
+  {
+   "cell": 25,
+   "index": 0,
+   "pixel_diff": 0.0902527442742919
+  },
+  {
+   "cell": 26,
+   "index": 0,
+   "pixel_diff": 0.05573587206938609
+  },
+  {
+   "cell": 28,
+   "index": 0,
+   "pixel_diff": 0.010297549349344362
+  }
+ ]
+}

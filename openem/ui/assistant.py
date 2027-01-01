@@ -455,7 +455,9 @@ def result_tools(folder, plot=None) -> tuple[list, dict]:
               "impedance there (of a lumped port; a wave port has none), and the monitors, with the "
               "directivity, gain, efficiency and "
               "beamwidths of every far_field monitor; for an object in a plane wave that fills a box, its "
-              "radar, scattering, absorption and extinction cross-sections; of a description with "
+              "radar, scattering, absorption and extinction cross-sections (power over the intensity of the "
+              "wave alone; over layers without end also the scattered power to each side of them and along "
+              "them); of a description with "
               "\"resonances\", the frequency, quality factor (null: no loss seen) and strength of each.",
               {}),
         _tool("get_curve",

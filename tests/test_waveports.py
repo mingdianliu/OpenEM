@@ -182,6 +182,24 @@ def test_a_description_with_wave_ports():
     assert np.max(np.abs(np.abs(data.s_param("2", "1")) - np.abs(want[1]))) < 0.01
 
 
+def test_an_absorber_stands_behind_a_wave_port_as_a_pml_does():
+    """"absorber" on the sides where the guide leaves gives the same plate."""
+    ends = {"boundaries": {"x": "pec", "y": "pec", "z": "absorber"}}
+    built = spec.build(_described(**ends))
+    edge = built.sim.boundary_spec.z
+    assert edge.minus == edge.plus == em.PML(num_layers=30, loss=0.05 / 30)
+    data = rf.solve(built.sim, built.ports, built.freqs, drive="1", verbose=False)
+    want = _slab(built.freqs, 2.5, 5715.0, 18000.0)
+    assert np.max(np.abs(np.abs(data.s_param("1", "1")) - np.abs(want[0]))) < 0.02
+    assert np.max(np.abs(np.abs(data.s_param("2", "1")) - np.abs(want[1]))) < 0.01
+    mixed = spec.build(_described(boundaries={"x": "pec", "y": "pec", "z": ["absorber", "pml"]}))
+    assert mixed.sim.boundary_spec.z.minus == edge.minus and mixed.sim.boundary_spec.z.plus == em.PML()
+    with pytest.raises(spec.SpecError, match='has to be "pml" or "absorber"'):
+        spec.build(_described(boundaries={"x": "pec", "y": "pec", "z": ["pec", "pml"]}))
+    with pytest.raises(spec.SpecError, match='an "absorber": take "pml"'):
+        spec.normalize(_described(**ends, solver="fem"))
+
+
 def test_what_a_description_refuses():
     for change, words in (
             ({"boundaries": {"x": "pec", "y": "pec", "z": "pec"}}, "pml"),
