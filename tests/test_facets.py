@@ -180,6 +180,7 @@ def test_one_ray_finds_the_same_points():
 
 def test_a_mesh_of_tidy3d_is_read_as_ours():
     td = pytest.importorskip("tidy3d")
+    pytest.importorskip("trimesh")      # Tidy3D needs it for its meshes and does not install it
     from openem.scene.geometry import _inside, shapes_of
     cube = _turned(20.0)
     theirs = td.TriangleMesh.from_triangles(cube.triangles)
