@@ -61,6 +61,7 @@ def wilkinson_power_divider(fine: float = 1.0) -> dict:
                    "resistance": 100}],
         min_cells={"substrate": (0, 0, 5), "in": (8, 0, 0),
                    **{f"filling{n}": (20, 0, 20) for n in "123"}})
+    out["mesh"]["max_step"] = {n: [0.35 / fine] * 3 for n in ("ring", "arm1", "arm2")}  # 1.9 and 3.2 mm wide
     out["materials"]["ptfe"] = {"permittivity": 2.1}
     out["boundaries"]["y"] = "pml"
     return out

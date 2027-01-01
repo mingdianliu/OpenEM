@@ -14,6 +14,7 @@ import numpy as np
 from openem import apodization as apod_mod
 from openem import knobs, plane_time
 from openem.device import grid_1d, grid_2d, grid_3d
+from openem.flux import cells_beside
 from openem.grid import transverse_axes
 from openem.model import Scene
 from openem.pitch import Dims, _f32, _f64
@@ -54,7 +55,7 @@ def _monitor_buffers(sc: Scene, d: Dims, n_total: int,
     _off = 0
     ring_mb = _ring_share(len(sc.flux_monitors) + len(sc.field_monitors))
     for m in sc.flux_monitors:
-        mons.append(_flux_mon_entry(m, d, t_eh, _off, batch_cap, ring_mb))
+        mons.append(_flux_mon_entry(m, d, t_eh, _off, batch_cap, ring_mb, cells_beside(sc, m)))
         _off += m.freqs.size
     for m in sc.field_monitors:
         fmons.append(_field_mon_entry(m, t_eh, _off, batch_cap, ring_mb))
@@ -128,8 +129,9 @@ def _use_sm(points: int, nf: int) -> bool:
             and points >= int(knobs.env("DFT_SM_PTS")))
 
 
-def _flux_mon_entry(m, d: Dims, t_eh, f0: int, batch_cap: int, ring_mb: float) -> dict:
-    """Buffer entry of one FluxMonitor (planar DFT, ``(4, nf, n1, n2)``).
+def _flux_mon_entry(m, d: Dims, t_eh, f0: int, batch_cap: int, ring_mb: float, cells) -> dict:
+    """Buffer entry of one FluxMonitor (planar DFT, ``(4, nf, n1, n2)``) on ``cells``
+    (:func:`openem.flux.cells_beside`); without any, its phasors stay zero.
     ``t_eh`` is ``(t_e_all, t_h_all)``, the two sampling-instant tables with E at ``(n+1)·dt``
     and H at ``(n+0.5)·dt``, each apodized at its own instants."""
     nx, ny, nz = d.nx, d.ny, d.nz
@@ -148,10 +150,10 @@ def _flux_mon_entry(m, d: Dims, t_eh, f0: int, batch_cap: int, ring_mb: float) -
     # so the values are bitwise identical)
     we = apod_mod.window(t_e_all, m.apodization)
     wh = apod_mod.window(t_h_all, m.apodization)
-    T = _pick_T(n1 * n2, nf, batch_cap, ring_mb)
+    T = _pick_T(n1 * n2, nf, batch_cap, ring_mb) if cells else 0
     return {
         "name": m.name,
-        "km": m.plane_index,
+        "cells": cells and (np.int32(cells[0]), np.int32(cells[1]), np.float32(cells[2])),
         "axis": m.axis,
         "nf": nf,
         "launch": ((g2[0], g2[1], nf), (b2[0], b2[1], 1)),
@@ -425,13 +427,19 @@ def _bloch_flux_monitors(sc: Scene, t_eh) -> list[dict]:
     mons_c = []
     for m in sc.flux_monitors:
         nf = int(m.freqs.size)
+        cells = cells_beside(sc, m)
         t1a, t2a = transverse_axes(m.axis)
         n1 = (nx, ny, nz)[t1a]
         n2 = (nx, ny, nz)[t2a]
         ph = _phase_table(te, th, m.freqs, m.apodization)
+        if cells and cells[3] != 1.0:
+            turned = (ph[..., ::2] + 1j * ph[..., 1::2]) * cells[3]
+            ph[..., ::2], ph[..., 1::2] = turned.real, turned.imag
         g2, b2 = grid_2d(n1, n2)
         mons_c.append({
-            "name": m.name, "km": np.int32(m.plane_index), "axis": np.int32(m.axis),
+            "name": m.name, "axis": np.int32(m.axis),
+            "cells": cells and (np.int32(cells[0]), np.int32(cells[1]),
+                                np.float64(np.real(cells[2])), np.float64(np.imag(cells[2]))),
             "nf": np.int32(nf), "n1": n1, "n2": n2, "freqs": _f64(m.freqs),
             "ph": cp.asarray(np.ascontiguousarray(ph)),
             "re": cp.zeros((4, nf, n1, n2), cp.float64),

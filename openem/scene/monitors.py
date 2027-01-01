@@ -26,7 +26,7 @@ from openem.model import (
     PermittivityMonitor,
     ProjectionMonitor,
 )
-from openem.scene.kinds import is_a, library
+from openem.scene.kinds import is_a, is_own, library
 from openem.units import UM
 
 if TYPE_CHECKING:
@@ -75,8 +75,9 @@ def _monitor_box(mon, grid: Grid) -> tuple[tuple[int, int, int], tuple[int, int,
             i0 = max(c - 1, 0)
             i1 = min(c + 1, n - 1)
         else:
-            first = int(np.searchsorted(e, a, side="left"))
-            last = int(np.searchsorted(e, b, side="right")) - 1
+            rounding = 1e-6 * float(np.diff(e).min())          # a line on the edge of the monitor is inside
+            first = int(np.searchsorted(e, a - rounding, side="left"))
+            last = int(np.searchsorted(e, b + rounding, side="right")) - 1
             first, last = max(first, 0), min(max(last, first), n)
             i0 = max(first - 2, 0)
             # One extra cell at the high end: after the colocation endpoint backs off by 1e-9 it
@@ -245,8 +246,27 @@ def _flux_plane(mon, grid: Grid) -> tuple[int, tuple | None]:
     return ax, (None if full else (trans[0], trans[1]))
 
 
+def _cuts_a_conductor(sim, mon, grid: Grid, ax: int, transverse) -> bool:
+    """Whether a point of the grid on the plane of a flux monitor lies in or on a conductor."""
+    from openem.scene import media
+    from openem.scene.poles import is_pec_like
+
+    low, high = (np.array(b, dtype=float) for b in mon.bounds)
+    if not any(is_pec_like(st.medium) and np.all(np.array(st.geometry.bounds[0]) <= high)
+               and np.all(np.array(st.geometry.bounds[1]) >= low) for st in sim.structures):
+        return False
+    points: list = [None] * 3
+    points[ax] = np.atleast_1d(float(mon.center[ax]))
+    for t, (first, last) in zip(transverse_axes(ax), transverse):
+        lines = grid.axes[t].edges[first:last + 2] / UM
+        points[t] = lines[(lines >= low[t]) & (lines <= high[t])]
+    sample = media.pec_point_sample_sim(sim)
+    return bool(media.in_conductor(sample, [v.ravel() for v in np.meshgrid(*points)]).any())
+
+
 def flux_monitor(sim: td.Simulation, mon, grid: Grid) -> FluxMonitor:
-    """``td.FluxMonitor`` → :class:`FluxMonitor`."""
+    """``td.FluxMonitor`` → :class:`FluxMonitor`. For a simulation of :mod:`openem.em` a plane that cuts
+    a conductor is integrated in place (:mod:`openem.flux`); for one of Tidy3D the convention stays."""
     ax, transverse = _flux_plane(mon, grid)
     freqs = np.asarray(mon.freqs, dtype=np.float64)
     return FluxMonitor(
@@ -256,6 +276,7 @@ def flux_monitor(sim: td.Simulation, mon, grid: Grid) -> FluxMonitor:
         # Tangential physical bounds in meters: needed by the colocated integration convention
         # (flux.monitor_flux_colocated, 2026-09-06)
         t_bounds=_t_bounds(mon, ax),
+        in_place=is_own(sim) and _cuts_a_conductor(sim, mon, grid, ax, transverse),
         plane_index=plane_index(grid, ax, mon.center[ax]),
         normal_dir=sign_of(mon.normal_dir),
         freqs=freqs,

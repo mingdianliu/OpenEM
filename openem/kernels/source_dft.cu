@@ -379,6 +379,8 @@ extern "C" __global__ void accumulate_dft(
     const double* __restrict__ win_h,
     const int* __restrict__ stp,
     const int km,                       // monitor plane: the E index along the normal axis
+    const int below,                    // the cell on its other side, km - 1 away from the ends
+    const float mirror,                 // what the H of that cell is multiplied by, 1 away from the ends
     const int axis,                     // normal axis, 0/1/2
     const int nf,
     const int nz_log,                   // logical nz, for the transverse extent; nz is the pitch
@@ -398,7 +400,7 @@ extern "C" __global__ void accumulate_dft(
     int c[3];
     c[axis] = km;  c[t1] = a;  c[t2] = b;
     const int id = IDX(c[0], c[1], c[2]);
-    c[axis] = km - 1;
+    c[axis] = below;
     const int idm = IDX(c[0], c[1], c[2]);
 
     const float* Ep[3] = {Ex, Ey, Ez};
@@ -407,8 +409,8 @@ extern "C" __global__ void accumulate_dft(
     const double vals[4] = {
         (double)Ep[t1][id],
         (double)Ep[t2][id],
-        0.5 * ((double)Hp[t1][id] + (double)Hp[t1][idm]),
-        0.5 * ((double)Hp[t2][id] + (double)Hp[t2][idm]),
+        0.5 * ((double)Hp[t1][id] + (double)Hp[t1][idm] * mirror),
+        0.5 * ((double)Hp[t2][id] + (double)Hp[t2][idm] * mirror),
     };
 
     // The multiplication grouping matches the original code, vals * (cos * apod), so this is
@@ -535,7 +537,7 @@ extern "C" __global__ void dft_snap_plane(
     const float* __restrict__ Ez, const float* __restrict__ Hx,
     const float* __restrict__ Hy, const float* __restrict__ Hz,
     const int* __restrict__ stp, const int T,
-    const int km, const int axis, const int nz_log,
+    const int km, const int below, const float mirror, const int axis, const int nz_log,
     const int nx, const int ny, const int nz)
 {
     const int t1 = (axis == 0) ? 1 : 0;
@@ -548,7 +550,7 @@ extern "C" __global__ void dft_snap_plane(
     int c[3];
     c[axis] = km;  c[t1] = a;  c[t2] = b;
     const int id = IDX(c[0], c[1], c[2]);
-    c[axis] = km - 1;
+    c[axis] = below;
     const int idm = IDX(c[0], c[1], c[2]);
     const float* Ep[3] = {Ex, Ey, Ez};
     const float* Hp[3] = {Hx, Hy, Hz};
@@ -558,9 +560,9 @@ extern "C" __global__ void dft_snap_plane(
     row[0 * pl + off] = Ep[t1][id];
     row[1 * pl + off] = Ep[t2][id];
     row[2 * pl + off] = Hp[t1][id];
-    row[3 * pl + off] = Hp[t1][idm];
+    row[3 * pl + off] = Hp[t1][idm] * mirror;
     row[4 * pl + off] = Hp[t2][id];
-    row[5 * pl + off] = Hp[t2][idm];
+    row[5 * pl + off] = Hp[t2][idm] * mirror;
 }
 
 extern "C" __global__ void dft_flush_plane(

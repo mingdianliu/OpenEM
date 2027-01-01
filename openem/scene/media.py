@@ -342,6 +342,10 @@ def tensor_entries(sim: td.Simulation, grid, eps: dict[str, np.ndarray],
 #: 2.9e-4, with 16/405224 = 0.004% of cells over tolerance. When both the fraction of
 #: over-tolerance cells and the drift stay inside these two lines, take the σ inverted at the
 #: reference frequency, carry on and print the cell count; past them, still fail closed.
+#: For a simulation of :mod:`openem.em` there are no such lines: the alternative is the whole
+#: simulation in steps, which is off by the size of a cell in the same places (a copper line of
+#: 2 x 1 um with slanted parts then had 10.9 ohm instead of 13), and the σ of these few cells is
+#: right at the reference frequency.
 SIGMA_SUBPIXEL_SOFT_FRAC = 0.02
 SIGMA_SUBPIXEL_SOFT_DRIFT = 1e-2
 
@@ -966,6 +970,11 @@ def eps_and_sigma(
         # over 139..9140.)
         frac_bad = float(np.mean(np.abs(sigma - sigma2) / scale > SIGMA_FREQ_RTOL))
         if bool(sim.subpixel) and frac_bad < 0.5:
+            if is_own(sim):
+                print(f"[openem] {coord_key}: in {frac_bad * 100:.3f}% of the cells, which a surface of a "
+                      f"lossy material cuts, the mean conductivity varies with frequency (by {drift:.2g} of "
+                      "the largest one at most); they take that of the reference frequency.")
+                return np.real(eps), sigma
             if (frac_bad <= SIGMA_SUBPIXEL_SOFT_FRAC
                     and drift <= SIGMA_SUBPIXEL_SOFT_DRIFT):
                 print(f"[openem] {coord_key}: σ drifts with frequency on "

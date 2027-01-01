@@ -130,8 +130,8 @@ monitors     {"name": "cut", "type": "field", "center": [x, y, z], "size": [sx, 
               open space at up to 8 frequencies of the band (default: the middle of the band):
               directivity, gain, radiation efficiency, beamwidths and pattern cuts. It takes no
               center or size: it encloses all objects. There has to be air between the objects
-              and the absorber on every open side; a "pec" wall acts as an unbounded ground
-              plane.
+              and the absorber on every open side, except around the guide of a wave port that
+              feeds the antenna; a "pec" wall acts as an unbounded ground plane.
 domain       {"padding": "auto"}  (default) a quarter wavelength of air around everything;
              {"padding": 10}; {"padding": [[x_low, x_high], [y_low, y_high], [z_low, z_high]]};
              or {"center": [x, y, z], "size": [sx, sy, sz]}
@@ -1155,34 +1155,67 @@ def _order_warning(starts: list, axes: list, called) -> str:
             "wavelength of air or more between the structure and the absorber")
 
 
+def _feeds(spec: dict, boxes: list, d_lo, d_hi) -> dict:
+    """The sides of the domain where guides of wave ports leave it, ``{(axis, side): (at, ports)}``: where
+    a closed box around the structure meets these guides, and the corners of their ports.
+
+    ``boxes`` are the corners of the objects, as they are continued behind the ports, and of everything else
+    but these ports. The box lies behind whatever ends inside the domain, and not in front of a port, since
+    a guide and the horn at its end may be one object. What leaves the domain there without being a part of
+    a guide would carry power away, so such a side is left out.
+    """
+    out: dict = {}
+    for p in spec["ports"]:
+        if p.get("type") == "wave":
+            d, c, s = p["size"].index(0.0), np.array(p["center"]), np.array(p["size"]) / 2
+            out.setdefault((d, 0 if p["direction"] == "+" else 1), []).append((c - s, c + s))
+    found = {}
+    for (d, side), ports in out.items():
+        sign, end = (-1.0, 1.0)[side], (d_lo, d_hi)[side][d]
+        across = [a for a in range(3) if a != d]
+        leaving = [b for b in boxes if sign * (b[side][d] - end) >= 0]
+        if not all(any(np.all(b[0][across] <= hi[across]) and np.all(b[1][across] >= lo[across])
+                       for lo, hi in ports) for b in leaving):
+            continue
+        planes = max(sign * lo[d] for lo, _ in ports)
+        inside = max((sign * b[side][d] for b in boxes if sign * (b[side][d] - end) < 0), default=-math.inf)
+        found[d, side] = (sign * (planes if inside <= planes else 0.5 * (inside + sign * end)), ports)
+    return found
+
+
 def far_field_box(name: str, freqs, spec: dict, parts_lo, parts_hi, d_lo, d_hi, k: float,
-                  lib=None):
+                  lib=None, feeds=None):
     """The box of a ``far_field`` monitor and the plane monitors on its faces.
 
     On an open side the face lies half way between the objects and the absorber. A conducting
     wall is a mirror: there is no face on it, the box reaches it, and the far field is completed
-    with the images (:func:`openem.farfield.mirror`).
+    with the images (:func:`openem.farfield.mirror`). The guide of a wave port goes through the face
+    on its side, and the field in it does not count.
 
     Args:
         name: Name of the monitor.
         freqs: Its frequencies in Hz.
         spec: Read for ``spec["boundaries"]`` only: per axis the kinds of the low and the high
             side ("pml", "pec", "pmc" or "periodic").
-        parts_lo, parts_hi: Corners of the box that holds all objects, ports and dipoles.
+        parts_lo, parts_hi: Corners of the box that holds all objects, ports and dipoles. On a side
+            with ``feeds``, where the face goes through.
         d_lo, d_hi: Corners of the domain.
         k: Micrometres per unit of length of the corners.
         lib: The module whose ``FieldMonitor`` is made, by default :mod:`openem.em`.
+        feeds: The sides where guides leave, from :func:`_feeds`.
 
     Returns:
         ``(record, monitors)``. The record holds ``name``, ``freqs`` (Hz), ``low`` and ``high``
-        (the box, um), ``origin`` (um), ``faces`` as ``[axis, sign, monitor name]`` and
-        ``walls`` as ``[axis, side, kind]``.
+        (the box, um), ``origin`` (um), ``faces`` as ``[axis, sign, monitor name]``,
+        ``walls`` as ``[axis, side, kind]`` and ``guides`` as ``[monitor name, [low, high], [low, high]]``.
     """
     if lib is None:
         from openem import em as lib
 
+    from openem import farfield
+
     low, high, origin = np.zeros(3), np.zeros(3), 0.5 * (parts_lo + parts_hi)
-    walls, open_sides = [], []
+    walls, open_sides, guides, feeds = [], [], [], feeds or {}
     tol = 1e-9 * float(np.max(d_hi - d_lo))
     for d, a in enumerate("xyz"):
         kinds = spec["boundaries"][a]
@@ -1200,13 +1233,18 @@ def far_field_box(name: str, freqs, spec: dict, parts_lo, parts_hi, d_lo, d_hi, 
                 origin[d] = target[d]
                 walls.append([d, -1 if side == 0 else 1, kind])
                 continue
+            if (d, side) in feeds:
+                target[d], ports = feeds[d, side]
+                guides += [(d, -1 if side == 0 else 1, lo * k, hi * k) for lo, hi in ports]
+                open_sides.append((d, -1 if side == 0 else 1))
+                continue
             gap = (parts_lo[d] - d_lo[d]) if side == 0 else (d_hi[d] - parts_hi[d])
             if not gap > tol:
                 raise SpecError(
                     f"monitor {name!r}: there is no air between the objects and the absorber on "
                     f"the {('low', 'high')[side]} {a} side. A far_field monitor needs every "
                     "object to end inside the domain: use a board of finite size and a padding "
-                    "of air around it")
+                    "of air around it. Only the guide of a wave port may leave, on the side of its port")
             target[d] = (parts_lo[d] - 0.5 * gap) if side == 0 else (parts_hi[d] + 0.5 * gap)
             open_sides.append((d, -1 if side == 0 else 1))
     faces, monitors = [], []
@@ -1221,8 +1259,8 @@ def far_field_box(name: str, freqs, spec: dict, parts_lo, parts_hi, d_lo, d_hi, 
         faces.append([d, sign, mon])
     record = {"name": name, "freqs": [float(f) for f in freqs], "low": (low * k).tolist(),
               "high": (high * k).tolist(), "origin": (origin * k).tolist(), "faces": faces,
-              "walls": walls}
-    return record, monitors
+              "walls": walls, "guides": farfield.sections(faces, guides)}
+    return record, farfield.at_their_places(monitors, record["guides"])
 
 
 #: A strip over a ground plane keeps its impedance within about 2 % when the cells next to it
@@ -1669,8 +1707,10 @@ def _loose_ends(sim, flat: list, spec: dict, k: float) -> list:
                 + (f"does not touch a conductor. {'A port' if port else 'An element'} has to span the gap "
                    "between two conductors" if on == 0 else
                    f"lies on a conductor with {100 * on:.0f} % of its width only, and the rest shifts "
-                   f"{'the impedance it sees' if port else 'its value'}. Make it narrower, on a round wire "
-                   "no wider than a square inside the circle"))
+                   + ("the impedance it sees, and the S-parameters miss a part of the power" if port
+                      else "its value")
+                   + ". Move it inwards or make it narrower, on a round wire no wider than a square inside "
+                     "the circle"))
     return out
 
 
@@ -1879,6 +1919,9 @@ def build(spec: dict) -> Built:
                np.array(p["center"]) + np.array(p["size"]) / 2) for _, p in flat]
     boxes += [(np.array(q["center"], dtype=float), np.array(q["center"], dtype=float))
               for q in spec["sources"] if q["type"] == "dipole"]
+    others = ([bounds(o) for o in spec["objects"]]
+              + [b for b, (_, p) in zip(boxes[len(given["objects"]):], flat) if p.get("type") != "wave"]
+              + boxes[len(given["objects"]) + len(flat):])
     lo = np.min([b[0] for b in boxes], axis=0)
     hi = np.max([b[1] for b in boxes], axis=0)
     parts_lo, parts_hi = lo.copy(), hi.copy()
@@ -2016,8 +2059,11 @@ def build(spec: dict) -> Built:
         else:
             mf = freqs if m["type"] in ("flux", "diffraction") else np.array([f0])
         if m["type"] == "far_field":
+            feeds = _feeds(spec, others, d_lo, d_hi)
+            for (d, side), (at, _) in feeds.items():
+                (parts_lo, parts_hi)[side][d] = at
             record, faces = far_field_box(m["name"], np.sort(mf), spec, parts_lo, parts_hi,
-                                       d_lo, d_hi, k)
+                                          d_lo, d_hi, k, feeds=feeds)
             far_fields.append(record)
             monitors += faces
             continue

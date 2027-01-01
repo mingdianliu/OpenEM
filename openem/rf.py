@@ -598,6 +598,59 @@ class ActiveData:
         return 0.5 * np.real(np.sum(self.v[rows] * np.conj(self.i[rows]), axis=0))
 
 
+def between(freqs, s, at, tolerance: float = 1e-7) -> np.ndarray:
+    """A response between the frequencies it was solved at, such as the S-parameters of a few solutions
+    with finite elements, as a smooth curve.
+
+    Near any band the response of a structure is a ratio of two polynomials of the frequency. Finding
+    that ratio takes few samples even where a narrow resonance lies between them, at which a spline
+    fails. It is the algorithm AAA of Nakatsukasa, Sete and Trefethen (SIAM J. Sci. Comput. 40, A1494,
+    2018) with the same poles for all entries; a cubic spline takes up what such a ratio, with half as
+    many poles as samples at most, leaves over at the samples.
+
+    Args:
+        freqs: ``(nf,)`` increasing frequencies.
+        s: ``(nf, ...)`` the response there, such as ``PortData.s``.
+        at: Frequencies between the first and the last one of ``freqs``.
+        tolerance: No more poles once the ratio is this close to the samples, over their largest
+            magnitude: samples that carry noise need a larger one.
+
+    Returns:
+        ``(len(at), ...)``. Solve at more frequencies to see whether the curve still changes.
+    """
+    from scipy.interpolate import CubicSpline
+
+    f, samples = np.asarray(freqs, dtype=np.float64), np.asarray(s, dtype=np.complex128)
+    at = np.atleast_1d(np.asarray(at, dtype=np.float64))
+    if len(f) < 3 or np.any(np.diff(f) <= 0) or len(samples) != len(f):
+        raise ValueError("between needs a response at three or more increasing frequencies")
+    if at.min() < f[0] or at.max() > f[-1]:
+        raise ValueError("between does not go beyond the first and the last of freqs: solve over a "
+                         "wider band")
+    x, to = ((2 * v - f[0] - f[-1]) / (f[-1] - f[0]) for v in (f, at))
+    values = samples.reshape(len(f), -1)
+    fit, picked, weights = np.tile(values.mean(axis=0), (len(f), 1)), [], None
+    while len(picked) < (len(f) + 1) // 2:
+        error = np.abs(values - fit).max(axis=1)
+        if picked and error.max() <= tolerance * np.abs(values).max():
+            break
+        error[picked] = -1.0
+        picked.append(int(np.argmax(error)))
+        rest = np.setdiff1d(np.arange(len(f)), picked)
+        near = 1 / (x[rest, None] - x[picked])
+        system = ((values[rest, None] - values[picked]) * near[..., None]).transpose(0, 2, 1)
+        weights = np.linalg.svd(system.reshape(-1, len(picked)))[2][-1].conj()
+        fit = values.copy()
+        fit[rest] = (near * weights) @ values[picked] / (near @ weights)[:, None]
+    out = CubicSpline(f, values - fit)(at)
+    known = np.searchsorted(f, at)
+    there = f[known] == at
+    out[there] = values[known[there]]
+    near = 1 / (to[~there, None] - x[picked])
+    out[~there] += (near * weights) @ values[picked] / (near @ weights)[:, None]
+    return out.reshape(len(at), *samples.shape[1:])
+
+
 def resonances(freqs, s, level_db: float = -10.0, depth_db: float = -3.0) -> list[dict]:
     """The dips of a reflection coefficient over frequency.
 

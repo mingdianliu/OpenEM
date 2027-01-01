@@ -30,6 +30,7 @@ import pathlib
 import re
 import sys
 import time
+import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -495,10 +496,9 @@ def _run_fdtd(sim: "td.Simulation", work: pathlib.Path, verbose: bool):
     except NotImplementedError as exc:
         if "subpixel" not in str(exc):
             raise
-        if verbose:
-            print(f"[openem] the builder does not support subpixel with this medium combination "
-                  f"({str(exc)[:40]}...); rebuilding with subpixel=False, which is physically "
-                  f"equivalent against a uniform background")
+        warnings.warn(f"the surfaces of this simulation are not averaged but drawn in the steps of the grid, "
+                      f"as with subpixel=False, which needs finer cells for the same accuracy: {exc}",
+                      stacklevel=2)
         asked, sim = asked.updated_copy(subpixel=False), sim.updated_copy(subpixel=False)
         _record(asked, work)
         sc = scene_mod.from_simulation(sim)

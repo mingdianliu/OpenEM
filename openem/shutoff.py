@@ -110,6 +110,12 @@ class PhasorConvergence:
     enormous -> the extrapolated value is large -> it correctly reports that the run has not
     converged.
 
+    Nothing has settled while a wave is still on its way to a monitor, however still the others
+    are: a monitor that it has not reached reads exactly nothing, window after window. So the test
+    also needs the energy that still moves, which may all pass a monitor yet, to be below ``tol`` of
+    the peak. What moves has as much magnetic as electric energy; the field of the charges that a
+    source leaves behind stays for ever, and has one of the two only.
+
     Attributes:
         tol: threshold on the remaining relative change; defaults to our target tolerance 1e-3.
         patience: how many times in a row it has to hold, to stop a false trigger at an
@@ -130,9 +136,11 @@ class PhasorConvergence:
     per_window: float = float("inf")
     history: list[tuple[int, float]] = field(default_factory=list)
 
-    def update(self, step: int, flux: np.ndarray, decay_tau: float | None = None) -> bool:
+    def update(self, step: int, flux: np.ndarray, decay_tau: float | None = None,
+               left: float = 0.0) -> bool:
         """``decay_tau`` comes from :class:`EnergyDecay.tau`; given one, the test extrapolates,
-        otherwise it falls back to the per-window change."""
+        otherwise it falls back to the per-window change. ``left`` is the energy that still moves over
+        the peak of the energy."""
         cur = np.asarray(flux, dtype=np.float64)
         if self._prev is None:
             self._prev = cur
@@ -151,7 +159,7 @@ class PhasorConvergence:
         else:
             self.rel = per_window
         self.history.append((step, self.rel))
-        self.streak = self.streak + 1 if self.rel < self.tol else 0
+        self.streak = self.streak + 1 if self.rel < self.tol and left < self.tol else 0
         return self.streak >= self.patience
 
 
@@ -171,9 +179,12 @@ class Policy:
     reason: str = ""
 
     def check(
-        self, step: int, e2_weighted: float, energy: float, flux: np.ndarray
+        self, step: int, e2_weighted: float, energy: float, flux: np.ndarray, magnetic: float | None = None
     ) -> bool:
         """Return whether the run should stop. ``reason`` records which test fired.
+
+        ``magnetic`` is the part of ``energy`` in the magnetic field. Without it all the energy counts
+        as moving.
 
         With an empty ``flux`` array the phasor test is skipped: a scene that only has
         FieldMonitors (the PointDipole group, for instance) has no flux to watch and relies on
@@ -184,9 +195,13 @@ class Policy:
             fired.append(f"field_decay<{self.field_decay.threshold:g}")
         if self.energy_decay is not None and self.energy_decay.update(step, energy):
             fired.append(f"energy_decay<{self.energy_decay.threshold:g}")
-        tau = self.energy_decay.tau if self.energy_decay is not None else None
+        tau, left = None, 0.0
+        if self.energy_decay is not None:
+            tau, left = self.energy_decay.tau, self.energy_decay.ratio
+            if magnetic is not None and self.energy_decay.peak > 0:
+                left = 2.0 * min(magnetic, energy - magnetic) / self.energy_decay.peak
         if (self.phasor is not None and np.size(flux) > 0
-                and self.phasor.update(step, flux, decay_tau=tau)):
+                and self.phasor.update(step, flux, decay_tau=tau, left=left)):
             fired.append(
                 f"phasor_converged(remaining≈{self.phasor.rel:.2e}<{self.phasor.tol:g}"
                 f" x{self.phasor.patience})"
@@ -266,10 +281,10 @@ def source_end_step(sc) -> int:
     cannot disagree with what is actually injected.
     """
     end = 0
-    waves = ([s.waveform for s in sc.sources] + [d.waveform for d in sc.dipoles]
-             + [t.waveform for t in sc.tfsf_sources])
+    waves = ([s.waveform.amp_int for s in sc.sources] + [d.waveform.amp_int for d in sc.dipoles]
+             + [t.waveform.amp_int for t in sc.tfsf_sources] + [m.amp_e for m in sc.mode_sources])
     for w in waves:
-        a = np.abs(np.asarray(w.amp_int, dtype=np.float64))
+        a = np.abs(np.asarray(w))
         peak = float(a.max())
         if peak <= 0:
             continue

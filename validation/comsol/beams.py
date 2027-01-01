@@ -24,6 +24,8 @@ PUBLISHED = {
     "fresnel_lens": {"values": {"field in the focus": 6.55, "beside it": 1.45}},
     "gaussian_beam_propagation_optical_prism": {"values": {
         "reflected, s": 0.0105, "passed, s": 0.9856, "reflected, p": 0.0089, "passed, p": 0.9893}},
+    "nanorods": {"values": {"highest field across the rods": 2.22, "highest field along the rods": 1.46,
+                            "field after rod 27, 1e-4": 2.37, "field after rod 39, 1e-4": 1.36}},
 }
 
 SIDES = em.BoundarySpec(x=em.Boundary.pml(), y=em.Boundary.pml(), z=em.Boundary.periodic())
@@ -289,5 +291,42 @@ def gaussian_beam_propagation_optical_prism(out, fine: float = 1.0) -> dict:
     return _result(out, "gaussian_beam_propagation_optical_prism", fine, cells, started, values)
 
 
+def nanorods(out, fine: float = 1.0) -> dict:
+    """"Nanorods": 40 rods of 20 nm of radius every 150 nm with a permittivity of -20, and a beam of 750 nm of
+    wavelength and waist on the first of them. The highest field as a multiple of that in the middle of the
+    beam, with the field of the beam across and along the rods; for the first one also the field in the middle of
+    two gaps far outside the beam, which the rods carry there."""
+    started, wl, r, pitch, near, far = time.time(), 0.75, 0.02, 0.15, 0.002 / fine, 0.016 / fine
+    f0 = C0 / wl
+    metal = em.Drude(eps_inf=1.0, coeffs=[(np.sqrt(21) * f0, 1e-6 * f0)])
+    rods = [_rod(n * pitch, 0, r, metal) for n in range(40)]
+    x = _lines((-3.75, far), (-0.2, far / 2), (-0.1, far / 4), (-0.05, near), (39 * pitch + 0.05, far / 4),
+               (39 * pitch + 0.1, far / 2), (39 * pitch + 0.2, far), (7.02, far))
+    y = _lines((-1.8, far), (-0.2, far / 2), (-0.1, far / 4), (-0.05, near), (0.05, far / 4), (0.1, far / 2),
+               (0.2, far), (1.8, far))
+    values, curves = {}, {}
+    for pol, names, angle in (("across", ("Ex", "Ey"), 0.0), ("along", ("Ez",), np.pi / 2)):
+        sizes, first = {}, {}
+        for name, there in (("with", rods), ("without", [])):
+            data, cells = _run(
+                out, f"{name}_{pol}", **_extent(x, y), structures=there, run_time=1e-12, shutoff=1e-7,
+                grid_spec=_flat(x, y), boundary_spec=SIDES,
+                sources=[em.GaussianBeam(center=(0, 1.6, 0), size=(7, 0, em.inf), direction="-",
+                                         waist_radius=wl, waist_distance=1.6, pol_angle=angle,
+                                         source_time=_pulse(f0))],
+                monitors=[_field((1.5, 0, 0), (9, 3, 0), f0, names, colocate=True)])
+            sizes[name] = np.sqrt(sum(np.abs(getattr(data["e"], k).values.squeeze()) ** 2 for k in names))
+            at = getattr(data["e"], names[0])
+            first[name] = np.abs(at.values.squeeze())[:, np.abs(at.y.values).argmin()]
+        middle = sizes["without"][np.abs(at.x.values).argmin(), np.abs(at.y.values).argmin()]
+        values[f"highest field {pol} the rods"] = float(sizes["with"].max() / middle)
+        if pol == "across":
+            values |= {f"field after rod {n}, 1e-4":
+                       1e4 * float(np.interp((n - 0.5) * pitch, at.x.values, first["with"]) / middle)
+                       for n in (27, 39)}
+        curves |= {"x": at.x.values, "y": at.y.values, pol: sizes["with"] / middle}
+    return _result(out, "nanorods", fine, cells, started, values, **curves)
+
+
 MEASURES = (waveguide_with_scatterer, waveguide_s_bend, fabry_perot_resonator, focusing_lens, fresnel_lens,
-            gaussian_beam_propagation_optical_prism)
+            gaussian_beam_propagation_optical_prism, nanorods)

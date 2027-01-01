@@ -75,6 +75,8 @@ def axisymmetric_cavity_resonator(out, fine: float = 1.0) -> dict:
     cylinder = {"center": (0, 0, 0), "length": em.inf, "axis": 2}
     spots = ((5.1e4, 1.3e4, -1.9e4, "Ex", 0.0), (-3.3e4, 4.7e4, 1.1e4, "Ez", 1.0),
              (1.7e4, -6.1e4, 2.9e4, "Ey", 2.2))
+    # listened to 35 degrees further around, where no pattern of up to three waves around is small
+    cos, sin = np.cos(np.radians(35)), np.sin(np.radians(35))
     backend.WORK_DIR = pathlib.Path(out) / "work"
     sim = em.Simulation(
         size=(2.1 * b, 2.1 * b, h), run_time=2.5e-7, shutoff=0, medium=em.Medium(),
@@ -85,8 +87,8 @@ def axisymmetric_cavity_resonator(out, fine: float = 1.0) -> dict:
         sources=[em.PointDipole(center=(x, y, z), polarization=p, source_time=em.GaussianPulse(
             freq0=0.5 * (low + high), fwidth=0.5 * (high - low), phase=phase))
             for x, y, z, p, phase in spots],
-        monitors=[em.FieldTimeMonitor(name=f"m{i}", center=(-y, x, z), size=(0, 0, 0), fields=[p],
-                                      start=2.5 / (high - low))
+        monitors=[em.FieldTimeMonitor(name=f"m{i}", center=(cos * x - sin * y, sin * x + cos * y, z),
+                                      size=(0, 0, 0), fields=[p], start=2.5 / (high - low))
                   for i, (x, y, z, p, _) in enumerate(spots)],
         boundary_spec=em.BoundarySpec.all_sides(boundary=em.PECBoundary()),
         attrs={"openem": {"conformal": True}})
@@ -95,8 +97,10 @@ def axisymmetric_cavity_resonator(out, fine: float = 1.0) -> dict:
     rings = resonance.find(signals[0].t.values, [s.values.ravel() for s in signals], (low, high),
                            weakest=1e-3)
     exact = {f"{name}, GHz": 1e-9 * f for f, name in ring_resonances(a, b, h, high)}
-    values = {name: 1e-9 * float(rings.freq[np.argmin(abs(rings.freq - 1e9 * f))])
-              for name, f in exact.items()}
+    values = {}
+    for name, f in exact.items():
+        near = rings.freq[abs(rings.freq / (1e9 * f) - 1) < 0.01]
+        values[name] = 1e-9 * float(near[np.argmin(abs(near - 1e9 * f))]) if near.size else None
     return cases._save(out, {"case": "commercial", "which": "axisymmetric_cavity_resonator",
                              "options": {"which": "axisymmetric_cavity_resonator", "fine": fine},
                              "cells": int(np.prod(sim.grid.num_cells)), "values": values, "exact": exact,

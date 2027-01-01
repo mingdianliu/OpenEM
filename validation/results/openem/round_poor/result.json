@@ -15,13 +15,13 @@
   16
  ],
  "time_steps": 83103,
- "seconds": 3.7,
+ "seconds": 3.67,
  "surface_resistance_ohm": 0.6144003466021449,
- "q": 332.51956968212687,
+ "q": 332.5195700674619,
  "q_closed_form": 335.1274617829881,
- "q_relative_error": -0.007781791700943841,
- "resonance_hz": 9609135786.251013,
- "resonance_of_the_first_run_hz": 9609135787.658089,
+ "q_relative_error": -0.007781790551127488,
+ "resonance_hz": 9609135784.380123,
+ "resonance_of_the_first_run_hz": 9609135837.996181,
  "resonance_closed_form_hz": 9561877319.60084,
- "fit_misfit": 8.911812636828634e-06
+ "fit_misfit": 8.913482502871622e-06
 }

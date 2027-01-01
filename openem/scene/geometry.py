@@ -49,6 +49,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from openem import mixing
+from openem.em.triangles import TriangleMesh
+from openem.facets import Facets
 from openem.scene import balls
 from openem.scene.kinds import is_a, is_own, name_of
 from openem.scene.poles import is_pec_like
@@ -58,7 +60,7 @@ if TYPE_CHECKING:
     import tidy3d as td
 
 #: Bump when the averaging changes, so that mode profiles kept on disk are not reused.
-VERSION = "native-11"
+VERSION = "native-13"
 
 _LOCK = threading.Lock()
 _MEDIA: OrderedDict = OrderedDict()          # key -> (media, medium index of every structure)
@@ -82,8 +84,30 @@ def shapes_of(geometry) -> list:
                                 c + half)]
     if kind == "PolySlab":
         return [_prism(geometry)]
+    surface = surface_of(geometry)
+    if surface is not None:
+        return [Facets(surface)]
     lo, hi = geometry.bounds
     return [mixing.Sampled(_inside(geometry), lo, hi, _inside(geometry, faces=True))]
+
+
+def surface_of(geometry):
+    """The closed surface of a ``TriangleMesh``, also of a moved or mirrored one, as OpenEM's own. None
+    for another geometry, and for a surface with holes, which Tidy3D's function decides point by point."""
+    if name_of(geometry) == "Transformed":
+        mesh, by = surface_of(geometry.geometry), np.asarray(geometry.transform, dtype=np.float64)
+        if mesh is None:
+            return None
+        points, which = np.unique(mesh.triangles.reshape(-1, 3), axis=0, return_inverse=True)
+        return TriangleMesh.from_vertices_faces(points @ by[:3, :3].T + by[:3, 3], which.reshape(-1, 3))
+    if name_of(geometry) != "TriangleMesh":
+        return None
+    if is_own(geometry):
+        return geometry
+    try:
+        return TriangleMesh(triangles=np.asarray(geometry.triangles, dtype=np.float64))
+    except ValueError:
+        return None
 
 
 def _prism(slab) -> mixing.Prism | mixing.SlantedPrism:
@@ -114,6 +138,9 @@ def _inside(geometry, faces: bool = False):
     kind = name_of(geometry)
     if kind == "PolySlab" and geometry.sidewall_angle != 0:
         return _prism(geometry).holds if faces else _prism(geometry).inside
+    surface = surface_of(geometry)
+    if surface is not None:
+        return surface.inside if faces else surface.encloses
     if kind == "ClipOperation":
         first, second = _inside(geometry.geometry_a, faces), _inside(geometry.geometry_b, faces)
         return lambda x, y, z: _COMBINE[geometry.operation](first(x, y, z), second(x, y, z))

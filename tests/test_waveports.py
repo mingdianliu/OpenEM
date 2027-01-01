@@ -212,3 +212,51 @@ def test_a_guide_that_ends_behind_its_port_goes_on_too():
         assert lo[2] == -3 and hi[2] == 55
         for at in (-4.0, 6.0):                      # one that lies behind the port, one that ends before it
             assert spec._further(rod, 2, 1, at, 50.0) == rod
+
+
+def _open_end(**more):
+    """The open end of a WR-90 guide, in mm."""
+    def block(name, size, low, high, material):
+        return {"name": name, "shape": "box", "center": [0, 0, (low + high) / 2], "size": [*size, high - low],
+                "material": material}
+    return {"unit": "mm", "frequency": {"min": 9.5, "max": 10.5, "unit": "GHz", "points": 3},
+            "objects": [block("metal", (25.4, 12.7), -20, 0, "pec"), block("hollow", (22.86, 10.16), -20, 0, "air")],
+            "ports": [{"name": "in", "type": "wave", "center": [0, 0, -12], "size": [22.86, 10.16, 0],
+                       "direction": "+"}],
+            "monitors": [{"name": "pattern", "type": "far_field", "frequencies": [10]}],
+            "domain": {"padding": 12}, "boundaries": {a: "pml" for a in "xyz"},
+            "mesh": {"cells_per_wavelength": 18}, "run": {"shutoff": 1e-5}, **more}
+
+
+def test_the_far_field_of_an_antenna_that_a_guide_feeds():
+    """What the guide does not get back goes through the guide and is radiated, and the wave in the guide
+    is no part of the pattern."""
+    from openem import farfield
+    built = spec.build(_open_end())
+    (record,) = built.far_fields
+    assert record["low"][2] == -12e3 and len(record["faces"]) == 6
+    assert record["guides"] == [["pattern__far_zm", [-11430.0, 11430.0], [-5080.0, 5080.0]]]
+    inside = em.FluxMonitor(name="inside", center=(0, 0, -6e3), size=(25.4e3, 12.7e3, 0), freqs=[10e9])
+    data = rf.solve(built.sim.updated_copy(monitors=[*built.sim.monitors, inside]), built.ports, built.freqs,
+                    verbose=False)
+    s11 = np.interp(10e9, data.freqs, np.abs(data.s_param("in", "in")))
+    available = np.interp(10e9, data.freqs, data.power_available("in"))
+    (pattern,) = farfield.from_data(data.sim_data["in"], record)
+    assert 0.25 < s11 < 0.3
+    assert data.sim_data["in"]["inside"].flux.item() / available == pytest.approx(1 - s11 ** 2, abs=0.003)
+    assert pattern.radiated_power / available == pytest.approx(1 - s11 ** 2, abs=0.02)
+    assert pattern.directivity[np.argmin(pattern.theta), 0] == pytest.approx(pattern.directivity.max(), rel=0.01)
+    (wrong,) = farfield.from_data(data.sim_data["in"], {**record, "guides": []})
+    assert abs(wrong.radiated_power / pattern.radiated_power - 1) > 0.05
+
+
+def test_the_box_of_a_far_field_and_what_leaves_it():
+    """The box ends behind everything that ends inside the domain, and only the guide may go through it."""
+    plate = {"name": "plate", "shape": "box", "center": [30, 0, 0], "size": [20, 20, 60], "material": "pec"}
+    given = _open_end(domain={"center": [10, 0, 0], "size": [90, 50, 100]})
+    given["objects"].append(plate)
+    (record,) = spec.build(given).far_fields
+    assert record["low"][2] == pytest.approx(-40e3) and record["high"][2] == pytest.approx(40e3)
+    plate["center"][2], plate["size"][2] = -20, 100
+    with pytest.raises(spec.SpecError, match="Only the guide of a wave port may leave"):
+        spec.build(given)

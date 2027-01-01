@@ -13,6 +13,7 @@ from __future__ import annotations
 import numpy as np
 
 from openem.grid import Grid, nearest_edge_index
+from openem.scene.kinds import name_of
 from openem.units import UM
 
 #: Keys of the three Yee components in the array dicts (``eps["ex"]`` and so on).
@@ -45,6 +46,17 @@ def plane_index(grid: Grid, ax: int, center_um: float) -> int:
     on axis ``ax``.
     """
     return nearest_edge_index(grid.axes[ax].edges, center_um * UM)
+
+
+def source_plane(grid: Grid, ax: int, src) -> int:
+    """:func:`plane_index` of a source that is switched on across a plane. It drives the E on the plane
+    and the H upstream of it, so both have to be in the domain."""
+    ks = plane_index(grid, ax, src.center[ax])
+    if not (ks < grid.axes[ax].n and 0 <= upstream_h_index(ks, sign_of(src.direction))):
+        raise ValueError(
+            f"the source {src.name or name_of(src)} lies on the end of the domain at {'xyz'[ax]} = "
+            f"{src.center[ax]:g} um and has no cell on the side it comes from: move it inwards by one cell")
+    return ks
 
 
 def upstream_h_index(ks: int, direction: int) -> int:

@@ -98,3 +98,27 @@ def test_what_is_refused():
         em.PointCloudFieldMonitor(points=[[0, 0]], freqs=F0, name="c")
     with pytest.raises(ValueError, match="for n points"):
         em.DipoleEmissionMonitor(points=[[0, 0, 0]], freqs=F0, name="c", position_weights=[1, 2])
+
+
+@pytest.mark.parametrize("colocate", [False, True])
+def test_a_grid_line_on_the_edge_of_a_monitor_is_inside(colocate):
+    """However the line was rounded: every sample is the field at its own place."""
+    edge, cell = 0.5, 0.05
+    lines = np.arange(-25, 26) * cell
+    lines[np.argmin(abs(lines + edge))] = -edge * (1 + 2e-15)
+    lines[np.argmin(abs(lines - edge))] = edge * (1 + 2e-15)
+    flat, end = em.Boundary.periodic(), em.Boundary.pml()
+    sim = em.Simulation(
+        size=(0, 0, lines[-1] - lines[0]), run_time=1.2e-13,
+        grid_spec=em.GridSpec(grid_x=em.UniformGrid(dl=cell), grid_y=em.UniformGrid(dl=cell),
+                              grid_z=em.CustomGridBoundaries(coords=lines)),
+        boundary_spec=em.BoundarySpec(x=flat, y=flat, z=end),
+        sources=[em.PlaneWave(center=(0, 0, -0.9), size=(em.inf, em.inf, 0), direction="+",
+                              source_time=PULSE)],
+        monitors=[em.FieldMonitor(name="line", size=(0, 0, 2 * edge), freqs=[F0], fields=["Ex"],
+                                  colocate=colocate)])
+    field = openem.run(sim, verbose=False)["line"].Ex
+    z, phase = field.z.values, np.unwrap(np.angle(field.values.ravel()))
+    wave = 2 * np.pi * F0 / em.C_0
+    assert z[0] <= -edge + 1e-9 and z[-1] >= edge - 1e-9
+    assert np.allclose(np.diff(phase) / np.diff(z), wave, rtol=0.01)

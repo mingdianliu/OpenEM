@@ -448,7 +448,9 @@ extern "C" __global__ void accumulate_dft_c(
     const float* __restrict__ Hyr, const float* __restrict__ Hyi,
     const float* __restrict__ Hzr, const float* __restrict__ Hzi,
     const double* __restrict__ tab, const int step,
-    const int km, const int axis, const int nf,
+    const int km, const int below,       // the plane of E, and the cell on its other side
+    const double fr, const double fi,   // what the H of that cell is multiplied by, 1 away from the ends
+    const int axis, const int nf,
     const int nz_log, const int nx, const int ny, const int nz)
 {
     const int t1 = (axis == 0) ? 1 : 0;
@@ -461,18 +463,18 @@ extern "C" __global__ void accumulate_dft_c(
     if (a >= n1 || b >= n2 || f >= nf) return;
     int c[3]; c[axis] = km; c[t1] = a; c[t2] = b;
     const int id = IDX(c[0], c[1], c[2]);
-    c[axis] = km - 1;
+    c[axis] = below;
     const int idm = IDX(c[0], c[1], c[2]);
     const float* Er[3] = {Exr, Eyr, Ezr};
     const float* Ei[3] = {Exi, Eyi, Ezi};
     const float* Hr[3] = {Hxr, Hyr, Hzr};
     const float* Hi[3] = {Hxi, Hyi, Hzi};
     const double vr[4] = {(double)Er[t1][id], (double)Er[t2][id],
-        0.5*((double)Hr[t1][id]+(double)Hr[t1][idm]),
-        0.5*((double)Hr[t2][id]+(double)Hr[t2][idm])};
+        0.5*((double)Hr[t1][id]+(double)Hr[t1][idm]*fr-(double)Hi[t1][idm]*fi),
+        0.5*((double)Hr[t2][id]+(double)Hr[t2][idm]*fr-(double)Hi[t2][idm]*fi)};
     const double vi[4] = {(double)Ei[t1][id], (double)Ei[t2][id],
-        0.5*((double)Hi[t1][id]+(double)Hi[t1][idm]),
-        0.5*((double)Hi[t2][id]+(double)Hi[t2][idm])};
+        0.5*((double)Hi[t1][id]+(double)Hi[t1][idm]*fr+(double)Hr[t1][idm]*fi),
+        0.5*((double)Hi[t2][id]+(double)Hi[t2][idm]*fr+(double)Hr[t2][idm]*fi)};
     const double* ph = tab + (size_t)f * 4;
     const double cE = ph[0], sE = ph[1], cH = ph[2], sH = ph[3];
     const size_t plane = (size_t)n1 * n2;

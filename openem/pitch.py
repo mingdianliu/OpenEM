@@ -58,7 +58,11 @@ class Dims(NamedTuple):
     def of(cls, sc) -> "Dims":
         """Derive the dimensions from the Scene's logical cell counts and :func:`_pitch`."""
         nx, ny, nz = sc.shape
-        return cls(nx, ny, nz, _pitch(nz))
+        dims = cls(nx, ny, nz, _pitch(nz))
+        if dims.ncell >= 2 ** 31:
+            raise ValueError(f"the grid takes {dims.ncell:,} cells of memory and the kernels count them with "
+                             "32 bits, up to 2,147,483,647: use a coarser grid or a smaller domain")
+        return dims
 
     @property
     def shape(self) -> tuple[int, int, int]:

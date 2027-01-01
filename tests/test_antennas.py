@@ -71,6 +71,40 @@ def _dip(f, f0, q, depth):
     return (depth + x) / (1 + x)
 
 
+def _ladder(f):
+    """S-parameters between 50 ohm of two series resonators with a parallel one between them."""
+    w, f0 = 2j * np.pi * f, 2.4e9
+    series = w * 400e-9 + 1 / (w / (400e-9 * (2 * np.pi * f0) ** 2))
+    across = w * 200e-12 + 1 / (w / (200e-12 * (2 * np.pi * f0) ** 2)) + 1e-5
+    a, b = 1 + series * across, series * (2 + series * across)
+    total = 2 * a + b / 50 + 50 * across
+    s11, s21 = (b / 50 - 50 * across) / total, 2 / total
+    return np.stack([s11, s21, s21, s11], axis=1).reshape(-1, 2, 2)
+
+
+def test_a_response_between_its_samples():
+    """A filter with a pass band narrower than the distance of two samples, against its closed form."""
+    f, fine = np.linspace(2.2e9, 2.6e9, 12), np.linspace(2.2e9, 2.6e9, 3001)
+    exact, mine = _ladder(fine), rf.between(f, _ladder(f), fine)
+    assert np.sum(np.abs(exact[:, 1, 0]) ** 2 > 0.5) * (fine[1] - fine[0]) < f[1] - f[0]
+    assert mine.shape == exact.shape and np.abs(mine - exact).max() < 1e-5
+    # a line is no ratio of polynomials, but close to one; the samples themselves come back as they are
+    line = np.exp(-2j * np.pi * f / 1e9)
+    assert np.abs(rf.between(f, line, fine) - np.exp(-2j * np.pi * fine / 1e9)).max() < 1e-6
+    assert np.array_equal(rf.between(f, line, f[3:5]), line[3:5])
+    # too few samples for the poles of the filter: still a curve without jumps at the samples
+    few = f[::2]
+    beside = rf.between(few, _ladder(few), np.stack([few[1:-1] - 1, few[1:-1], few[1:-1] + 1]).ravel())
+    assert np.abs(np.diff(beside.reshape(3, -1, 4), axis=0)).max() < 1e-6
+    # noise of 1e-4 does not become a pole between the samples
+    noisy = line + 1e-4 * np.random.default_rng(0).normal(size=len(f))
+    assert np.abs(rf.between(f, noisy, fine, 1e-3) - np.exp(-2j * np.pi * fine / 1e9)).max() < 2e-3
+    with pytest.raises(ValueError, match="wider band"):
+        rf.between(f, line, [2.7e9])
+    with pytest.raises(ValueError, match="three or more"):
+        rf.between(f[:2], line[:2], [f[0]])
+
+
 def test_dips_of_a_reflection():
     f = np.linspace(1e9, 4e9, 601)
     alone = rf.resonances(f, _dip(f, 2.4012e9, 30.0, 0.05))

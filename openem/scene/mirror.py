@@ -15,6 +15,7 @@ from collections import OrderedDict
 
 import numpy as np
 
+from openem.scene.geometry import surface_of
 from openem.scene.kinds import library, name_of
 
 #: Positions closer than this fraction of the domain are the same.
@@ -123,6 +124,8 @@ class _Plane:
         upper = self.upper(g)
         if upper is None:
             return []
+        if upper is not g and surface_of(g) is not None:
+            return [library(g).TriangleMesh.from_triangles(self._closed(surface_of(g).triangles))]
         if name_of(g) == "Box" and upper is not g:
             half = upper.center[self.d] + upper.size[self.d] / 2 - self.at
             return [_box(g, self.d, self.at, 2 * half)]
@@ -149,6 +152,35 @@ class _Plane:
         lib = library(g)
         return lib.ClipOperation(operation="intersection", geometry_a=g,
                                  geometry_b=lib.Box(center=tuple(center), size=tuple(size)))
+
+    def _closed(self, triangles: np.ndarray) -> np.ndarray:
+        """The upper part of a closed surface that the mirror cuts, and the image of it. The two meet in
+        the mirror, so that together they are closed again."""
+        t, d = np.array(triangles), self.d
+        height = t[..., d] - self.at
+        height[np.abs(height) <= self.tol] = 0.0
+        t[..., d][height == 0.0] = self.at
+        above = np.sum(height > 0, axis=1)
+        whole = np.all(height >= 0, axis=1) & (above > 0)        # one that lies in the mirror is dropped
+
+        def cut(rows, a, b):
+            """Where the edge from corner ``a``, above, to corner ``b``, not above, meets the mirror."""
+            r = np.arange(len(rows))
+            p, q, h, g = t[rows][r, a], t[rows][r, b], height[rows][r, a], height[rows][r, b]
+            at = p + (h / (h - g))[:, None] * (q - p)
+            at[:, d] = self.at
+            return np.where((g == 0.0)[:, None], q, at)
+
+        one, two = (np.flatnonzero((above == n) & ~whole) for n in (1, 2))
+        tip, low = np.argmax(height[one], axis=1), np.argmin(height[two], axis=1)
+        p, a, b = t[one][np.arange(one.size), tip], cut(one, tip, (tip + 1) % 3), cut(one, tip, (tip + 2) % 3)
+        q, r = (t[two][np.arange(two.size), (low + n) % 3] for n in (1, 2))
+        c, e = cut(two, (low + 2) % 3, low), cut(two, (low + 1) % 3, low)
+        half = np.concatenate([t[whole], np.stack([p, a, b], axis=1), np.stack([q, r, c], axis=1),
+                               np.stack([q, c, e], axis=1)])
+        image = half[:, ::-1].copy()
+        image[..., d] = 2 * self.at - image[..., d]
+        return np.concatenate([half, image])
 
     def image(self, g):
         """The mirror image of a shape."""

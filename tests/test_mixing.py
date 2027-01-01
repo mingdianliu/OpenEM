@@ -235,6 +235,54 @@ def test_a_sampled_ring_has_the_permittivity_of_two_discs():
         assert abs(off.mean()) < 0.05 and off.std() < 0.3, (axis, off.mean(), off.std())
 
 
+@pytest.mark.parametrize("axis", [0, 1, 2])
+@pytest.mark.parametrize("cut", [0.0, 0.03, 0.05])
+def test_a_body_drawn_in_pieces_has_the_averages_of_the_whole_one(axis, cut):
+    """The face between two pieces of one medium is no interface, whether the pieces touch or
+    overlap, on a grid line or inside a cell. (What is left is in cells that hold a part of one piece
+    only: the face at the end of a box counts a little there, 0.015 at most, in a whole box too.)"""
+    lat = Lattice(EDGES, axis)
+    values = [1.0, 2.0, 12.0]
+    under = Layer(Box([-9, -9, -9], [9, 9, LO[2]]), 1)
+    want = mix(lat, [under, Layer(Box(LO, HI), 2)]).epsilon(values).real
+    for more in (0.0, 0.02):
+        left, right = Box(LO, [cut + more, *HI[1:]]), Box([cut, *LO[1:]], HI)
+        got = mix(lat, [under, Layer(left, 2), Layer(right, 2)]).epsilon(values).real
+        assert np.abs(got - want).max() < 0.02, more
+    # a taper, whose pieces do not make up a box: the joined body is sampled
+    def taper(x0, x1):
+        half = [0.3 - 0.2 * x for x in (x0, x1)]
+        return Prism([[x0, -half[0]], [x1, -half[1]], [x1, half[1]], [x0, half[0]]], 2, -0.3, 0.3)
+
+    whole = mix(lat, [Layer(taper(-0.6, 0.6), 1)]).epsilon([1.0, 12.0]).real
+    parts = mix(lat, [Layer(taper(-0.6, cut), 1), Layer(taper(cut, 0.6), 1)]).epsilon([1.0, 12.0]).real
+    assert np.abs(parts - whole).max() < 0.2
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_an_inner_corner_of_two_boxes_follows_their_faces(axis):
+    """The cells at the inner corner of a cross of two boxes: as many sample points have it, and without
+    a jump when a face moves, which the slope of a result with the size of a box needs."""
+    lat = Lattice(EDGES, axis)
+
+    def cross(x):
+        return [Layer(Box([-9, -0.25, -0.3], [9, 0.25, 0.3]), 1),
+                Layer(Box([-x, -0.6, -0.3], [x, 0.6, 0.3]), 1)]
+
+    def eps(x):
+        return mix(lat, cross(x)).epsilon([1.0, 12.0]).real
+
+    shapes = [layer.shape for layer in cross(0.4)]
+    both = Sampled(lambda x, y, z: shapes[0].inside(x, y, z) | shapes[1].inside(x, y, z), [-9] * 3, [9] * 3)
+    want = mix(lat, [Layer(both, 1)]).epsilon([1.0, 12.0]).real
+    alone, sampled = (mix(lat, [Layer(shape, 1)]).epsilon([1.0, 12.0]).real
+                      for shape in (shapes[0], Sampled(shapes[0].inside, [-9] * 3, [9] * 3)))
+    assert np.abs(eps(0.4) - want).max() < 3 * max(np.abs(alone - sampled).max(), 0.1)      # as for one box
+    assert abs((eps(0.4) - want).sum()) < 6e-3 * (want - 1).sum()
+    steps = np.array([np.abs(eps(x + 1e-5) - eps(x)).max() for x in np.linspace(0.3, 0.5, 41)])
+    assert steps.max() < 0.02                       # 11 times the share of a cell that a face passes
+
+
 def test_staircased_media_and_volumetric_mean():
     lat = Lattice(EDGES, 0)
     box = Box(LO, HI)

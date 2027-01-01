@@ -982,6 +982,75 @@ def _visible_boxes(vol: Volumes, boxes: list[tuple[np.ndarray, np.ndarray]]) -> 
     return out
 
 
+def _united_boxes(vol: Volumes, lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Fraction of every volume that several boxes ``(k, 3)`` fill together, and the squared normal of
+    their common surface. Both are sums over the boxes and their intersections, so they follow the faces
+    of the boxes without a jump.
+
+    A part of a volume that leaves out more of it below than above lies that much higher than the middle
+    of the volume. The normal is the sum of these shifts, weighted with the parts; for one box with a
+    face or two in the volume that is the normal of :meth:`Box.measure`.
+    """
+    total, shift = np.zeros(vol.n), np.zeros((vol.n, 3))
+    for size in range(1, len(lo) + 1):
+        for pick in map(list, itertools.combinations(range(len(lo)), size)):
+            a, b = lo[pick].max(axis=0), hi[pick].min(axis=0)
+            if np.any(a >= b):
+                continue
+            part = (-1.0) ** (size - 1) * raster.box_fraction(vol, a, b)
+            total += part
+            for d in range(3):
+                shift[:, d] += part * (raster.box_fraction(vol, *_slab(d, -np.inf, a[d]))
+                                       - raster.box_fraction(vol, *_slab(d, b[d], np.inf)))
+    shift[np.abs(shift) < TOL] = 0.0
+    return np.clip(total, 0.0, 1.0), _squares(shift)
+
+
+def _joined(lat: Lattice, layers: list[Layer], cells, stack, medium_of, f, q, flat):
+    """Shapes of one medium that follow each other in a cell count as one body.
+
+    The face between two pieces of a body is no interface: a waveguide drawn in two parts has the
+    averages of the whole one. ``stack`` ``(cells, k)`` are the layers that cut each cell, ``f``,
+    ``q`` and ``flat`` what each of them measures alone. Returns ``(f, q)`` with the fraction and
+    the squared normal of the joined body in the place of its first piece and a fraction of 0 for
+    the others.
+    """
+    medium = medium_of[stack]
+    rows = np.flatnonzero((medium[:, 1:] == medium[:, :-1]).any(axis=1))
+    if not rows.size:
+        return f, q
+    f_new, q_new = f.copy(), q.copy()
+    combos, which = np.unique(stack[rows], axis=0, return_inverse=True)
+    which = np.asarray(which).reshape(-1)
+    for c, combo in enumerate(combos):
+        r = rows[which == c]
+        vol = lat.volumes(*np.unravel_index(cells[r], lat.shape))
+        ends = np.flatnonzero(np.diff(medium_of[combo])) + 1
+        for run in np.split(np.arange(combo.size), ends):
+            if run.size < 2:
+                continue
+            shapes = [layers[s].shape for s in combo[run]]
+            total, square = np.zeros(vol.n), np.zeros((vol.n, 3))
+            boxes = flat[r][:, run].all(axis=1) & (run.size <= MAX_BOXES)
+            if boxes.any():
+                sub = vol.take(boxes)
+                lo, hi = (np.stack(b) for b in zip(*(s.flat_box for s in shapes)))
+                total[boxes], square[boxes] = _united_boxes(sub, lo, hi)
+                whole, across, _ = Box(lo.min(axis=0), hi.max(axis=0)).measure(sub)
+                one = np.abs(whole - total[boxes]) < TOL                  # pieces that make up a box
+                square[boxes] = np.where(one[:, None], across, square[boxes])
+            if not boxes.all():
+                total[~boxes], normal = raster.sampled_fraction(
+                    vol.take(~boxes), lambda x, y, z: np.any([s.inside(x, y, z) for s in shapes], axis=0))
+                square[~boxes] = _squares(normal)
+            filled = (total < TOL) | (total > 1 - TOL)
+            f_new[np.ix_(r, run)] = 0.0
+            f_new[r, run[0]] = np.where(filled, 0.0, total)
+            q_new[r, run[0]] = square
+    none = np.all(f_new * (1.0 - f_new) == 0, axis=1)         # no interface left: one medium
+    return np.where(none[:, None], f, f_new), np.where(none[:, None, None], q, q_new)
+
+
 #: How a medium is averaged at its surface (the ``ways`` of :func:`mix`): with the harmonic mean
 #: across the surface and the arithmetic one along it; not at all; with the arithmetic mean only,
 #: for the components along the surface (at least 60 degrees from its normal) or for all of them. Where media of
@@ -1196,9 +1265,10 @@ def _mix_zone(lat: Lattice, layers: list[Layer], n_media: int):
         sel = rows[count == k]
         ent = start[sel][:, None] + np.arange(k)[None, :]           # (cells, k) entry indices
         # direction: the entries weighted by how much of an interface each one makes
-        weight = frac_of[ent] * (1.0 - frac_of[ent])
-        dirs[sel] = (np.einsum("ck,ckd->cd", weight, dirs_of[ent])
-                     / weight.sum(axis=1, keepdims=True))
+        f, q = _joined(lat, layers, cells[sel], layer_of[ent], medium_of, frac_of[ent],
+                       dirs_of[ent], flat_of[ent])
+        weight = f * (1.0 - f)
+        dirs[sel] = (np.einsum("ck,ckd->cd", weight, q) / weight.sum(axis=1, keepdims=True))
         exact = flat_of[ent].all(axis=1) if k <= MAX_BOXES else np.zeros(sel.size, dtype=bool)
         idx = np.unravel_index(cells[sel], lat.shape)
         if exact.any():

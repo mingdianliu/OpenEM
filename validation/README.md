@@ -72,7 +72,7 @@ The edge correction places the grid lines around the edge of a conducting sheet 
 acts as wide as it is drawn (`openem/mesh.py`). Narrow lines need cells across the substrate
 that are not much thicker than the cells across the strip: a line of half the substrate height
 is 4.6 % low with 6 × 6 cells and 1.6 % low with 6 × 12. The description builder says so when a
-description needs it. The effective permittivity is within 1.0 % with the edge correction and
+description needs it. The effective permittivity is within 1.3 % with the edge correction and
 within 1.9 % without it, and the attenuation of a lossy line within 6 %.
 
 **Loss.** A loss tangent is simulated as the conductivity that gives it at the middle of the band
@@ -80,7 +80,7 @@ within 1.9 % without it, and the attenuation of a lossy line within 6 %.
 a line follows that conductivity and not a constant loss tangent. At 1 GHz, where the conductivity
 acts as a loss tangent 5.5 times larger, the two 60 mm lines lose 0.353 dB and 1.007 dB (from S21
 with the reflected power taken out); the closed form with the larger loss tangent gives 0.355 dB
-and 0.991 dB. The description builder warns when a band is wide enough for this to matter and
+and 1.000 dB. The description builder warns when a band is wide enough for this to matter and
 names the loss tangent that acts at its two ends. A description can ask for a loss tangent that
 holds over the whole band instead (Losses over a band, below).
 
@@ -332,15 +332,15 @@ cells of 0.2 mm and 0.81 % with cells of 0.025 mm).
 | Share of the power available from the source | 2 GHz | 5 GHz | 10 GHz | 15 GHz | 20 GHz |
 |---|---|---|---|---|---|
 | **Line through the via**, cells of 0.05 mm: not returned to the ports | 0.18 % | 2.24 % | 6.07 % | 13.90 % | 28.18 % |
-| leaves through the box | 0.10 % | 1.93 % | 5.24 % | 12.51 % | 25.75 % |
+| leaves through the box | 0.10 % | 1.93 % | 5.23 % | 12.50 % | 25.73 % |
 | taken by the two port sheets beyond their voltage | 0.07 % | 0.30 % | 0.79 % | 1.28 % | 2.26 % |
-| left over | 0.01 % | 0.01 % | 0.04 % | 0.10 % | 0.17 % |
+| left over | 0.01 % | 0.01 % | 0.05 % | 0.11 % | 0.19 % |
 | **Straight line between the same ports**, 12 × 6 cells: not returned to the ports | 0.07 % | 0.85 % | 4.05 % | 8.39 % | 14.53 % |
 | leaves through the box | 0.13 % | 0.63 % | 3.35 % | 7.09 % | 12.31 % |
 | taken by the two port sheets beyond their voltage | 0.04 % | 0.22 % | 0.76 % | 1.41 % | 2.41 % |
 | left over | −0.09 % | −0.01 % | −0.06 % | −0.11 % | −0.19 % |
 
-With the sheets counted, the balance closes within 0.07 to 0.43 % of the available power at
+With the sheets counted, the balance closes within 0.07 to 0.48 % of the available power at
 every whole GHz from 1 to 20, on all thirteen models of this section; without them it is off by
 1.7 to 2.7 %. The sheet voltages taken from the field agree with those of the S-parameters
 within 0.08 %.
@@ -348,7 +348,7 @@ within 0.08 %.
 The second half of the table is a straight 50 Ω line of the same length between the same two
 ports (`line_balance`). It loses 3.3 % of the power through the box at 10 GHz and 12.3 % at
 20 GHz: each port is a current 0.8 mm high between the ground plane and the open end of a
-strip, and it radiates. About half of what leaves the model with the via at 20 GHz (25.8 %)
+strip, and it radiates. About half of what leaves the model with the via at 20 GHz (25.7 %)
 leaves the straight line as well. A lumped port stands for a feed of that size, with its
 radiation and with the power its sheet takes; it is not a reference plane without size. OpenEM
 does not have ports that launch the mode of a line yet.
@@ -845,18 +845,18 @@ plates, closed at its ends, whose nine modes lie 1.1 GHz apart (`boards.py`):
 
 | | Loss | 1 GHz | 5.5 GHz | 10 GHz | Largest in the band |
 |---|---|---|---|---|---|
-| Line on FR4: attenuation, error against the closed form of the model | at the middle | −1.7 % | +3.4 % | +4.7 % | 4.7 % |
-| | over the band | −1.4 % | +3.4 % | +4.5 % | 4.5 % |
-| The same, over a board with a loss tangent of 0.02 at every frequency | at the middle | 5.42 | 1.03 | 0.58 | |
-| | over the band | 0.97 | 1.03 | 1.05 | |
+| Line on FR4: attenuation, error against the closed form of the model | at the middle | −1.3 % | +3.1 % | +5.0 % | 5.0 % |
+| | over the band | −0.7 % | +3.2 % | +4.9 % | 4.9 % |
+| The same, over a board with a loss tangent of 0.02 at every frequency | at the middle | 5.44 | 1.03 | 0.58 | |
+| | over the band | 0.98 | 1.03 | 1.05 | |
 | Line on the board of 2.2: error against the closed form of the model | at the middle | −1.2 % | +0.0 % | +1.2 % | 1.2 % |
 | | over the band | −2.2 % | −0.0 % | +1.2 % | 5.9 % |
 | The same, over a board with a loss tangent of 0.01 at every frequency | at the middle | 5.44 | 1.00 | 0.56 | |
 | | over the band | 0.97 | 1.00 | 1.01 | |
-| Stripline in FR4: error against the closed form of the model | at the middle | −0.2 % | +0.2 % | +0.4 % | 0.4 % |
-| | over the band | −0.0 % | +0.2 % | +0.5 % | 0.5 % |
-| The same, over a board with a loss tangent of 0.02 at every frequency | at the middle | 5.50 | 1.00 | 0.55 | |
-| | over the band | 0.99 | 1.00 | 1.01 | |
+| Stripline in FR4: error against the closed form of the model | at the middle | −0.4 % | +0.2 % | +0.6 % | 0.6 % |
+| | over the band | −0.2 % | +0.2 % | +0.6 % | 0.6 % |
+| The same, over a board with a loss tangent of 0.02 at every frequency | at the middle | 5.49 | 1.00 | 0.55 | |
+| | over the band | 0.98 | 1.00 | 1.01 | |
 | Resonator: quality factor of the modes at 1.1 / 5.5 / 9.9 GHz | at the middle | 9.99 | 49.94 | 89.64 | 0.39 % from the closed form |
 | | over the band | 50.70 | 49.72 | 49.19 | 0.25 % from the closed form |
 
@@ -865,12 +865,12 @@ plates, closed at its ends, whose nine modes lie 1.1 GHz apart (`boards.py`):
   line is from its closed form with either model.
 - **The stripline shows the solver without the closed form of the microstrip line.** The
   attenuation of a plane wave in the board is known, where that of a microstrip line rests on a
-  static estimate of the share of the field in the board. Both models are within 0.5 % of it
-  from 1 to 10 GHz. From 3 GHz on the error grows with the frequency, from 0.1 % to 0.45 and
-  0.48 %, as the dispersion of the grid along the line does (20 cells per wavelength); below, the
-  two scatter between −0.2 and +0.5 %, because the attenuation is read from the middle half of
+  static estimate of the share of the field in the board. Both models are within 0.6 % of it
+  from 1 to 10 GHz. From 3 GHz on the error grows with the frequency, from 0.1 % to 0.59 and
+  0.57 %, as the dispersion of the grid along the line does (20 cells per wavelength); below, the
+  two scatter between −0.4 and +0.1 %, because the attenuation is read from the middle half of
   the line, 40 mm, two sevenths of a wavelength at 1 GHz. With the loss held over the band the
-  line loses 0.095 dB per inch at 1 GHz and 0.98 dB per inch at 10 GHz, 0.99 and 1.01 of what a
+  line loses 0.095 dB per inch at 1 GHz and 0.98 dB per inch at 10 GHz, 0.98 and 1.01 of what a
   loss tangent of 0.02 gives. On 40 mm of the same line, in a trial run that is not among the
   stored cases, the attenuation at 1 GHz came out 1.9 and 2.6 % low.
 - **The resonator shows the material alone**: its quality factor is one over the loss tangent,
@@ -1690,7 +1690,7 @@ openEMS on OpenEM's grid.
 
 ## Structures from the public pages of COMSOL
 
-`comsol/` holds 82 structures that the public application gallery of COMSOL Multiphysics describes:
+`comsol/` holds 109 structures that the public application gallery of COMSOL Multiphysics describes:
 filters, couplers and dividers, antennas and arrays, waveguides, boards and lines, gratings,
 frequency-selective screens, bodies in a plane wave, guided modes, thin layers, lenses and bent
 guides. The models are written for OpenEM from the dimensions and materials on those pages; nothing
@@ -1706,12 +1706,13 @@ python -m validation.commercial show results               # the tables, from th
 `comsol.PUBLISHED` has the numbers of the pages and `comsol.page(name)` the address of each. The curves
 that are read off the plots are not kept here; `show` takes them from a folder of your own.
 
-Seventy-three of the structures have been held against their pages so far. The results agree for 45 of
+A hundred of the structures have been held against their pages so far. The results agree for 62 of
 them: frequencies within 0.5 %, gain and scattering within about 0.3 dB, or a mean difference of no more
-than 0.03 along a curve of |S|. For 25 more the curves have the same shape and the difference is larger.
+than 0.03 along a curve of |S|. For 33 more the curves have the same shape and the difference is larger.
 Part of that comes from the page, whose own mesh is coarse or whose plot can only be read to a percent,
-and part from OpenEM's mesh at round or very thin metal. Two do not agree yet, the Wilkinson divider and
-the horn with two ridges, and one page has only pictures. These comparisons are work in progress: no
+and part from OpenEM's mesh at round or very thin metal. Four do not agree yet, the color filter, the
+cloak of graphene, the beam that focuses itself and the line beside a stroke of lightning, and one page
+has only pictures. These comparisons are work in progress: no
 result files are kept in `results/`, and a structure being here does not mean that it is confirmed.
 
 ## References

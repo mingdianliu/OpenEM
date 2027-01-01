@@ -20,7 +20,8 @@ import numpy as np
 
 from openem import cpml
 from openem.scene.media import media_structures
-from openem.scene.poles import CUSTOM_DISPERSIVE, DC_POLE_RTOL, damped_lossless
+from openem.scene.poles import (
+    CUSTOM_DISPERSIVE, damped_lossless, free_charges, is_conductivity, takes_back)
 from openem.scene.kinds import is_a
 from openem.scene.weights import _along
 
@@ -105,9 +106,12 @@ def poles_in(sim: td.Simulation, coord_key: str, medium, cells: np.ndarray, dt: 
     am1, b = [], []
     for a, c in pr.poles:
         q, r = (_read(data, at, method).astype(np.complex128) for data in (a, c))
-        if np.all(np.abs(_values(a)) <= DC_POLE_RTOL / dt):   # a conductivity, see split_dc_pole
+        if np.all(is_conductivity(_values(a), _values(c), dt)):
             sigma += 2.0 * r.real * cpml.EPSILON_0
             continue
+        if np.all(takes_back(_values(a), _values(c), dt)):
+            q, r, more = free_charges(q, r, dt)
+            sigma += more
         q = damped_lossless(q, dt)
         below = 1.0 - q * dt / 2.0
         am1.append((1.0 + q * dt / 2.0) / below - 1.0)

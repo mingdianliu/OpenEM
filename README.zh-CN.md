@@ -124,15 +124,18 @@ chat-completions 接口：
   `rf.solve` 给出 S 参数、输入阻抗和驻波比，并能导出 Touchstone 文件；`rf.solve_together` 在一次运行里
   同时激励多个端口，每个端口可以带自己的延时，阵列天线就是这样馈电的。
 - **波端口**（`openem.rf.WavePort`）：把矩形波导、圆波导、同轴线、微带线或共面线的一个模式直接送进结构，
-  S 参数以这个模式为参考，和集总端口可以用在同一个仿真里。`PortData.step_reflection` 由 S 参数算出阶跃
-  信号的反射和沿线的阻抗，用来找连接器、拐角这类不连续的位置。
+  S 参数以这个模式为参考，和集总端口可以用在同一个仿真里。波导也可以从仿真区域外面给天线馈电，算远场时
+  不计波导内部的场。`PortData.step_reflection` 由 S 参数算出阶跃信号的反射和沿线的阻抗，用来找连接器、
+  拐角这类不连续的位置；`rf.between` 用少数几个频率的结果算出一条平滑的曲线。
+- **电路网络**（`openem.network`）：把传输线、电阻、电感、电容，以及已知 S 参数的部件（来自仿真或 Touchstone
+  文件）按节点接在一起，算出整个网络的 S 参数。比如连接器或拐角用仿真算，长得没法仿真的走线用理想传输线代替。
 - **谐振**（`openem.resonance`）：由脉冲过后还在振荡的场找出谐振频率和 Q 值，谐振腔、光子晶体和微环都
   可以用。
 - **网格生成**（`openem.mesh`、`openem.scene.meshing`）：每个界面上都有一条网格线，每种材料里按每波长多少格
   来定网格尺寸，薄层可以指定最少几格，相邻两格的尺寸比不超过 1.4；薄金属片的边缘附近，网格线的位置
   经过调整，让金属片在网格上的等效宽度和画的一样。
 - **远场**（`openem.farfield`）：由包住结构的一个长方体表面上的场，算出方向图、方向性系数、增益和辐射效率，
-  有地板时按镜像原理处理。
+  有地板时按镜像原理处理。结构放在透明衬底上时，`farfield.over_substrate` 给出向空气和向衬底两侧辐射的场。
 - **周期结构**：描述里可以写斜入射的平面波、相控阵相邻单元之间的相位差（得到的是单元在扫描状态的阵列里的
   反射），还可以记录每个衍射级次的功率和角度；GPU 和 numpy 两个求解器都支持。
 - **弯曲的理想导体**（`openem.scene.conformal`）：描述的 `mesh` 里写 `"conformal": true`，球、圆柱、斜放的
@@ -289,7 +292,8 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
   场景，要放宽用 `install(max_cells=...)`。
 - **求解器能算的，用 OpenEM 自己的对象大多都能写，但不是全部。** 类名、参数名、单位和默认值都照 Tidy3D 公开文档里的
   接口，不同和缺少的地方有：
-  - `TriangleMesh` 的界面平均靠取样算，网格细时很慢：1280 个三角形的球，直径 40 格，要一分多钟；
+  - `TriangleMesh` 被单个平面切过的格子是精确算的；几个面成角度相交的格子要多花些时间，网格细时要等一会儿：
+    1280 个三角形的球，直径 40 格要 3 秒，200 格要 21 秒；
   - `ModeSpec(angle_rotation=True)`、找拐角时的 `distance_threshold` 和 `corner_rounding_collapse_extent`
     会报错；
   - 有两个默认值不一样，免得已有的网格和模式不知不觉变了：`AutoGrid.min_steps_per_sim_size` 默认是 None（Tidy3D 是 10）；
@@ -398,7 +402,7 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
 | [`docs/validation.md`](docs/validation.md) | 128 本 notebook 的逐本对照 |
 | [`docs/comparisons/`](docs/comparisons/) | 同一批对照的完整数据：6,003 个配对数字、1,125 张图，一本一页外加一份 JSON |
 | [`docs/performance.md`](docs/performance.md) | 每个例子的耗时（旁边列出 Tidy3D 的），以及完整运行的时间 |
-| [`validation/README.md`](validation/README.md) | 179 个传输线、电路、过孔、天线、金属壁面和整个频段上的损耗的算例对照解析公式、实测和功率守恒，其中 33 个还对照了 openEMS；42 次周期单元的运行（斜入射的平面波、相控阵单元、衍射级次）对照解析公式、一排单元和 openEMS；另有 64 次运行取自 openEMS 教程和 Tidy3D 例子网页上的结构；按 COMSOL 公开页面上的尺寸写的 82 个结构，和页面结果的对比还在进行 |
+| [`validation/README.md`](validation/README.md) | 179 个传输线、电路、过孔、天线、金属壁面和整个频段上的损耗的算例对照解析公式、实测和功率守恒，其中 33 个还对照了 openEMS；42 次周期单元的运行（斜入射的平面波、相控阵单元、衍射级次）对照解析公式、一排单元和 openEMS；另有 64 次运行取自 openEMS 教程和 Tidy3D 例子网页上的结构；按 COMSOL 公开页面上的尺寸写的 109 个结构，和页面结果的对比还在进行 |
 | [`evaluation/README.md`](evaluation/README.md) | 对话界面里的助手在 30 个任务上、用两个语言模型做的评测 |
 | [`benchmarks/README.md`](benchmarks/README.md) | 和 FDTDX、gprMax、openEMS、Meep 比每秒更新的格数，以及和显卡内存带宽的上限比 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 改求解器代码的规矩：金标准必须保持按位相同 |

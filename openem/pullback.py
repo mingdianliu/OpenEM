@@ -168,6 +168,10 @@ def planes(sim, grid, monitor) -> list:
 
 def around(grid, plane) -> tuple:
     """The cells whose samples a plane needs: one to either side of it, and those it covers."""
+    if not 0 < plane.plane_index < grid.axes[plane.axis].n:
+        raise NotImplementedError(
+            f"the gradient of monitor {plane.name}, which lies on an end of the domain: move it inwards "
+            "by one cell")
     cells = [None] * 3
     cells[plane.axis] = (plane.plane_index - 1, plane.plane_index + 1)
     for t, (lo, hi) in zip(transverse_axes(plane.axis), plane.t_bounds):

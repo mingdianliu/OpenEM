@@ -16,7 +16,7 @@ from openem.model import (
 from openem.scene import boundaries, images
 from openem.scene import modes as modes_mod
 from openem.scene import waves
-from openem.scene._util import E_KEYS, plane_index, sign_of, upstream_h_index, yee_coords
+from openem.scene._util import E_KEYS, plane_index, sign_of, source_plane, upstream_h_index, yee_coords
 from openem.scene.kinds import is_a, is_own, library
 from openem.units import UM
 
@@ -696,7 +696,7 @@ def plane_wave(sim: td.Simulation, src, grid: Grid, med: MediaTables) -> PlaneWa
     eps_pol = med.eps[E_KEYS[pol_axis]]
     sigma_pol = med.sigma[E_KEYS[pol_axis]]
     direction = sign_of(src.direction)
-    ks = plane_index(grid, ax, src.center[ax])
+    ks = source_plane(grid, ax, src)
     # Neighboring Hy cell center: ks-1 for +z, ks for -z
     dl_h = float(grid.axes[ax].dl[upstream_h_index(ks, direction)])
     if ax != 2:

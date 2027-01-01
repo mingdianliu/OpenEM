@@ -190,3 +190,95 @@ def test_the_peak_at_a_pole_reports_phi_zero():
     e_theta = np.cos(theta)[:, None] * np.ones(phi.size)[None, :] + 0j
     pat = farfield.Pattern(theta, phi, e_theta, np.zeros_like(e_theta))
     assert pat.peak()["theta_deg"] in (0.0, 180.0) and pat.peak()["phi_deg"] == 0.0
+
+
+def layered(theta, phi, polarization, above, below, height=0.0):
+    """A plane wave from the direction (theta, phi) with E along theta or phi, over a substrate: a
+    function that gives E and H at points, from the Fresnel equations written for the field along
+    phi."""
+    own, other = (above, below) if np.cos(theta) >= 0 else (below, above)
+    way = np.sign(np.cos(theta))
+    sine = own * np.sin(theta) / other
+    a, b = abs(np.cos(theta)), np.sqrt(1 - sine ** 2 + 0j)              # past the critical angle it decays
+    if polarization == "phi":
+        r = (own * a - other * b) / (own * a + other * b)
+        t = 1 + r
+    else:
+        r = (other * a - own * b) / (other * a + own * b)               # of H
+        t = (1 + r) * own / other                                       # of E along its own theta
+    def unit(x, z):
+        return np.array([x * np.cos(phi), x * np.sin(phi), z])
+    y = np.array([-np.sin(phi), np.cos(phi), 0.0])
+    waves = [(own, unit(-np.sin(theta), -way * a), 1.0, 1), (own, unit(-np.sin(theta), way * a), r, 1),
+             (other, unit(-sine, -way * b), t, -1)]
+
+    def field(points):
+        e, h = np.zeros(points.shape, dtype=complex), np.zeros(points.shape, dtype=complex)
+        shifted = points - np.array([0, 0, height])
+        for index, n, size, half in waves:
+            on = (way * half * shifted[..., 2] >= 0)[..., None]
+            phase = np.where(on, np.exp(1j * K * index * (shifted @ n)[..., None]), 0) * size
+            phase = phase * np.exp(-1j * K * own * way * a * height)
+            if polarization == "phi":
+                e += y * phase
+                h += np.cross(n, y) * index / farfield.ETA0 * phase
+            else:
+                h += -y * index / farfield.ETA0 * phase
+                e += np.cross(n, y) * phase
+        return e, h
+    return field
+
+
+DIRECTIONS = [(0.0, 0.3), (0.5, 0.0), (1.1, 2.0), (2.75, 4.0), (np.pi, 0.0)]
+
+
+@pytest.mark.parametrize("sheet", [0.03, -0.03])
+def test_a_dipole_over_and_in_a_substrate(sheet):
+    """A box around a dipole beside the plane, with the field the dipole has without it: what the
+    plane sends back into the box has no source there and adds nothing. The far field is that of the
+    wave from there at the place of the dipole. The index around the dipole is 1."""
+    at, moment = np.array([0.004, -0.003, 0.0]), np.array([1.0, 0.4j, -0.7]) * 1e-12
+    faces = box_faces((-0.02,) * 3, (0.02,) * 3, [(at, moment)], 0.0005)
+    above, below = (1.0, 1.7) if sheet < 0 else (1.7, 1.0)
+    theta, phi = np.array(DIRECTIONS).T
+    got = farfield.over_substrate(faces, FREQ, theta, phi, above, below, sheet)
+    current = -2j * np.pi * FREQ * moment
+    for i, direction in enumerate(DIRECTIONS):
+        for ours, name in zip(got, ("theta", "phi")):
+            arriving = layered(*direction, name, above, below, sheet)(at[None])[0][0]
+            exact = 1j * K * farfield.ETA0 / (4 * np.pi) * (current @ arriving)
+            assert abs(ours[i] - exact) < 2e-3 * K ** 2 * 1e-12 / (4 * np.pi * EPS0)
+
+
+def test_over_a_substrate_like_the_air_it_is_the_plain_far_field():
+    faces = box_faces((-0.02, -0.01, -0.03), (0.03, 0.02, 0.02), [((0.0, 0.001, 0.0), (1e-12, 0, 2e-12))],
+                      0.001)
+    theta, phi = np.linspace(0.1, 3.0, 9), np.linspace(0, 6, 9)
+    origin = (0.01, -0.02, 0.005)
+    plain = farfield.far_field(faces, K, farfield.ETA0, theta, phi, origin)
+    both = farfield.over_substrate(faces, FREQ, theta, phi, 1.0, 1.0, 0.004, origin)
+    for a, b in zip(plain, both):
+        np.testing.assert_allclose(b, a, rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.parametrize("polarization", ["theta", "phi"])
+def test_a_wave_without_a_source_sends_nothing_from_a_box_through_the_plane(polarization):
+    low, high, step = (-0.03, -0.02, -0.03), (0.03, 0.04, 0.02), 0.0005
+    wave, faces, size = layered(0.6, 1.0, polarization, 1.0, 1.7), [], 0.0
+    for axis in range(3):
+        b, c = farfield.CYCLIC[axis]
+        for sign, position in ((-1, low[axis]), (1, high[axis])):
+            # the plane, where the field normal to it jumps, lies halfway between two samples
+            u, v = (np.arange(low[d] - step / 2, high[d] + step, step) for d in (b, c))
+            pts = np.zeros((u.size, v.size, 3))
+            pts[..., axis], pts[..., b], pts[..., c] = position, u[:, None], v[None, :]
+            e, h = wave(pts)
+            faces.append(dict(axis=axis, sign=sign, position=position, u=u, v=v,
+                              bounds=((low[b], high[b]), (low[c], high[c])),
+                              e={"u": e[..., b], "v": e[..., c]}, h={"u": h[..., b], "v": h[..., c]}))
+    theta, phi = np.array(DIRECTIONS + [(2.2, 1.0)]).T              # the last is past the critical angle
+    for face in faces:
+        one = farfield.over_substrate([face], FREQ, theta, phi, 1.0, 1.7)
+        size = max(size, max(np.abs(x).max() for x in one))
+    for got in farfield.over_substrate(faces, FREQ, theta, phi, 1.0, 1.7):
+        assert np.abs(got).max() < 2e-4 * size

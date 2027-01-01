@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from validation.comsol.shapes import antenna, box, cable, circle, cone, lofted, rod, sheet, wire
+from validation.comsol.shapes import antenna, box, cable, circle, cone, lofted, rod, sheet, wave, wire
 
 #: What the pages report: in their text or read off their plots. Gains are realized gains in dBi, by
 #: the frequency in GHz.
@@ -127,18 +127,18 @@ def double_ridged_horn_antenna(fine: float = 1.0) -> dict:
                "vertices": [[-120.15, t * 15.0], [-120.15, t * slot],
                             *([float(a - 100), float(t * b)] for a, b in zip(s[:-1], edge[:-1])),
                             [49.0, t * (high + 0.5)], [-100.0, t * 15.5]]} for t in (-1, 1)]
-    x, top, gap = -117.5, 23.0, 0.5
-    line = [rod("jacket", (x, x), (0, 0), (15, top + gap + 0.6), 2.65, "z"),
-            {**rod("filling", (x, x), (0, 0), (slot, top + gap), 2.05, "z"), "material": "ptfe"},
-            rod("pin", (x, x), (0, 0), (-slot, top), 0.635, "z")]
-    feed = {"name": "feed", "center": [x, 0.0, top + gap / 2], "size": [0, 0, gap], "voltage_axis": "z",
-            "impedance": 50}
+    # the cable goes on behind its port
+    x, top, end = -117.5, 23.0, 400.0
+    line = [rod("jacket", (x, x), (0, 0), (15, end), 2.65, "z"),
+            {**rod("filling", (x, x), (0, 0), (slot, end), 2.05, "z"), "material": "ptfe"},
+            rod("pin", (x, x), (0, 0), (-slot, end), 0.635, "z")]
     return antenna(
         "double_ridged_horn_antenna",
         [box("slot", (-121, -100), (-4, 4), (-slot, slot), "air"),
          flare("horn", wall, "pec"), flare("inside", 0.0, "air"), *ridges, *line],
-        feed, 1.9, 6.1, 211, [2, 3, 4, 5, 6], 40, fine=fine,
-        max_step={"filling": [0.4, 0.4, 1], "slot": [1, 1, 0.3]})
+        wave("feed", (x, 0, top), (4.6, 4.6, 0), "-"), 1.9, 6.1, 211, [2, 3, 4, 5, 6], 40, fine=fine,
+        max_step={"filling": [0.3, 0.3, 1], "slot": [1, 1, 0.3]},
+        domain={"center": [-40, 0, 0], "size": [260, 274, 218]}, conformal=True)
 
 
 MODELS = (circularly_polarized_antenna, sierpinski_fractal_monopole_antenna, biconical_antenna,

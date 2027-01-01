@@ -551,6 +551,8 @@ def _save_monitors(d: dict, sc: Scene) -> None:
         # convention
         if getattr(m, "t_bounds", None) is not None:
             d[f"mon{i}_tbounds"] = np.array(m.t_bounds, dtype=np.float64)
+        if m.in_place:
+            d[f"mon{i}_in_place"] = np.array(True)
 
     d["fmon_names"] = np.array([m.name for m in sc.field_monitors])
     for i, m in enumerate(sc.field_monitors):
@@ -624,6 +626,7 @@ def _load_flux_mons(z) -> list:
                              if f"mon{i}_apod" in z else None),
                 t_bounds=(tuple(map(tuple, z[f"mon{i}_tbounds"].tolist()))
                           if f"mon{i}_tbounds" in z else None),
+                in_place=f"mon{i}_in_place" in z,
             )
         )
 

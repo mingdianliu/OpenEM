@@ -65,6 +65,7 @@ from openem import apodization as apod_mod
 from openem import cpml, knobs, oneway, plane_time, tfsf1d, tfsf_column, tfsf_oblique
 from openem import flux as flux_mod
 from openem import shutoff as shutoff_mod
+from openem.flux import cells_beside
 from openem.grid import transverse_axes
 from openem.model import COMPONENTS, Scene
 from openem.results import Phasors, Result
@@ -792,12 +793,11 @@ def _plane_monitor(m, sc: Scene, n_total: int, complex_fields: bool = False) -> 
     plane of E along the normal (kernels/source_dft.cu, accumulate_dft)."""
     t1, t2 = transverse_axes(m.axis)
     n1, n2 = sc.shape[t1], sc.shape[t2]
-    km = int(m.plane_index)
-    if not 1 <= km < sc.shape[m.axis]:
-        raise ValueError(f"monitor {m.name}: plane index {km} leaves no cell below the plane")
+    cells = cells_beside(sc, m)
+    at, below, factor, turn = cells or (0, 0, 0.0, 0.0)
     return SimpleNamespace(
-        name=m.name, axis=int(m.axis), t=(t1, t2), shape=(n1, n2),
-        here=_take(m.axis, km), below=_take(m.axis, km - 1),
+        name=m.name, axis=int(m.axis), t=(t1, t2), shape=(n1, n2), sampled=cells is not None,
+        here=_take(m.axis, at), below=_take(m.axis, below), factor=factor, turn=turn,
         dft=_Dft(m.freqs, m.apodization, 2, 2, n1 * n2, sc.dt, n_total, complex_fields))
 
 
@@ -1119,10 +1119,12 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
 
     def accumulate(n: int) -> None:
         for m in planes:
+            if not m.sampled:
+                continue
             t1, t2 = m.t
-            e_vals = np.stack([e[t1][m.here], e[t2][m.here]]).astype(wide)
-            h_vals = 0.5 * (np.stack([h[t1][m.here], h[t2][m.here]]).astype(wide)
-                            + np.stack([h[t1][m.below], h[t2][m.below]]).astype(wide))
+            e_vals = np.stack([e[t1][m.here], e[t2][m.here]]).astype(wide) * m.turn
+            h_vals = 0.5 * m.turn * (np.stack([h[t1][m.here], h[t2][m.here]]).astype(wide)
+                                     + np.stack([h[t1][m.below], h[t2][m.below]]).astype(wide) * m.factor)
             m.dft.add(n, e_vals, h_vals)
         for m in boxes:
             m.dft.add(n, np.stack([f[m.index] for f in e]), np.stack([f[m.index] for f in h]))
@@ -1142,7 +1144,7 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
                 for m in planes])
         else:
             fl = np.zeros(0)
-        stop = pol.check(step, m_e2, m_u, fl) and step > source_end and step >= guard
+        stop = pol.check(step, m_e2, m_u, fl, 0.5 * cpml.MU_0 * w_h) and step > source_end and step >= guard
         trace.append((step, pol.field_decay.ratio if pol.field_decay else float("nan")))
         if verbose and len(trace) % 25 == 0:
             print(f"  step {step:7d} / {n_total}  {pol.summary()}", flush=True)

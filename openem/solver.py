@@ -214,7 +214,7 @@ def _shutoff_check(S: SimpleNamespace, step: int, e, h) -> bool:
     # decision to stop is held back until source injection is over. Skipping the whole check
     # would miss the ramp-up part of the peak and inflate the ratio (measured on
     # test_all_pml_scene_actually_absorbs: 6e-3 turned into 1.4e-2).
-    stop = (pol.check(step, m_e2, m_u, fl) and step > S.source_end
+    stop = (pol.check(step, m_e2, m_u, fl, 0.5 * cpml.MU_0 * w_h) and step > S.source_end
             and step >= S.time_mon_guard)
     S.trace.append((step,
                     pol.field_decay.ratio if pol.field_decay else float("nan")))
@@ -1302,10 +1302,12 @@ def _launch_dft_planes(P: StepPlan) -> None:
     accumulation."""
     dftab, fields, nz = P.dftab, (*P.e_arr, *P.h_arr), P.nz
     for m in P.mons:
+        if m["cells"] is None:
+            continue
         if m["T"]:
             P.ksnapp(m["launch_snap"][0], m["launch_snap"][1],
                      (m["snap"], *fields, P.stepdev, m["T"],
-                      np.int32(m["km"]), np.int32(m["axis"]), np.int32(nz),
+                      *m["cells"], np.int32(m["axis"]), np.int32(nz),
                       *P.n32))
             _flush_plane(m, P.kflush,
                          _flush_args(m, dftab, P.stepdev, 0,
@@ -1315,7 +1317,7 @@ def _launch_dft_planes(P: StepPlan) -> None:
                 m["launch"][0], m["launch"][1],
                 (m["re"], m["im"], *fields, dftab["tab"],
                  m["win_e_dev"], m["win_h_dev"], P.stepdev,
-                 np.int32(m["km"]), np.int32(m["axis"]), np.int32(m["nf"]),
+                 *m["cells"], np.int32(m["axis"]), np.int32(m["nf"]),
                  np.int32(nz),
                  *P.n32,
                  m["f0"], dftab["n"], dftab["tmod"]),
@@ -1825,10 +1827,12 @@ def _step_body_c(P: StepPlan, n: int) -> None:
                   *fm["origin"], *fm["box"], fm["nf"],
                   *P.n32))
     for fx in P.mons_c:
+        if fx["cells"] is None:
+            continue
         P.kflux_c(fx["launch"][0], fx["launch"][1],
                   (fx["re"], fx["im"], *P.e6,
                    *P.h6, fx["ph"][n], np.int32(n),
-                   fx["km"], fx["axis"], fx["nf"], np.int32(P.nz),
+                   *fx["cells"], fx["axis"], fx["nf"], np.int32(P.nz),
                    *P.n32))
 
 

@@ -11,6 +11,7 @@ import pytest
 
 import openem.em as em
 from openem.em import graphene
+from openem.nb import backend
 
 PULSE = em.GaussianPulse(freq0=2e14, fwidth=2e13)
 F = np.array([1e14, 2e14, 3.3e14])
@@ -94,6 +95,51 @@ def test_a_medium_from_its_index():
     assert gain.eps_model(2e14) == pytest.approx(complex(0.2, -3) ** 2, rel=1e-9)
     with pytest.raises(ValueError, match="free charges"):
         em.Drude.from_nk(n=1.5, k=0.1, freq=2e14)
+
+
+@pytest.mark.parametrize("loss", [1e-3, 1e-6, 1e-9, 1e-12])
+def test_a_metal_with_next_to_no_loss(loss, monkeypatch):
+    """What a film of a Drude metal lets through, down to losses for which the two parts that the
+    metal is stepped with, a conductivity and a slow pole, are a million times their sum."""
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setenv("OPENEM_SUBPIXEL", "native")
+    f0, thick, cell = em.C_0 / 0.75, 0.02, 0.001
+    metal = em.Drude(eps_inf=1.0, coeffs=[(np.sqrt(21) * f0, loss * f0)])
+    lines = np.concatenate([np.arange(-400, 0) * cell, np.arange(0, 421) * cell])
+    flux = {}
+    for name, there in (("film", True), ("empty", False)):
+        sim = em.Simulation(
+            size=(0, 0, lines[-1] - lines[0]), center=(0, 0, (lines[-1] + lines[0]) / 2), run_time=2e-13,
+            grid_spec=em.GridSpec(grid_x=em.UniformGrid(dl=cell), grid_y=em.UniformGrid(dl=cell),
+                                  grid_z=em.CustomGridBoundaries(coords=lines)),
+            boundary_spec=em.BoundarySpec(x=em.Boundary.periodic(), y=em.Boundary.periodic(),
+                                          z=em.Boundary.pml(num_layers=40)),
+            subpixel=em.SubpixelSpec(metal=em.VolumetricAveraging()),
+            structures=[em.Structure(geometry=em.Box.from_bounds((-1, -1, 0), (1, 1, thick)),
+                                     medium=metal)] * there,
+            sources=[em.PlaneWave(center=(0, 0, -0.3), size=(em.inf, em.inf, 0), direction="+",
+                                  source_time=em.GaussianPulse(freq0=f0, fwidth=0.1 * f0))],
+            monitors=[em.FluxMonitor(name="on", center=(0, 0, 0.2), size=(em.inf, em.inf, 0), freqs=[f0])])
+        flux[name] = float(backend.openem_run(sim, verbose=False)["on"].flux.values[0])
+    n = np.sqrt(complex(np.ravel(metal.eps_model(f0))[0]))
+    turn, step = np.exp(2j * np.pi * n * thick / 0.75), (1 - n) / (1 + n)
+    exact = abs((1 - step ** 2) * turn / (1 - step ** 2 * turn ** 2)) ** 2
+    assert flux["film"] / flux["empty"] == pytest.approx(exact, rel=2e-3)
+
+
+def test_a_lossy_body_keeps_its_averaging():
+    """Where its surface cuts a cell, the mean conductivity across the surface varies with frequency. The
+    cell takes that of the reference frequency, and the rest of the grid stays as it is."""
+    from openem.scene import media
+    metal = em.Medium(permittivity=3.0, conductivity=2 * np.pi * 2e14 * 8.8541878128e-18 * 4)   # eps = 3 + 4i
+    sim = simulation(size=(0.5, 0.5, 1), structures=[em.Structure(
+        geometry=em.Box(center=(0, 0, 0.5), size=(em.inf, em.inf, 0.94)), medium=metal)])
+    eps, sigma = media.eps_and_sigma(sim, "Ez", 2e14, 1e14)
+    lower = np.argmin(np.abs(sim.grid.yee.E.z.z - 0.05))             # the body begins at .03 in the cell 0 to .1
+    empty = 0.6 ** 3 / 2                                  # of two pyramids base to base (openem.raster.Volumes)
+    mean = 1 / (empty + (1 - empty) / (3 + 4j))
+    found = eps[2, 2, lower] + 1j * sigma[2, 2, lower] / (2 * np.pi * 2e14 * 8.8541878128e-12)
+    assert found == pytest.approx(mean, rel=1e-3)
 
 
 def test_a_band_that_the_sources_leave():

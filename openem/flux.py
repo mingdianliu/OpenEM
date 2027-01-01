@@ -15,6 +15,13 @@ Modelled on ``_resolve_face_area_weights`` in FDTDX's ``poynting_flux.py``.
 
 Takes bare arrays only and does not import solver, so the solver can call it inside the main loop
 as a convergence criterion.
+
+A monitor that Tidy3D's users know brings the four components to the points of the grid first
+(:func:`monitor_flux_colocated`). On a plane that cuts a conductor this loses power: a sample on the
+surface of the conductor is the mean of the field outside and the zero inside, for ``E`` and for
+``H``, so three quarters of a cell of the power at every such surface are missing, 11 % in a hollow
+guide with 7 cells across its height. A :class:`~openem.model.FluxMonitor` with ``in_place`` is
+integrated as above instead, where the power that goes into a closed box equals the one that comes out.
 """
 
 from __future__ import annotations
@@ -142,6 +149,33 @@ def _in_place(data: np.ndarray, dA_x: np.ndarray, dA_y: np.ndarray) -> np.ndarra
     term_x = np.real(ex * np.conj(hy)) * dA_x[None, :, :]
     term_y = np.real(ey * np.conj(hx)) * dA_y[None, :, :]
     return 0.5 * (term_x.sum(axis=(1, 2)) - term_y.sum(axis=(1, 2)))
+
+
+def cells_beside(sc, mon) -> tuple[int, int, complex, complex] | None:
+    """Where the fields on the plane of a :class:`~openem.model.FluxMonitor` come from, ``(at, below,
+    factor, turn)``: the index of E and of the H above the plane along the normal, the index of the H
+    below it, what that H is multiplied by, and what all of them are multiplied by. The two H are
+    averaged onto the plane.
+
+    Away from the ends of the axis these are ``(k, k - 1, 1, 1)``. Beyond an end the cell is the one
+    that the update of E reads there (:meth:`openem.grid.Axis.index_tables`): the last one of a
+    periodic axis, with the phase between two periods, or the image in a wall. The upper end of a
+    periodic axis is its lower end one period on. At the upper end of any other axis the fields that
+    carry power are zero, E on a conductor and H on a magnetic wall, and the result is None.
+    """
+    k, axis = int(mon.plane_index), sc.grid.axes[mon.axis]
+    if 0 < k < axis.n:
+        return k, k - 1, 1.0, 1.0
+    if any(p.axis == mon.axis and p.node == k for p in sc.one_way):
+        raise NotImplementedError(
+            f"monitor {mon.name} lies on an open end of the domain, which has no cell beyond it: "
+            "move it inwards by one cell")
+    table = axis.index_tables(sc.bloch_k[mon.axis])
+    factor = table["mpv"][0] or 1.0                         # 0 at a conductor, whose image has the same H
+    turn = table["mnx"][-1] if int(table["nxt"][-1]) == 0 else 0.0
+    if k and not turn:
+        return None
+    return 0, int(table["prv"][0]), factor, turn if k else 1.0
 
 
 def normalized(
@@ -304,7 +338,7 @@ def monitor_flux_colocated(data: np.ndarray, grid: Grid, mon) -> np.ndarray:
             "the colocated convention is meaningless")
     if f1 or f2:
         return _flux_colocated_flat(data, grid, mon, u=(t2 if f1 else t1), u_first=f2)
-    g = flux_time_geometry(grid, _PlaneGeomSpec(mon))
+    g = flux_time_geometry(grid, _PlaneGeomSpec(mon), normal=False)
     nf = data.shape[1]
     out = np.empty(nf, dtype=np.float64)
     for f in range(nf):
@@ -314,6 +348,12 @@ def monitor_flux_colocated(data: np.ndarray, grid: Grid, mon) -> np.ndarray:
         hv = _colocate_2d(data[HY, f], g, "Hv")
         out[f] = 0.5 * float(np.real(np.sum((eu * np.conj(hv) - ev * np.conj(hu)) * g["dS"])))
     return out
+
+
+def _brings_together(mon) -> bool:
+    """Whether the power through a monitor is taken from components brought to common points."""
+    return (flux_quadrature() == "colocated" and getattr(mon, "t_bounds", None) is not None
+            and not getattr(mon, "in_place", False))
 
 
 def flux_quadrature() -> str:
@@ -345,7 +385,7 @@ def monitor_flux(data: np.ndarray, grid: Grid, mon) -> np.ndarray:
     #         the outward sum over the six faces equals the reference value 1.3e-02; with the
     #         sign flipped it is off by -31%. There is also the symmetry criterion in
     #         tests/test_boxflux.py.
-    if (flux_quadrature() == "colocated" and getattr(mon, "t_bounds", None) is not None
+    if (_brings_together(mon)
             and data.ndim == 4 and data.shape[2:] == tuple(
                 grid.axes[t].n for t in transverse_axes(mon.axis))):
         try:
@@ -373,7 +413,7 @@ def flux_form(grid: Grid, mon) -> tuple[dict, np.ndarray, np.ndarray]:
     t1, t2 = transverse_axes(mon.axis)
     a1, a2 = grid.axes[t1], grid.axes[t2]
     sign = -1.0 if mon.axis == 1 else 1.0
-    if flux_quadrature() == "colocated" and getattr(mon, "t_bounds", None) is not None:
+    if _brings_together(mon):
         try:
             return _colocated_form(grid, mon, a1, a2, sign)
         except (ValueError, NotImplementedError):
@@ -398,7 +438,7 @@ def _colocated_form(grid: Grid, mon, a1, a2, sign: float) -> tuple:
         dS = sign * w * FLAT_AXIS_M
         dS = dS[:, None] if u_first else dS[None, :]
         return {EX: first, HY: first, EY: second, HX: second}, dS, dS
-    g = flux_time_geometry(grid, _PlaneGeomSpec(mon))
+    g = flux_time_geometry(grid, _PlaneGeomSpec(mon), normal=False)
     e1, e2 = np.eye(a1.n), np.eye(a2.n)
     to_points = {}
     for comp, name in ((EX, "Eu"), (EY, "Ev"), (HX, "Hu"), (HY, "Hv")):
@@ -585,7 +625,7 @@ def _tangential_axis(axt, mon, p: int, tax: tuple, shift: float | None = None) -
     }
 
 
-def flux_time_geometry(grid: Grid, mon, bloch_k=(None, None, None)) -> dict:
+def flux_time_geometry(grid: Grid, mon, bloch_k=(None, None, None), normal: bool = True) -> dict:
     """The complete spatial convention of the time-domain instantaneous flux (colocated
     integration).
 
@@ -602,6 +642,8 @@ def flux_time_geometry(grid: Grid, mon, bloch_k=(None, None, None)) -> dict:
 
     ``bloch_k`` (``Scene.bloch_k``) is what a plane over the whole period of a Bloch axis needs;
     its weights are complex, for complex fields, and what counts is the real part of the result.
+    Without ``normal`` the planes are left out: the phasors of a plane are on it already
+    (:func:`cells_beside`).
 
     Returns:
         dict: ``axis / tax``; ``planes``, one entry for each of the 1-2 planes,
@@ -619,7 +661,8 @@ def flux_time_geometry(grid: Grid, mon, bloch_k=(None, None, None)) -> dict:
     ax = mon.axis
     t1, t2 = transverse_axes(ax)
     g: dict = {"axis": ax, "tax": (t1, t2)}
-    g["planes"] = _normal_planes(grid, mon)
+    if normal:
+        g["planes"] = _normal_planes(grid, mon)
 
     # ---- transverse: sample range, trapezoidal face element, center->edge interpolation
     # weights (per axis, see _tangential_axis) ----

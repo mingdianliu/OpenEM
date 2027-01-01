@@ -19,8 +19,8 @@ What differs from the pages is the same everywhere unless a model says otherwise
 from __future__ import annotations
 
 from validation.comsol import (
-    antennas, arrays, axial, beams, boards, cells, circuits, fed, gratings, guides, layers, lines, modes,
-    optics, scattering)
+    antennas, arrays, axial, beams, boards, cells, circuits, fed, gratings, guides, layers, light, lines,
+    modes, optics, outdoors, revolved, scattering)
 
 
 def page(name: str) -> str:
@@ -32,7 +32,7 @@ def page(name: str) -> str:
 #: The models by name, the functions that run an example themselves and give numbers of its own, and
 #: what the page of each one reports.
 PARTS = (circuits, antennas, arrays, fed, guides, boards, lines, cells, gratings, scattering, modes,
-         layers, optics, axial, beams)
+         layers, optics, axial, beams, revolved, light, outdoors)
 MODELS = {f.__name__: f for part in PARTS for f in getattr(part, "MODELS", ())}
 MEASURES = {f.__name__: f for part in PARTS for f in getattr(part, "MEASURES", ())}
 PUBLISHED = {name: told for part in PARTS for name, told in part.PUBLISHED.items()}
@@ -42,5 +42,7 @@ OPTICS = ("brewster_interface", "graphene_metamaterial_perfect_absorber", "hexag
           "metasurface_beam_deflector", "microstructured_optical_fiber", "plasmonic_wire_grating",
           "slot_waveguide", "spp_otto_kretschmann", *layers.PUBLISHED, *beams.PUBLISHED,
           *(name for name in optics.PUBLISHED if name != "quarter_wave_transformer"),
-          "dielectric_slab_waveguide")
+          "dielectric_slab_waveguide", "step_index_fiber_bend", "whispering_gallery_mode_resonator",
+          *(name for name in light.PUBLISHED
+            if name not in ("cylinder_graphene_cloak", "embedded_scatterer_on_substrate")))
 BETWEEN = antennas.BETWEEN

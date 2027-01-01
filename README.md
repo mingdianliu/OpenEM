@@ -145,8 +145,13 @@ The pieces behind the page also work on their own from Python:
   several ports in one run, each with a delay of its own, which is how an antenna array is fed.
 - **Wave ports** (`openem.rf.WavePort`): a mode of a rectangular or round waveguide, a coaxial cable, a
   microstrip or a coplanar line, sent into the structure, with the S-parameters relative to that mode.
-  They work beside lumped ports in one simulation. `PortData.step_reflection` turns S-parameters into the
-  reflection of a step and the impedance along the line, which shows where a connector or a bend reflects.
+  They work beside lumped ports in one simulation. A guide may also feed an antenna from outside the domain:
+  the far field then leaves out what runs inside the guide. `PortData.step_reflection` turns S-parameters
+  into the reflection of a step and the impedance along the line, which shows where a connector or a bend
+  reflects, and `rf.between` gives a smooth curve between a few frequencies.
+- **Networks** (`openem.network`): lines, resistors, inductors, capacitors and blocks with known S-parameters,
+  from a simulation or a Touchstone file, joined at their nodes. A connector or a bend that was simulated can
+  so be put at the end of a line that is too long to simulate.
 - **Resonances** (`openem.resonance`): frequency and quality factor of the modes that still ring after the
   pulse, in cavities, photonic crystals and ring resonators.
 - **A mesher** (`openem.mesh`, `openem.scene.meshing`): grid lines on every interface, a given number of
@@ -154,7 +159,8 @@ The pieces behind the page also work on their own from Python:
   cells that differ by at most a factor of 1.4, and grid lines placed around the edges of thin
   conducting sheets so that a strip acts as wide as it is drawn.
 - **Far field** (`openem.farfield`): radiation pattern, directivity, gain and radiation efficiency
-  from the field on a box around the structure, with image theory for a ground plane.
+  from the field on a box around the structure, with image theory for a ground plane. For a structure on
+  a transparent substrate, `farfield.over_substrate` gives the field that goes out into either side.
 - **Periodic structures** in a description: a plane wave that arrives at an angle, a phase between
   the cells of a phased array (the reflection of an element inside the scanned array), and the
   power and angle of every diffraction order, on the GPU and on the numpy solver.
@@ -370,8 +376,9 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 - **OpenEM's own objects cover most of what the solver can run, not all of it.** Class names, field
   names, units and defaults are those of Tidy3D's documented interface, with these gaps and
   differences:
-  - a `TriangleMesh` is averaged by sampling, which takes long on a fine grid: over a minute for a
-    ball of 1,280 triangles that is 40 cells across;
+  - a `TriangleMesh` is exact in cells that one flat facet cuts; cells where facets meet at an angle
+    take longer, which one notices on a fine grid: 3 s for a ball of 1,280 triangles that is 40
+    cells across, 21 s at 200 cells;
   - `ModeSpec(angle_rotation=True)` and the corner finder settings `distance_threshold` and
     `corner_rounding_collapse_extent` are refused;
   - some defaults differ, so that a grid or a set of modes does not change without a word:
@@ -531,7 +538,7 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 | [`docs/validation.md`](docs/validation.md) | the 128-notebook comparison, one row per notebook |
 | [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 6,003 paired numbers and 1,125 figures, one page and one JSON file per notebook |
 | [`docs/performance.md`](docs/performance.md) | the time of every example beside that of Tidy3D, and the time of complete runs |
-| [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 42 runs of periodic cells (plane waves at an angle, phased-array cells, diffraction orders) against formulas, a row of cells and openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D; models of 82 structures from the public pages of COMSOL, a comparison still in progress |
+| [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 42 runs of periodic cells (plane waves at an angle, phased-array cells, diffraction orders) against formulas, a row of cells and openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D; models of 109 structures from the public pages of COMSOL, a comparison still in progress |
 | [`evaluation/README.md`](evaluation/README.md) | the assistant of the chat interface measured on 30 tasks with two language models |
 | [`benchmarks/README.md`](benchmarks/README.md) | throughput against FDTDX, gprMax, openEMS and Meep, and against the memory bandwidth of the card |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | the rule for changing solver code: the golden set must stay bit for bit identical |

@@ -29,7 +29,7 @@ from openem import knobs, waveform
 from openem.cpml import C_0
 from openem.grid import cyclic_axes, normal_axis, transverse_axes
 from openem.model import MODE_PLANE_SUFFIX
-from openem.scene._util import plane_index, sign_of, upstream_h_index
+from openem.scene._util import sign_of, source_plane, upstream_h_index
 from openem.scene.cache import atomic_write, cache_root, hash_data_arrays
 from openem.scene import beams, guided, waves
 from openem.scene.kinds import is_a, is_own, library
@@ -1015,7 +1015,7 @@ def beam_source(sim: td.Simulation, src, grid, pol_angle=None) -> ModeSource:
     in for the polarization angle of the source when given."""
     ax = normal_axis(src.size)
     direction = sign_of(src.direction)
-    ks = plane_index(grid, ax, src.center[ax])
+    ks = source_plane(grid, ax, src)
     f0 = waveform.central_frequency(src.source_time)
     n_bg = _bg_index(sim, f0, src.center)
     return _beam_carrier(sim, src, grid, _Beam(beams.on_points(src, n_bg, f0, pol_angle), n_bg),
@@ -1109,7 +1109,7 @@ def fixed_angle_wave(sim: td.Simulation, src, grid) -> tuple[ModeSource, Tilt]:
     from openem.cpml import ETA_0
     from openem.model import ModeSource, Tilt
     ax, direction = normal_axis(src.size), sign_of(src.direction)
-    ks = plane_index(grid, ax, src.center[ax])
+    ks = source_plane(grid, ax, src)
     centre = tuple(float(c) for c in src.center)
     f0 = float(src.source_time.freq0)
     band = [f0, *(float(f) for f in src.source_time.frequency_range())]
@@ -1196,7 +1196,7 @@ def _over_band(sim: td.Simulation, src, grid, base: ModeSource, band) -> ModeSou
             "shift of the wave (td.Boundary.bloch); this simulation has none")
     ax = normal_axis(src.size)
     direction = sign_of(src.direction)
-    ks = plane_index(grid, ax, src.center[ax])
+    ks = source_plane(grid, ax, src)
     f0 = waveform.central_frequency(src.source_time)
     centre = tuple(float(c) for c in src.center)
     ends = band or src.source_time.frequency_range(num_fwidth=1.5)
@@ -1523,7 +1523,7 @@ def mode_source(sim: td.Simulation, src, grid) -> ModeSource:
     if int(src.num_freqs) != 1:
         bb_mismatch = _check_broadband(sim, src, plane, cut)
     direction = sign_of(src.direction)
-    ks = plane_index(grid, ax, src.center[ax])
+    ks = source_plane(grid, ax, src)
     f0 = waveform.central_frequency(src.source_time)
 
     # **Fully discrete, consistent injection**: the mode of continuous Maxwell is not an

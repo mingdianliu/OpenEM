@@ -51,11 +51,11 @@ def resonance(structures):
 
 
 def test_a_sampled_ring_has_the_resonance_of_two_discs(monkeypatch, tmp_path):
-    """The ring as the difference of two cylinders, which is sampled, and as a disc with a disc of air on top,
-    which is not: one ring, one resonance. The distance to the exact one is the sum of two errors of opposite
-    sign: for cells of 0.02 to 0.05 um it is -150 nm h + 5300 nm h^2 (h in um). The second part is the slower
-    wave on the grid; the first is likely the averaging, which leaves out the cross terms of the tensor where
-    a wall is slanting. Where the two cancel, the result is good by chance."""
+    """The ring as the difference of two cylinders, which is sampled, and as a disc with a disc of air on
+    top, which is not: one ring, one resonance. The distance to the exact one is the sum of two errors of
+    opposite sign: for cells of 0.02 to 0.05 um it is -150 nm h + 5300 nm h^2 (h in um). The second part is
+    the slower wave on the grid; the first is likely the averaging, which leaves out the cross terms of the
+    tensor where a wall is slanting. Where the two cancel, the result is good by chance."""
     monkeypatch.setenv("OPENEM_WORK_DIR", str(tmp_path))
     monkeypatch.setenv("OPENEM_SUBPIXEL", "native")
     monkeypatch.setenv("OPENEM_ENGINE", "cpu")

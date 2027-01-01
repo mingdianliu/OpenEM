@@ -2,9 +2,8 @@
 # Copyright (C) 2026 Mingdian Liu
 """Early-termination criteria.
 
-The focus is :class:`PhasorConvergence`, the only one of the three guaranteed to fire; see the
-module docstring of openem/shutoff.py for why. A guided-mode resonance device has a Q high enough
-that "wait for the field to decay" never holds within the nominal step count.
+The focus is :class:`PhasorConvergence`, which stops a run whose fluxes have settled before the field has
+decayed, and must not do so while a wave is still on its way to a monitor.
 """
 
 import numpy as np
@@ -150,3 +149,40 @@ def test_a_shutoff_of_zero_never_stops_a_run():
     for step in range(800, 4000, 400):
         assert not pol.check(step, 1e-30, 1e-30, np.array([1.0]))
     assert pol.reason == ""
+
+
+def test_nothing_has_settled_while_most_of_the_energy_is_in_the_domain():
+    still = np.array([1.0, 0.0])                  # the wave has passed the first monitor only
+    test = shutoff.PhasorConvergence(tol=1e-3, patience=2)
+    assert not any(test.update(step, still, float("inf"), left=0.9) for step in range(10))
+    assert not test.update(10, still, left=1e-4)
+    assert test.update(11, still, left=1e-4)
+
+
+def test_the_field_of_a_charge_left_behind_does_not_keep_a_run_going():
+    """Its energy stays, but it is electric only; a wave has as much magnetic energy."""
+    for magnetic, stops in ((1e-6, True), (0.4, False)):
+        pol = shutoff.default_policy(1e-5)
+        fired = [pol.check(400 * i, 1.0, 1.0, np.array([1.0]), magnetic) for i in range(8)]
+        assert fired[-1] == stops
+
+
+def test_a_run_waits_for_the_wave_to_reach_the_far_monitor(monkeypatch, tmp_path):
+    """Two flux monitors in empty space, one beside the source and one 150 wavelengths on."""
+    em = pytest.importorskip("openem.em")
+    pytest.importorskip("xarray")
+    import openem
+
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setenv("OPENEM_WORK_DIR", str(tmp_path))
+    f0, flat, whole = 3e14, em.Boundary.periodic(), (em.inf, em.inf, 0)
+    sim = em.Simulation(
+        size=(0, 0, 154), run_time=8e-13, grid_spec=em.GridSpec.uniform(dl=0.05),
+        boundary_spec=em.BoundarySpec(x=flat, y=flat, z=em.Boundary.pml()),
+        sources=[em.PlaneWave(center=(0, 0, -76), size=whole, direction="+",
+                              source_time=em.GaussianPulse(freq0=f0, fwidth=1e14))],
+        monitors=[em.FluxMonitor(name=name, center=(0, 0, z), size=whole, freqs=[f0])
+                  for name, z in (("near", -75), ("far", 75))])
+    data = openem.run(sim, verbose=False)
+    near, far = (float(data[name].flux.values[0]) for name in ("near", "far"))
+    assert near == pytest.approx(1.0, abs=0.01) and far == pytest.approx(near, rel=1e-3)

@@ -26,8 +26,8 @@ from types import SimpleNamespace
 import numpy as np
 
 __all__ = ["ETA0", "Pattern", "PatternData", "angles", "beamwidth", "box", "far_field", "from_data",
-           "lobes", "mirror", "near_field", "pattern", "pattern_data", "slopes_of_faces", "summary",
-           "transform", "trapezoid_weights"]
+           "lobes", "mirror", "near_field", "over_substrate", "pattern", "pattern_data",
+           "slopes_of_faces", "summary", "transform", "trapezoid_weights"]
 
 C0 = 299_792_458.0
 ETA0 = 376.730313668
@@ -184,6 +184,71 @@ def near_field(faces: list, k, eta, points: np.ndarray, flat: int | None = None
                 other[i] += sign * np.sum((1j * k - 1.0 / r) * green * np.cross(n, current),
                                           axis=(0, 1))
     return e, h
+
+
+def over_substrate(faces: list, freq: float, theta: np.ndarray, phi: np.ndarray, above: float,
+                   below: float, height: float = 0.0, origin=(0.0, 0.0, 0.0)
+                   ) -> tuple[np.ndarray, np.ndarray]:
+    """The far field of a box that stands in or near the plane ``z = height`` between two
+    transparent media with the refractive indices ``above`` and ``below`` it. The box may reach
+    through the plane.
+
+    By reciprocity the field sent towards a direction is what the currents on the faces pick up
+    from a plane wave that arrives from there, together with what the plane reflects of it and lets
+    through (the Fresnel equations). Faces and units are those of :func:`transform`, the directions
+    ``(theta[i], phi[i])`` as in :func:`far_field`.
+
+    Returns:
+        ``(e_theta, e_phi)``: the far electric field times the distance, in volts, without the
+        factor ``exp(i k r)`` of the medium a direction lies in. The power sent there per solid
+        angle is ``n (|e_theta|^2 + |e_phi|^2) / (2 ETA0)`` with the index ``n`` of that medium.
+    """
+    k0 = 2.0 * np.pi * freq / C0
+    theta, phi = np.asarray(theta, dtype=float), np.asarray(phi, dtype=float)
+    st, ct, sp, cp = np.sin(theta), np.cos(theta), np.sin(phi), np.cos(phi)
+    side = np.where(ct >= 0, 1.0, -1.0)
+    own, other = np.where(ct >= 0, above, below), np.where(ct >= 0, below, above)
+    down = k0 * own * np.abs(ct) + 0j                       # along z, where the wave comes from
+    on = np.sqrt((k0 * other) ** 2 - (k0 * own * st) ** 2 + 0j)                 # and behind the plane
+    across = np.stack([-k0 * own * st * cp, -k0 * own * st * sp])
+    along_phi = np.stack([-sp, cp, np.zeros_like(sp)])
+    start = np.exp(-1j * down * side * (height - origin[2]))
+
+    def wave(z):
+        """E and ETA0 H at the heights ``z``, for a wave along theta and one along phi:
+        (2, 3, directions, heights)."""
+        d = side[:, None] * (z + origin[2] - height)
+        front = d >= 0
+        e, h = (np.zeros((2, 3, side.size, z.size), dtype=np.complex128) for _ in range(2))
+        # the share of each wave by its field along phi: H where E is along theta, E otherwise
+        p, q = down / own ** 2, on / other ** 2
+        shares = ((-own, (p - q) / (p + q), 2 * p / (p + q)),
+                  (np.ones(side.size), (down - on) / (down + on), 2 * down / (down + on)))
+        for kz, index, which, here in ((-down, own, None, front), (down, own, 1, front),
+                                       (-on, other, 2, ~front)):
+            vector = np.stack([*across, side * kz]) / k0
+            phase = here * np.exp(1j * np.where(here, kz[:, None] * d, 0.0)) * start[:, None]
+            for field, second, sign, share in ((h[0], e[0], -1 / index ** 2, shares[0]),
+                                               (e[1], h[1], np.ones(side.size), shares[1])):
+                size = share[0] * (1.0 if which is None else share[which]) * along_phi
+                field += size[..., None] * phase
+                second += (sign * np.cross(vector, size, axis=0))[..., None] * phase
+        return e, h
+
+    out = np.zeros((2, side.size), dtype=np.complex128)
+    for face in faces:
+        a, b, c = int(face["axis"]), *CYCLIC[int(face["axis"])]
+        u, v, wu, wv = _samples(face, origin)
+        at = {a: np.array([float(face["position"]) - origin[a]]), b: u, c: v}
+        weight = {a: np.ones(1), b: wu, c: wv}
+        px, py = (weight[i] * np.exp(1j * np.outer(across[i], at[i])) for i in (0, 1))
+        e, h = (field * weight[2] for field in wave(at[2]))
+        for field, unit, current in zip((e, h), (ETA0, -1.0), _currents(face)):
+            for axis, (sign, values) in current.items():
+                cube = values[None].transpose(np.argsort((a, b, c)))
+                out += sign * unit * np.einsum("dx,dy,pdz,xyz->pd", px, py, field[:, axis], cube,
+                                               optimize=True)
+    return tuple(1j * k0 / (4.0 * np.pi) * out)
 
 
 def _samples(face: dict, origin) -> tuple:
@@ -410,7 +475,10 @@ def faces_of(data, record: dict) -> list:
 
     Args:
         data: The ``SimulationData`` of the run.
-        record: The record of the monitor in ``Built.far_fields`` (see :mod:`openem.spec`).
+        record: The record of the monitor in ``Built.far_fields`` (see :mod:`openem.spec`). What lies
+            in one of its ``guides`` counts as zero: the closed surface goes around such a guide. A face
+            that a guide goes through comes in two halves, since its components lie at their own places
+            on the grid: ``E_u`` with ``H_v``, and ``E_v`` with ``H_u``.
     """
     um = 1e-6
     low, high = (np.asarray(record[key], dtype=float) * um for key in ("low", "high"))
@@ -424,6 +492,20 @@ def faces_of(data, record: dict) -> list:
             arr = getattr(fd, letter + names[a]).isel({names[axis]: 0})
             return np.asarray(arr.transpose(names[b], names[c], "f").values) / um   # per um -> per m
 
+        through = [s[1:] for s in record.get("guides", ()) if s[0] == monitor]
+        if through:
+            for e, h in ((b, c), (c, b)):
+                at = getattr(fd, "E" + names[e]).coords
+                u, v = (np.asarray(at[names[i]].values, dtype=float) for i in (b, c))
+                outside = _outside(through, u, v)[..., None]
+                electric, magnetic = part("E", e) * outside, part("H", h) * outside
+                zero = np.zeros_like(electric)
+                loaded.append({
+                    "axis": axis, "sign": sign, "position": float((low if sign < 0 else high)[axis]),
+                    "u": u * um, "v": v * um, "bounds": ((low[b], high[b]), (low[c], high[c])),
+                    "e": tuple(electric if i == e else zero for i in (b, c)),
+                    "h": tuple(magnetic if i == h else zero for i in (b, c))})
+            continue
         first = getattr(fd, "E" + names[b])
         loaded.append({
             "axis": axis, "sign": sign, "position": float((low if sign < 0 else high)[axis]),
@@ -434,6 +516,14 @@ def faces_of(data, record: dict) -> list:
     return [[{**face, "e": {"u": face["e"][0][..., n], "v": face["e"][1][..., n]},
               "h": {"u": face["h"][0][..., n], "v": face["h"][1][..., n]}} for face in loaded]
             for n in range(len(record["freqs"]))]
+
+
+def _outside(through: list, u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """Which samples of a face, at ``u`` and ``v``, lie in none of the guides ``through`` it."""
+    out = np.ones((u.size, v.size), dtype=bool)
+    for (u_lo, u_hi), (v_lo, v_hi) in through:
+        out &= ~np.logical_and.outer((u > u_lo) & (u < u_hi), (v > v_lo) & (v < v_hi))
+    return out
 
 
 def from_data(data, record: dict, step_deg: float = 3.0) -> list:
@@ -505,7 +595,7 @@ class PatternData:
     radiated_power: object
 
 
-def box(name: str, freqs, low, high, origin=None, walls=()) -> tuple[dict, list]:
+def box(name: str, freqs, low, high, origin=None, walls=(), guides=()) -> tuple[dict, list]:
     """The faces of a closed box around everything that radiates in an :class:`openem.em.Simulation`.
 
     Args:
@@ -516,6 +606,9 @@ def box(name: str, freqs, low, high, origin=None, walls=()) -> tuple[dict, list]
             every wall.
         walls: The conducting walls that the box reaches, as ``(axis, side, kind)`` with the
             meanings of :func:`mirror`.
+        guides: The waveguides and cables that feed the structure through a face of the box, as
+            ``(axis, side, low, high)``: the face, and the corners in um of the cross-section, which are
+            those of a :class:`openem.rf.WavePort` on it. What travels in them is not radiation.
 
     Returns:
         ``(record, monitors)``: the record that :func:`from_data` and :mod:`openem.gradient` take,
@@ -536,8 +629,25 @@ def box(name: str, freqs, low, high, origin=None, walls=()) -> tuple[dict, list]
             monitors.append(em.FieldMonitor(center=tuple(centre), size=tuple(size),
                                             freqs=[float(f) for f in freqs], name=face))
     middle = 0.5 * (low + high) if origin is None else np.asarray(origin, dtype=float)
+    cut = sections(faces, guides)
     return dict(name=name, freqs=[float(f) for f in freqs], low=low.tolist(), high=high.tolist(),
-                origin=middle.tolist(), faces=faces, walls=[list(w) for w in walls]), monitors
+                origin=middle.tolist(), faces=faces, walls=[list(w) for w in walls],
+                guides=cut), at_their_places(monitors, cut)
+
+
+def sections(faces: list, guides) -> list:
+    """``[monitor, [low, high], [low, high]]`` for each of the ``guides`` of :func:`box`: its extent along
+    the two axes of its face."""
+    of = {(axis, sign): monitor for axis, sign, monitor in faces}
+    return [[of[axis, side], *([float(low[i]), float(high[i])] for i in CYCLIC[axis])]
+            for axis, side, low, high in guides]
+
+
+def at_their_places(monitors: list, guides: list) -> list:
+    """The monitors on the faces; those that one of the ``guides`` of a record goes through record every component where the grid
+    has it. On the surface of a conductor the mean with the zero inside would be half the field."""
+    cut = {g[0] for g in guides}
+    return [m.updated_copy(colocate=False) if m.name in cut else m for m in monitors]
 
 
 def pattern_data(data, record: dict, step_deg: float = 3.0) -> PatternData:
@@ -564,6 +674,8 @@ def slopes_of_faces(data, record: dict, found: dict, step_deg: float = 3.0) -> d
     ``found = {array: dJ/dRe z + i dJ/dIm z}``, to that with respect to the fields on the faces,
     ``{(monitor, array): ...}`` in the shape of the data: :func:`transform` and :func:`mirror`
     backwards."""
+    if record.get("guides"):
+        raise NotImplementedError("the gradient of a far field whose box a guide goes through")
     um = 1e-6
     theta, phi = angles(step_deg)
     origin = np.asarray(record["origin"], dtype=float) * um

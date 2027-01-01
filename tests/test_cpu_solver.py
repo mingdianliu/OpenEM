@@ -14,6 +14,7 @@ Three layers:
 3. **Through the whole run path** (needs Tidy3D): ``OPENEM_ENGINE=cpu`` solves a simulation with a
    lumped port, and the result matches the exact answer of the discrete line.
 """
+import dataclasses
 import json
 
 import numpy as np
@@ -301,6 +302,9 @@ def test_the_run_stops_once_the_field_has_decayed():
     """With a shutoff level the run ends at a check (every 400 steps) after the sources are over,
     says why, and reports progress at every check; pinned to a step count it runs them all."""
     sc = _box(steps=6000, shutoff=1e-5)
+    # its short pulse leaves the field of a charge behind, and that of the magnetic dipole a magnetic one as
+    # well, which together look like a wave that is still under way (openem.shutoff.PhasorConvergence)
+    sc = dataclasses.replace(sc, dipoles=sc.dipoles[:1])
     seen = []
     res = cpu_solver.run(sc, verbose=False, progress=lambda step, total: seen.append((step, total)))
     assert res.shutoff_triggered and res.stop_reason
@@ -451,8 +455,6 @@ def test_same_scene_same_answer_as_the_gpu_solver(kinds):
     """The two solvers on one scene (uneven cells, conductivity, conducting edges, both kinds of
     dipole, every kind of monitor), for the three families of boundary tables."""
     pytest.importorskip("cupy")
-    import dataclasses
-
     from openem import solver
     from openem.device import Kernels
     rng = np.random.default_rng(3)
@@ -488,6 +490,7 @@ def test_stops_at_the_same_step_as_the_gpu_solver():
     from openem import solver
     from openem.device import Kernels
     sc = _box(steps=6000, shutoff=1e-5)
+    sc = dataclasses.replace(sc, dipoles=sc.dipoles[:1])              # as in the test of the stop above
     gpu = solver.run(sc, kernels=Kernels(), verbose=False)
     cpu = cpu_solver.run(sc, verbose=False)
     assert gpu.shutoff_triggered and cpu.shutoff_triggered

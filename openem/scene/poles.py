@@ -70,6 +70,40 @@ DISPERSIVE = ("PoleResidue", "Lorentz", "Drude", "Sellmeier", "Debye")
 #: its precise value does not affect the outcome.
 DC_POLE_RTOL = 1e-9
 
+#: Decay per time step below which the two parts of a metal, a conductivity and a slow pole that takes nearly
+#: all of it back, are so much larger than their sum that single precision loses it (:func:`free_charges`).
+SLOW_DECAY = 1e-6
+
+#: Turn per time step of the pole that stands for both of them: nothing beside the turn of any wave, which is
+#: a thousandth or more.
+SLOW_TURN = 1e-8
+
+
+def is_conductivity(a, c, dt: float):
+    """Whether the pole ``a`` with the residue ``c`` is nothing but the conductivity ``2 Re(c) eps0``.
+
+    Far above a slow pole eps - 1 is ``2 Re(c) / s + 2 Re(c a) / s^2``. The second part has to be nothing as
+    well: it is all there is of an inductor, and of a metal whose charges lose next to nothing. At a
+    thousandth of a radian per step, slower than any source in use, it may add up to a millionth."""
+    return (np.abs(a) <= DC_POLE_RTOL / dt) & (np.abs(2 * np.real(c * a)) <= 1e-12 / dt ** 2)
+
+
+def takes_back(a, c, dt: float):
+    """Whether the pole ``a`` takes back a conductivity so slowly that :func:`free_charges` is needed."""
+    return (np.imag(a) == 0) & (np.real(c) < 0) & (np.abs(a) <= SLOW_DECAY / dt)
+
+
+def free_charges(a, c, dt: float) -> tuple:
+    """A slow real pole ``a = -g`` with the residue ``c`` as ``(pole, residue, conductivity in S/m)``.
+
+    ``2 c / (s + g) = 2 c / s - 2 c g / (s^2 + g s)``. The first term is a conductivity, which in a metal
+    cancels the one of its pole at zero. What is left is the answer of charges that move freely, ``wp^2 /
+    (s^2 + g s)``. One complex pole that turns very slowly holds it without a difference of large numbers:
+    its imaginary part is the current, its real part the polarization."""
+    turn, strength = SLOW_TURN / dt, 2 * np.real(c) * np.real(a)
+    return np.real(a) / 2 + 1j * turn, -1j * strength / (2 * turn), 2 * np.real(c) * cpml.EPSILON_0
+
+
 def sigma_from_eps(eps: np.ndarray, freq: float) -> np.ndarray:
     """Solve back for the conductivity in S/m from a complex relative eps.
 
@@ -170,12 +204,14 @@ def split_dc_pole(pr, dt: float) -> tuple[list, float]:
     unconditionally stable.
     """
     keep, sigma = [], 0.0
-    scale = 1.0 / dt
     for a, c in pr.poles:
         q, r = complex(a), complex(c)
-        # far above a slow pole eps - 1 is 2 Re(c) / s + 2 Re(c a) / s^2: an inductor has no first part
-        if abs(q) <= DC_POLE_RTOL * scale and abs((r * q).real) <= DC_POLE_RTOL * scale * abs(r.real):
+        if is_conductivity(q, r, dt):
             sigma += 2.0 * r.real * cpml.EPSILON_0
+        elif takes_back(q, r, dt):
+            q, r, more = free_charges(q, r, dt)
+            sigma += more
+            keep.append((complex(q), complex(r)))
         else:
             keep.append((q, r))
     return keep, sigma
@@ -411,7 +447,8 @@ def check_split(mediums, prs, kept, sigma_dc, eps_inf_of, sigma_of, freqs) -> No
 
     This is the correctness test for the split: one term fewer in the coefficients, one more in
     sigma, and the two must cancel exactly. A mismatch means the ``sigma = 2*Re(c)*eps0``
-    conversion is wrong, so stop here rather than continue.
+    conversion is wrong, so stop here rather than continue. A pole of :func:`free_charges` stands for
+    the two of a metal to a millionth.
     """
     w = 2 * np.pi * freqs
     for i, (med, pr) in enumerate(zip(mediums, prs)):
@@ -426,7 +463,8 @@ def check_split(mediums, prs, kept, sigma_dc, eps_inf_of, sigma_of, freqs) -> No
         got += 1j * sigma_of[i] / (w * cpml.EPSILON_0)
         ref = np.asarray(med.eps_model(freqs), dtype=np.complex128).ravel()
         rel = float(np.max(np.abs(got - ref) / np.maximum(np.abs(ref), 1.0)))
-        if rel > 1e-10:
+        own = {(complex(a), complex(c)) for a, c in pr.poles}
+        if rel > (1e-10 if own.issuperset(kept[i]) else 1e-6):
             raise ValueError(
                 f"medium {i} ({type(med).__name__}): after removing the DC pole, eps no longer "
                 f"matches eps_model; max relative difference {rel:.3e}. DC poles removed: "

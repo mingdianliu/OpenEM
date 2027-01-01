@@ -556,6 +556,9 @@ class FluxMonitor:
     #: integration convention (2026-09-06); None means an old result or old scene, which can
     #: only integrate at the Yee positions.
     t_bounds: tuple[tuple[float, float], tuple[float, float]] | None = None
+    #: The plane cuts a conductor: integrate every component where the grid has it. At the surface of a
+    #: conductor the colocated convention takes the mean with the zero inside (see openem.flux).
+    in_place: bool = False
 
 
 def _check_csr(cls_name: str, shape: tuple[int, int, int], comp: np.ndarray,
