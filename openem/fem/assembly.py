@@ -77,8 +77,8 @@ def _inverse(j: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.linalg.inv(j), np.linalg.det(j)
 
 
-def _inverse_3(j, xp) -> tuple:
-    """The same for matrices 3 x 3, from the products of their columns."""
+def inverse(j, xp=np) -> tuple:
+    """The inverses and determinants of matrices ``(..., 3, 3)``, from the products of their columns."""
     a, b, c = (j[..., n] for n in range(3))
     back = xp.stack([xp.cross(b, c), xp.cross(c, a), xp.cross(a, b)], axis=-2)
     det = (back[..., 0, :] * a).sum(axis=-1)
@@ -149,7 +149,7 @@ def within(x, kind: Kind, curl, field, *, straight: bool, xp=np):
     ``(n, functions, cases)``. The arrays are those of the library ``xp``."""
     w, at, slopes, values, curls = (xp.asarray(a) for a in sampled(3, kind, kind.order + 2))
     j = xp.einsum("nkc,mkb->nmcb", x, slopes[:1] if straight else slopes)
-    back, det = _inverse_3(j, xp)
+    back, det = inverse(j, xp)
     points, w = xp.einsum("mk,nkc->nmc", at, x), w * xp.abs(det)
     c = j.transpose(0, 1, 3, 2) @ curl(points) * (w / det)[..., None, None]
     f = back @ field(points) * w[..., None, None]

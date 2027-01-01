@@ -48,11 +48,11 @@ from openem.model import (
 #: incident wave of a TFSF box as a column of cells (ColumnWave); from 15 on, whether lumped
 #: elements hold energy; from 16 on, the second order of nonlinear media; from 17 on, the part
 #: outside the conductor of the faces of a SurfaceLoss; from 18 on, media with a permeability; from
-#: 19 on, ferrites.
-#: Reading accepts 1..19, writing is always the newest version. The bloch_k of an old npz
+#: 19 on, ferrites; from 20 on, the oscillators with loss of the planes that let waves out.
+#: Reading accepts 1..20, writing is always the newest version. The bloch_k of an old npz
 #: reads as all zeros: those could only ever be k=0 scenes (k≠0 already failed closed on the
 #: extraction side in v8 and earlier).
-FORMAT_VERSION = 19
+FORMAT_VERSION = 20
 
 _PML_FIELDS = ("a_E", "b_E", "inv_kappa_E", "a_H", "b_H", "inv_kappa_H")
 _DMIX_FIELDS = ("comp", "cell", "p_ofs", "pa", "pb", "q_ofs", "qa", "qb",
@@ -619,6 +619,7 @@ def _save_monitors(d: dict, sc: Scene) -> None:
         d["oneway"] = np.array([[p.axis, p.node, p.way, *p.comps, *np.ravel(p.ranges)] for p in sc.one_way])
     for i, p in enumerate(sc.one_way):
         d[f"oneway{i}_pole"] = np.array(p.pole or (), dtype=np.float64)
+        d[f"oneway{i}_terms"] = np.array(p.terms, dtype=np.float64).reshape(-1, 3)
         for k in (0, 1):
             d[f"oneway{i}_a{k}"], d[f"oneway{i}_b{k}"] = p.a[k], p.b[k]
 
@@ -697,7 +698,8 @@ def _load_one_way(z) -> list:
         out.append(OneWay(
             axis, node, way, tuple(comps), (tuple(cells[:2]), tuple(cells[2:])),
             *(tuple(z[f"oneway{i}_{x}{k}"] for k in (0, 1)) for x in "ab"),
-            pole=tuple(z[f"oneway{i}_pole"].tolist()) or None))
+            pole=tuple(z[f"oneway{i}_pole"].tolist()) or None,
+            terms=tuple(map(tuple, z[f"oneway{i}_terms"].tolist())) if f"oneway{i}_terms" in z else ()))
     return out
 
 

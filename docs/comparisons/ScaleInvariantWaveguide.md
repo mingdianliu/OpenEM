@@ -14,6 +14,8 @@
 | Figures | 7 on the reference side, 7 on ours |
 | Largest pixel difference | 23.51% |
 
+This notebook solves modes only, with Tidy3D's local client solver on the permittivity that OpenEM computes; nothing is propagated in time.
+
 Machine-readable form of everything below: [`data/ScaleInvariantWaveguide.json`](data/ScaleInvariantWaveguide.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
 ## Figures

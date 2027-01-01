@@ -99,6 +99,43 @@ class _Function:
         self.node, self.defaults = node, defaults
 
 
+class _Class(Call):
+    """A plain class of the script: functions, properties that are only read, and values."""
+
+    def __init__(self, name: str, functions: dict, shown: dict, values: dict):
+        super().__init__(self.made)
+        self.name, self.functions, self.shown, self.values = name, functions, shown, values
+
+    def made(self, script, a, k):
+        new = _Object(self)
+        if "__init__" in self.functions:
+            out = script.inside(self.functions["__init__"], [new, *a], k)
+            if isinstance(out, Unknown):
+                return out
+        elif a or k:
+            raise ScriptError(f"{self.name}() takes no arguments")
+        return new
+
+
+class _Object(Thing):
+    def __init__(self, of: _Class):
+        self.of, self.own = of, {}
+
+    def get(self, script, name):
+        if name in self.of.shown:
+            return script.inside(self.of.shown[name], [self], {})
+        if name in self.own:
+            return self.own[name]
+        if name in self.of.functions:
+            return Call(lambda s, a, k: s.inside(self.of.functions[name], [self, *a], k))
+        return self.of.values.get(name, Unknown(f"{self.of.name}.{name} is not known"))
+
+    def set(self, script, name, value):
+        if name in self.of.shown:
+            raise ScriptError(f"{self.of.name}.{name} can only be read")
+        self.own[name] = value
+
+
 class _Leave(Exception):
     """A ``break``, ``continue`` or ``return`` on its way out."""
 
@@ -199,7 +236,7 @@ class Script:
     def on_Pass(self, node, names):
         pass
 
-    on_Assert = on_Delete = on_Global = on_Nonlocal = on_ClassDef = on_Pass
+    on_Assert = on_Delete = on_Global = on_Nonlocal = on_Pass
 
     def on_Import(self, node, names):
         for a in node.names:
@@ -216,6 +253,25 @@ class Script:
 
     def on_FunctionDef(self, node, names):
         names[node.name] = _Function(node, [self.value(d, names) for d in node.args.defaults])
+
+    def on_ClassDef(self, node, names):
+        functions, shown, values = {}, {}, {}
+        for n in node.body:
+            marks = [d.id if isinstance(d, ast.Name) else "" for d in getattr(n, "decorator_list", ())]
+            if isinstance(n, ast.FunctionDef) and marks in ([], ["property"]):
+                inner = {}
+                self.on_FunctionDef(n, inner)
+                (shown if marks else functions).update(inner)
+            elif isinstance(n, (ast.Assign, ast.AnnAssign)):
+                self.block([n], values)
+            elif not isinstance(n, ast.Pass) and not (
+                    isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)):
+                break
+        else:
+            if not node.bases and not node.keywords and not node.decorator_list:
+                names[node.name] = _Class(node.name, functions, shown, values)
+                return
+        names[node.name] = Unknown(f"the class {node.name} is not one that is followed")
 
     def on_Return(self, node, names):
         raise _Leave("return", self.value(node.value, names) if node.value else None)

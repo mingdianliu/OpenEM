@@ -4,6 +4,7 @@
 that goes to a node and comes back with its files. The solver is a stand-in throughout."""
 
 import json
+import sys
 import threading
 import time
 import urllib.error
@@ -97,6 +98,57 @@ def test_a_run_goes_where_it_is_finished_sooner(tmp_path, monkeypatch):
     assert where is None and "about 17 minutes on a compute node and 10 minutes" in why
     # what a node cannot take stays here when it fits here
     assert app._place(_report(5000, 400_000_000)["report"]) == ("here", "")
+
+
+def test_finite_elements_go_by_their_memory_and_time(tmp_path, monkeypatch):
+    """A cell of FDTD takes 200 bytes: this machine has 2 MB for a run, the node 200 MB and 10 minutes."""
+    def report(memory, seconds):
+        return {"solver": "fem", "expected": {
+            "gpu": {"memory_bytes": memory, "seconds": seconds},
+            "cpu": {"memory_bytes": 10 * memory, "seconds": 100 * seconds}}}
+    app, farm, pid = _app(tmp_path, monkeypatch, max_cells=10_000)
+    unknown = {"solver": "fem", "expected": None}
+    assert app._place(report(1e5, 1)) == ("here", "")                    # no node is connected
+    where, why = app._place(report(1e6, 1))
+    assert where is None and "0.01 GB of memory is above the limit" in why
+    assert "cannot tell how large the run with finite elements gets" in app._place(unknown)[1]
+    farm.next_task({"node": "gpu", "ready": True})
+    assert app._place(unknown) == ("node", "")
+    assert app._place(report(1e5, 0.1)) == ("here", "")                  # 10 s here, 20 s on the node
+    assert app._place(report(1e5, 1)) == ("node", "")                    # 100 s and 21 s
+    assert app._place(report(1e8, 60)) == ("node", "")
+    where, why = app._place(report(1e9, 60))
+    assert where is None and "1 GB of memory is above the limit of the compute nodes (0.2 GB" in why
+    where, why = app._place(report(1e8, 1200))
+    assert where is None and "about 20 minutes on a compute node" in why
+
+
+def test_finite_elements_on_a_server_without_gmsh(tmp_path, monkeypatch):
+    """A server with a limit shows the model without an estimate. It leaves the run to a node, and says why
+    it does not start one when none is there."""
+    true_preview = studio.preview
+    app, farm, pid = _app(tmp_path, monkeypatch, max_cells=10_000)
+    monkeypatch.setattr(studio, "preview", true_preview)
+    monkeypatch.setitem(sys.modules, "gmsh", None)                     # its import fails
+    d = {"frequency": {"min": 2, "max": 4, "points": 5}, "solver": "fem",
+         "objects": [{"name": "ball", "shape": "sphere", "center": [0, 0, 0], "radius": 3,
+                      "material": "pec"}],
+         "ports": [{"name": "a", "center": [0, 0, 4], "size": [0, 1, 2], "voltage_axis": "z"}]}
+    code, out = app.handle("POST", f"/api/projects/{pid}/description", {"description": d})
+    assert code == 200 and not out["error"]
+    assert out["preview"]["report"]["solver"] == "fem" and out["preview"]["report"]["expected"] is None
+    code, out = app.handle("POST", f"/api/projects/{pid}/runs")
+    assert code == 400 and "no compute node is connected at the moment" in out["error"]
+
+    farm.next_task({"node": "gpu"})
+    code, out = app.handle("POST", f"/api/projects/{pid}/runs")
+    assert code == 200
+    task = _until(lambda: farm.next_task({"node": "gpu"})["task"])
+    assert task["description"]["solver"] == "fem"
+    farm.file(task["id"], "description.json", 0, json.dumps(task["description"]).encode())
+    assert farm.done(task["id"], {"info": {"cells": 5000, "time_steps": 0, "seconds": 2.5}})[0] == 200
+    status = _ended(app, pid, out["run"])
+    assert (status["state"], status["where"], status["time_steps"]) == ("done", "node", 0)
 
 
 def test_without_a_node_a_large_grid_is_refused_and_says_why(tmp_path, monkeypatch):

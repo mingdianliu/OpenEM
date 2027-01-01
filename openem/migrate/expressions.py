@@ -568,16 +568,18 @@ class Names:
             raise ExpressionError(f"{str(text)[:80]!r} is nested too deep") from None
 
     def list(self, text) -> list:
-        """The values of a list: entries set apart by commas or spaces, and ``range(start, step, end)``."""
+        """The values of a list: entries set apart by commas or spaces. An entry may hold one
+        ``range(start, step, end)``, which stands for each of its values in turn: ``a*range(0, 1, 3)``."""
         if not isinstance(text, str):
             return [self(t) for t in text] if isinstance(text, (list, tuple)) else [self(text)]
         out = []
         for part in _split(text):
-            m = re.fullmatch(r"\s*range\s*\((.*)\)\s*(\[[^\]]*\])?\s*", part, re.DOTALL)
+            m = re.search(r"\brange\s*\(", part)
             if not m:
                 out.append(self(part))
                 continue
-            inner = [self(p) for p in _split(m.group(1), ",")]
+            close = _closing(part, m.end())
+            inner = [self(p) for p in _split(part[m.end():close], ",")]
             if len(inner) == 2:
                 inner = [inner[0], Value(1.0, NONE), inner[1]]
             if len(inner) != 3:
@@ -589,12 +591,22 @@ class Names:
             n = int(math.floor((end.number - start.number) / step.number + 1e-9))
             if n >= LONGEST:
                 raise ExpressionError(f"{part.strip()!r} has more than {LONGEST} values")
-            rows = [Value(start.number + k * step.number, dim) for k in range(n + 1)]
-            if m.group(2):
-                factor, d = unit(m.group(2)[1:-1])
-                rows = [Value(r.number * factor, tuple(a + b for a, b in zip(r.dim, d))) for r in rows]
-            out += rows
+            rest = part[:m.start()], part[close + 1:]
+            for k in range(n + 1):
+                value = Value(start.number + k * step.number, dim)
+                out.append(self.within(one_of_range=value)("one_of_range".join(rest))
+                           if "".join(rest).strip() else value)
         return out
+
+
+def _closing(text: str, at: int) -> int:
+    """Where the bracket closes that was opened just before ``at``."""
+    deep = 1
+    for i in range(at, len(text)):
+        deep += (text[i] == "(") - (text[i] == ")")
+        if not deep:
+            return i
+    raise ExpressionError(f"a bracket of {text.strip()!r} does not close")
 
 
 def _split(text: str, at: str = ", \t\n") -> list:

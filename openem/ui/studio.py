@@ -29,11 +29,14 @@ FIELD_MAX = 240            # longest side of a field image kept for the page
 TIME_MAX = 800             # samples of a port voltage kept for the page
 CURVE_MAX = 41             # values of a curve handed to the language model at once
 PLOT_MAX = 400             # points of a curve drawn in the conversation
+ESTIMATE_SECONDS = 20.0    # longest that the estimate of a run with finite elements may take
 
 
 #: A solve keeps the folder it works in and the function it reports its progress to in the
 #: modules of the solver, so two solves of one process take turns.
 _ONE_SOLVE = threading.Lock()
+#: The estimates of several pages take turns as well, in processes of their own.
+_ONE_ESTIMATE = threading.Lock()
 
 
 class RunStopped(Exception):
@@ -52,9 +55,16 @@ def preview(description: dict) -> dict:
 
     built = sp.build(description)
     d, k = built.spec, built.scale
-    lines = [np.asarray(x) / k for x in meshing.domain_lines(built.sim)]
-    full = [np.asarray(built.sim.grid.boundaries.to_dict[a]) / k for a in "xyz"]
-    rep = meshing.describe(built.sim)
+    if built.fem:                    # the lines are those of the samples, and of the slices of the page
+        from openem.fem.mesh import depth_of_layers
+        lines, rep = _with_faces([np.asarray(x) / k for x in meshing.domain_lines(built.sim)], d), None
+        deep = depth_of_layers(built.sim, built.freqs) / k
+        full = [np.array([x[0] - deep * (low == "pml"), x[-1] + deep * (high == "pml")])
+                for x, (low, high) in zip(lines, (d["boundaries"][a] for a in "xyz"))]
+    else:
+        lines = [np.asarray(x) / k for x in meshing.domain_lines(built.sim)]
+        full = [np.asarray(built.sim.grid.boundaries.to_dict[a]) / k for a in "xyz"]
+        rep = meshing.describe(built.sim)
     boxes = {r["name"]: r for r in built.far_fields}
     sources = [dict(s) for s in d["sources"]]
     if sources and "box" in sources[0]:            # where the builder put the box, within the domain
@@ -79,7 +89,7 @@ def preview(description: dict) -> dict:
                      for a, x, f in zip("xyz", lines, full)},
         "objects": _objects(d),
         "ports": d["ports"], "elements": d.get("elements", []), "sources": sources, "monitors": monitors,
-        "report": {
+        "report": _about_solutions(built) if built.fem else {
             "cells": rep["cells"], "total_cells": rep["total_cells"],
             "total_cells_with_absorber": rep["total_cells_with_absorber"],
             "min_step": [v / k for v in rep["min_step"]],
@@ -90,6 +100,70 @@ def preview(description: dict) -> dict:
             "frequency": [float(built.freqs.min()), float(built.freqs.max())],
             "runs": 1 if built.feeds else max(1, len(built.drive))},
         "notes": built.notes, "warnings": built.warnings}
+
+
+def _with_faces(lines: list, d: dict) -> list:
+    """The lines of a uniform grid along each axis, and the planes on which an object, a port or a monitor of the
+    description begins or ends: the cuts that the page offers."""
+    from openem import spec as sp
+
+    ends = [e for o in d["objects"] for e in sp.bounds(o)]
+    for p in (*d["ports"], *d["monitors"]):
+        if "center" in p and "size" in p:
+            c, half = np.array(p["center"], dtype=float), np.array(p["size"], dtype=float) / 2
+            ends += [c - half, c + half]
+    out = []
+    for a, x in enumerate(lines):
+        near = 1e-6 * (x[-1] - x[0])
+        faces = [e[a] for e in ends if x[0] + near < e[a] < x[-1] - near]
+        kept = [x[0], x[-1]]
+        for v in (*faces, *x[1:-1]):                       # a line that is there already is not drawn twice
+            if np.abs(np.array(kept) - v).min() > near:
+                kept.append(v)
+        out.append(np.sort(kept))
+    return out
+
+
+def _about_solutions(built) -> dict:
+    """What a preview reports with finite elements. ``expected`` is what the run will take on a GPU and
+    without one, or None where Gmsh is missing or takes too long with the model."""
+    from importlib.util import find_spec
+
+    from openem import spec as sp
+    from openem.ui import apart
+
+    sweep = bool(built.ports) and built.fem["sweep"] > 0 and "resonances" not in built.spec
+    out = {"solver": "fem", "order": built.fem["order"],
+           "solutions": {"frequencies": len(built.freqs), "all": not sweep},
+           "frequency": [float(built.freqs.min()), float(built.freqs.max())],
+           "runs": 1 if built.feeds else max(1, len(built.drive)), "expected": None}
+    if find_spec("gmsh") is None:
+        return out
+    try:
+        with _ONE_ESTIMATE:
+            answer = apart.call("openem.ui.studio:_expected", ESTIMATE_SECONDS, description=built.spec)
+    except apart.Stopped:
+        return out
+    if answer["refused"]:                                  # what would end the run as well
+        raise sp.SpecError(answer["refused"])
+    return {**out, "expected": answer["expected"]}
+
+
+def _expected(description: dict) -> dict:
+    """The estimate of a run with finite elements: ``{"expected", "refused"}``."""
+    from openem import spec as sp
+    from openem.fem.cost import cost, estimate
+
+    try:
+        on = estimate(sp.build(description))
+    except ImportError:                                    # a library that Gmsh needs is not there
+        return {"expected": None, "refused": None}
+    except (ValueError, NotImplementedError) as exc:
+        return {"expected": None, "refused": str(exc)}
+    out = {"tetrahedra": on.cells, "unknowns": on.unknowns, "solutions": on.solutions}
+    for machine, c in (("gpu", on), ("cpu", cost(on.cells, on.unknowns, on.solutions, gpu=False))):
+        out[machine] = {"memory_bytes": float(f"{c.memory:.2g}"), "seconds": float(f"{c.seconds:.2g}")}
+    return {"expected": out, "refused": None}
 
 
 def _objects(d: dict) -> list[dict]:
@@ -201,19 +275,25 @@ def _orders(md, key: str, arrays: dict, ports, run_name: str) -> dict:
 
 
 def _rings(built, data, saved: list, arrays: dict) -> None:
-    """What rang: frequency, quality factor, strength against the strongest, and how sure the fit is."""
+    """What rang: frequency, quality factor, strength against the strongest, and how sure the fit is. Finite
+    elements give them as an :class:`openem.fem.Modes`, without a record and its fit."""
     from openem import resonance
 
-    band = float(built.freqs.min()), float(built.freqs.max())
-    found = resonance.heard(data, band, built.spec["resonances"]["weakest"])
-    strength = np.abs(found.amplitude).max(axis=0) if len(found) else np.zeros(0)
     key = f"{len(saved):03d}"
-    for name, v in (("f", found.freq), ("q", found.q), ("error", found.error),
-                    ("strength", strength / strength.max(initial=1e-300))):
+    entry = {"key": key, "run": "", "monitor": "resonances", "type": "resonances"}
+    if getattr(built, "fem", None):
+        values = (("f", data.freqs), ("q", data.q), ("error", 0 * data.freqs), ("strength", data.strength))
+    else:
+        band = float(built.freqs.min()), float(built.freqs.max())
+        found = resonance.heard(data, band, built.spec["resonances"]["weakest"])
+        strength = np.abs(found.amplitude).max(axis=0) if len(found) else np.zeros(0)
+        values = (("f", found.freq), ("q", found.q), ("error", found.error),
+                  ("strength", strength / strength.max(initial=1e-300)))
+        record = next(m for m in data.simulation.monitors if str(m.name).startswith(resonance.RING))
+        entry["seconds"] = float(data.simulation.run_time - record.start)
+    for name, v in values:
         arrays[f"{key}_{name}"] = np.asarray(v, dtype=np.float64)
-    record = next(m for m in data.simulation.monitors if str(m.name).startswith(resonance.RING))
-    saved.append({"key": key, "run": "", "monitor": "resonances", "type": "resonances",
-                  "seconds": float(data.simulation.run_time - record.start)})
+    saved.append(entry)
 
 
 def _monitor_data(built, sims: dict, folder: pathlib.Path, ports=None) -> list[dict]:
@@ -221,6 +301,9 @@ def _monitor_data(built, sims: dict, folder: pathlib.Path, ports=None) -> list[d
     saved, arrays = [], {}
     if built.spec.get("resonances"):
         _rings(built, sims[""], saved, arrays)
+        if built.fem:                          # the field of every resonance
+            found = sims[""]
+            sims = {f"{f / 1e9:.6g} GHz": data for f, data in zip(found.freqs, found.data)}
     for run_name, data in sims.items():
         _far_fields(built, run_name, data, ports, saved, arrays)
         for mon in built.spec["monitors"]:
@@ -302,6 +385,8 @@ def run_built(built, folder, progress=lambda phase, step=None, steps=None: None)
     from openem.nb import backend, solve_worker
 
     folder = pathlib.Path(folder)
+    if getattr(built, "fem", None):
+        return _run_elements(built, folder, progress)
     out = {"cells": int(np.prod(built.sim.grid.num_cells)),
            "time_steps": int(built.sim.num_time_steps)}
     phase = ["solving"]
@@ -331,10 +416,7 @@ def run_built(built, folder, progress=lambda phase, step=None, steps=None: None)
                 if any(_grew(*record, pulse) for record in records if record):
                     raise backend.DivergenceError(
                         "a port voltage ends larger than it was while the source was on")
-                data.save(folder / "ports.npz")
-                if (not built.feeds and not np.any(np.isnan(data.s))
-                        and np.allclose(data.impedances, data.impedances[0])):
-                    data.to_touchstone(folder / f"result.s{len(built.ports)}p")
+                _save_ports(data, folder)
                 sims, ports = {TOGETHER: data.sim_data} if built.feeds else data.sim_data, data
             else:
                 progress(phase[0])
@@ -351,6 +433,42 @@ def run_built(built, folder, progress=lambda phase, step=None, steps=None: None)
     progress("saving")
     _monitor_data(built, sims, folder, ports)
     return out
+
+
+def _run_elements(built, folder, progress) -> dict:
+    """:func:`run_built` for a description with ``"solver": "fem"``. Its results are saved as the others are,
+    and the answer has no time steps: ``cells`` is the number of tetrahedra."""
+    from openem import fem
+
+    t0, ports, info = time.time(), None, {}
+    progress("meshing with tetrahedra")
+    with _ONE_SOLVE:
+        if "resonances" in built.spec:
+            progress("looking for resonances")
+            found = fem.modes(built, info=info)
+            sims, log = {"": found}, found.log
+        else:
+            data = fem.run(built, info=info, progress=lambda number, freq: progress(
+                f"solving at {freq / 1e9:.5g} GHz, solution {number}"))
+            if built.ports:
+                _save_ports(data, folder)
+                sims, ports = {TOGETHER: data.sim_data} if built.feeds else data.sim_data, data
+            else:
+                sims = {"": data}
+            log = next(iter(sims.values())).log
+        out = {**info, "time_steps": 0, "seconds": round(time.time() - t0, 2)}
+    (folder / "solver.log").write_text(log)
+    progress("saving")
+    _monitor_data(built, sims, folder, ports)
+    return out
+
+
+def _save_ports(data, folder) -> None:
+    """Write the port quantities, and a Touchstone file where the whole S-matrix is known."""
+    data.save(folder / "ports.npz")
+    if (not _together(data) and not np.any(np.isnan(data.s))
+            and np.allclose(data.impedances, data.impedances[0])):
+        data.to_touchstone(folder / f"result.s{len(data.ports)}p")
 
 
 def _grew(t, v, pulse: float) -> bool:
@@ -456,6 +574,8 @@ def results(folder) -> dict:
             out["z_in"][inp] = {"re": np.round(z.real, 4).tolist(),
                                 "im": np.round(z.imag, 4).tolist()}
             t, v = data.voltage_time if out["together"] else data.voltage_time[inp]
+            if not t.size:                     # solved at each frequency, without a pulse
+                continue
             step = max(1, int(np.ceil(t.size / TIME_MAX)))
             out["voltage"][run].update(t=t[::step].tolist(),
                                        # with a phase between cells the record is complex:

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .expressions import ExpressionError, Names
 from .hfss_design import Condition, Design, Place, Setup, Step
+from .layout import Layout
 from .report import Report
 from .script import Call, Module, Script, ScriptError, Thing, Unknown, _wild
 
@@ -65,6 +66,7 @@ class _Reader(Script):
     def __init__(self, text: str, design: Design, report: Report):
         super().__init__(text, self._refused)
         self.design, self.report, self.app, self.count_of = design, report, None, {}
+        self.layouts = []
 
     def _refused(self, line: str, why: str) -> None:
         self.report.refused(line, why)
@@ -83,6 +85,8 @@ class _Reader(Script):
         if path.startswith(("ansys.", "pyaedt", "pyedb")):
             if last[-1] == "Hfss":
                 return Call(_App.start)
+            if last[-1] == "Edb":
+                return Call(_Reader.layout)
             if len(last) > 1 and last[-2].lower() in ("axis", "plane", "axisdir"):
                 return last[-1]
             if last[-1][:1].isupper() and last[-1].lower() not in ("axis", "plane", "axisdir"):
@@ -94,6 +98,12 @@ class _Reader(Script):
         self.report.refused(self.line, f"{name} is another program or a library of PyAEDT, and only the "
                             "calls to an HFSS design are read")
         return Unknown(f"{name} is not read", idle=True)
+
+    def layout(self, a, k):
+        """A new layout. What one of that name held before the script is not read."""
+        self.layouts.append(Layout())
+        self.report.remark("the script draws a layout: what its file held before the script is not read")
+        return self.layouts[-1]
 
     def idle(self, node, names):
         return getattr(node.func, "attr", "") in IDLE
@@ -607,6 +617,10 @@ class _Face(Thing):
         self.place = place
 
 
+class _Component(Thing):
+    """A layout within the drawing."""
+
+
 class _Modeler(Thing):
     """``hfss.modeler``: what draws."""
     CHANGES = ("move", "rotate", "mirror", "unite", "subtract", "intersect", "duplicate_along_line",
@@ -645,6 +659,15 @@ class _Modeler(Thing):
         if v["assignment"] is None or v["unit"] not in (None, s.design.unit):
             raise ScriptError("the face at a point without the name of its body")
         return _Face(Place(s.names_of(v["assignment"])[0], at=tuple(_point(v["origin"]))))
+
+    def do_insert_layout_component(self, s, a, k):
+        if len(a) + len(k) != 1 or (k and "name" not in k and "input_file" not in k):
+            raise ScriptError("a layout that is moved, turned or changed as it is put in")
+        if len(s.layouts) != 1:
+            raise ScriptError("one of several layouts" if s.layouts else
+                              "a layout that the script does not draw")
+        s.layouts[0].draw(s)
+        return _Component()
 
     # -- bodies and sheets
 

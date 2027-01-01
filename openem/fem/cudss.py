@@ -4,8 +4,8 @@
 
 cuDSS is not a part of OpenEM: ``pip install nvidia-cudss-cu12`` (or ``-cu13``) brings it
 (https://developer.nvidia.com/cudss). :class:`CuDSS` factors the matrix in single precision, which takes
-half of the memory and, on GPUs with little double precision, a small part of the time, and corrects the
-solution with the residual in double precision until it is as good as one in double precision
+half of the memory and, on GPUs with little double precision, a small part of the time, and solves for the
+residual in double precision until the solution is as good as one in double precision
 (E. Carson and N. J. Higham, SIAM J. Sci. Comput. 40, A817 (2018)). Where that does not converge the
 matrix is factored again in double precision.
 """
@@ -23,7 +23,7 @@ from functools import lru_cache
 import cupy as cp
 import numpy as np
 
-from openem.fem.linear import RESIDUAL, corrected, scales
+from openem.fem.linear import AIM, RESIDUAL, corrected, scales, with_more
 
 # cudss_data_types.h and library_types.h of version 1
 ANALYSIS, FACTORIZATION, REFACTORIZATION, SOLVE = 3, 4, 8, 1008
@@ -167,8 +167,8 @@ class CuDSS:
         residual, solves: How good the last solution is, and how many solves it took
             (:func:`openem.fem.linear.corrected`).
         single: Whether the factors are in single precision. It turns False by itself, for good, where the
-            corrections do not reach :data:`openem.fem.linear.RESIDUAL`: with some elements a thousand times
-            smaller than others, or with hundreds of them in a wavelength.
+            solution does not reach :data:`openem.fem.linear.RESIDUAL`: with some elements thousands of times
+            smaller than others.
     """
 
     def __init__(self, pattern, single: bool = True):
@@ -185,12 +185,14 @@ class CuDSS:
             self.factors = _Factors(self.pattern, self.single)
         self.factors.factor(self.values)
 
-    def solve(self, sides) -> np.ndarray:
-        b = cp.asarray(sides) * self.scale[:, None]
-        x, self.residual, self.solves = corrected(self.factors.solve, self.times, b, cp)
+    def solve(self, sides, more: tuple | None = None, aim: float = AIM) -> np.ndarray:
+        scale, how = self.scale[:, None], (self.factors.solve, self.times)
+        if more is not None:
+            how = with_more(*how, cp.asarray(more[0]) * scale, more[1], cp)
+        x, self.residual, self.solves = corrected(*how, cp.asarray(sides) * scale, cp, aim)
         if self.single and not self.residual < RESIDUAL:
             self.factors.free()
             self.single, self.factors = False, _Factors(self.pattern, False)
             self.factors.factor(self.values)
-            return self.solve(sides)
-        return (x * self.scale[:, None]).get()
+            return self.solve(sides, more, aim)
+        return (x * scale).get()

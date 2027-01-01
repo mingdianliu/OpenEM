@@ -68,6 +68,16 @@ def monomials(x: np.ndarray, exponents: np.ndarray) -> np.ndarray:
     return np.prod(x[:, None, :] ** exponents[None], axis=2)
 
 
+def _slopes(coefficients: np.ndarray, exponents: np.ndarray) -> np.ndarray:
+    """The coefficients of the slopes of polynomials: ``(..., monomials)`` becomes ``(..., d, monomials)``."""
+    place = {tuple(e): n for n, e in enumerate(exponents)}
+    out = np.zeros((*coefficients.shape[:-1], exponents.shape[1], len(exponents)))
+    for n, e in enumerate(exponents):
+        for b in np.nonzero(e)[0]:
+            out[..., b, place[tuple(e - np.eye(len(e), dtype=int)[b])]] += e[b] * coefficients[..., n]
+    return out
+
+
 @lru_cache(maxsize=None)
 def _orthonormal(dimension: int, degree: int) -> tuple[np.ndarray, np.ndarray]:
     """Polynomials that are orthonormal on the unit simplex: exponents and coefficients."""
@@ -96,12 +106,35 @@ def moments(size: int, order: int) -> tuple[np.ndarray, np.ndarray]:
     return at, out.reshape(-1, len(at), size)
 
 
-class Element:
-    """The edge functions of one order on the unit triangle or tetrahedron, in the order of
-    the edges, the faces and the interior.
+class _Vectors:
+    """Functions with a direction on the unit triangle or tetrahedron, as sums of monomials.
 
     Attributes:
-        count: How many there are: p (p + 2) on a triangle and p (p + 2) (p + 3) / 2 on a tetrahedron.
+        count: How many there are.
+        exponents: Those of the monomials, ``(monomials, dimension)``.
+        coefficients, curled: The coefficients of the functions and of their curls, ``(functions, components,
+            monomials)``; on a triangle the curls have one component.
+    """
+
+    count: int
+    exponents: np.ndarray
+    coefficients: np.ndarray
+    curled: np.ndarray
+
+    def values(self, x: np.ndarray) -> np.ndarray:
+        """The functions at points of the unit simplex, ``(functions, points, components)``."""
+        return np.einsum("fdk,nk->fnd", self.coefficients, monomials(x, self.exponents))
+
+    def curls(self, x: np.ndarray) -> np.ndarray:
+        """Their curls, ``(functions, points, 3)``, or ``(functions, points, 1)`` on a triangle."""
+        return np.einsum("fdk,nk->fnd", self.curled, monomials(x, self.exponents))
+
+
+class Element(_Vectors):
+    """The edge functions of one order on the unit triangle or tetrahedron, in the order of
+    the edges, the faces and the interior: p (p + 2) on a triangle, p (p + 2) (p + 3) / 2 on a tetrahedron.
+
+    Attributes:
         on_edge, on_face, inside: How many belong to one edge, one face and one interior.
     """
 
@@ -120,9 +153,10 @@ class Element:
                 along = corners[cell[1:]] - corners[cell[0]]
                 rows.append(np.einsum("mns,sd,nk,fdk->mf", t, along, monomials(
                     corners[cell[0]] + at @ along, self.exponents), space, optimize=True))
-        #: coefficients of the functions, ``(functions, components, monomials)``
         self.coefficients = np.einsum("fm,fdk->mdk", np.linalg.inv(np.concatenate(rows)), space)
-        self.count = len(self.coefficients)
+        self.count, t = len(self.coefficients), _slopes(self.coefficients, self.exponents)
+        turns = [(2, 1), (0, 2), (1, 0)] if dimension == 3 else [(1, 0)]
+        self.curled = np.stack([t[:, a, b] - t[:, b, a] for a, b in turns], axis=1)
 
     def _space(self) -> np.ndarray:
         """A set of polynomials that span the space, as coefficients of monomials."""
@@ -144,25 +178,8 @@ class Element:
         extra[:, :, top] = null.reshape(len(null), d, len(top))
         return np.concatenate([space, extra])
 
-    def values(self, x: np.ndarray) -> np.ndarray:
-        """The functions at points of the unit simplex, ``(functions, points, components)``."""
-        return np.einsum("fdk,nk->fnd", self.coefficients, monomials(x, self.exponents))
 
-    def curls(self, x: np.ndarray) -> np.ndarray:
-        """Their curls, ``(functions, points, 3)``, or ``(functions, points, 1)`` on a triangle."""
-        slope = np.empty((self.count, len(x), self.dimension, self.dimension))    # d u_a / d x_b
-        for b in range(self.dimension):
-            lower = self.exponents.copy()
-            lower[:, b] = np.maximum(lower[:, b] - 1, 0)
-            slope[..., b] = np.einsum("fdk,nk->fnd", self.coefficients,
-                                      monomials(x, lower) * self.exponents[:, b])
-        if self.dimension == 2:
-            return slope[..., 1, 0, None] - slope[..., 0, 1, None]
-        return np.stack([slope[..., 2, 1] - slope[..., 1, 2], slope[..., 0, 2] - slope[..., 2, 0],
-                         slope[..., 1, 0] - slope[..., 0, 1]], axis=-1)
-
-
-class WithGradients:
+class WithGradients(_Vectors):
     """The gradients of the functions of :class:`Nodal` and behind them the edge functions of the same order.
 
     The gradients are among the edge functions already, so that some of these have to go
@@ -170,7 +187,6 @@ class WithGradients:
     several functions: that is what a field needs whose wavelength is thousands of elements long.
 
     Attributes:
-        count: How many functions there are.
         gradients: What the :attr:`Nodal.count` gradients are as sums of the edge functions,
             ``(edge functions, gradients)``.
     """
@@ -182,13 +198,9 @@ class WithGradients:
         rows = [f.reshape(len(f), -1).T for f in (self.edge.values(at), self.nodal.slopes(at))]
         found = np.linalg.lstsq(*rows, rcond=None)[0]
         self.gradients = np.where(np.abs(found) < 1e-12, 0.0, found)
-
-    def values(self, x: np.ndarray) -> np.ndarray:
-        return np.concatenate([self.nodal.slopes(x), self.edge.values(x)])
-
-    def curls(self, x: np.ndarray) -> np.ndarray:
-        curls = self.edge.curls(x)
-        return np.concatenate([np.zeros((self.nodal.count, *curls.shape[1:])), curls])
+        self.exponents, size = self.edge.exponents, self.nodal.count
+        self.coefficients = np.concatenate([self.nodal.sloped, self.edge.coefficients])
+        self.curled = np.concatenate([np.zeros((size, *self.edge.curled.shape[1:])), self.edge.curled])
 
 
 class Kind(NamedTuple):
@@ -227,20 +239,16 @@ class Nodal:
         nodes = np.concatenate([corner, *edges, *faces])
         self.dimension, self.exponents, self.count = dimension, powers(dimension, order), len(nodes)
         self.on_edge, self.on_face = order - 1, len(inner)
-        self.coefficients = np.linalg.inv(monomials(nodes, self.exponents))           # (monomials, functions)
+        self.coefficients = np.linalg.inv(monomials(nodes, self.exponents)).T         # (functions, monomials)
+        self.sloped = _slopes(self.coefficients, self.exponents)
 
     def values(self, x: np.ndarray) -> np.ndarray:
         """``(functions, points)``."""
-        return (monomials(x, self.exponents) @ self.coefficients).T
+        return self.coefficients @ monomials(x, self.exponents).T
 
     def slopes(self, x: np.ndarray) -> np.ndarray:
         """``(functions, points, components)``."""
-        out = []
-        for b in range(self.dimension):
-            lower = self.exponents.copy()
-            lower[:, b] = np.maximum(lower[:, b] - 1, 0)
-            out.append((monomials(x, lower) * self.exponents[:, b] @ self.coefficients).T)
-        return np.stack(out, axis=-1)
+        return np.einsum("fdk,nk->fnd", self.sloped, monomials(x, self.exponents))
 
 
 def shape(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

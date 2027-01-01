@@ -9,13 +9,19 @@ comes out are the domains, faces, edges and corners that the rest of the model n
 The numbers. COMSOL's manuals do not say how it counts. The rule used here was found by comparing models with
 their geometry, one level at a time: corners are counted by x, then y, then z; edges by the numbers of their
 corners, like words in a dictionary; faces in the same way by the numbers of their edges, and domains by those
-of their faces (:func:`numbered`).
+of their faces (:func:`numbered`). In a drawing of two dimensions the straight edges come first and the bent
+ones after them.
+
+A geometry of two dimensions is built and numbered in its plane and then lifted into space (:func:`lifted`):
+turned around its axis, or drawn along z. ``Built.plane`` has the plane and what became of each of its parts.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import os
+import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -46,8 +52,10 @@ def numbered(shape: Shape, dimension: int) -> list:
     order = list(np.argsort(rank))
     for dim, below in ((1, "corners"), (2, "edges"), (3, "faces"))[:dimension]:
         rows = shape.of(dim)
+        bent = [dim == 1 and not shape.domains and row["form"] != "Line" for row in rows]
         keys = [
-            (sorted(int(rank[c]) for c in row[below]), [round(v, 9) for v in row["center"]]) for row in rows
+            (late, sorted(int(rank[c]) for c in row[below]), [round(v, 9) for v in row["center"]])
+            for late, row in zip(bent, rows)
         ]
         order = sorted(range(len(rows)), key=keys.__getitem__)
         rank = np.empty(len(rows), int)
@@ -117,6 +125,7 @@ class Built:
     unit: str
     numbers: dict                                            # dimension -> places in the shape by number - 1
     objects: dict = field(default_factory=dict)              # object -> places of its domains (or faces)
+    used: dict = field(default_factory=dict)                 # the same for objects that later steps used up
     tags: dict = field(default_factory=dict)                 # feature -> its objects
     groups: dict = field(default_factory=dict)               # cumulative selection -> objects
     frames: dict = field(default_factory=dict)               # work plane -> (origin, x, z)
@@ -124,23 +133,40 @@ class Built:
     steps: list = field(default_factory=list)                # (feature, objects it made)
     labels: dict = field(default_factory=dict)               # (label of a selection, dimension) -> places
     told: bool = False                                       # whether the numbers are COMSOL's own
+    plane: Plane | None = None                               # where the geometry was drawn in two dimensions
+
+
+@dataclass
+class Plane:
+    """The drawing of a lifted geometry. ``up[2]`` lists the faces that each of its edges became and
+    ``up[3]`` the domains that each of its faces became; an edge on the axis became none. ``caps`` are the
+    faces that no edge made: the two ends of a plane model along z."""
+    built: Built
+    up: dict
+    caps: list
+
+    def down(self, dimension: int, which) -> set:
+        """The edges or faces of the drawing that these faces or domains came from."""
+        return {i for i, made in enumerate(self.up[dimension]) if not set(made).isdisjoint(which)}
 
 
 @contextmanager
-def building(geom: Node, model: Node, names: Names, shapes=None, folder=None):
-    """Carry out a geometry sequence of three dimensions: ``(built, solids)``, with the solids still at
-    hand. ``shapes``: files with what a feature leaves, or with the whole finished geometry, as
-    :func:`openem.migrate.read` takes them. ``folder``: where the project lies, and perhaps the files that it
-    imports."""
+def building(geom: Node, model: Node, names: Names, shapes=None, folder=None, depth: float = 1.0):
+    """Carry out a geometry sequence: ``(built, solids)``, with the solids still at hand. ``shapes``: files
+    with what a feature leaves, or with the whole finished geometry, as :func:`openem.migrate.read` takes
+    them. ``folder``: where the project lies, and perhaps the files that it imports. ``depth``: the length
+    along z that one of two dimensions gets, where it has no axis."""
     unit = (geom.called("lengthUnit") or ["m"])[0]
     whole = (shapes or {}).get(WHOLE, "")
     if str(whole).lower().endswith(MESH):
+        if geom.dimension == 2:
+            raise GeometryError("the mesh of a geometry goes with one of three dimensions")
         yield _from_mesh(whole, unit)
         return
     try:
         scale = {"m": 1e3, "cm": 10.0, "km": 1e6, "dm": 100.0}.get(unit, 1.0)
         with Solids(scale) as solids:
-            g = _Sequence(solids, geom, model, names.within(unit, "deg"), unit)
+            g = _Sequence(solids, geom, model, names.within(unit, "deg"), unit, plane=geom.dimension == 2)
             g.brought, g.folder = dict(shapes or {}), folder
             unknown = sorted(set(g.brought) - {WHOLE, *geom.all("feature")})
             if unknown:
@@ -150,7 +176,10 @@ def building(geom: Node, model: Node, names: Names, shapes=None, folder=None):
                 g.read_whole(g.brought[WHOLE])
             else:
                 g.carry_out()
-            yield g.finished(), solids
+            built = g.finished()
+            if g.plane:
+                built = lifted(built, solids, None if axisymmetric(geom) else depth)
+            yield built, solids
     except (SolidsError, ExpressionError) as e:
         raise GeometryError(str(e)) from None
 
@@ -173,10 +202,57 @@ def _from_mesh(path, unit: str) -> tuple:
         "the mesh"]), solids
 
 
-def build(geom: Node, model: Node, names: Names, shapes=None) -> Built:
-    """A geometry sequence of three dimensions, carried out."""
-    with building(geom, model, names, shapes) as (built, _):
+def build(geom: Node, model: Node, names: Names, shapes=None, depth: float = 1.0) -> Built:
+    """A geometry sequence, carried out."""
+    with building(geom, model, names, shapes, depth=depth) as (built, _):
         return built
+
+
+def axisymmetric(geom: Node) -> bool:
+    return bool((geom.called("axisymmetric") or [False])[0])
+
+
+def lifted(flat: Built, s: Solids, depth: float | None) -> Built:
+    """A drawing in the plane as a geometry of three dimensions: drawn along z over ``depth``, or turned
+    around z when that is None. Then the first coordinate is the distance from the axis and the second the
+    height. Faces become domains and edges faces, those that only float in a domain as well."""
+    turned = depth is None
+    shape = flat.shape
+    if not shape.faces:
+        raise GeometryError("the geometry has no domain")
+    near = SAME * float(np.ptp(shape.corners, axis=0).max())
+    if turned and shape.corners[:, 0].min() < -near:
+        raise GeometryError("a part of the axisymmetric geometry lies on the other side of its axis")
+    parts, bodies, owner = [], [], []
+    for dim in (2, 1):
+        for i, row in enumerate(shape.of(dim)):
+            if turned and dim == 1 and np.abs(np.array(row["points"])[:, 0]).max() <= near:
+                continue                                     # on the axis
+            parts.append((dim, i))
+            body = s.copied([(dim, row["tag"])])
+            if turned:
+                s.rotated(body, (0, 0, 0), (1, 0, 0), 90)
+                made = s.turned(body, whole=dim == 2)
+            else:
+                made = s.extruded(body, (0, 0, depth))
+            bodies += made
+            owner += [len(parts) - 1] * len(made)
+    out, maps = s.occ.fragment(bodies[:1], bodies[1:]) if len(bodies) > 1 else (bodies, [bodies])
+    solid = s.shape(s._own(out))
+    place = {(dim, row["tag"]): i for dim in (2, 3) for i, row in enumerate(solid.of(dim))}
+    up = {2: [[] for _ in shape.edges], 3: [[] for _ in shape.faces]}
+    for which, made in zip(owner, maps):
+        dim, i = parts[which]
+        up[dim + 1][i] = sorted({*up[dim + 1][i], *(place[d] for d in made if d in place)})
+    made = {k for rows in up[2] for k in rows}
+    caps = [k for k in solid.sides() if k not in made]
+    if turned and caps:
+        raise GeometryError("a part of the drawing was lost on its way around the axis")
+    objects, used = ({name: sorted({(d + 1, j) for d, i in rows if d for j in up[d + 1][i]})
+                      for name, rows in parts.items()} for parts in (flat.objects, flat.used))
+    return Built(
+        solid, flat.unit, {d: numbered(solid, d) for d in range(4)}, objects, used, flat.tags, flat.groups,
+        flat.frames, flat.notes, flat.steps, plane=Plane(flat, up, caps))
 
 
 class _Sequence:
@@ -187,6 +263,9 @@ class _Sequence:
         self.unit, self.plane = unit, plane
         self.objects, self.tags, self.groups, self.frames = {}, {}, {}, {}
         self.notes, self.steps = [], []
+        #: object that a step used up -> (a copy of it, None where the step only moved or trimmed it, or an
+        #: empty list where no selection can name it, the objects it went into)
+        self.used = {}
         self.brought, self.folder = {}, None                 # files of the user, for features by their tag
 
     # -- values -------------------------------------------------------------------------------
@@ -253,9 +332,34 @@ class _Sequence:
                 raise GeometryError(f"{f.name} works on {item!r}, which is not there")
         return list(dict.fromkeys(out))
 
-    def taken(self, names) -> list:
-        """The bodies of these objects, which are used up by it."""
+    def taken(self, names, f: Node | None = None) -> list:
+        """The bodies of these objects, which are used up by a step. With ``f``, the step, those that a
+        selection may name leave a copy, which shows later what became of them; the others stay on the way to
+        what became of an object that they were made of."""
+        for n in names if f else ():
+            maker = self.node.all("feature").get(n.split("(")[0].split(".")[0])
+            named = maker and (maker.get("selresult") or maker.get("contributeto", "none") != "none")
+            self.used[n] = self.s.copied(self.objects[n]) if named else [], [f.tag]
         return [d for n in names for d in self.objects.pop(n)]
+
+    def _became(self, name: str, objects: dict, shape: Shape) -> list:
+        """Where an object that was used up is in the finished geometry: the domains that it has a part of."""
+        if name in objects:
+            return objects[name]
+        copy, heirs = self.used.get(name, (None, ()))
+        found = sorted({p for h in heirs for p in self._became(h, objects, shape)})
+        if not copy:
+            return found
+        top = max(d for d, _ in copy)
+        out = []
+        for d, i in found:
+            if d == top:
+                row = shape.of(d)[i]
+                both = self.s.common([self.s.copied([(d, row["tag"])]), self.s.copied(copy)])
+                if sum(self.s.occ.getMass(*b) for b in both if b[0] == d) > 1e-9 * row["measure"]:
+                    out.append((d, i))
+                self.s.remove(both)
+        return out
 
     def entities(self, f: Node, name: str, dimension: int) -> list:
         """``[(object, tag)]``: numbered parts of objects, as in ``set("blk1", 4, 5)``."""
@@ -281,6 +385,15 @@ class _Sequence:
         """A block and a rectangle, as long as nothing was done to them, count in their own way: the corners
         of a rectangle run around it, and the faces of a block are its bottom, x-, y-, and its top."""
         f = next((f for f, names in self.steps if names == [obj] and obj == f.tag), None)
+        if f is not None and f.type == "Circle" and self.angles(f.get("angle", 360))[0] != 360:
+            # the parts of a sector count as it was drawn, before it was turned to its place
+            turn, at = math.radians(self.angles(f.get("rot", 0))[0]), [*self.vector(f, "pos", [0, 0]), 0.0]
+            c, d = math.cos(turn), math.sin(turn)
+            back = np.array([[c, -d, 0], [d, c, 0], [0, 0, 1]])
+            return numbered(dataclasses.replace(
+                shape, corners=(shape.corners - at) @ back, edges=[
+                    {**row, "center": ((np.array(row["center"]) - at) @ back).tolist()} for row in shape.edges
+                ]), dimension)
         if f is None or f.get("layer") or f.get("rot") or f.get("axistype", "z") != "z":
             return None
         rows = shape.of(dimension) if dimension else shape.corners
@@ -372,11 +485,15 @@ class _Sequence:
         shape = s.shape(body)
         index = {(dim, row["tag"]): i for dim in (1, 2, 3) for i, row in enumerate(shape.of(dim))}
         objects = {n: sorted({(d[0], index[d]) for d in made if d in index}) for n, made in owners.items()}
+        used = {n: self._became(n, objects, shape) for n, (copy, _) in self.used.items() if copy != []}
+        for copy, _ in self.used.values():
+            s.remove(copy or [])
         return Built(
             shape,
             self.unit,
             {d: numbered(shape, d) for d in range(4)},
             objects,
+            used,
             self.tags,
             self.groups,
             self.frames,
@@ -507,10 +624,11 @@ class _Sequence:
             points = [self.lengths(row) for row in f.get("table", [])]
         else:
             points = list(zip(*(self.lengths(f.get(k, "0")) for k in ("xyz" if not self.plane else "xy"))))
+        size = max((math.dist(p, points[0]) for p in points), default=0.0)
+        points = [p for n, p in enumerate(points) if not n or math.dist(p, points[n - 1]) > 1e-9 * size]
         if len(points) < 2:
             raise GeometryError("a polygon with fewer than two points")
         kind = f.get("type", "solid" if self.plane else "open") if len(points) > 2 else "open"
-        size = max(math.dist(p, points[0]) for p in points)
         same = math.dist(points[0], points[-1]) < 1e-9 * size
         if kind == "solid":
             body = self.s.polygon(points[:-1] if same else points)
@@ -555,26 +673,54 @@ class _Sequence:
     def _round(self, f, a, b):
         angle = self.angles(f.get("angle", 360))[0]
         rows = self._layers(f, {"": True}).get("", [])
-        if rows and (angle != 360 or b is not None):
-            raise GeometryError("layers in a part of a circle or in an ellipse are not supported")
-        rim = self.s.arcs((0, 0), a, b, 0.0, angle)
-        if angle != 360:
-            ends = [
-                (a * math.cos(math.radians(t)), (b or a) * math.sin(math.radians(t))) for t in (0.0, angle)
-            ]
-            rim += self.s.line((0, 0), ends[0]) + self.s.line((0, 0), ends[1])
-        body = self.s.filled(rim)
-        for t in rows:                                       # a ring of four quarters
+        if rows and b is not None:
+            raise GeometryError("layers in an ellipse are not supported")
+
+        def at(r, t):
+            return r * math.cos(math.radians(t)), (b or r) * math.sin(math.radians(t))
+
+        def filled(r):
+            rim = self.s.arcs((0, 0), r, b, 0.0, angle)
+            if angle != 360:
+                rim += self.s.line((0, 0), at(r, 0.0)) + self.s.line((0, 0), at(r, angle))
+            return self.s.filled(rim)
+
+        body = filled(a)
+        for t in rows:                                       # a ring, cut at every quarter
             r, a = a, a - t
-            inner = self.s.filled(self.s.arcs((0, 0), a))
-            spokes = [d for c, s in ((1, 0), (0, 1), (-1, 0), (0, -1)) for d in self.s.line((a * c, a * s),
-                                                                                         (r * c, r * s))]
-            body = [d for d in self.s.fragment(body + inner + spokes) if d[0] == 2]
+            spokes = [d for turn in (0, 90, 180, 270) if turn < angle
+                      for d in self.s.line(at(a, turn), at(r, turn))]
+            body = [d for d in self.s.fragment(body + filled(a) + spokes) if d[0] == 2]
         self._flat(f, body)
+
+    def do_CircularArc(self, f):
+        """An arc in a plane, given by its two ends and the angle at which the first one is seen from the
+        centre. It runs against the clock unless the feature says otherwise."""
+        if (kind := f.get("specify", "")) != "endsangle1":
+            raise GeometryError(f"an arc given as {kind or 'the default'!r} is not supported, only one given "
+                                "by its ends and the angle of the first")
+        first, last = (np.array(self.vector(f, k, [0, 0])) for k in ("point1", "point2"))
+        start = self.angles(f.get("angle1", 0))[0]
+        out = np.array([math.cos(math.radians(start)), math.sin(math.radians(start))])
+        across = float((last - first) @ out)
+        radius = -float((last - first) @ (last - first)) / (2 * across) if across else math.inf
+        if not 0 < radius < math.inf:
+            raise GeometryError(f"no circle has these two ends and its first one at {start:g} degrees")
+        center = first - radius * out
+        end = math.degrees(math.atan2(*(last - center)[::-1]))
+        turn = (start - end if f.get("clockwise", False) else end - start) % 360
+        if f.get("clockwise", False):
+            start = end
+        body = self.s.arcs((0, 0), radius, None, start, turn)
+        self.make(f, [("", self.s.moved(body, [*center, 0.0]))])
 
     def do_ParametricCurve(self, f):
         name = f.get("parname", "s")
-        low, high = self.number(f.get("parmin", 0)), self.number(f.get("parmax", 1))
+        ends = [self.names(f.get(k, v)) for k, v in (("parmin", 0), ("parmax", 1))]
+        if self.unit == "m":                                 # a length counts as a number in this unit
+            low, high = (v.to("m") for v in ends)
+        else:
+            low, high = (v.to("1") for v in ends)
         texts = f.get("coord", ["s", "0"])
         points = []
         for t in np.linspace(low, high, 201):
@@ -587,12 +733,9 @@ class _Sequence:
             self.make(f, [("", self._set_down(f, body))])
 
     def do_QuadraticBezier(self, f):
-        rows = [self.lengths(r) for r in f.get("p", [["0"] * 3] * 2)]
+        rows = [self.lengths(r) for r in f.get("p", [["0"] * 3, ["0"] * 3])]
         weights = [self.number(w) for w in f.get("w", ["1", "1/sqrt(2)", "1"])]
-        p = np.array(rows).T
-        t = np.linspace(0, 1, 101)[:, None]
-        b = np.hstack([(1 - t)**2, 2 * t * (1 - t), t**2]) * weights
-        self.make(f, [("", self.s.spline((b @ p / b.sum(axis=1, keepdims=True)).tolist()))])
+        self.make(f, [("", self.s.conic(np.array(rows).T.tolist(), weights))])
 
     # -- work planes and what is made of them -------------------------------------------------
 
@@ -747,6 +890,8 @@ class _Sequence:
                 "the whole finished geometry, as a STEP file or as the exported mesh, with --geometry FILE")
 
     def _read(self, path) -> list:
+        if self.plane:
+            raise GeometryError("a file with a body goes with a geometry of three dimensions")
         return self.s.read(path, self.length("1[mm]"))
 
     def read_whole(self, path) -> None:
@@ -763,8 +908,7 @@ class _Sequence:
         used = {o for i in names for o in ([i] if i in self.objects else self.tags.get(i.split(".")[0], []))}
         if f.get("inputhandling") != "keep" and not any(f.get(k, False) is True for k in (
                 "keep", "keepinput", "keepadd")):
-            for name in sorted(used & set(self.objects)):
-                self.s.remove(self.objects.pop(name))
+            self.s.remove(self.taken(sorted(used & set(self.objects)), f))
         self._import(f, self.brought[f.tag])
 
     def _import(self, f, path) -> None:
@@ -850,8 +994,8 @@ class _Sequence:
 
     def do_Union(self, f):
         names = self.chosen(f)
-        body = self.taken(names) if not f.get("keep", False) else [d for n in names for d in self.s.copied(
-            self.objects[n])]
+        body = self.taken(names, f) if not f.get("keep", False) else [
+            d for n in names for d in self.s.copied(self.objects[n])]
         if f.get("intbnd", True):
             self.make(f, [("", self.s.fragment(body))])
         else:
@@ -860,7 +1004,7 @@ class _Sequence:
     def do_Difference(self, f):
         first, second = self.chosen(f), self.chosen(f, "input2")
         body = [d for n in first for d in self.s.copied(self.objects[n])] if f.get("keepadd", f.get(
-            "keep", False)) else self.taken(first)
+            "keep", False)) else self.taken(first, f)
         if len(body) > 1:
             body = self.s.fragment(body) if f.get("intbnd", True) else self.s.joined(body)
         keep = f.get("keepsubtract", f.get("keep", False))
@@ -873,13 +1017,62 @@ class _Sequence:
     def do_Intersection(self, f):
         names = self.chosen(f)
         bodies = [
-            self.s.copied(self.objects[n]) if f.get("keep", False) else self.objects.pop(n) for n in names
+            self.s.copied(self.objects[n]) if f.get("keep", False) else self.taken([n], f) for n in names
         ]
         self.make(f, [("", self.s.common(bodies))])
 
+    def do_Compose(self, f):
+        """Objects put together by a formula: ``+`` unites, ``-`` cuts away and ``*``, which goes first, takes
+        what is common."""
+        names, text = self.chosen(f), f.get("formula", "")
+        if not names:
+            raise GeometryError("there is nothing to put together")
+        known = "|".join(re.escape(n) for n in sorted(self.objects, key=len, reverse=True))
+        words = re.findall(rf"{known}|[-+*()]|[^-+*()\s]+", text)
+        for w in words:
+            if w not in names and w not in "-+*()":
+                raise GeometryError(f"its formula {text!r} names {w!r}, which is not among its objects")
+        words.append("")
+        whole = f.get("intbnd", True)
+
+        def one() -> list:
+            word = words.pop(0)
+            if word == "(":
+                body = many()
+                if words.pop(0) != ")":
+                    raise GeometryError(f"a bracket of its formula {text!r} does not close")
+                return body
+            if word not in names:
+                raise GeometryError(f"cannot read its formula {text!r}")
+            return self.s.copied(self.objects[word])
+
+        def product() -> list:
+            body = one()
+            while words[0] == "*":
+                words.pop(0)
+                body = self.s.common([body, one()])
+            return body
+
+        def many() -> list:
+            body = product()
+            while words[0] and words[0] in "+-":
+                if words.pop(0) == "-":
+                    body = self.s.cut(body, product())
+                else:
+                    body += product()
+                    body = self.s.fragment(body) if whole else self.s.joined(body)
+            return body
+
+        body = many()
+        if words != [""]:
+            raise GeometryError(f"cannot read its formula {text!r}")
+        if not f.get("keep", False):
+            self.s.remove(self.taken(names, f))
+        self.make(f, [("", body if whole or len(body) < 2 else self.s.joined(body))])
+
     def do_Partition(self, f):
         names, tools = self.chosen(f), self.chosen(f, "tool")
-        body = self.taken(names)
+        body = self.taken(names, f)
         if f.get("partitionwith", "objects") == "workplane":
             origin, x, z = self.frames[f.get("workplane")]
             size = 4 * max(1.0, float(np.abs(self.s.shape(body).corners).max()))
@@ -899,30 +1092,44 @@ class _Sequence:
             raise GeometryError("only closed curves are made solid")
 
     def do_Delete(self, f):
-        sel = f.selections.get("input")
-        dim = sel.dimension if sel else None
+        sel, top = f.selections.get("input"), 2 if self.plane else 3
         if sel and not any(isinstance(i, int) for i in sel.items):
             for name in self.chosen(f):
                 self.s.remove(self.objects.pop(name))
             return
-        rows = self.entities(f, "input", 3 if dim is None else dim)
+        d = sel.dimension if sel and sel.dimension is not None else top - 1
+        rows = self.entities(f, "input", d)
         for obj in dict.fromkeys(r[0] for r in rows):
-            gone = {
-                shape.of(3 if dim is None else dim)[place]["tag"] for o, _, shape, place in rows if o == obj
-            }
-            d = 3 if dim is None else dim
-            left = [e for e in self.objects[obj] if not (e[0] == d and e[1] in gone)]
-            if len(left) == len(self.objects[obj]):          # faces of a solid: the faces that remain
-                left = [e for e in self.s.parts(self.objects[obj], d) if e[1] not in gone]
+            gone = {(d, shape.of(d)[place]["tag"]) for o, _, shape, place in rows if o == obj}
             self.tags[f.tag] = self.tags.get(f.tag, []) + [obj]
-            self.objects.pop(obj)
-            self.make(f, [("", left)])
+            self.used[obj] = None, [f.tag]
+            self.make(f, [("", self._without(self.objects.pop(obj), gone, top))])
+
+    def _without(self, body, gone, top) -> list:
+        """A body without some of its parts. A domain goes with a face that closes it, and its other faces
+        stay; two domains become one when the face between them goes."""
+        for part in gone:
+            beside = [d for d in body if d[0] == top and part in self.s.parts([d], part[0])]
+            if part[0] == top or not beside:
+                body = [d for d in body if d != part]
+            elif len(beside) == 1:
+                body = [d for d in body if d != beside[0]] + self.s.parts(beside, part[0])
+                body = [d for d in body if d not in gone]
+            else:
+                common = set.intersection(*(set(self.s.parts([d], part[0])) for d in beside))
+                if not common <= gone:
+                    raise GeometryError(
+                        "a face between two domains is deleted and another one is not, which is not supported"
+                    )
+                body = [d for d in body if d not in beside] + self.s.joined(beside)
+        return self.s._own(body)
 
     def _corners_cut(self, f, arc: bool):
         size = self.length(f.get("radius" if arc else "dist", 0.1))
         rows = self.entities(f, "pointinsketch" if f.selections.get("pointinsketch") else "point", 0)
         for obj in dict.fromkeys(r[0] for r in rows):
             body = self.objects.pop(obj)
+            self.used[obj] = None, [f.tag]
             for _, _, shape, place in (r for r in rows if r[0] == obj):
                 p = shape.corners[place]
                 ends = [shape.corners[next(c for c in e["corners"] if c != place)] for e in shape.edges
@@ -930,10 +1137,7 @@ class _Sequence:
                 if len(ends) != 2:
                     raise GeometryError("only corners between two straight edges can be cut")
                 u, v = ((e - p) / np.linalg.norm(e - p) for e in ends)
-                if arc:
-                    raise GeometryError("rounded corners are not supported")
-                corner = self.s.polygon([p[:2], (p + size * u)[:2], (p + size * v)[:2]])
-                body = self.s.cut(body, corner)
+                body = self.s.corner(body, p, u, v, size, arc)
             self.make(f, [("", body)])
 
     def do_Chamfer(self, f):
@@ -959,6 +1163,8 @@ class _Sequence:
             for n in names:
                 self.s.remove(self.objects.pop(n))
         self.make(f, [(str(i + 1) if len(out) > 1 else "", b) for i, b in enumerate(out)])
+        for i, n in enumerate(() if keep else names):
+            self.used[n] = None, self.tags[f.tag][i * len(places):(i + 1) * len(places)]
 
     def _steps(self, f) -> list:
         rows = [self.lengths(f.get(k, 0)) for k in ("displx", "disply", "displz")[:2 if self.plane else 3]]
@@ -1019,3 +1225,5 @@ class _Sequence:
                 )
             self.s.remove(body)
         self.make(f, out if len(out) > 1 else [("", out[0][1])])
+        for i, n in enumerate(names):
+            self.used[n] = None, self.tags[f.tag][i * len(places):(i + 1) * len(places)]

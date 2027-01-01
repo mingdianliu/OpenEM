@@ -7,6 +7,7 @@
     POST /api/projects                {title}        a new project
     GET  /api/projects/<p>                           description, mesh preview, chat, runs
     POST /api/projects/<p>/description {description} replace the description (checked, meshed)
+    POST /api/projects/<p>/solver     {solver}       the same description for "fdtd" or "fem"
     POST /api/projects/<p>/patch      {frequency_ghz, permittivity, thickness_mm, ...}
                                                      a patch antenna from the design formulas
     POST /api/projects/<p>/example    {name}         a ready-made description, see EXAMPLES
@@ -56,6 +57,7 @@ __all__ = ["Studio"]
 
 MAX_MESSAGE = 8000         # characters of one chat message
 CHAT_WAIT = 20.0           # seconds a chat request waits for the answer before it returns
+CELL_BYTES = 200           # memory of a cell of FDTD, by which the limits in cells hold for finite elements
 PLOT_CURVES = 4            # curves of one chart of the results chat
 #: A run is not started when the disk that holds the projects has less than this left: the
 #: results of a run take megabytes, and a full disk hurts everything else on the machine.
@@ -68,7 +70,7 @@ _ROUTES = [(re.compile(pattern + "$"), name) for pattern, name in (
     (r"/api/studio", "info"),
     (r"/api/projects", "projects"),
     (r"/api/projects/([^/]+)", "project"),
-    (r"/api/projects/([^/]+)/(description|patch|example|import|chat|delete|runs)", "project_action"),
+    (r"/api/projects/([^/]+)/(description|solver|patch|example|import|chat|delete|runs)", "project_action"),
     (r"/api/projects/([^/]+)/runs/([^/]+)", "run"),
     (r"/api/projects/([^/]+)/runs/([^/]+)/chat", "run_chat"),
     (r"/api/projects/([^/]+)/runs/([^/]+)/stop", "run_stop"),
@@ -235,6 +237,12 @@ class Studio:
         self.store.meta(project)
         if action == "description":
             self._put(project, body.get("description"))
+        elif action == "solver":
+            description = self.store.read(project, "description.json")
+            if description is None:
+                raise _Refused("there is no simulation yet")
+            left = self._other_solver(project, description, str(body.get("solver")))
+            return {**self._state(project), "left_out": left}
         elif action == "patch":
             from openem import antennas
 
@@ -333,6 +341,19 @@ class Studio:
         if self.nodes is not None and self._place(pv["report"])[0] == "node":
             self.nodes.want()                  # a node that takes time to start can get ready
         return pv
+
+    def _other_solver(self, project: str, description: dict, solver: str) -> list[str]:
+        """Change the solver of a project. What only the other one has an entry for is left out, kept
+        beside the description, and there again when the solver is changed back. Returns its names."""
+        made, left = sp.for_solver(description, solver)
+        kept = self.store.read(project, "left_out.json", default={})
+        again = {path: {**kept[path], **(made.get(path) or {})} for path in kept}
+        try:
+            self._put(project, {**made, **again})
+        except sp.SpecError:                     # the model has changed since
+            self._put(project, made)
+        self.store.write(project, "left_out.json", left)
+        return [f"{path}.{key}" for path, keys in left.items() for key in keys]
 
     def _state(self, project: str) -> dict:
         description = self.store.read(project, "description.json")
@@ -531,38 +552,66 @@ class Studio:
 
     @staticmethod
     def _amount(report: dict) -> float:
-        """The work of a run: cells times the most time steps it may take, for every port that
-        is driven."""
+        """The work of a run with FDTD: cells times the most time steps it may take, for every port that
+        is driven; 0 for finite elements."""
+        if "solver" in report:
+            return 0.0
         return float(report["total_cells_with_absorber"]) * report["time_steps"] * report["runs"]
 
     def _place(self, report: dict) -> tuple[str | None, str]:
         """Where a run of a mesh goes: ``("here", "")``, ``("node", "")``, or ``(None, why)``
-        when neither this machine nor a compute node takes it."""
-        cells = report["total_cells_with_absorber"]
-        here = self.max_cells is None or cells <= self.max_cells
-        too_large = (f"{cells:,} cells is above the limit of this server "
-                     f"({(self.max_cells or 0):,} cells)")
-        coarser = "use a coarser mesh or a smaller domain"
+        when neither this machine nor a compute node takes it. Finite elements count as so many
+        cells of FDTD as take the same memory."""
+        from openem import knobs
+
+        node = None if self.nodes is None else self.nodes.outlook()
+        if "solver" not in report:
+            cells = cells_there = report["total_cells_with_absorber"]
+            coarser = "use a coarser mesh or a smaller domain"
+
+            def said(cells):
+                return f"{cells:,} cells"
+
+            def seconds():
+                work = self._amount(report)
+                return work / self._speed(), work / node["rate"]
+        elif report["expected"] is None:               # nothing is known without Gmsh
+            if node is not None:
+                return "node", ""
+            return ("here", "") if self.max_cells is None else (
+                None, "this server cannot tell how large the run with finite elements gets, since Gmsh is "
+                      "not installed here or needs too long for this model, and no compute node is connected "
+                      "at the moment: try again later, or leave \"solver\" out, which takes FDTD")
+        else:
+            here, there = (report["expected"]["cpu" if engine == "cpu" else "gpu"]
+                           for engine in (knobs.env("ENGINE"), "gpu"))
+            cells, cells_there = (on["memory_bytes"] / CELL_BYTES for on in (here, there))
+            coarser = "lower mesh.density or the highest frequency, or take a smaller domain"
+
+            def said(cells):
+                return f"{cells * CELL_BYTES / 1e9:.3g} GB of memory"
+
+            def seconds():
+                return here["seconds"], there["seconds"]
+        fits_here = self.max_cells is None or cells <= self.max_cells
+        too_large = f"{said(cells)} is above the limit of this server ({said(self.max_cells or 0)})"
         if self.nodes is None:
-            return ("here", "") if here else (None, f"{too_large}: {coarser}")
-        node = self.nodes.outlook()
+            return ("here", "") if fits_here else (None, f"{too_large}: {coarser}")
         if node is None:
-            return ("here", "") if here else (
+            return ("here", "") if fits_here else (
                 None, f"{too_large} and no compute node is connected at the moment: {coarser}, "
                       "or try again later")
-        work = self._amount(report)
-        on_node = work / node["rate"]
-        fits = cells <= self.nodes.max_cells and on_node <= self.nodes.max_seconds
-        if not here:
+        on_here, on_node = seconds()
+        fits = cells_there <= self.nodes.max_cells and on_node <= self.nodes.max_seconds
+        if not fits_here:
             if fits:
                 return "node", ""
-            if cells > self.nodes.max_cells:
-                return None, (f"{cells:,} cells is above the limit of the compute nodes "
-                              f"({self.nodes.max_cells:,} cells): {coarser}")
+            if cells_there > self.nodes.max_cells:
+                return None, (f"{said(cells_there)} is above the limit of the compute nodes "
+                              f"({said(self.nodes.max_cells)}): {coarser}")
             return None, (f"this run would take about {on_node / 60:.0f} minutes on a compute "
                           f"node and {self.nodes.max_seconds / 60:g} minutes is the longest a "
                           "run may take there: use a coarser mesh or a shorter run time")
-        on_here = work / self._speed()
         if not fits:
             return "here", ""
         if self.max_seconds is not None and on_here > self.max_seconds:

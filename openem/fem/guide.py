@@ -53,15 +53,17 @@ class Modes:
     Attributes:
         b: Their propagation constants in 1 / unit of the mesh, in the order of falling b^2; a mode that
             fades has a positive imaginary part.
-        fields: The unknowns of their fields across the guide, ``(unknowns, modes)``.
-        currents: The integrals of the functions times n x H, ``(unknowns, modes)``.
-        overlaps: The integrals of the functions times the fields, ``(unknowns, modes)``.
+        at: The unknowns of the mesh that lie on the cross-section; the others have no part in what follows.
+        fields: What they are for the fields of the modes across the guide, ``(len(at), modes)``.
+        currents: The integrals of their functions times n x H, ``(len(at), modes)``.
+        overlaps: The integrals of their functions times the fields, ``(len(at), modes)``.
         line: The impedance ``2 P / |I|^2`` of each in ohm, with its power P and the current I that runs one
             way along the conductors and back in the others: that of a line of two conductors. None
             without two conductors that are apart.
     """
 
     b: np.ndarray
+    at: np.ndarray
     fields: np.ndarray
     currents: np.ndarray
     overlaps: np.ndarray
@@ -73,7 +75,8 @@ class Modes:
 
     def port(self, k: float) -> tuple[np.ndarray, np.ndarray]:
         """What a port with these modes adds to a matrix that has the wave impedance of empty space on the
-        cross-section: ``(U, C)`` for ``U C U^T``, with the ``currents`` as the first columns of U."""
+        cross-section: ``(U, C)`` for ``U C U^T``, with the rows ``at`` of U and the ``currents`` as its first
+        columns."""
         count = len(self.b)
         one, both = np.eye(count), self.fields.T @ self.overlaps
         small = np.block([[one / 2 + both / (4 * ETA_0), -one / (2 * ETA_0)], [-one / (2 * ETA_0), 0 * one]])
@@ -137,6 +140,16 @@ class Section:
         names, nodes = np.unique(np.where(held[potentials], -1, potentials), return_inverse=True)
         self.nodes = nodes.reshape(potentials.shape) - int(names[0] < 0)
         self.sheet = self._matrix(self.only_edges, np.eye(3)[None], self.edge, self.along, self.rows)
+        # where the unknowns of the edge functions are among all on the cross-section, and the matrix that
+        # completes integrals over edge functions with those over the gradients, which are sums of them
+        every = space.on_triangles(triangles)
+        self.at = np.unique(every)
+        self.place, self.complete = np.searchsorted(self.at, self.unknowns), None
+        if space.kind.potentials:
+            edge, node, weight = gradients(every, space.order)
+            places, size = (np.searchsorted(self.at, node), np.searchsorted(self.at, edge)), len(self.at)
+            self.complete = sparse.eye_array(size, format="csr") + sparse.csr_array(
+                (weight, places), shape=(size, size))
 
     @staticmethod
     def _matrix(a, tensor, b, rows, columns) -> sparse.csc_matrix:
@@ -195,14 +208,14 @@ class Section:
         b, x = np.sqrt(square[order]), x[:, order]
         b = np.where(b.imag < -1e-9 * np.abs(b), -b, b)
         x = self._chosen(b, x, lambda x: currents(x, across))
-        fields, all_currents, overlaps = (np.zeros((self.space.count, count), dtype=np.complex128)
+        fields, all_currents, overlaps = (np.zeros((len(self.at), count), dtype=np.complex128)
                                           for _ in range(3))
-        fields[self.unknowns] = self.as_edges @ x
-        all_currents[self.unknowns] = currents(x, along_edges) * b / (k * ETA_0)
+        fields[self.place] = self.as_edges @ x
+        all_currents[self.place] = currents(x, along_edges) * b / (k * ETA_0)
         power = np.sqrt(2 / np.sum(fields * all_currents, axis=0))
-        overlaps[self.unknowns] = self.sheet @ x
-        for integrals in (all_currents, overlaps):
-            self.space.add_potentials(self.triangles, integrals)
+        overlaps[self.place] = self.sheet @ x
+        if self.complete is not None:
+            all_currents, overlaps = self.complete @ all_currents, self.complete @ overlaps
         fields, all_currents = fields * power, all_currents * power
         mixed = np.abs(fields.T @ all_currents / 2 - np.eye(count)).max()
         if not mixed < DOUBTFUL:
@@ -214,7 +227,7 @@ class Section:
             each = (currents(x, across) * b / (k * ETA_0) * power)[self.conductors]
             one_way = (np.abs(each).sum(axis=0) + np.abs(each.sum(axis=0))) / 2
             line = np.sum(fields * all_currents.conj(), axis=0) / one_way ** 2
-        return Modes(b, fields, all_currents, overlaps * power, line)
+        return Modes(b, self.at, fields, all_currents, overlaps * power, line)
 
     def _chosen(self, b, x, currents) -> np.ndarray:
         """The fields of the modes with their sign, and for those of the same b the combinations, that

@@ -57,7 +57,8 @@ class Condition:
     ``finite conductivity`` (material or conductivity, thickness); ``impedance`` (resistance, reactance);
     ``rlc`` (resistance, inductance, capacitance, parallel, line); ``lumped port`` (impedance, line) and
     ``wave port`` (modes, impedance, renormalize: whether the S-parameters refer to ``impedance``). ``line``
-    is an axis, as ``"z"``, or the two ends of a line, along which the voltage counts."""
+    is an axis, as ``"z"``, or the two ends of a line, along which the voltage counts. A lumped port without
+    a place is a wire along its ``line``."""
     kind: str
     name: str
     places: list

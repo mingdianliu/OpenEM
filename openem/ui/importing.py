@@ -2,29 +2,21 @@
 # Copyright (C) 2026 Mingdian Liu
 """A project of another program, sent to the chat page with the files that go with it.
 
-The conversion (:mod:`openem.migrate`) runs in a process of its own. The CAD kernel that finds the faces of a
-project works in the main thread only, keeps its state for the whole process and may take long or end with an
-error of its own on a file it cannot read, and a server has to outlive that."""
+The conversion (:mod:`openem.migrate`) runs in a process of its own (:mod:`openem.ui.apart`)."""
 
 from __future__ import annotations
 
-import json
 import os
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 from openem.migrate.hfss_design import given
+from openem.ui import apart
 
 __all__ = ["MAX_BYTES", "SECONDS", "ImportFailed", "convert", "received"]
 
 MAX_BYTES = 48 << 20       # of a request with the files of a project
 SECONDS = 300.0            # longest a conversion may take
-MEMORY = 4 << 30           # bytes that a conversion may hold, on Linux; on a small machine half of what it has
-# Every thread of a numerical library takes memory of its own, and on a computer with many cores that alone can use
-# up what a conversion may hold, which then stands still and gives no error. It needs no more than one.
-ONE_THREAD = {name: "1" for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")}
 
 
 class ImportFailed(ValueError):
@@ -72,58 +64,27 @@ def received(body: dict) -> tuple[dict, dict]:
 def convert(files: dict, options: dict, seconds: float = SECONDS) -> dict:
     """``{"description", "report"}`` of a project, with the report as Markdown. Without a description, its
     ``"error"`` says why there is none."""
-    package = str(Path(__file__).resolve().parents[2])
-    path = os.pathsep.join(p for p in (package, os.environ.get("PYTHONPATH")) if p)
     with tempfile.TemporaryDirectory(prefix="openem-import-") as folder:
-        sent, answer = Path(folder) / "files", Path(folder) / "answer.json"
-        sent.mkdir()
         for name, text in files.items():
-            (sent / name).write_text(text, encoding="utf-8")
+            (Path(folder) / name).write_text(text, encoding="utf-8")
         try:
-            done = subprocess.run([sys.executable, "-m", "openem.ui.importing", str(sent), str(answer),
-                                   json.dumps(options)], capture_output=True, text=True, timeout=seconds,
-                                  env={**os.environ, **ONE_THREAD, "PYTHONPATH": path}, stdin=subprocess.DEVNULL)
-        except subprocess.TimeoutExpired:
-            raise ImportFailed(f"the conversion took longer than {seconds:g} s and was stopped") from None
-        if not answer.is_file():
-            last = (done.stderr.strip().splitlines() or [f"exit code {done.returncode}"])[-1]
-            raise ImportFailed(f"the conversion ended without a result: {last[:300]}")
-        return json.loads(answer.read_text(encoding="utf-8"))
+            return apart.call("openem.ui.importing:_read", seconds, folder=folder, options=options)
+        except apart.Stopped as e:
+            raise ImportFailed(f"the conversion {e}") from None
 
 
-def _limit_memory(most: int = MEMORY) -> int:
-    """Let this process hold no more than ``most`` bytes of its own, or half of the memory of the computer where
-    that is less; gives the number of bytes. A file of a few lines can ask for more than the computer has, and the
-    system may then end the server instead. macOS and Windows do not count."""
-    if not sys.platform.startswith("linux"):
-        return most
-    import resource
-    size = min(most, os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2)
-    resource.setrlimit(resource.RLIMIT_DATA, (size, resource.getrlimit(resource.RLIMIT_DATA)[1]))
-    return size
-
-
-def _main(folder: str, answer: str, options: str) -> None:
-    size = _limit_memory()
+def _read(folder: str, options: dict) -> dict:
     from openem import migrate
     from openem.migrate.files import sort_out
 
     out = {"description": None, "report": "", "error": None}
     try:
         project, shapes = sort_out(sorted(Path(folder).iterdir()))
-        made = migrate.read(project, shapes=shapes, **json.loads(options))
+        made = migrate.read(project, shapes=shapes, **options)
         out.update(description=made.description, report=made.report.markdown())
     except migrate.NotSupported as e:
         out.update(report=e.report.markdown(), error="it has features that OpenEM cannot take over. "
                    "The rest comes in with \"Leave out what is not supported\"")
     except (ValueError, NotImplementedError, ImportError, OSError) as e:
         out["error"] = str(e).replace(folder + os.sep, "")
-    except MemoryError:
-        out["error"] = f"the file asks for more than a conversion may use, {size / (1 << 30):.1f} GiB of memory"
-    except RecursionError:
-        out["error"] = "something in the file is nested too deeply"
-    Path(answer).write_text(json.dumps(out), encoding="utf-8")
-
-
-if __name__ == "__main__":
-    _main(*sys.argv[1:])
+    return out

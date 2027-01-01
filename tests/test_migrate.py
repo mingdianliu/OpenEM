@@ -69,6 +69,14 @@ def test_a_list_and_a_range():
     assert [v.to("GHz") for v in values] == pytest.approx([1, 2, 3, 4])
 
 
+@pytest.mark.parametrize("text, values", [
+    ("range(0,1,2)*a", [0, 3, 6]), ("a + range(0[mm],2[mm],(1+1)*2[mm])/2", [3, 4, 5]),
+    ("range(1,2)[um]", [1e-3, 2e-3]),
+    ("range(1,1,2)*a range(1[mm],1[mm],1[mm])", [3, 6, 1])])
+def test_a_range_within_an_expression(text, values):
+    assert [v.to("mm") for v in Names({"a": "3[mm]"}).list(text)] == pytest.approx(values)
+
+
 @pytest.mark.parametrize("text, word", [
     ("1 +", "end"),
     ("nothing*2", "nothing"),

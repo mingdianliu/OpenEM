@@ -25,6 +25,7 @@ Environment variables, all optional:
 """
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import re
@@ -1239,6 +1240,7 @@ def build(sim, sc, ours, provenance=None):
     except DivergenceError as _e:
         _advise_on_layers(sim)
         raise _e.attach(sim, sc, ours)
+    _advise_on_growth(sim, ours)
     fmon = {m.name: m for m in sc.field_monitors}
     xmon = {m.name: m for m in sc.flux_monitors}
     data = []
@@ -1425,6 +1427,36 @@ def _advise_on_layers(sim) -> None:
         note("the fields grew in a simulation with a metal and a PML. A thin metal film that runs "
              "into a PML can make them grow: use StablePML or Absorber there, or end the film "
              "before the layers")
+
+
+#: The energy has to rise this many times from its lowest since the source stopped, and to reach this
+#: share of its peak, before a run that did not diverge gets a word about it.
+GROWTH_TOLD, GROWTH_SEEN = 4.0, 1e-8
+
+
+def _advise_on_growth(sim, ours) -> None:
+    """Say so where the fields grow slowly behind a PML. The layers end on metal, and waves just below the
+    cut-off of a guide can draw power from them: the exact solution for a guide with such layers grows at the
+    rate of the solver, so neither the time step nor the precision is to blame. A run that stops soon after
+    its pulse hardly sees it."""
+    keys = getattr(ours, "files", None) or list(ours.keys())
+    sides = [name_of(getattr(getattr(sim.boundary_spec, axis), side)) for axis in "xyz"
+             for side in ("minus", "plus")]
+    if "__meta" not in keys or not {"PML", "StablePML"} & set(sides):
+        return
+    meta = json.loads(np.asarray(ours["__meta"]).item())
+    end, whole = meta.get("source_end", -1), meta.get("energy_trace") or []
+    trace = [(step, e) for step, e in whole if step > end >= 0]
+    if len(trace) < 3:
+        return
+    low = min(trace, key=lambda t: t[1])
+    step, last = trace[-1]
+    if last >= GROWTH_TOLD * low[1] and last >= GROWTH_SEEN * max(e for _, e in whole):
+        note("the energy of the fields rises again after the source has stopped, "
+             f"{last / max(low[1], 1e-300):.2g} times from step {low[0]} to step {step}. In a guide, waves "
+             "just below their cut-off can draw power from a PML, slowly and with any time step. Use "
+             "Absorber on the sides where a guide leaves, or end the run earlier; more layers only slow "
+             "the growth down")
 
 
 def _refuse_energy_growth(ours) -> None:

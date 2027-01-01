@@ -43,7 +43,7 @@ function node(tag, attrs = {}, ...children) {
 // ---------------------------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------------------------
-const S = { model: null, project: null, state: null, chat: "setup", work: "mesh", run: null, runData: null,
+const S = { model: null, info: {}, project: null, state: null, chat: "setup", work: "mesh", run: null, runData: null,
             busy: false, poll: 0, token: 0, chatPoll: 0, chatMisses: 0 };
 
 let local = false;
@@ -477,7 +477,8 @@ class Viewer {
       while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (lines[mid] <= w) lo = mid; else hi = mid; }
       return lines[hi] - lines[lo];
     };
-    const ca = cell(this.lines(a), u), cb = cell(this.lines(b), v);
+    const cells = !this.pv.report.solver;
+    const ca = cells ? cell(this.lines(a), u) : null, cb = cells ? cell(this.lines(b), v) : null;
     let text = `${AX[a]} = ${num(u)}, ${AX[b]} = ${num(v)} ${unit}`;
     if (ca !== null && cb !== null) text += ` · ${t("c.mesh.cell")} ${num(ca, 3)} × ${num(cb, 3)} ${unit}`;
     this.hover(text);
@@ -545,7 +546,7 @@ class Viewer {
     }
     g.restore();
 
-    if (this.grid) {
+    if (this.grid && !pv.report.solver) {            // finite elements have no lines
       g.strokeStyle = ink; g.globalAlpha = 0.3; g.lineWidth = 0.5;
       g.beginPath();
       for (const u of la) { const x = Math.round(this.X(u)) + 0.5; if (x >= -1 && x <= w + 1) { g.moveTo(x, this.Y(dom[3])); g.lineTo(x, this.Y(dom[2])); } }
@@ -790,10 +791,22 @@ function renderMesh(fresh) {
   const r = pv.report, unit = pv.unit, stats = $("mesh-stats");
   stats.replaceChildren();
   const row = (k, v) => stats.append(node("dt", { text: k }), node("dd", { text: v }));
-  row(t("c.stat.cells"), `${r.cells.join(" × ")} = ${r.total_cells.toLocaleString()}  (${t("c.stat.withpml", { n: r.total_cells_with_absorber.toLocaleString() })})`);
-  AX.split("").forEach((a, i) => row(t("c.stat.step", { a }), `${num(r.min_step[i], 3)} – ${num(r.max_step[i], 3)} ${unit}`));
-  row(t("c.stat.ratio"), num(Math.max(...r.max_ratio), 3));
-  row(t("c.stat.time"), t("c.stat.time.v", { dt: num(r.time_step * 1e12, 3), n: r.time_steps.toLocaleString() }));
+  for (const b of $("solvers").children) b.classList.toggle("on", b.dataset.s === (r.solver || "fdtd"));
+  $("show-grid").parentElement.classList.toggle("hide", !!r.solver);      // finite elements have no lines
+  if (r.solver) {
+    row(t("c.stat.solver"), t("c.stat.solver.v", { order: r.order }));
+    row(t("c.stat.solutions"), t(r.solutions.all ? "c.stat.solutions.all" : "c.stat.solutions.some", { n: r.solutions.frequencies.toLocaleString() }));
+    const e = r.expected, on = e && (S.info.engine === "cpu" && !S.info.nodes ? e.cpu : e.gpu);
+    if (e) {
+      row(t("c.stat.tets"), t("c.stat.tets.v", { n: e.tetrahedra.toLocaleString(), u: e.unknowns.toLocaleString() }));
+      row(t("c.stat.expected"), t("c.stat.expected.v", { gb: num(on.memory_bytes / 1e9, 2), time: on.seconds < 90 ? t("c.stat.seconds", { s: num(Math.max(1, on.seconds), 2) }) : t("c.stat.minutes", { m: num(on.seconds / 60, 2) }), n: e.solutions }));
+    } else row(t("c.stat.expected"), t("c.stat.expected.none"));
+  } else {
+    row(t("c.stat.cells"), `${r.cells.join(" × ")} = ${r.total_cells.toLocaleString()}  (${t("c.stat.withpml", { n: r.total_cells_with_absorber.toLocaleString() })})`);
+    AX.split("").forEach((a, i) => row(t("c.stat.step", { a }), `${num(r.min_step[i], 3)} – ${num(r.max_step[i], 3)} ${unit}`));
+    row(t("c.stat.ratio"), num(Math.max(...r.max_ratio), 3));
+    row(t("c.stat.time"), t("c.stat.time.v", { dt: num(r.time_step * 1e12, 3), n: r.time_steps.toLocaleString() }));
+  }
   if (r.runs > 1) row(t("c.stat.runs"), String(r.runs));
 
   const lg = $("mesh-legend");
@@ -818,6 +831,19 @@ function renderMesh(fresh) {
   warn.replaceChildren(node("b", { text: t("c.mesh.warn") }), node("ul", { class: "plain" }, ...pv.warnings.map((x) => node("li", { text: x }))));
   $("mesh-notes").replaceChildren(...pv.notes.map((x) => node("li", { text: x })));
 }
+
+/** The same model for the other solver. What only one of the two has an entry for is left out. */
+$("solvers").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button"), note = $("solver-note");
+  if (!b || b.classList.contains("on")) return;
+  note.classList.remove("bad");
+  note.textContent = t("c.patch.wait");
+  try {
+    S.state = await api("POST", `api/projects/${S.project}/solver`, { solver: b.dataset.s });
+    renderProjects(); renderWork(true);
+    note.textContent = S.state.left_out.length ? t("c.solver.left", { keys: S.state.left_out.join(", ") }) : "";
+  } catch (e) { note.textContent = e.message; note.classList.add("bad"); }
+});
 
 // ---------------------------------------------------------------------------------------------
 // The description as text
@@ -1331,7 +1357,7 @@ function renderResults() {
       : t("c.run.running", { phase: stt.phase || "", s });
   }
   else if (stt.state === "error") { status.textContent = t("c.run.error", { error: stt.error }); status.classList.add("bad"); }
-  else status.textContent = t(stt.where === "node" ? "c.run.done.node" : "c.run.done", { cells: (stt.cells || 0).toLocaleString(), steps: (stt.time_steps || 0).toLocaleString(), s: stt.seconds });
+  else status.textContent = t((stt.time_steps === 0 ? "c.run.done.fem" : "c.run.done") + (stt.where === "node" ? ".node" : ""), { cells: (stt.cells || 0).toLocaleString(), steps: (stt.time_steps || 0).toLocaleString(), s: stt.seconds });
   if (stt.state !== "done" || !d.results) return;
 
   const res = d.results, plots = node("div", { class: "plots" });
@@ -1605,7 +1631,7 @@ window.addEventListener("hashchange", dropInvitation);
 
 if (local) {
   const info = await api("GET", "api/studio");
-  S.model = info.model;
+  S.model = info.model; S.info = info;
   const pill = $("model-pill");
   pill.textContent = info.model ? t("c.model.on", { model: info.model }) : t("c.model.off");
   pill.classList.toggle("on", !!info.model);

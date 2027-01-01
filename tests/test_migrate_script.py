@@ -68,6 +68,34 @@ def test_everything_else_stays_unknown(text):
     assert isinstance(names["y"][0], Unknown)
 
 
+def test_plain_classes_are_followed():
+    names, refused = follow('''
+class Strip:
+    """A strip."""
+    edge = 2
+    def __init__(self, width, at=0.0):
+        self.width, self.at = width, at
+    @property
+    def ends(self):
+        return [self.at, self.at + self.width]
+    def moved(self, by):
+        return Strip(self.width, self.at + by)
+a = Strip(3)
+a.at = 1
+b = a.moved(by=a.edge)
+found = a.ends, b.ends
+b.ends = 3
+class Other(Strip):
+    pass
+c = Other(1)
+d = a.length
+''')
+    assert names["found"] == ([1, 4], [3, 6])
+    assert [why for _, why in refused] == ["Strip.ends can only be read",
+                                           "the class Other is not one that is followed"]
+    assert isinstance(names["c"], Unknown) and "Strip.length" in names["d"].why
+
+
 def test_nothing_of_a_script_is_run(tmp_path):
     there = tmp_path / "made"
     names, _ = follow(f'''

@@ -102,6 +102,12 @@ class Solids:
     def spline(self, points) -> list:
         return [(1, self.occ.addBSpline([self._pt(p) for p in points]))]
 
+    def conic(self, points, weights) -> list:
+        """A curve of the second order with weights, such as a part of a circle: it runs from the first of
+        its three points to the last and leans towards the one in the middle."""
+        return [(1, self.occ.addBSpline([self._pt(p) for p in points], degree=2, weights=list(weights),
+                                        knots=[0.0, 1.0], multiplicities=[3, 3]))]
+
     def bezier(self, points) -> list:
         return [(1, self.occ.addBezier([self._pt(p) for p in points]))]
 
@@ -179,19 +185,19 @@ class Solids:
         return [(3, self.occ.addBox(*(self.scale * float(v) for v in (*low, *size))))]
 
     def turned(self, profiles, whole=True) -> list:
-        """Flat faces in the plane y = 0, x >= 0, turned around the z axis in four quarters; with ``whole``
-        the quarters of each face become one body."""
+        """Flat faces (or edges) in the plane y = 0, x >= 0, turned around the z axis in four quarters; with
+        ``whole`` the quarters of each face become one body."""
         out = []
-        for face in profiles:
-            quarters = []
+        for part in profiles:
+            made = []
             for k in range(4):
-                copy = self.occ.copy([face])
+                copy = self.occ.copy([part])
                 self.occ.rotate(copy, 0, 0, 0, 0, 0, 1, k * math.pi / 2)
-                made = self.occ.revolve(copy, 0, 0, 0, 0, 0, 1, math.pi / 2)
-                quarters += [d for d in made if d[0] == 3]
+                made += [d for d in self.occ.revolve(copy, 0, 0, 0, 0, 0, 1, math.pi / 2)
+                         if d[0] == part[0] + 1]
                 self.occ.remove(copy, recursive=True)
-            self.occ.remove([face], recursive=True)
-            out += self.fuse(quarters[:1], quarters[1:]) if whole else quarters
+            self.occ.remove([part], recursive=True)
+            out += self.fuse(made[:1], made[1:]) if whole else made
         return out
 
     def _meridian(self, points, arcs=()) -> tuple:
@@ -454,6 +460,27 @@ class Solids:
         if not keep_tool:
             self.occ.remove(tool, recursive=True)
         return out
+
+    def corner(self, body, at, u, v, size, arc) -> list:
+        """A flat body with its corner between the directions ``u`` and ``v`` cut off at this distance, or
+        rounded with this radius. A corner that points into the body is filled."""
+        half = math.acos(float(np.clip(np.dot(u, v), -1, 1))) / 2
+        reach = size / math.tan(half) if arc else size
+        a, b = at + reach * u, at + reach * v
+        rim = self.line(at, a) + self.line(at, b)
+        if arc:
+            middle = at + size / math.sin(half) * (u + v) / np.linalg.norm(u + v)
+            rim.append((1, self.occ.addCircleArc(self._pt(a), self._pt(middle), self._pt(b))))
+        else:
+            rim += self.line(a, b)
+        piece = self.filled(rim)
+        before = sum(self.occ.getMass(*d) for d in body)
+        less = self.cut(self.copied(body), piece, keep_tool=True)
+        if sum(self.occ.getMass(*d) for d in less) < before * (1 - 1e-12):
+            self.remove(body + piece)
+            return less
+        self.remove(less)
+        return self.joined(body + piece)
 
     def common(self, bodies) -> list:
         """What all bodies have in common."""

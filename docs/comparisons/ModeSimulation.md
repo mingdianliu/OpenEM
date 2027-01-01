@@ -14,6 +14,8 @@
 | Figures | 20 on the reference side, 20 on ours |
 | Largest pixel difference | 9.75% |
 
+Mode solves in this notebook run in Tidy3D's local client solver, on the permittivity that OpenEM computes.
+
 Machine-readable form of everything below: [`data/ModeSimulation.json`](data/ModeSimulation.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
 ## Numbers

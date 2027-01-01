@@ -26,7 +26,9 @@ Gmsh (https://gmsh.info, ``pip install gmsh``) is needed only here.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+import threading
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -39,7 +41,10 @@ from openem.em.lumped import CoaxialLumpedResistor, LumpedElement
 from openem.em.medium import LossyMetalMedium, PECMedium, PMCMedium
 from openem.em.sheet import PEC2D, Medium2D
 from openem.em.triangles import TriangleMesh
+from openem.fem.element import EDGES, rule, shape
 from openem.fem.space import with_middles
+from openem.ports import LumpedPort
+from openem.scene.media import in_conductor, pec_point_sample_sim
 from openem.waveports import WavePort
 
 #: Elements per wavelength in a medium, by the order of the elements
@@ -56,6 +61,10 @@ SHELL, THROUGH = 0.5, {1: 4, 2: 4, 3: 2}
 #: Least number of elements from one periodic side to the other: with fewer than three, two elements
 #: could have the same corners once the sides are one
 PER_PERIOD = 4
+#: Tetrahedra of the mesh on which :func:`count` counts those of larger ones
+COUNTED = 1e5
+#: Held by whoever uses Gmsh
+_GMSH = threading.RLock()
 #: The largest extent of the domain in the unit of the mesh, and the size of what is rounded away
 EXTENT, ROUNDING = 10.0, 1e-9
 #: Gmsh's numbers of the two kinds of elements, (tetrahedra, triangles), by their order
@@ -580,6 +589,29 @@ def _key(port) -> tuple:
             "guide" if isinstance(port, WavePort) else "port"), port.name
 
 
+def with_width(part, sim):
+    """A lumped port or element that is drawn as a line as a strip, which a current along a surface needs:
+    a quarter of its length wide, or less where the conductors at its ends are narrower, and turned to the
+    side on which they are wide enough."""
+    if isinstance(part, (WavePort, CoaxialPort, CoaxialLumpedResistor)) or np.count_nonzero(part.size) != 1:
+        return part
+    along = part.voltage_axis
+    metals, length = pec_point_sample_sim(sim), part.size[along]
+    best = (0, None)
+    for width in length / np.array([4.0, 8.0, 16.0, 32.0]):
+        for side in ((along + 1) % 3, (along + 2) % 3):
+            at = np.array(part.center) + [np.eye(3)[along] * a + np.eye(3)[side] * b for a in (
+                -length / 2, length / 2) for b in (-width / 2, width / 2)]
+            touch = np.count_nonzero(in_conductor(metals, list(at.T)))
+            if best[1] is None or touch > best[0]:
+                best = touch, tuple(width if a == side else s for a, s in enumerate(part.size))
+        if best[0] == 4:
+            break
+    if isinstance(part, LumpedPort):
+        return replace(part, size=best[1])
+    return part.updated_copy(size=best[1])
+
+
 def _face(port, frame: Frame):
     """The face of a port or a lumped element, half of it where a plane of symmetry runs through it."""
     if isinstance(port, (CoaxialPort, CoaxialLumpedResistor)):
@@ -743,8 +775,11 @@ def _clearance(model, edges, pieces: _Pieces) -> list:
 
 
 def _set_sizes(gmsh, frame: Frame, pieces: _Pieces, freqs, per_wavelength, through, density, sizes,
-               at_edges, finest, limit) -> None:
-    """Size fields of Gmsh: the smallest of all holds."""
+               at_edges, finest, limit) -> float:
+    """Size fields of Gmsh: the smallest of all holds. Returns about how many tetrahedra the volumes need by
+    the wavelength alone."""
+    if not density > 0:
+        raise ValueError(f"density must be positive, not {density}")
     model, fields = gmsh.model, []
     add = model.mesh.field
 
@@ -821,6 +856,7 @@ def _set_sizes(gmsh, frame: Frame, pieces: _Pieces, freqs, per_wavelength, throu
     gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
     gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", PER_TURN * density)
     gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
+    return expected
 
 
 # --- the mesh itself -----------------------------------------------------------------------------
@@ -915,6 +951,45 @@ def open_along(nodes: np.ndarray, tets: np.ndarray, triangles: np.ndarray, sheet
             np.concatenate([every, back]))
 
 
+def drawn_to(nodes: np.ndarray, cells: np.ndarray, sharp: np.ndarray) -> np.ndarray:
+    """The nodes of a mesh, where the middle one of every edge that leaves a sharp edge of a metal is moved to
+    a quarter of its length.
+
+    The distance from the metal then goes with the square of the place in the unit element, and what is linear
+    there grows with the root of the distance, as the potential does at the edge of a sheet, where the field
+    has no bound (R. D. Henshell and K. G. Shaw, Int. J. Numer. Meth. Eng. 9, 495 (1975); R. S. Barsoum, ibid.
+    10, 25 (1976)). At a right angle, where it is the power 2/3, this comes closer than a polynomial, too.
+
+    Args:
+        nodes: ``(n, 3)``.
+        cells: ``(m, 10)`` nodes of the elements, in the order of Gmsh.
+        sharp: ``(n,)`` which nodes lie on a sharp edge.
+    """
+    cells = np.hstack([cells[:, :4], cells[:, [4, 6, 5, 7, 9, 8]]])      # the middles as in EDGES
+    ends = cells[:, EDGES]
+    leaves = sharp[ends[..., 0]] != sharp[ends[..., 1]]
+    while leaves.any():
+        ordered = np.where(sharp[ends[..., :1]], ends, ends[..., ::-1])[leaves]
+        near, far, middle = ordered[:, 0], ordered[:, 1], cells[:, 4:][leaves]
+        out = nodes.copy()
+        out[middle] = 0.375 * nodes[near] + 0.75 * nodes[middle] - 0.125 * nodes[far]      # along the curve
+        mine = np.nonzero(leaves.any(axis=1))[0]
+        size = np.linalg.det(np.einsum("nkc,qkb->nqcb", out[cells[mine]], shape(rule(3, 3)[0])[1]))
+        folded = mine[np.any(size * size[:, :1] <= 0, axis=1)]
+        if not len(folded):
+            return out
+        stays = np.zeros(len(nodes), dtype=bool)                          # a bent element would fold over
+        stays[cells[folded, 4:]] = True
+        leaves &= ~stays[cells[:, 4:]]
+    return nodes
+
+
+def depth_of_layers(sim, freqs) -> float:
+    """The thickness of the matched layers in um, where none is given."""
+    index = math.sqrt(abs(sim.medium.eps_model(float(np.max(freqs)))))
+    return SHELL * C_0 / math.sqrt(np.min(freqs) * np.max(freqs)) / index
+
+
 def make(sim, freqs, *, ports=(), order: int = 2, per_wavelength: float | None = None,
          density: float = 1.0, edges: float = AT_EDGES, finest: float = 0.0, sizes: dict | None = None,
          shell: float | None = None, max_elements: float = 3e6) -> Mesh:
@@ -943,41 +1018,80 @@ def make(sim, freqs, *, ports=(), order: int = 2, per_wavelength: float | None =
     Returns:
         A :class:`Mesh`.
     """
-    freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
-    if not (len(freqs) and np.all(freqs > 0)):
-        raise ValueError("freqs must be positive frequencies in Hz")
-    if not density > 0:
-        raise ValueError(f"density must be positive, not {density}")
-    if shell is None:
-        index = math.sqrt(abs(sim.medium.eps_model(float(freqs.max()))))
-        shell = SHELL * C_0 / math.sqrt(freqs.min() * freqs.max()) / index
-    frame = Frame(sim, shell)
-    if any(getattr(p, "turn", 0) for p in ports) and any(sim.symmetry):
-        raise NotImplementedError("turned ports cannot be used with a symmetry: solve the whole structure")
-    gmsh = library()
-    started = not gmsh.isInitialized()
-    if started:
-        gmsh.initialize(readConfigFiles=False, interruptible=False)
-    gmsh.option.setNumber("General.Terminal", 0)
-    gmsh.model.add("openem")
-    try:
-        ports = [*ports, *sim.lumped_elements]
-        pieces = _cut(gmsh, sim, frame, ports)
-        _check_ports(gmsh.model, pieces, ports, frame)
-        _repeat(gmsh.model, pieces, frame)
+    freqs = _band(freqs)
+    with _drawn(sim, freqs, ports, shell) as (gmsh, frame, pieces):
         _set_sizes(gmsh, frame, pieces, freqs, per_wavelength or PER_WAVELENGTH[order], THROUGH[order],
                    density, sizes, edges, frame.length(finest), max_elements)
         curved = any(gmsh.model.getType(2, f) != "Plane" for _, f in gmsh.model.getEntities(2))
         gmsh.option.setNumber("Mesh.ElementOrder", 2 if curved else 1)
         gmsh.option.setNumber("Mesh.HighOrderOptimize", 2 if curved else 0)
-        gmsh.option.setNumber("Mesh.Algorithm3D", 1)
         gmsh.model.mesh.generate(3)
-        return _collect(gmsh, frame, pieces, 2 if curved else 1)
-    finally:
+        # with elements of first order the field is constant along an edge, and no longer so if that is bent
+        return _collect(gmsh, frame, pieces, 2 if curved else 1, order > 1)
+
+
+def _band(freqs) -> np.ndarray:
+    freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
+    if not (len(freqs) and np.all(freqs > 0)):
+        raise ValueError("freqs must be positive frequencies in Hz")
+    return freqs
+
+
+@contextmanager
+def _drawn(sim, freqs, ports, shell):
+    """Gmsh with the geometry of a simulation: ``(gmsh, frame, pieces)``. There is one Gmsh in a process, so
+    that others wait."""
+    frame = Frame(sim, depth_of_layers(sim, freqs) if shell is None else shell)
+    if any(getattr(p, "turn", 0) for p in ports) and any(sim.symmetry):
+        raise NotImplementedError("turned ports cannot be used with a symmetry: solve the whole structure")
+    gmsh = library()
+    with _GMSH:
+        started = not gmsh.isInitialized()
         if started:
-            gmsh.finalize()
-        else:
-            gmsh.model.remove()
+            gmsh.initialize(readConfigFiles=False, interruptible=False)
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.option.setNumber("Mesh.Algorithm3D", 1)
+        gmsh.model.add("openem")
+        try:
+            ports = [*ports, *sim.lumped_elements]
+            pieces = _cut(gmsh, sim, frame, ports)
+            _check_ports(gmsh.model, pieces, ports, frame)
+            _repeat(gmsh.model, pieces, frame)
+            yield gmsh, frame, pieces
+        finally:
+            if started:
+                gmsh.finalize()
+            else:
+                gmsh.model.remove()
+
+
+def count(sim, freqs, *, ports=(), order: int = 2, density: float = 1.0, sizes: dict | None = None,
+          max_elements: float = 3e6) -> tuple[int, int]:
+    """About how many tetrahedra a mesh of :func:`make` has, and how many unknowns the elements on it. A large
+    one is counted on a coarser one, of about :data:`COUNTED` tetrahedra, which takes a second or two. What
+    the arguments mean: see there."""
+    freqs = _band(freqs)
+    with _drawn(sim, freqs, ports, None) as (gmsh, frame, pieces):
+        def draw(density, limit):
+            return _set_sizes(gmsh, frame, pieces, freqs, PER_WAVELENGTH[order], THROUGH[order], density,
+                              sizes, AT_EDGES, 0.0, limit)
+        coarser = max(1.0, (draw(density, max_elements) / COUNTED) ** (1 / 3))
+        if coarser > 1:
+            draw(density / coarser, math.inf)
+        gmsh.option.setNumber("Mesh.ElementOrder", 1)
+        gmsh.model.mesh.generate(3)
+        mesh = gmsh.model.mesh
+
+        def triangles(faces) -> int:
+            return sum(len(mesh.getElementsByType(KINDS[1][1], f)[0]) for f in faces)
+        cells = len(mesh.getElementsByType(KINDS[1][0])[0])
+        outside = triangles(f for f in pieces.faces if len(gmsh.model.getAdjacencies(2, f)[0]) == 1)
+        fixed = triangles(f for f, k in pieces.faces.items() if k in ("pec", "wall", "behind"))
+        faces = (4 * cells + outside) / 2
+        edges = len(mesh.getNodes()[0]) + faces - cells - 1                         # Euler's formula
+    free = np.array([edges - 1.5 * fixed, faces - fixed, cells]) @ [
+        order, order * (order - 1), order * (order - 1) * (order - 2) / 2]
+    return round(cells * coarser ** 3), round(free * coarser ** 3)
 
 
 def _repeat(model, pieces: _Pieces, frame: Frame) -> None:
@@ -1029,8 +1143,9 @@ def _check_ports(model, pieces: _Pieces, ports, frame: Frame) -> None:
                                  "it spans the gap between two conductors, which must touch both of its ends")
 
 
-def _collect(gmsh, frame: Frame, pieces: _Pieces, order: int) -> Mesh:
-    """Take the elements from Gmsh and open the sheets with an impedance."""
+def _collect(gmsh, frame: Frame, pieces: _Pieces, order: int, drawn: bool) -> Mesh:
+    """Take the elements from Gmsh, open the sheets with an impedance and, if ``drawn``, move the nodes next
+    to the sharp edges of metals (:func:`drawn_to`)."""
     model = gmsh.model
     which_tet, which_tri = KINDS[order]
     volumes, faces = (list(dict.fromkeys(d.values())) for d in (pieces.volumes, pieces.faces))
@@ -1061,6 +1176,14 @@ def _collect(gmsh, frame: Frame, pieces: _Pieces, order: int) -> Mesh:
         sides = sides[source]
     if order == 1:
         nodes, cells, triangles = with_middles(nodes, cells, triangles)
+    if drawn:
+        sharp = np.zeros(len(nodes), dtype=bool)
+        # along a port the field is even: what resists or drives there is a sheet of its own
+        fed = {c for f, k in pieces.faces.items() if k[0] in ("port", "element")
+               for c in model.getAdjacencies(2, f)[1]}
+        for curve in {c for c, *_ in _sharp_edges(model, pieces)} - fed:
+            sharp[place[model.mesh.getNodes(1, curve, includeBoundary=True)[0].astype(np.int64)]] = True
+        nodes = drawn_to(nodes, cells, sharp)
     used = np.unique(cells)                               # points no element uses are left out
     place = np.full(len(nodes), -1)
     place[used] = np.arange(len(used))

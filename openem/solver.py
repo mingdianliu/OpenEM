@@ -1172,7 +1172,8 @@ def _launch_one_way_e(P: StepPlan, t: dict, e3) -> None:
     _, step, keep = P.kone_way
     for start, count, launch in t["passes"]:
         step(*launch, (*e3, t["comp"], t["at"], t["front"], t["k"], t["pole"], t["old"], t["old_front"],
-                       t["q"], t["q_before"], start, count, t["n"]))
+                       t["q"], t["q_before"], t["terms"], t["more"], t["more_before"], t["m"],
+                       start, count, t["n"]))
     keep(*t["launch"], (*e3, t["comp"], t["front"], t["old_front"], t["n"]))
 
 

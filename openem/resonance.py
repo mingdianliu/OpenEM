@@ -33,6 +33,8 @@ ATTENUATION = 120.0
 PLACES = 6
 #: Shift of these places against the evenly spread sequence they come from, as shares of the box.
 SHIFT = (0.1137, 0.2719, 0.4173)
+#: By how much the phase of each differs from that of the one before it.
+PHASE = 1.1
 #: Their names begin with this.
 RING = "ring "
 #: The record of :func:`ring` lasts this many times one over the width of the band, and no less than this
@@ -203,6 +205,22 @@ def _reversed(n: np.ndarray, base: int) -> np.ndarray:
     return out
 
 
+def strike(band) -> tuple[float, float, float]:
+    """The middle and the width (Hz) of the spectrum of a pulse for a band, and the time after which it is
+    over, in s."""
+    low, high = (float(f) for f in band)
+    if not 0 < low < high:
+        raise ValueError(f"resonances are looked for in a band that goes up from above zero, not in {band}")
+    fwidth = max(0.5 * (high - low), 0.05 * (low + high))
+    return 0.5 * (low + high), fwidth, 10.0 / (2 * np.pi * fwidth)
+
+
+def kicks(number: int) -> np.ndarray:
+    """The directions and phases ``(number, 3)`` of the dipoles that strike a structure: no two are alike, so
+    that no pair of them drives a symmetric resonance with zero."""
+    return np.eye(3)[np.arange(number) % 3] * np.exp(1j * PHASE * np.arange(number))[:, None]
+
+
 def ring(sim, band, at=None, time: float | None = None):
     """A copy of ``sim`` that is struck by a short pulse and listened to, for :func:`heard`.
 
@@ -214,18 +232,14 @@ def ring(sim, band, at=None, time: float | None = None):
         time: The time to listen, in s."""
     from openem import em
 
+    f0, fwidth, after = strike(band)
     low, high = (float(f) for f in band)
-    if not 0 < low < high:
-        raise ValueError(f"resonances are looked for in a band that goes up from above zero, not in {band}")
     at = places(sim) if at is None else np.atleast_2d(np.asarray(at, dtype=float))
-    f0, fwidth = 0.5 * (low + high), max(0.5 * (high - low), 0.05 * (low + high))
-    after = 10.0 / (2 * np.pi * fwidth)                           # the pulse is over
     time = max(LONG / (high - low), LONG / f0) if time is None else float(time)
     every = max(1, int(1.0 / (4.0 * (f0 + 8.0 * fwidth) * sim.dt)))
     sources, monitors = [], []
     for i, p in enumerate(at):
-        # phases that differ, so that no pair of dipoles drives a symmetric resonance with zero
-        pulse = em.GaussianPulse(freq0=f0, fwidth=fwidth, phase=1.1 * i)
+        pulse = em.GaussianPulse(freq0=f0, fwidth=fwidth, phase=PHASE * i)        # as in kicks
         p = tuple(float(x) for x in p)
         sources.append(em.PointDipole(center=p, polarization=("Ex", "Ey", "Ez")[i % 3], source_time=pulse))
         monitors.append(em.FieldTimeMonitor(name=f"{RING}{i}", center=p, size=(0, 0, 0), start=after,

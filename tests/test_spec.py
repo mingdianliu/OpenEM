@@ -1044,6 +1044,114 @@ def test_a_port_wider_than_the_wire_it_feeds_is_pointed_out():
     assert len(wide) == 2 and "of its width only" in wide[0]
 
 
+def test_a_metal_at_optical_frequencies(monkeypatch, tmp_path):
+    """What a film of silver returns and passes on, against the closed form for a layer."""
+    from openem.ui import studio
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path / "work")
+    thick, lam, eps = 40.0, 600.0, -16 + 0.5j
+    given = {"unit": "nm", "wavelength": {"min": lam, "max": lam, "points": 1},
+             "materials": {"silver": {"permittivity": eps.real, "permittivity_imag": eps.imag}},
+             "objects": [{"name": "film", "shape": "box", "center": [0, 0, 0], "size": [20, 20, thick],
+                          "material": "silver"}],
+             "sources": [{"type": "plane_wave", "axis": "z", "direction": "-", "position": 250,
+                          "polarization": "x"}],
+             "monitors": [{"name": name, "type": "diffraction", "axis": "z", "position": at, "direction": way}
+                          for name, at, way in (("up", 350, "+"), ("down", -250, "-"))],
+             "domain": {"center": [0, 0, 0], "size": [20, 20, 800]},
+             "boundaries": {"x": "periodic", "y": "periodic", "z": "pml"}}
+    lines = np.asarray(sp.build(given).sim.grid.boundaries.z) * 1e3
+    assert np.diff(lines[np.abs(lines) < 21]).max() < lam / (2 * np.pi * 4) / 5          # sqrt(-16) = 4i
+    studio.run(given, tmp_path)
+    out = studio.results(tmp_path)
+    found = {m["monitor"]: float(np.sum(m["power"])) for m in out["diffraction"]}
+    k, n = 2 * np.pi / lam, np.sqrt(eps)
+    r, p = (1 - n) / (1 + n), np.exp(1j * k * n * thick)
+    back, on = r * (1 - p**2) / (1 - r**2 * p**2), (1 - r**2) * p / (1 - r**2 * p**2)
+    assert found["up"] == pytest.approx(abs(back) ** 2, abs=0.002)
+    assert found["down"] == pytest.approx(abs(on) ** 2, rel=0.01)      # 0.03 of the power
+    for wrong, words in (({"permittivity": -16}, "also needs permittivity_imag"),
+                         ({"permittivity": -16, "permittivity_imag": 0}, "greater than 0"),
+                         ({"permittivity": -16, "permittivity_imag": 1, "conductivity": 5}, "alone"),
+                         ({"permittivity": -16, "permittivity_imag": 1, "permeability": 2}, "alone")):
+        with pytest.raises(sp.SpecError, match=words):
+            sp.normalize({**given, "materials": {"silver": wrong}})
+
+
+def test_a_description_for_finite_elements():
+    """The same simulation, without the grid, the time and the pulses of FDTD."""
+    from openem.ui import studio
+    d = {"frequency": {"min": 2, "max": 4, "points": 11}, "solver": "fem",
+         "objects": [{"name": "board", "shape": "box", "center": [0, 0, 0.5], "size": [20, 20, 1],
+                      "material": {"permittivity": 3, "loss_tangent": 0.01}},
+                     {"name": "strip", "shape": "box", "center": [0, 0, 1], "size": [20, 2, 0],
+                      "material": {"conductivity": 5.8e7}}],
+         "ports": [{"name": "a", "center": [-10, 0, 0.5], "size": [0, 2, 1], "voltage_axis": "z"}],
+         "boundaries": {"z": ["pec", "pml"]}, "mesh": {"order": 3, "max_step": {"board": [3, 2, 1]}},
+         "run": {"sweep": 0}}
+    built = sp.build(d)
+    assert built.fem == {"order": 3, "density": 1.0, "max_elements": 3_000_000, "sizes": {"board": 1000.0},
+                         "sweep": 0.0}
+    assert not built.sim.sources and built.sim.structures[0].medium.conductivity > 0
+    assert any("finite elements" in text for text in built.notes)
+    assert not any("modelled as" in text or "on the grid" in text for text in built.notes + built.warnings)
+    assert any("thickness of the foil" in text for text in built.warnings)
+    assert sp.build(built.spec).spec == built.spec                # what is stored can be read again
+    shown = studio.preview(d)
+    expected = shown["report"].pop("expected")
+    if expected is not None:                                      # Gmsh is there
+        assert expected["solutions"] == 11 and expected["unknowns"] > 5 * expected["tetrahedra"] > 500
+        assert 0 < expected["gpu"]["seconds"] < expected["cpu"]["seconds"]
+    assert shown["report"] == {"solver": "fem", "order": 3, "solutions": {"frequencies": 11, "all": True},
+                               "frequency": [2e9, 4e9], "runs": 1}
+    assert shown["absorber"]["z"][0] == 0 and shown["absorber"]["x"][0] > 10
+    assert "solver" not in sp.normalize({**d, "solver": "fdtd", "mesh": {}, "run": {}})
+
+
+def test_a_description_for_the_other_solver():
+    d = {"frequency": {"min": 2, "max": 4},
+         "mesh": {"cells_per_wavelength": 30, "max_step": {"ball": [1, 1, 1]}},
+         "objects": [{"name": "ball", "shape": "sphere", "center": [0, 0, 0], "radius": 3,
+                      "material": "pec"}],
+         "ports": [{"name": "a", "center": [0, 0, 4], "size": [0, 1, 2], "voltage_axis": "z"}]}
+    made, left = sp.for_solver(d, "fem")
+    assert left == {"mesh": {"cells_per_wavelength": 30}}
+    assert made["mesh"] == {"max_step": {"ball": [1, 1, 1]}}
+    assert sp.normalize(made)["solver"] == "fem" and "solver" not in d
+    made["run"] = {"sweep": 0.01}
+    back, left = sp.for_solver(made, "fdtd")
+    assert left == {"run": {"sweep": 0.01}} and back["run"] == {} and "solver" not in back
+    assert sp.for_solver(sp.normalize(made), "fdtd")[1] == {
+        "mesh": {"order": 2, "density": 1.0, "max_elements": 3_000_000}, "run": {"sweep": 0.01}}
+    with pytest.raises(sp.SpecError, match="solver"):
+        sp.for_solver(d, "mom")
+
+
+@pytest.mark.parametrize("change, said", [
+    ({"solver": "fdtd"}, "mesh.order is for finite elements"),
+    ({"solver": "mom"}, "solver"),
+    ({"mesh": {"order": 4}}, "mesh.order"),
+    ({"mesh": {"conformal": True}}, "mesh.conformal"),
+    ({"mesh": {"cells_per_wavelength": 30}}, "mesh.cells_per_wavelength"),
+    ({"run": {"time": 1e-9}}, "run.time"),
+    ({"run": {"shutoff": 1e-3}}, "run.shutoff"),
+    ({"boundaries": {"x": "periodic"}}, "periodic"),
+    ({"background": {"permeability": 2}}, "magnetic materials"),
+    ({"objects": [{"shape": "box", "center": [0, 0, 0], "size": [2, 2, 0],
+                   "material": {"sheet_resistance": 50}}]}, "resistive films"),
+    ({"ports": [{"name": "a", "center": [0, 0, 0.5], "size": [1, 2, 1], "voltage_axis": "z"}]}, "volume"),
+    ({"ports": [], "sources": [{"type": "dipole", "center": [0, 0, 0], "polarization": "z"}]}, "dipole"),
+    ({"ports": [{"name": n, "type": "wave", "center": [0, 0, z], "size": [4, 4, 0], "direction": d}
+                for n, z, d in (("a", -5, "+"), ("b", 5, "-"))], "drive": {"together": ["a", "b"]}},
+     "driven together"),
+    ({"ports": [], "sources": [{"type": "plane_wave", "axis": "z", "polarization": "x", "position": 9}]},
+     '"box"')])
+def test_what_finite_elements_refuse(change, said):
+    d = {"frequency": {"min": 2, "max": 4}, "solver": "fem", "mesh": {"order": 3},
+         "objects": [{"shape": "sphere", "center": [0, 0, 0], "radius": 3, "material": "pec"}],
+         "ports": [{"name": "a", "center": [0, 0, 4], "size": [0, 1, 2], "voltage_axis": "z"}]}
+    with pytest.raises(sp.SpecError, match=said):
+        sp.normalize({**d, **change})
 def test_a_band_that_starts_very_low_does_not_list_its_steps():
     """Thirty periods of 1 MHz are 2e10 steps of a mesh for 50 GHz, 145 GiB as a list."""
     low = {**patch(), "frequency": {"min": 0.001, "max": 50, "unit": "GHz", "points": 11}}

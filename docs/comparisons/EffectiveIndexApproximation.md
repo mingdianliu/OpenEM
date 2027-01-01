@@ -14,6 +14,8 @@
 | Figures | 10 on the reference side, 10 on ours |
 | Largest pixel difference | 8.34% |
 
+Mode solves in this notebook run in Tidy3D's local client solver, on the permittivity that OpenEM computes.
+
 Machine-readable form of everything below: [`data/EffectiveIndexApproximation.json`](data/EffectiveIndexApproximation.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
 ## Numbers

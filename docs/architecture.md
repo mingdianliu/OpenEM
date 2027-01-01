@@ -151,6 +151,7 @@ openem/
 │   ├── codex.py           改用 Codex 命令行工具回答（用它自己的登录），它自带的能力全部关掉
 │   ├── command.py         改用任意一个命令行程序回答
 │   ├── importing.py       页面上传来的其他软件的工程：在单独的进程里转成仿真描述
+│   ├── apart.py           在单独的进程里做一件事，限制时间和内存：转换工程、估计有限元的规模
 │   └── api.py             对话页面的请求：项目、描述、导入、对话、运行
 ├── autograd_hook.py       转发 shim → nb/autograd_hook.py
 ├── shapegrad.py           转发 shim → nb/shapegrad.py
@@ -163,6 +164,7 @@ openem/
 │   ├── hfss.py            HFSS 设计 → 描述：几何体、材料、边界条件、端口、频率
 │   ├── hfss_design.py     HFSS 设计的记录，下面两种读法都填它
 │   ├── script.py、pyaedt.py   按语法树读 PyAEDT 脚本，只认识列出来的操作，不执行
+│   ├── layout.py          脚本用 PyEDB 一层一层画的电路板
 │   ├── aedt.py            读 HFSS 保存的工程文件（.aedt）
 │   ├── solids.py          用 Gmsh 做实体的布尔运算，读 STEP 文件；用到时才加载
 │   ├── mesh_file.py       从 COMSOL 导出的网格（.mphtxt）还原几何，不需要 Gmsh

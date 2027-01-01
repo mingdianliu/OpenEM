@@ -1,15 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Mingdian Liu
-"""Which domains and faces of a finished geometry the selections of a COMSOL model mean."""
+"""Which domains and faces of a finished geometry the selections of a COMSOL model mean.
+
+Those of a model of two dimensions name faces and edges of its drawing. They are worked out there, with every
+dimension one higher so that the same rules hold, and end as the domains and faces that these became."""
 
 from __future__ import annotations
 
+import dataclasses
 import re
 
 import numpy as np
 
 from .comsol_geometry import Built
 from .expressions import Names
+from .solids import Shape
 from .tree import Chosen, Node
 
 #: What the names that the geometry gives to its selections end with.
@@ -20,10 +25,36 @@ class SelectionError(ValueError):
     """A selection that cannot be worked out. The message names it."""
 
 
+def _raised(built: Built) -> Built:
+    """The drawing of a lifted geometry with its corners as edges, its edges as faces and its faces as
+    domains."""
+    plane = built.plane
+    flat, sides = plane.built, built.shape.sides()
+    shape = flat.shape
+    domains = [{**row, "faces": list(row["edges"])} for row in shape.faces]
+    for k, made in enumerate(plane.up[2]):
+        for i in plane.down(3, {j for f in made if f in sides and len(set(sides[f])) == 1 < len(sides[f])
+                                for j in sides[f]}):          # an edge that floats in a face
+            row = domains[i]
+            row["faces"] = [e for e in row["faces"] if e != k]
+            row.setdefault("within", []).append(k)
+    edges = [{"corners": [i], "center": p.tolist(), "low": p.tolist(), "high": p.tolist()}
+             for i, p in enumerate(shape.corners)]
+    faces = [{**row, "edges": row["corners"]} for row in shape.edges]
+    return dataclasses.replace(
+        flat, shape=Shape(shape.corners, edges, faces, domains),
+        numbers={d + 1: flat.numbers[d] for d in range(3)},
+        **{of: {name: [(d + 1, i) for d, i in rows] for name, rows in getattr(flat, of).items()}
+           for of in ("objects", "used")})
+
+
 class Selections:
     """Selections as sets of places in the lists of :class:`openem.migrate.solids.Shape`."""
 
     def __init__(self, built: Built, component: Node, names: Names):
+        self.plane = built.plane
+        self.rise = 1 if self.plane else 0
+        built = _raised(built) if self.plane else built
         self.built, self.shape, self.names = built, built.shape, names
         self.nodes, self.geom = component.all("selection"), next(iter(component.all("geom").values()), None)
         self.geom_tag = self.geom.tag if self.geom else ""
@@ -43,17 +74,26 @@ class Selections:
         """The faces with a domain on one side only."""
         return {k for k, d in self.near.items() if len(d) == 1}
 
+    def dimension(self, chosen: Chosen | None, default: int) -> int:
+        """The dimension of what a selection holds, in the lists of the finished geometry."""
+        given = None if chosen is None else chosen.dimension
+        return default if given is None else given + self.rise
+
     def of(self, chosen: Chosen | None, dimension: int, default: set | None = None) -> set:
         """The places that a selection of a feature means, in the lists of this dimension."""
         if chosen is None or not chosen:
             return set(default or ())
+        found = self._of(chosen, dimension)
+        return {j for i in found for j in self.plane.up[dimension][i]} if self.plane else found
+
+    def _of(self, chosen: Chosen, dimension: int) -> set:
         if chosen.every:
             return self.all(dimension)
         if chosen.named:
             return self.named(chosen.named, dimension)
         if any(not isinstance(i, int) for i in chosen.items):
             raise SelectionError(f"a selection of {chosen.items[:4]}, which are not numbers")
-        return self.numbers(chosen.items, chosen.dimension if chosen.dimension is not None else dimension)
+        return self.numbers(chosen.items, self.dimension(chosen, dimension))
 
     def numbers(self, items, dimension: int) -> set:
         order = self.built.numbers[dimension]
@@ -122,8 +162,9 @@ class Selections:
     def _last(self, name: str) -> list:
         """An object in the finished geometry. One that was used up later is followed to what it became."""
         b = self.built
-        if name in b.objects:
-            return b.objects[name]
+        found = b.objects.get(name) or b.used.get(name)
+        if found:
+            return found
         raise SelectionError(
             f"the object {name!r} of the geometry was used up by a later step, and a selection of it "
             "is not followed"
@@ -132,16 +173,12 @@ class Selections:
     def _node(self, node: Node, dimension: int, nodes=None) -> set:
         kind = node.type.removesuffix("Selection") or "Explicit"
         own = node.get("entitydim")
-        dim = int(own) if own is not None else dimension if kind in ("Explicit", "Adjacent") else 3
+        dim = (int(own) + self.rise if own is not None
+               else dimension if kind in ("Explicit", "Adjacent") else 3)
         if kind == "Explicit":
             chosen = node.selections.get("") or node.selections.get("selection")
-            return self._as(
-                self.of(
-                    chosen, dimension if chosen is None or chosen.dimension is None else chosen.dimension
-                ),
-                dimension if chosen is None or chosen.dimension is None else chosen.dimension,
-                dimension,
-            )
+            have = self.dimension(chosen, dimension)
+            return self._as(self._of(chosen, have) if chosen else set(), have, dimension)
         inputs = [self._input(n, dim, nodes) for n in _list(node.get("input", []))]
         if kind == "Union":
             found = set().union(*inputs)
@@ -182,7 +219,8 @@ class Selections:
 
     def _adjacent(self, node: Node, nodes) -> set:
         """The faces around domains: those with only one of them on a side, or also those between two."""
-        if int(node.get("entitydim", 3)) != 3 or int(node.get("outputdim", 2)) != 2:
+        if (int(node.get("entitydim", 3 - self.rise)) + self.rise,
+                int(node.get("outputdim", 2 - self.rise)) + self.rise) != (3, 2):
             raise SelectionError(
                 f"the selection {node.name} of what touches something other than domains is not supported"
             )

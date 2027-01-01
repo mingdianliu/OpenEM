@@ -10,7 +10,7 @@ import sys
 import pytest
 
 from openem.migrate.files import sort_out
-from openem.ui import importing
+from openem.ui import apart, importing
 from openem.ui.api import Studio
 from test_migrate_aedt import SOLID, design, project
 from test_migrate_mesh import MODEL, slab, text
@@ -122,7 +122,7 @@ def test_hfss_files_on_the_page(tmp_path):
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux counts the memory of a process")
 def test_a_conversion_holds_no_more_memory_than_it_may():
-    code = ("from openem.ui import importing\nimporting._limit_memory(1 << 30)\n"
+    code = ("from openem.ui import apart\napart._limit_memory(1 << 30)\n"
             "try:\n    bytearray(2 << 30)\nexcept MemoryError:\n    print('stopped')")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert done.stdout.strip() == "stopped", done.stderr
@@ -130,10 +130,35 @@ def test_a_conversion_holds_no_more_memory_than_it_may():
 
 def test_a_conversion_takes_one_thread_whatever_the_server_has(monkeypatch):
     """The threads of a computer with 192 cores used up the memory it may hold, and it stood still."""
-    for name in importing.ONE_THREAD:
+    for name in apart.ONE_THREAD:
         monkeypatch.setenv(name, "192")
     run, seen = subprocess.run, {}
-    monkeypatch.setattr(importing.subprocess, "run", lambda *a, **k: (seen.update(k["env"]), run(*a, **k))[1])
+    monkeypatch.setattr(apart.subprocess, "run", lambda *a, **k: (seen.update(k["env"]), run(*a, **k))[1])
     assert importing.convert({"slab.java": MODEL, "mesh.mphtxt": MESH}, {}, seconds=100)["description"]
-    assert {seen[name] for name in importing.ONE_THREAD} == {"1"}
+    assert {seen[name] for name in apart.ONE_THREAD} == {"1"}
 
+
+def test_the_memory_of_a_service_with_a_limit(tmp_path):
+    """A conversion may take half of what its own group has, not of what the computer has."""
+    (tmp_path / "system" / "page").mkdir(parents=True)
+    mine = tmp_path / "mine"
+    mine.write_text("0::/system/page\n")
+    for name, limit in (("memory.max", "max"), ("system/memory.max", "1000000"), ("system/page/memory.max", "max")):
+        (tmp_path / name).write_text(limit + "\n")
+    assert apart._available(tmp_path, mine) == 1000000
+    (tmp_path / "system/memory.max").unlink()
+    computer = apart._available(tmp_path, mine)
+    assert computer > 1 << 29 and apart._available(tmp_path, tmp_path / "none") == computer
+
+
+def test_a_process_that_gives_no_answer(tmp_path):
+    for function, says in (("os:abort", "ended without a result.* GiB"), ("no_such_module:f", "no_such_module")):
+        with pytest.raises(apart.Stopped, match=says):
+            apart.call(function, 60)
+
+
+def test_a_process_finds_what_this_one_finds(tmp_path, monkeypatch):
+    """A package that a notebook has added to its path, as one does with a Gmsh of one's own."""
+    (tmp_path / "of_my_own.py").write_text("def double(x):\n    return {'twice': 2 * x}\n")
+    monkeypatch.syspath_prepend(tmp_path)
+    assert apart.call("of_my_own:double", 60, x=21) == {"twice": 42}

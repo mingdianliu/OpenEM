@@ -24,13 +24,14 @@ that unit, so that the integral of a field along a line is a voltage in volts.
 from __future__ import annotations
 
 import itertools
+import math
 import warnings
 from dataclasses import dataclass, replace
 from typing import Callable
 
 import numpy as np
-from scipy.linalg import block_diag
-from scipy.sparse.linalg import LinearOperator, eigs
+from scipy import sparse
+from scipy.linalg import block_diag, sqrtm
 
 from openem.cpml import ETA_0
 from openem.em.constants import C_0
@@ -41,7 +42,11 @@ from openem.fem.space import Space, arranged
 #: Shortest mean edge, in wavelengths over 2 pi, that the edge functions alone resolve: below it their fields
 #: lose more than 1e-4, which the residual does not show
 SHORTEST = 1e-4
-
+#: What changes with the frequency is taken for resonances from the matrices at this many frequencies over the
+#: range that they lie in, widened by this share at both ends
+OVER_A_BAND, WIDER = 5, 0.05
+#: The fields of resonances are right to this, and their frequencies to its square
+ROUGHLY = 1e-7
 
 
 @dataclass
@@ -157,6 +162,9 @@ class Problem:
             self.equations = np.where(self.fixed, -1, np.cumsum(~self.fixed) - 1)
         self.free = np.nonzero(self.equations >= 0)[0]
         self.size = int(self.equations.max()) + 1
+        # adds up what belongs to one equation: the nodes of a conductor share theirs
+        self.gather = sparse.csr_array((np.ones(len(self.free)), (self.equations[self.free], self.free)),
+                                       shape=(self.size, self.space.count))
         rows = self.equations[self.space.unknowns]
         self.triangles = [arranged(s.triangles) for s in self.surfaces]
         self.along = [self.space.on_triangles(t) for t in self.triangles]
@@ -198,86 +206,100 @@ class Problem:
             small = -1j * k * ETA_0 / s.impedance(freq) * small[:, i, j]
             self.pattern.add_small(values, self.equations[rows], small)
 
-    def resonances(self, freq: float, count: int = 1) -> tuple[np.ndarray, np.ndarray]:
-        """The ``count`` resonances nearest to a frequency: their complex frequencies f in Hz, in the order of
-        their distance, and their fields as unknowns ``(unknowns, count)``. The quality factor is
-        ``-f.real / (2 f.imag)``.
+    def _parts(self, freq: float) -> tuple:
+        """The entries of the curls and of the fields, apart, with the media at a frequency."""
+        (v, e), layers = self.tensors(freq), self._layers(freq)
+        return self.volumes.values(1.0, v, 0 * e, layers), -self.volumes.values(1.0, 0 * v, e, layers)
 
-        Without sources k^2 is an eigenvalue of the curls K and the surfaces against the fields M, and the
-        nearest to k0^2 are the largest of (K - k0^2 M)^-1 M. Of its gradients, which crowd at k = 0, the
-        vector it starts from has none. They come in only where the nearest ones reach as far as k = 0: then
-        those above k0 are the largest of (K - k0^2 M)^-1 K, where the gradients have the eigenvalue 0.
-        Media and surfaces that change with the frequency are then taken at the frequency of each mode, with
-        its field as it is; search near the mode for more digits."""
+    def _at_their_own(self, ks: np.ndarray, x, low: float, high: float) -> np.ndarray:
+        """The wave numbers ``ks`` of the fields ``x`` with media, layers and surfaces at the frequency of
+        each, or at the nearer end of the range from low to high. What the matrices give for one field is
+        smooth over the frequency: it is calculated at a few frequencies, and a polynomial through these
+        gives it between them."""
+        xp, unit = self.pattern.xp, self.wave_number(1.0)
+        nodes = np.cos(np.pi * (np.arange(OVER_A_BAND) + 0.5) / OVER_A_BAND)
+        given = np.empty((len(nodes), 3, len(ks)), dtype=np.complex128)
+        for n, t in enumerate(nodes):
+            f = (low + high + t * (high - low)) / 2
+            curls, fields = self._parts(f)
+            surfaces = xp.zeros_like(curls)
+            self._add_surfaces(surfaces, f, 1.0)
+            for m, values in enumerate((curls, surfaces, fields)):
+                form = (x * self.pattern.product(values[:-1])(x)).sum(0)
+                given[n, m] = linear.host(form)
+        out = ks
+        for _ in range(20):
+            t = np.clip((2 * out.real / unit - low - high) / (high - low), -1, 1)
+            weights = [np.prod([(t - b) / (a - b) for b in nodes if b != a], axis=0) for a in nodes]
+            curls, surfaces, fields = np.einsum("nk,nmk->mk", weights, given)
+            last, out = out, np.sqrt((curls + out * surfaces) / fields)
+            if np.all(np.abs(out - last) <= 1e-12 * np.abs(last)):
+                break
+        return out
+
+    def resonances(self, freq: float, count: int = 1, reach: float = math.inf
+                   ) -> tuple[np.ndarray, np.ndarray]:
+        """The ``count`` resonances nearest to a frequency, or those of them whose frequency squared is no
+        further from its square than ``reach``, in Hz^2: their complex frequencies f in Hz, in the order of
+        their distance, and their fields as unknowns ``(unknowns, n)``, with an integral of eps E . E of one
+        for each and zero for two of them. The quality factor is ``-f.real / (2 f.imag)``.
+
+        Without sources k^2 is an eigenvalue of the curls K and the surfaces against the fields M. With
+        (K - k0^2 M)^-1 K it becomes k^2 / (k^2 - k0^2), which is the further from one the nearer k^2 is to
+        k0^2, and zero for the gradients, which crowd at k = 0 in the equation: what a rounding error brings
+        of them goes away with the next step. Media and surfaces that change with the frequency are then
+        taken at the frequency of each mode, no further than an octave away, with its field as it is; search
+        near the mode for more digits."""
         xp, near = self.pattern.xp, self.wave_number(freq)
-
-        def parts(f, k):
-            """Curls with surfaces, and fields: media at the frequency f, surfaces at the wave number k."""
-            (v, e), layers = self.tensors(f), self._layers(f)
-            curls = self.volumes.values(1.0, v, 0 * e, layers)
-            fields = -self.volumes.values(1.0, 0 * v, e, layers)
-            self._add_surfaces(curls, f, k)
-            return curls[:-1], fields[:-1]
-        curls, fields = parts(freq, near)
+        reach = reach * self.wave_number(1.0) ** 2 / near ** 2
+        curls, fields = self._parts(freq)
+        self._add_surfaces(curls, freq, near)
+        curls, fields = curls[:-1], fields[:-1]
         self.solver.factor(curls - near ** 2 * fields)
         times, stored = self.pattern.product(curls), self.pattern.product(fields)
 
-        def after(product):
-            return lambda x: self.solver.solve(product(xp.asarray(x).reshape(-1, 1))).ravel()
-        start = after(times)(np.random.default_rng(0).standard_normal(self.size))
+        def after(x):
+            return xp.asarray(self.solver.solve(times(x), aim=ROUGHLY / 10))
 
-        def largest(product):
-            return eigs(LinearOperator((self.size,) * 2, after(product), dtype=np.complex128), count,
-                        which="LM", tol=1e-10, v0=start)
-        found, modes = largest(stored)
-        squares = near ** 2 + 1 / found
-        if np.abs(squares).min() < 1e-6 * near ** 2:
-            below = (squares.real > 1e-6 * near ** 2) & (squares.real < near ** 2)
-            found, others = largest(times)
-            more = near ** 2 * found / (found - 1)
-            above = more.real >= near ** 2
-            squares = np.concatenate([squares[below], more[above]])
-            modes = np.hstack([modes[:, below], others[:, above]])
-            order = np.argsort(np.abs(squares - near ** 2))[:count]
-            squares, modes = squares[order], modes[:, order]
-        ks = np.sqrt(squares)
+        def chosen(found, missed):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                away = 1 / (found - 1)                                            # k^2 / k0^2 - 1
+            order = np.argsort(np.abs(away))
+            order = order[away.real[order] > 1e-6 - 1]
+            within = min(count, int(np.sum(np.abs(away[order]) <= reach)))
+            first = order[:min(count, within + 1)]           # the next one as well, so that none is missing
+            right = missed[first] <= ROUGHLY * np.abs(found[first] - 1)
+            return order[:within] if len(first) and np.all(right) else None
+        start = after(xp.asarray(np.random.default_rng(0).standard_normal((self.size, linear.AT_ONCE)) + 0j))
+        _, x = linear.eigenvectors(after, start, chosen, xp)
+        if not x.shape[1]:
+            return np.empty(0, dtype=np.complex128), np.empty((self.space.count, 0), dtype=np.complex128)
+        x = x / xp.linalg.norm(x, axis=0)
+        x = x @ xp.asarray(np.linalg.inv(sqrtm(linear.host(x.T @ stored(x)))))
+        ks = np.sqrt(linear.host((x * times(x)).sum(0)))      # its error is the square of that of the field
         ks = np.where(ks.real < 0, -ks, ks)
-        media = self.tensors(freq)
-        for n in range(count):
-            x, last = xp.asarray(modes[:, n:n + 1]), 0.0
-            for _ in range(10):
-                f = ks[n].real * freq / near
-                if not self.surfaces and self.layers is None and np.array_equal(media, self.tensors(f)):
-                    break
-                curls, fields = parts(f, ks[n])
-                up, down = ((x * self.pattern.product(a)(x)).sum() for a in (curls, fields))
-                last, ks[n] = ks[n], np.sqrt(complex(up / down))
-                if abs(ks[n] - last) < 1e-12 * abs(last):
-                    break
+        low, high = (float(np.clip(f / near, 0.5, 2)) * freq for f in (ks.real.min(), ks.real.max()))
+        low, high = (1 - WIDER) * low, (1 + WIDER) * high
+        if self.surfaces or self.layers is not None or not np.array_equal(
+                self.tensors(low), self.tensors(high)):
+            ks = self._at_their_own(ks, x, low, high)
         order = np.argsort(np.abs(ks - near))
-        out = np.zeros((self.space.count, count), dtype=np.complex128)
-        out[self.free] = modes[self.equations[self.free]][:, order]
+        out = np.zeros((self.space.count, len(ks)), dtype=np.complex128)
+        out[self.free] = linear.host(x)[self.equations[self.free]][:, order]
         return ks[order] * freq / near, out
 
     def solve(self, freq: float, sides: np.ndarray, given: np.ndarray | None = None,
               more: tuple | None = None) -> np.ndarray:
         """All unknowns ``(unknowns, cases)`` for the right-hand sides ``sides`` of the same shape, with the
-        unknowns on conductors as in ``given`` (zero by default). With ``more``, ``(U, C)``, the matrix has
-        the term ``U C U^T`` as well, whose full part the formula of Woodbury keeps out of the factors."""
-        if more is not None:
-            up, small = more
-            found = self.solve(freq, np.hstack([sides, up]))
-            x, answers = np.split(found, [sides.shape[1]], axis=1)
-            inner = np.linalg.solve(np.eye(len(small)) + up.T @ answers @ small, up.T @ x)
-            return x - answers @ (small @ inner)
+        unknowns on conductors as in ``given`` (zero by default). With ``more``, ``(at, U, C)``, the matrix
+        has the full term ``U C U^T`` as well, with the rows ``at`` of U, whose others are zero."""
         out = np.zeros(sides.shape, dtype=np.complex128)
         if given is not None:
             out[self.fixed] = given[self.fixed]
             sides = sides - self._times(freq, out)
         self.solver.factor(self.matrix(freq))
-        rows, gathered = self.equations[self.free], np.zeros((self.size, sides.shape[1]), dtype=np.complex128)
-        np.add.at(gathered, rows, sides[self.free])              # nodes of one conductor share an equation
-        out[self.free] = self.solver.solve(gathered)[rows]
+        x = self.solver.solve(self.gather @ sides, more and (self.gather[:, more[0]] @ more[1], more[2]))
+        out[self.free] = x[self.equations[self.free]]
         if not self.solver.residual < linear.DOUBTFUL:
             warnings.warn(f"the solution at {freq:.6g} Hz leaves {self.solver.residual:.1e} of its sources: "
                           "the elements are too small for the wavelength, or differ too much in size",
@@ -328,11 +350,14 @@ class Problem:
         """
         k = self.wave_number(freq)
         parts = [m.port(k) for m in modes]
-        currents = np.array([m.currents[:, n] for m, n in zip(modes, which)]).T
-        sides = sides - 2j * k * ETA_0 * currents @ waves
-        out = self.solve(freq, sides, more=(np.hstack([up for up, _ in parts]),
+        currents = [m.currents[:, n] for m, n in zip(modes, which)]
+        sides = np.zeros((self.space.count, waves.shape[1]), dtype=np.complex128) + sides
+        for m, current, wave in zip(modes, currents, waves):
+            sides[m.at] -= 2j * k * ETA_0 * np.outer(current, wave)
+        out = self.solve(freq, sides, more=(np.concatenate([m.at for m in modes]),
+                                            block_diag(*(up for up, _ in parts)),
                                             block_diag(*(small for _, small in parts))))
-        return out, currents.T @ out / 2 - waves
+        return out, np.array([current @ out[m.at] for m, current in zip(modes, currents)]) / 2 - waves
 
     def scattered(self, freq: float, waves, around, at_ends=None) -> np.ndarray:
         """What bodies and surfaces scatter of plane waves, as unknowns ``(unknowns, waves)``.

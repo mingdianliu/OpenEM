@@ -4,7 +4,7 @@
 
 :func:`run` takes an :class:`openem.em.Simulation` (or a description) and gives the fields, fluxes,
 far fields and S-parameters in the form in which :func:`openem.run` and :func:`openem.rf.solve` give
-them. :func:`modes` finds resonances.
+them. :func:`modes` finds resonances, and :func:`estimate` tells what a run will take.
 
 The parts: :mod:`openem.fem.mesh` makes the mesh, which needs Gmsh; :mod:`~openem.fem.element` and
 :mod:`~openem.fem.space` have the edge functions and their unknowns; :mod:`~openem.fem.assembly` adds up
@@ -15,7 +15,7 @@ holds the equations; :mod:`~openem.fem.fields` takes the fields out of a solutio
 
 from importlib import import_module
 
-_IN = {"CoaxialPort": "mesh", "Modes": "solve", "modes": "solve", "run": "solve"}
+_IN = {"CoaxialPort": "mesh", "Modes": "solve", "estimate": "cost", "modes": "solve", "run": "solve"}
 __all__ = list(_IN)
 
 

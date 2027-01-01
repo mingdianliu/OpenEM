@@ -29,7 +29,7 @@ from openem.fem import problem as equations
 from openem.fem.assembly import Layers
 from openem.fem.fields import Points
 from openem.ports import LumpedPort
-from openem.scene import projection, waves
+from openem.scene import projection, waves, wideband
 from openem.waveports import WavePort
 
 COMPONENTS = ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")
@@ -40,8 +40,9 @@ PATCH = 0.2
 #: Solutions that a sweep over many frequencies begins with
 FIRST = 5
 #: With an element shorter than this part of the wavelength over 2 pi the potentials of
-#: :mod:`openem.fem.space` are used: a little more work than without them, and no loss of digits
-SMALL = 3e-3
+#: :mod:`openem.fem.space` are used. They take a tenth more memory and the same time, lose no digits at low
+#: frequencies, and single precision suffices for the factors however small the elements are.
+SMALL = 5e-2
 #: What a matched layer may send back of a wave that meets it straight on, as a part of its field, if it were
 #: not for the size of the elements
 REFLECTION = 1e-5
@@ -101,11 +102,11 @@ def _field_plan(sim, mon, samples: _Samples):
             where = dict.fromkeys(mon.fields, where[comp])
             break
 
-    def data(fields):
+    def data(fields, freqs=mon.freqs):
         made = {}
         for comp, ((at, shape), (x, y, z)) in where.items():
             values = fields[:, at, COMPONENTS.index(comp)].reshape(-1, *shape).transpose(1, 2, 3, 0)
-            made[comp] = ScalarFieldDataArray(values, coords=dict(x=x, y=y, z=z, f=list(mon.freqs)))
+            made[comp] = ScalarFieldDataArray(values, coords=dict(x=x, y=y, z=z, f=list(freqs)))
         return FieldData(monitor=mon, grid_expanded=grid, **made)
     return data
 
@@ -298,6 +299,14 @@ def _with_grid(sim, freqs):
     return sim
 
 
+def _with_widths(sim, ports) -> tuple:
+    """``sim`` and ``ports`` with a width for every port and element that is drawn as a line."""
+    elements = [meshing.with_width(e, sim) for e in sim.lumped_elements]
+    if elements != list(sim.lumped_elements):
+        sim = sim.updated_copy(lumped_elements=elements)
+    return sim, [meshing.with_width(p, sim) for p in ports]
+
+
 def _in_metal(sim, points) -> np.ndarray:
     """Which of the points lie in something that is not meshed."""
     found = np.zeros(len(points), dtype=bool)
@@ -319,13 +328,22 @@ def _check_points(sim, m: meshing.Mesh, points, lost) -> None:
 
 # --- from objects to equations -------------------------------------------------------------------
 
-def _permittivity(medium):
-    """The relative permittivity as a function of the frequency: a number, a diagonal or a matrix."""
+def _permittivity(medium, sim):
+    """The relative permittivity as a function of the frequency, a matrix. Where the simulation asks for loss
+    tangents that hold over a band (:mod:`openem.scene.wideband`), such a medium stays what it is at the
+    middle of it."""
     if not medium.is_spatially_uniform:
         raise NotImplementedError(f"openem.fem needs uniform media, not a {type(medium).__name__}")
     if getattr(medium, "nonlinear_spec", None) or getattr(medium, "modulation_spec", None):
         raise NotImplementedError("openem.fem takes linear media that do not change in time")
-    return lambda f: np.array([[complex(medium.eps_comp(a, b, f)) for b in range(3)] for a in range(3)])
+
+    def eps(f):
+        return np.array([[complex(medium.eps_comp(a, b, f)) for b in range(3)] for a in range(3)])
+    limits = wideband.band(sim)
+    if limits is None or not wideband.marked(medium):
+        return eps
+    held = eps(0.5 * (limits[0] + limits[1]))
+    return lambda f: held
 
 
 def _over_a_square(element):
@@ -415,7 +433,7 @@ def _problem(sim, m: meshing.Mesh, ports, order: int, freqs, *, wave: bool = Fal
         k = 2 * math.pi * middle * index / C_0 * m.unit
         layers = Layers(m.low, m.high, m.depth, 3 * math.log(1 / REFLECTION) / (2 * k * m.depth))
     return equations.Problem(
-        m.nodes, m.cells, m.bodies, [(_permittivity(medium), lambda f: 1.0) for medium, _ in m.volumes],
+        m.nodes, m.cells, m.bodies, [(_permittivity(medium, sim), lambda f: 1.0) for medium, _ in m.volumes],
         unit=m.unit, order=order, conductors=m.side("pec", "wall"), ends=m.side("behind"), surfaces=surfaces,
         matched=[n for n, (_, matched) in enumerate(m.volumes) if matched], layers=layers, middle=middle,
         potentials=2 * math.pi * min(freqs) / C_0 * m.edge_lengths()[0] < SMALL)
@@ -425,9 +443,14 @@ class _Ports:
     """Ports of both kinds: what enters and leaves through them, with the time dependence exp(+i w t) of
     :mod:`openem.rf`. The square of the amplitude of a wave is its power."""
 
-    def __init__(self, ports, drive, sim, m: meshing.Mesh, problem: equations.Problem):
+    def __init__(self, ports, drive, sim, m: meshing.Mesh, problem: equations.Problem, together=None):
         self.ports, self.problem, self.shares = ports, problem, _shares(ports, sim)
         self.driven = np.array([[float(p.name == n) for n in drive] for p in ports])
+        self.feeds = self.delays = None
+        if together is not None:               # one case, with the amplitude and the delay of every port
+            self.driven = self.driven.sum(axis=1, keepdims=True)
+            self.feeds, self.delays = (np.array([given.get(p.name, usual) for p in ports])
+                                       for given, usual in zip(together, (1.0, 0.0)))
         wave = np.array([isinstance(p, WavePort) for p in ports])
         self.guides, self.lumped = np.nonzero(wave)[0], np.nonzero(~wave)[0]
         self.sections = [problem.section(m.side(("guide", ports[n].name)), ports[n].axis)
@@ -444,7 +467,7 @@ class _Ports:
         the lumped ports and the amplitudes of the waves that leave the others, each ``(ports, cases)``."""
         problem, r = self.problem, self.resistances
         # the source is a current along the surface, so that the meshed part of a port has its part
-        sides = problem.sources(freq, self.flows, self.driven[self.lumped], r)
+        sides = problem.sources(freq, self.flows, np.conj(self.sources(freq))[self.lumped], r)
         if len(self.guides):
             which = [self.ports[n].mode_index for n in self.guides]
             modes = [problem.guided(freq, s, n) for s, n in zip(self.sections, which)]
@@ -462,8 +485,18 @@ class _Ports:
             found, leaving = problem.solve(freq, sides), np.empty((0, sides.shape[1]))
         return found, self.shares[self.lumped, None] * np.conj(self.flows.T @ found), leaving
 
-    def scattering(self, volts: np.ndarray, leaving: np.ndarray) -> np.ndarray:
-        """The S-parameters ``(frequencies, ports, cases)`` from voltages and amplitudes over frequency."""
+    def sources(self, freq: float) -> np.ndarray:
+        """What drives every port in every case, ``(ports, cases)``."""
+        if self.feeds is None:
+            return self.driven
+        return self.driven * (self.feeds * np.exp(-2j * np.pi * freq * self.delays))[:, None]
+
+    def scattering(self, volts: np.ndarray, leaving: np.ndarray, freqs) -> np.ndarray:
+        """The S-parameters ``(frequencies, ports, cases)`` from voltages and amplitudes over frequency. Of
+        ports that are driven together it is the part of each voltage that they send back, as large as that
+        of a driven port that nothing leaves."""
+        if self.feeds is not None:
+            return 2 * volts - np.array([self.sources(f) for f in freqs])
         out = np.empty((len(volts), *self.driven.shape), dtype=np.complex128)
         out[:, self.guides] = leaving
         out[:, self.lumped] = volts / np.sqrt(2 * self.resistances[:, None])
@@ -499,10 +532,11 @@ def _describe(m: meshing.Mesh, problem: equations.Problem) -> str:
             f"{len(problem.pattern.columns)}\n")
 
 
-def run(sim, ports=None, freqs=None, drive=None, *, order: int = 2, density: float = 1.0,
+def run(sim, ports=None, freqs=None, drive=None, *, feeds: dict | None = None, delays: dict | None = None,
+        sweep: float | None = None, progress=None, info: dict | None = None, order: int | None = None,
+        density: float | None = None,
         per_wavelength: float | None = None, edges: float = meshing.AT_EDGES, finest: float = 0.0,
-        sizes: dict | None = None, shell: float | None = None, max_elements: float = 3e6,
-        sweep: float = 0.0, progress=None):
+        sizes: dict | None = None, shell: float | None = None, max_elements: float | None = None):
     """Solve a simulation with finite elements, one frequency after the other.
 
     The structures, media, walls, symmetries, plane waves, ports and monitors are those of the
@@ -524,9 +558,11 @@ def run(sim, ports=None, freqs=None, drive=None, *, order: int = 2, density: flo
 
     Args:
         sim: An :class:`openem.em.Simulation`, a description (a dict of :mod:`openem.spec`) or what
-            :func:`openem.spec.build` made of one. The last two bring their own ports, frequencies and
-            driven ports.
-        ports: :class:`openem.rf.LumpedPort` objects, each a flat rectangle between two conductors,
+            :func:`openem.spec.build` made of one. The last two bring their own ports, frequencies, driven
+            ports and, with ``"solver": "fem"``, orders and sizes of the elements; what is given here as
+            well goes before it.
+        ports: :class:`openem.rf.LumpedPort` objects, each a flat rectangle between two conductors (or a
+            line, which is solved as a strip a quarter of its length wide, or less on narrow conductors),
             :class:`openem.rf.WavePort` and :class:`openem.fem.CoaxialPort` objects. The guide of a wave
             port goes on behind it: nothing drawn there, over the size of the port, plays a part. Between two
             periodic sides, a lumped port over the whole end of the domain with the impedance 376.73 ohm x
@@ -534,14 +570,18 @@ def run(sim, ports=None, freqs=None, drive=None, *, order: int = 2, density: flo
         freqs: Frequencies in Hz. The ones of the monitors are always solved. Each costs a solution; see
             ``sweep``.
         drive: Names of the ports to drive; all by default.
-        order: Order of the elements, 1 to 3.
-        density: Divides the size of all elements. Solve with 1 and, say, 1.4 to see how far a
-            result still moves.
-        per_wavelength, edges, finest, sizes, shell, max_elements: See :func:`openem.fem.mesh.make`.
+        feeds, delays: With one of them the driven ports, lumped ones, are driven at the same time, as
+            :func:`openem.rf.solve_together` does it, and the result is an :class:`openem.rf.ActiveData`.
         sweep: With ports: solve only at as many of ``freqs`` as it takes until two more solutions move no
             S-parameter at any of them by more than this, and draw the curve through those
-            (:func:`openem.rf.between`). 1e-3 takes eight to fifteen for most bands. 0 solves at all.
+            (:func:`openem.rf.between`). 1e-3 takes eight to fifteen for most bands. 0, the default, solves
+            at all.
         progress: Called as ``progress(number, freq)`` before each solution. What it raises ends the run.
+        info: Is filled with the numbers of ``cells`` (tetrahedra), ``unknowns`` and ``solutions``.
+        order: Order of the elements, 1 to 3; 2 by default.
+        density: Divides the size of all elements. Solve with 1, the default, and, say, 1.4 to see how
+            far a result still moves.
+        per_wavelength, edges, finest, sizes, shell, max_elements: See :func:`openem.fem.mesh.make`.
 
     Returns:
         With ports an :class:`openem.rf.PortData`, whose ``sim_data`` holds the fields of each driven
@@ -549,13 +589,22 @@ def run(sim, ports=None, freqs=None, drive=None, *, order: int = 2, density: flo
         :class:`openem.em.SimulationData`.
     """
     from openem import spec
+    chosen = dict(order=2, density=1.0, sizes=None, max_elements=3e6, sweep=0.0)
     if isinstance(sim, dict):
         sim = spec.build(sim)
     if isinstance(sim, spec.Built):
+        if "resonances" in sim.spec:
+            raise ValueError('a description that asks for "resonances" is one for openem.fem.modes')
+        if drive is None and not (feeds or delays):
+            drive, feeds, delays = sim.drive or None, sim.feeds.get("feeds"), sim.feeds.get("delays")
         ports = sim.ports if ports is None else ports
-        drive = (sim.drive or None) if drive is None else drive
         freqs = sim.freqs if freqs is None else freqs
+        chosen.update(sim.fem)
         sim = sim.sim
+    order, density, sizes, max_elements, sweep = (
+        chosen[name] if value is None else value for name, value in (
+            ("order", order), ("density", density), ("sizes", sizes), ("max_elements", max_elements),
+            ("sweep", sweep)))
     sim, ports = _own(sim), list(ports or [])
     asked = np.unique(np.atleast_1d(np.asarray([] if freqs is None else freqs, dtype=np.float64)))
     shown = np.unique(np.concatenate([np.empty(0), *(np.asarray(m.freqs, float) for m in sim.monitors
@@ -574,7 +623,11 @@ def run(sim, ports=None, freqs=None, drive=None, *, order: int = 2, density: flo
     if unknown:
         raise ValueError(f"drive names {sorted(unknown)}, which are no ports")
     drive = [p.name for p in ports if p.name in drive]
-    sim = _with_grid(sim, every_one)
+    together = feeds is not None or delays is not None
+    if together and any(isinstance(p, WavePort) for p in ports):
+        raise NotImplementedError("only lumped ports are driven at the same time: drive wave ports one by "
+                                  "one, and add the results")
+    sim, ports = _with_widths(_with_grid(sim, every_one), ports)
     wave = None if ports else _wave(sim, every_one)
     samples = _Samples(sim)
     plans = _plans(sim, samples, every_one)
@@ -588,7 +641,7 @@ def run(sim, ports=None, freqs=None, drive=None, *, order: int = 2, density: flo
     fields_of = _Fields(sim, m, samples, problem)
     text, answers, fields = _describe(m, problem), {}, {}
     if wave is None:
-        solve_ports = _Ports(ports, drive, sim, m, problem)
+        solve_ports = _Ports(ports, drive, sim, m, problem, (feeds or {}, delays or {}) if together else None)
     else:
         centre = np.array(m.centre)
         every = np.concatenate(samples.lists) if samples.lists else np.empty((0, 3))
@@ -607,7 +660,7 @@ def run(sim, ports=None, freqs=None, drive=None, *, order: int = 2, density: flo
         else:
             strength = wave.strength[f]
             incident = equations.PlaneWave(wave.direction, wave.polarization * strength * m.unit, wave.index)
-            around = (_permittivity(sim.medium), lambda f: 1.0)
+            around = (_permittivity(sim.medium, sim), lambda f: 1.0)
             values = fields_of(problem.scattered(f, [incident], around), f)
             values[0, inner] += wave.fields(every[inner], centre, f)
             answers[f], fields[f] = None, values
@@ -631,7 +684,11 @@ def run(sim, ports=None, freqs=None, drive=None, *, order: int = 2, density: flo
     else:
         for f in every_one:
             solve_at(float(f))
-    return data_of(0) if wave is not None else _port_data(solve_ports, drive, asked, answers, data_of)
+    if info is not None:
+        info.update(cells=len(m.cells), unknowns=problem.size, solutions=len(answers))
+    if wave is not None:
+        return data_of(0)
+    return (_active_data if together else _port_data)(solve_ports, drive, asked, answers, data_of)
 
 
 def _curves(answers: dict, freqs) -> list[np.ndarray]:
@@ -656,7 +713,7 @@ def _sweep(solve_at, answers: dict, solved_ports: _Ports, freqs, tolerance: floa
     solve(np.unique(np.linspace(0, len(freqs) - 1, FIRST).round().astype(int)))
     last, quiet, moved = None, 0, math.inf
     while True:
-        now = solved_ports.scattering(*_curves(answers, freqs))
+        now = solved_ports.scattering(*_curves(answers, freqs), freqs)
         left = np.nonzero(~np.isin(freqs, list(answers)))[0]
         if last is not None:
             change = np.abs(now - last).max(axis=(1, 2))
@@ -681,7 +738,7 @@ def _port_data(solved_ports: _Ports, drive, freqs, answers: dict, data_of):
     names, r = [p.name for p in ports], solved_ports.resistances[:, None]
     volts, leaving = _curves(answers, freqs)
     s = np.full((len(freqs), len(ports), len(ports)), np.nan, dtype=np.complex128)
-    s[:, :, [names.index(name) for name in drive]] = solved_ports.scattering(volts, leaving)
+    s[:, :, [names.index(name) for name in drive]] = solved_ports.scattering(volts, leaving, freqs)
     out = rf.PortData(ports=ports, freqs=np.asarray(freqs), s=s, line={
         name: _curves({f: (np.array([[z]]), np.empty((0, 1))) for f, z in values.items()}, freqs)[0].ravel()
         for name, values in solved_ports.lines.items() if values})
@@ -701,33 +758,127 @@ def _port_data(solved_ports: _Ports, drive, freqs, answers: dict, data_of):
     return out
 
 
+def _active_data(solved_ports: _Ports, drive, freqs, answers: dict, data_of):
+    """Ports that are driven together, as :func:`openem.rf.solve_together` gives them."""
+    from openem import rf
+    volts, _ = _curves(answers, freqs)
+    source = np.array([solved_ports.sources(f)[:, 0] for f in freqs]).T
+    volts, names = volts[:, :, 0].T, [p.name for p in solved_ports.ports]
+    reference = source[names.index(drive[0])]
+    reflection = np.full(volts.shape, np.nan, dtype=np.complex128)
+    rows = [names.index(name) for name in drive]
+    reflection[rows] = 2 * volts[rows] / source[rows] - 1
+    return rf.ActiveData(
+        ports=solved_ports.ports, freqs=np.asarray(freqs), driven=drive, reflection=reflection,
+        source=source / reference, v=volts / reference,
+        i=(source - volts) / solved_ports.resistances[:, None] / reference,
+        voltage_time=(np.empty(0), np.empty((len(names), 0))), decayed=True, truncation=0.0,
+        sim_data=data_of(0))
+
+
 @dataclass
 class Modes:
-    """Resonances, by their distance from the frequency asked for.
+    """Resonances, by their distance from the frequency asked for, or from the low to the high end of a band.
 
     Attributes:
         freqs: Real frequencies in Hz.
         q: Quality factors, ``inf`` without any loss.
-        data: For each of them the data of the monitors of the simulation, whatever their frequencies,
-            with the largest sampled electric field at 1 V/um.
+        data: For each of them the data of the monitors of the simulation, at its frequency instead of
+            theirs, with the largest sampled electric field at 1 V/um.
+        strength: In a band: how strongly each of them still rings at a few places after a short pulse has
+            struck the structure there, as a part of the strongest.
         log: The size of the mesh and of the matrix.
     """
 
     freqs: np.ndarray
     q: np.ndarray
     data: list = field(default_factory=list)
+    strength: np.ndarray | None = None
     log: str = ""
 
 
-def modes(sim, near: float, count: int = 1, *, order: int = 2, density: float = 1.0,
+#: There may be fewer resonances than this in an octave of a band.
+IN_A_BAND = 512
+#: The least quality factor of a resonance in a band. One below it is over within a period or two, as those of
+#: the layers that absorb are for the most part, and its frequency means little.
+LEAST_Q = 3
+#: Resonances nearer to each other than this part of their frequency are looked for together.
+CLOSE = 0.01
+#: The layers that absorb have resonances as well. Calculated for the frequency of one of them they are other
+#: layers, and its field is another one, while the field of a structure stays. Of two fields without anything
+#: in common no more than one has a cosine above this with a third.
+SAME = math.sqrt(0.5)
+
+
+def _in_band(problem: equations.Problem, low: float, high: float) -> tuple:
+    """What :meth:`openem.fem.problem.Problem.resonances` gives for all resonances from low to high with the
+    least quality factor or more: searched octave by octave, so that what it finds is always nearer than the
+    gradients at zero."""
+    found, unknowns = [], []
+    while low < high:
+        end = min(2 * low, high)
+        middle = math.sqrt((low ** 2 + end ** 2) / 2)            # the nearest ones are so by the squares
+        reach = math.hypot((end ** 2 - low ** 2) / 2, end ** 2 / LEAST_Q)
+        f, x = problem.resonances(middle, IN_A_BAND, reach)
+        if len(f) == IN_A_BAND:
+            raise ValueError(f"there are more than {IN_A_BAND} resonances between {low:.6g} and {end:.6g} "
+                             "Hz: give a narrower band")
+        if end < high:                     # the next one starts between two resonances, not at one
+            before, after = f.real[f.real <= end], f.real[f.real > end]
+            end = (max([low, *before]) + min([math.sqrt(middle ** 2 + reach), *after])) / 2
+        order = np.argsort(f.real)
+        order = order[(f.real[order] >= low) & (f.real[order] <= end)
+                      & (f.real[order] >= -2 * LEAST_Q * f.imag[order])]
+        found.append(f[order])
+        unknowns.append(x[:, order])
+        low = end
+    return np.concatenate(found), np.hstack(unknowns)
+
+
+def _followed(problem: equations.Problem, freq: complex, field: np.ndarray, others: int,
+              least: float) -> tuple:
+    """A resonance with its media and layers taken at its own frequency: ``(frequency, field, same)``, where
+    ``same`` is the cosine between the field and that before. So many others lie near it. Of resonances at one
+    frequency any sum is one as well: taken is the sum next to the field before, so that two stay two. Once
+    ``same`` is below ``least`` the search ends."""
+    first = field = field / np.linalg.norm(field)
+    for _ in range(8):
+        near, fields = problem.resonances(freq.real, min(others + 2, problem.size - 2))
+        alike = np.abs(fields.conj().T @ field)[:, 0] / np.linalg.norm(fields, axis=0)
+        found = near[np.argmax(alike)]
+        fields = fields[:, np.abs(near - found) < 1e-6 * abs(found)]
+        field = fields @ np.linalg.lstsq(fields, field, rcond=None)[0]
+        field, moved, freq = field / np.linalg.norm(field), abs(found / freq - 1), found
+        same = abs(np.vdot(first, field))
+        if moved < 1e-7 or same < least:
+            break
+    return freq, field, same
+
+
+def _strengths(found, electric, band) -> np.ndarray:
+    """How strongly the resonances ring after the pulse of :func:`openem.resonance.ring`, from their fields
+    ``(resonances, places, 3)``."""
+    from openem.resonance import kicks, strike
+    if not len(found):
+        return np.zeros(0)
+    middle, width, after = strike(band)
+    # a current excites a resonance by its field there, over the integral of eps E . E, which is one
+    excited = np.einsum("npa,pa->n", electric, kicks(electric.shape[1]))
+    rings = np.abs(excited) * np.abs(electric).max(axis=(1, 2)) * np.exp(
+        2 * np.pi * found.imag * after - ((found.real - middle) / width) ** 2 / 2)
+    return rings / rings.max()
+
+
+def modes(sim, near=None, count: int = 1, *, ports=None, at=None, weakest: float = 1e-4,
+          info: dict | None = None, order: int | None = None, density: float | None = None,
           per_wavelength: float | None = None, edges: float = meshing.AT_EDGES, sizes: dict | None = None,
-          shell: float | None = None, max_elements: float = 3e6) -> Modes:
-    """The ``count`` resonances of a structure nearest to the frequency ``near`` (Hz).
+          shell: float | None = None, max_elements: float | None = None) -> Modes:
+    """The resonances of a structure: the ``count`` nearest to a frequency, or all in a band.
 
     Losses in the media, in walls of a :class:`openem.em.LossyMetalMedium` and by radiation into
     absorbing sides count in the quality factor. What depends on the frequency is taken at each
     resonance: the problem is solved again there until it no longer moves. The monitors may be field
-    monitors only. For the other arguments see :func:`run`.
+    monitors only.
 
     Example::
 
@@ -739,37 +890,93 @@ def modes(sim, near: float, count: int = 1, *, order: int = 2, density: float = 
                         em.Structure(geometry=em.Sphere(radius=13.5e3), medium=em.Medium())])
         found = fem.modes(sim, near=9.7e9, count=3)
         found.freqs, found.q
+
+    Args:
+        sim: As for :func:`run`. A description brings its band, its ports and its ``"resonances"``.
+        near: A frequency in Hz, or the lowest and the highest one of a band.
+        count: How many, next to one frequency; of a band all with a quality factor of 3 or more are found.
+        ports: Lumped ports that load the structure with their impedances; none is driven.
+        at: In a band: places ``(n, 3)`` in um where the structure is struck and heard, by default a few
+            without symmetry (:func:`openem.resonance.places`).
+        weakest: In a band: what rings weaker there than this part of the strongest is left out. So is what
+            belongs to the layers that absorb, which shows in a field that changes with the layers.
+        info: Is filled with the numbers of ``cells`` (tetrahedra), ``unknowns`` and ``solutions``, which are
+            the resonances found.
+        order, density, per_wavelength, edges, sizes, shell, max_elements: See :func:`run`.
     """
-    sim = _with_grid(_own(sim), [near])
+    from openem import resonance, spec
+    chosen = dict(order=2, density=1.0, sizes=None, max_elements=3e6)
+    if isinstance(sim, dict):
+        sim = spec.build(sim)
+    if isinstance(sim, spec.Built):
+        near = (float(sim.freqs.min()), float(sim.freqs.max())) if near is None else near
+        ports = sim.ports if ports is None else ports
+        asked = sim.spec.get("resonances", {})
+        weakest = asked.get("weakest", weakest)
+        if at is None and asked.get("at", "auto") != "auto":
+            at = np.array(asked["at"]) * sim.scale
+        chosen.update((name, sim.fem[name]) for name in chosen if name in sim.fem)
+        sim = sim.sim
+    chosen.update((name, value) for name, value in (("order", order), ("density", density), ("sizes", sizes),
+                                                    ("max_elements", max_elements)) if value is not None)
+    if near is None:
+        raise ValueError("give near: a frequency in Hz, or the lowest and the highest one of a band")
+    band = None if np.ndim(near) == 0 else tuple(float(f) for f in near)
+    low, high = band or (float(near), float(near))
+    if band:
+        resonance.strike(band)                                   # refuses a band that is none
+    sim, ports = _with_grid(_own(sim), [high]), list(ports or [])
     if sim.sources:
         raise ValueError("resonances have no source: take the sources out of the simulation")
     if any(not isinstance(mon, FieldMonitor) for mon in sim.monitors):
         raise NotImplementedError("modes takes field monitors only")
+    if any(isinstance(p, WavePort) for p in ports):
+        raise NotImplementedError("modes takes lumped ports as loads, and no wave ports: end the guide with "
+                                  "an absorbing side")
+    sim, ports = _with_widths(sim, ports)
     samples = _Samples(sim)
-    plans = [(mon, _field_plan(sim, mon.updated_copy(freqs=[near]), samples)) for mon in sim.monitors]
-    points, signs = samples.folded()
-    m = meshing.make(sim, near, order=order, per_wavelength=per_wavelength, density=density, edges=edges,
-                     sizes=sizes, shell=shell, max_elements=max_elements)
-    problem = _problem(sim, m, (), order, [near, near])
+    plans = [(mon, _field_plan(sim, mon.updated_copy(freqs=[low]), samples)) for mon in sim.monitors]
+    heard = []
+    if band:
+        try:
+            at = resonance.places(sim) if at is None else np.atleast_2d(np.asarray(at, dtype=np.float64))
+        except ValueError as problem:
+            raise ValueError(f"{problem} (at)") from problem
+        heard = [samples.grid(*p[:, None])[0].start for p in at]
+    m = meshing.make(sim, (low, high), ports=ports, per_wavelength=per_wavelength, edges=edges, shell=shell,
+                     **chosen)
+    problem = _problem(sim, m, ports, chosen["order"], [low, high])
     fields_of = _Fields(sim, m, samples, problem)
-    found, unknowns = problem.resonances(near, count)
+    strength = None
+    if band:
+        found, unknowns = _in_band(problem, low, high)
+        strength = _strengths(found, fields_of(unknowns, low)[:, heard, :3], band)
+        keep = strength >= weakest
+        found, unknowns, strength = found[keep], unknowns[:, keep], strength[keep]
+    else:
+        found, unknowns = problem.resonances(low, count)
     changes = bool(problem.surfaces) or problem.layers is not None or not np.array_equal(
-        problem.tensors(0.9 * near), problem.tensors(1.1 * near))
-    out = Modes(freqs=np.zeros(count), q=np.zeros(count), log=_describe(m, problem))
+        problem.tensors(0.9 * low), problem.tensors(1.1 * high))
+    found, kept = list(found), []
     for n, freq in enumerate(found):
-        shown = unknowns[:, n:n + 1]
-        for _ in range(8 if changes else 0):
-            # the same mode is the one nearest to where it was; its neighbours are asked for too, so that
-            # two at the same frequency keep their order
-            again, others = problem.resonances(freq.real, min(count, 3))
-            pick = int(np.argmin(np.abs(again - freq)))
-            moved, freq, shown = abs(again[pick] / freq - 1), again[pick], others[:, pick:pick + 1]
-            if moved < 1e-7:
-                break
-        out.freqs[n] = freq.real
-        out.q[n] = -freq.real / (2 * freq.imag) if abs(freq.imag) > 1e-9 * freq.real else math.inf
-        values = fields_of(shown, freq.real)
+        if changes:
+            others = int(np.sum(np.abs(np.array(found) - freq) < CLOSE * abs(freq))) - 1
+            least = SAME if band else 0.0
+            found[n], unknowns[:, n:n + 1], same = _followed(problem, freq, unknowns[:, n:n + 1], others,
+                                                             least)
+            if same < least:
+                continue
+        kept.append(n)
+    freqs = np.array(found, dtype=np.complex128)[kept]
+    lossless = np.abs(freqs.imag) <= 1e-9 * freqs.real
+    out = Modes(freqs=freqs.real, strength=None if strength is None else strength[kept],
+                q=np.where(lossless, math.inf, -freqs.real / (2 * np.where(lossless, -1.0, freqs.imag))),
+                log=_describe(m, problem))
+    for n, freq in zip(kept, out.freqs):
+        values = fields_of(unknowns[:, n:n + 1], freq)
         values = values / max(np.abs(values[..., :3]).max(initial=0.0), 1e-300)
-        out.data.append(SimulationData(simulation=sim, data=tuple(plan(values) for _, plan in plans),
-                                       log=out.log))
+        out.data.append(SimulationData(simulation=sim, log=out.log, data=tuple(
+            plan(values, [freq]) for _, plan in plans)))
+    if info is not None:
+        info.update(cells=len(m.cells), unknowns=problem.size, solutions=len(kept))
     return out

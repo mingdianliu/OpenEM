@@ -14,6 +14,8 @@
 | Figures | 4 on the reference side, 4 on ours |
 | Largest pixel difference | 1.26% |
 
+Mode solves in this notebook run in Tidy3D's local client solver, on the permittivity that OpenEM computes.
+
 Machine-readable form of everything below: [`data/GroupDelayCalculation.json`](data/GroupDelayCalculation.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
 ## Figures

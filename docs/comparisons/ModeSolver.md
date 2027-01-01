@@ -16,6 +16,8 @@
 
 **How it was judged.** All printed numbers are equal. The figures were looked at side by side: mode profiles and amplitudes are the same. In cell 26 the line of the solver with averaged permittivity differs by about .0001 in the index. In cells 29 and 30 the lines carry the same values, and where two modes cross some have swapped labels: the installed client follows the modes from frequency to frequency where the archived run sorted them at each one.
 
+Mode solves in this notebook run in Tidy3D's local client solver, on the permittivity that OpenEM computes.
+
 Machine-readable form of everything below: [`data/ModeSolver.json`](data/ModeSolver.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
 ## Numbers

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Mingdian Liu
 """Wave ports (openem.waveports): what is known in closed form of guides and cables."""
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -259,6 +261,46 @@ def test_the_box_of_a_far_field_and_what_leaves_it():
     plate["center"][2], plate["size"][2] = -20, 100
     with pytest.raises(spec.SpecError, match="Only the guide of a wave port may leave"):
         spec.build(given)
+
+
+def test_a_plate_between_closed_ports():
+    """Ports whose guide ends at them give the same S-parameters, with the phase at their own planes."""
+    plate = em.Structure(geometry=em.Box(size=(em.inf, em.inf, 5715.0)), medium=em.Medium(permittivity=2.5))
+    ports = [replace(p, closed=True) for p in _two()]
+    sim = _guide([plate], cells=24)
+    assert [a.direction for a in rf.attach(sim, ports, freqs=FREQS).internal_absorbers] == ["-", "+"]
+    data = rf.solve(sim, ports, FREQS, verbose=False)
+    for name, exact in zip(("in", "out"), _slab(FREQS, 2.5, 5715.0, 18000.0)):
+        s = data.s_param(name, "in")
+        assert np.max(np.abs(np.abs(s) - np.abs(exact))) < 0.02
+        assert np.max(np.abs(s - exact)) < 0.08
+    with pytest.raises(ValueError, match="more than 6 cells of its guide"):
+        rf.attach(sim, [replace(ports[0], center=(0, 0, 26500.0))], freqs=FREQS)
+
+
+def test_an_antenna_on_a_closed_port():
+    """An open end of a guide in open space that is fed from inside the model: the same reflection as from a
+    guide that goes on, and everything it does not send back is radiated, through a box without openings."""
+    from openem import farfield
+    given = _open_end()
+    there = rf.solve(*_run(spec.build(given)), verbose=False).s_param("in", "in")
+    given["ports"][0]["closed"] = True
+    built = spec.build(given)
+    (record,) = built.far_fields
+    assert len(record["faces"]) == 6 and not record["guides"] and record["low"][2] < -12e3
+    data = rf.solve(*_run(built), verbose=False)
+    s11, available = data.s_param("in", "in"), np.interp(10e9, data.freqs, data.power_available("in"))
+    assert np.max(np.abs(np.abs(s11) - np.abs(there))) < 0.02 and np.max(np.abs(s11 - there)) < 0.05
+    (pattern,) = farfield.from_data(data.sim_data["in"], record)
+    lost = np.interp(10e9, data.freqs, np.abs(s11)) ** 2
+    assert pattern.radiated_power / available == pytest.approx(1 - lost, abs=0.02)
+    given["ports"][0]["closed"] = "yes"
+    with pytest.raises(spec.SpecError, match="closed is true or false"):
+        spec.build(given)
+
+
+def _run(built):
+    return built.sim, built.ports, built.freqs
 
 
 def _prism(outline, z):

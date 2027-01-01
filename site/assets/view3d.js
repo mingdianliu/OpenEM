@@ -668,7 +668,7 @@ export class View3D {
     gl.disable(gl.CULL_FACE); gl.disable(gl.POLYGON_OFFSET_FILL);
 
     // the mesh lines: on the cut when the model is open, else on the three far sides of the domain
-    if (this.grid) {
+    if (this.grid && !this.pv.report.solver) {       // finite elements have no lines
       if (this.cut) { this.useLines(this.buf.cut, m); this.line(this.cutGrid, clip, dim.dpr); }
       else {
         this.useLines(this.buf.model, m);

@@ -458,6 +458,9 @@ def _one_way_table(sc: Scene, d: Dims) -> dict | None:
         **{name: cp.asarray(getattr(t, name).astype(np.int32)) for name in ("comp", "h_comp", "axis")},
         **{name: _f32(getattr(t, name)) for name in ("k", "pole", "h_factor")},
         **{name: cp.zeros(n, cp.float32) for name in ("old", "old_front", "q", "q_before")},
+        # without terms the kernel does not touch these, but an array of no length has no address
+        "m": np.int32(t.terms.shape[1]), "terms": _f32(t.terms) if t.terms.size else cp.zeros(1, cp.float32),
+        **{name: cp.zeros(max(t.terms.shape[1], 1) * n, cp.float32) for name in ("more", "more_before")},
         "ends": [np.int32(a) for a in np.unique(t.axis[t.h_factor != 0])],
         "passes": [(np.int32(a), np.int32(b - a), grid_1d(b - a))
                    for a, b in ((0, t.n_first), (t.n_first, n)) if b > a],

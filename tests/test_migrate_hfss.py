@@ -470,3 +470,60 @@ def test_from_the_command_line(tmp_path, capsys):
     out = tmp_path / "out.json"
     assert main([str(path), "--material", "glass=5.5,0.001", "-o", str(out)]) == 0
     assert json.loads(out.read_text())["materials"] == {"glass": {"permittivity": 5.5, "loss_tangent": 0.001}}
+
+
+# -- layouts ------------------------------------------------------------------------------------------
+
+LAYOUT = '''
+import pyedb
+edb = pyedb.Edb(edbpath="board.aedb", version="2027.1")
+edb.materials.add_conductor_material(name="foil", conductivity=5e7)
+edb.materials.add_dielectric_material(name="core", permittivity=3.5, dielectric_loss_tangent=0.002)
+edb.stackup.add_layer_top(name="TOP", layer_type="signal", thickness="20um", material="foil")
+edb.stackup.add_layer_below(name="CORE", base_layer_name="TOP", layer_type="dielectric", thickness="0.5mm",
+                            material="core")
+edb.stackup.add_layer_below(name="GND", base_layer_name="CORE", thickness="35um", material="copper")
+edb.modeler.create_polygon([[-4e-3, -1e-3], [4e-3, -1e-3], [4e-3, 1e-3], [-4e-3, 1e-3]], layer_name="TOP",
+                           net_name="line")
+edb.modeler.create_rectangle("GND", "GND", lower_left_point=["-6mm", "-5mm"],
+                             upper_right_point=["6mm", "5mm"])
+up = edb.excitation_manager.create_point_terminal(x=-3e-3, y=0, layer="TOP", net="line")
+down = edb.excitation_manager.create_point_terminal(x=-3e-3, y=0, layer="GND", net="GND")
+up.reference_terminal = down
+edb.save()
+edb.close()
+'''
+PUT_IN = '''hfss.modeler.insert_layout_component("board.aedb")
+hfss.modeler.create_air_region(5, 5, 5, 5, 5, 5, is_percentage=False)
+hfss.assign_radiation_boundary_to_objects("Region")'''
+
+
+def test_a_layout_in_a_design(tmp_path):
+    out = read(tmp_path, LAYOUT, PUT_IN)
+    d = out.description
+    by = {o["name"]: o for o in d["objects"]}
+    assert np.allclose(by["CORE_1"]["size"], [12, 10, 0.5])
+    assert np.allclose(by["CORE_1"]["center"], [0, 0, 0.285])
+    sheets = {o["material"]: o for o in d["objects"] if o["name"] != "CORE_1"}
+    assert np.allclose(sheets["foil"]["center"], [0, 0, 0.535])
+    assert np.allclose(sheets["foil"]["size"], [8, 2, 0])
+    assert np.allclose(sheets["copper"]["center"], [0, 0, 0.035])
+    assert d["materials"]["foil"] == {"conductivity": 5e7, "thickness": 0.02}
+    assert d["materials"]["core"] == {"permittivity": 3.5, "loss_tangent": 0.002}
+    (port,) = d["ports"]
+    assert np.allclose(port["center"], [-3, 0, 0.285]) and np.allclose(port["size"], [0, 0, 0.5])
+    assert port["voltage_axis"] == "z"
+    assert "the boards end where" in str(out.report) and "as thin as the cells" in str(out.report)
+
+
+@pytest.mark.parametrize("old, new, why", (
+    ('layer="TOP", net="line")', 'layer="CORE", net="line")', "no layer of metal 'CORE'"),
+    ("[[-4e-3, -1e-3], [4e-3, -1e-3], [4e-3, 1e-3], [-4e-3, 1e-3]]",
+     "[[1e-3, 0], [4e-3, -1e-3], [4e-3, 1e-3]]", "lies on no conductor"),
+    ("edb.save()", 'edb.padstacks.create("via")', "layout.padstacks is not known"),
+    ('thickness="20um", material="foil")', 'thickness="20um")', "the script does not say"),
+    ('name="foil", conductivity=5e7', 'name="foil", conductivity=5e7, roughness=1', "its argument roughness"),
+    ("edb.close()", "pyedb.Edb()", "one of several layouts")))
+def test_what_a_layout_may_not_hold(tmp_path, old, new, why):
+    assert LAYOUT.count(old) == 1
+    assert why in refused(tmp_path, LAYOUT.replace(old, new), PUT_IN)

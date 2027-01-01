@@ -156,14 +156,6 @@ class Space:
         corners = np.asarray(triangles, dtype=np.int64)[:, :3]
         return np.hstack([self._potentials(corners, edges, faces[:, None]), out])
 
-    def add_potentials(self, triangles: np.ndarray, integrals: np.ndarray) -> None:
-        """Complete the integrals ``(unknowns, n)`` of something times the edge functions on triangles with
-        those of the gradients, which are sums of these functions."""
-        if not self.kind.potentials:
-            return
-        edge, node, weight = gradients(self.on_triangles(triangles), self.order)
-        np.add.at(integrals, node, weight[:, None] * integrals[edge])
-
     def split(self, fixed: np.ndarray, conductors: np.ndarray) -> np.ndarray:
         """The equation of every unknown, -1 for none, in a space with potentials.
 

@@ -886,6 +886,17 @@ def test_from_a_sentence_to_results(tmp_path):
     assert app.handle("POST", f"/api/projects/{pid}/example", {"name": "unknown"})[0] == 400
     code, out = app.handle("POST", f"/api/projects/{pid}/example", {"name": "line_fed_patch"})
     assert code == 200 and out["description"] == patch() and out["preview"]["warnings"] == []
+    # the same model for finite elements and back: what only the cells of FDTD have waits beside it
+    cells = sorted(f"mesh.{key}" for key in set(patch()["mesh"]) & set(sp.OF_CELLS["mesh"]))
+    code, out = app.handle("POST", f"/api/projects/{pid}/solver", {"solver": "fem"})
+    assert code == 200 and out["preview"]["report"]["solver"] == "fem"
+    assert sorted(out["left_out"]) == cells and not set(out["description"]["mesh"]) & set(sp.OF_CELLS["mesh"])
+    # its page cuts the model at the patch, a sheet that no line of an even grid would meet
+    sheet = next(o for o in out["preview"]["objects"] if o["lo"][2] == o["hi"][2])
+    assert sheet["lo"][2] in out["preview"]["lines"]["z"]
+    code, out = app.handle("POST", f"/api/projects/{pid}/solver", {"solver": "fdtd"})
+    assert out["description"] == patch() and out["left_out"] == []
+    assert app.handle("POST", f"/api/projects/{pid}/solver", {"solver": "mom"})[0] == 400
 
     # run, wait, read the results, ask about them
     code, out = app.handle("POST", f"/api/projects/{pid}/runs")

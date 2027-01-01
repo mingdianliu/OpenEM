@@ -27,6 +27,19 @@ def _sim(size, structures=(), **more):
     return em.Simulation(size=size, structures=structures, run_time=1e-12, **more)
 
 
+def _missed(order: int, steps: float) -> tuple[float, float]:
+    """What theory expects of elements with so many of them to a wavelength: the relative error of a
+    resonance, and that of a field.
+
+    One element as long as h changes the phase of a wave by [p! / (2p)!]^2 (kh)^2p / (4p + 2) of it
+    (M. Ainsworth, SIAM J. Numer. Anal. 42, 553 (2004)); over edges of all directions the mean is this by
+    2p + 1. The field is a polynomial of degree p - 1 along an edge, which misses a wave by
+    (kh / 2)^p / (p! 2^(p - 1)) at the worst point (Chebyshev) and by 1 / sqrt(2) of it on average."""
+    p, kh = order, 2 * math.pi / steps
+    return ((math.factorial(p) / math.factorial(2 * p)) ** 2 * kh ** (2 * p) / (4 * p + 2) / (2 * p + 1),
+            (kh / 2) ** p / (math.factorial(p) * 2 ** (p - 1)) / math.sqrt(2))
+
+
 def _gmsh():
     try:
         return mesh.library()
@@ -145,6 +158,7 @@ def _made(ports, drive):
     """What becomes of the answers of lumped ports, without a mesh."""
     out = object.__new__(solve._Ports)
     out.ports, out.guides, out.lumped, out.lines = ports, np.empty(0, dtype=int), np.arange(len(ports)), {}
+    out.feeds = None
     out.resistances = np.array([p.impedance for p in ports])
     out.driven = np.array([[float(p.name == n) for n in drive] for p in ports])
     return out
@@ -326,6 +340,20 @@ def test_a_port_must_span_a_gap():
             _solid(structures, ports=ports, freq=em.C_0 / 8)
 
 
+def test_a_line_gets_a_width():
+    """A port drawn as a line is a strip along the wider one of its conductors, and no wider than they are."""
+    structures, (port,) = _line(size=(0, 0, 1))
+    sim = _sim((8, 8, 4), structures)
+    assert mesh.with_width(port, sim).size == (0, 0.25, 1)
+    pin = em.Cylinder(radius=0.07, length=0.5, center=(2, 0, 0.25), axis=2)
+    low = em.Structure(geometry=em.Box(size=(1, 1, 1), center=(2, 0, -1.5)), medium=em.PEC)
+    sim = _sim((8, 8, 4), [low, em.Structure(geometry=pin, medium=em.PEC)])
+    at = dict(center=(2, 0, -0.5), size=(0, 0, 1), voltage_axis=2)
+    assert mesh.with_width(LumpedPort("in", **at), sim).size == (0.125, 0, 1)
+    assert mesh.with_width(em.LumpedResistor(name="r", resistance=5, **at), sim).size == (0.125, 0, 1)
+    assert mesh.with_width(replace(port, size=(0, 1, 1)), sim).size == (0, 1, 1)
+
+
 def test_a_turned_port():
     """The port at the end of a line that runs at 30 degrees to the grid."""
     _gmsh()
@@ -421,11 +449,38 @@ def test_a_cavity_with_lossy_walls():
     rs = math.sqrt(k * em.ETA_0 / (2 * 5.8e7))
     q = (k * a * d) ** 3 * b * em.ETA_0 / (2 * math.pi ** 2 * rs) / (
         2 * a ** 3 * b + 2 * b * d ** 3 + a ** 3 * d + a * d ** 3)
-    got = fem.modes(sim, near=f, order=3, density=2)
-    assert got.freqs[0] == pytest.approx(f * (1 - 0.5 / q), rel=3e-6)
-    assert got.q[0] == pytest.approx(q, rel=3e-4)
+    got = fem.modes(sim, near=f, order=3, density=1.5)
+    # the power lost goes with the square of the field on the walls, and is off by the square of its error
+    resonance, field = _missed(3, 1.5 * mesh.PER_WAVELENGTH[3])        # 5e-6 and 1e-2
+    assert got.freqs[0] == pytest.approx(f * (1 - 0.5 / q), rel=resonance)
+    assert got.q[0] == pytest.approx(q, rel=field ** 2)
     middle = got.data[0]["middle"]
     assert abs(middle.Ey.values).max() > 0.9 > 0.1 > abs(middle.Ex.values).max()
+
+
+def test_the_resonance_of_a_ball_in_the_open():
+    """The magnetic dipole of a ball with a refractive index of 6, which loses energy by radiation alone; the
+    planes of symmetry leave the one along z of its three directions. Inside, the field goes with the first
+    solution of Bessel's equation, psi, and outside with the other, xi. They meet where psi(6x) xi'(x) =
+    6 xi(x) psi'(6x) with x = k a (C. F. Bohren and D. R. Huffman, "Absorption and Scattering of Light by
+    Small Particles", section 4.3). The layers that absorb have resonances there as well, which must not
+    appear."""
+    _gmsh()
+    x = 0.5120396315708651 - 0.005930695002766813j
+    inside = 6 * x
+    psi, slope = np.sin(inside) / inside - np.cos(inside), (
+        np.cos(inside) / inside - np.sin(inside) / inside ** 2 + np.sin(inside))
+    xi, falls = -np.exp(1j * x) * (1 + 1j / x), np.exp(1j * x) * (1j / x ** 2 - 1j * (1 + 1j / x))
+    assert abs(psi * falls - 6 * xi * slope) < 1e-12 * abs(psi * falls)
+    unit = em.C_0 / (2 * math.pi)
+    sim = _sim((5, 5, 5), [em.Structure(geometry=em.Sphere(radius=1), medium=em.Medium(permittivity=36))],
+               symmetry=(-1, -1, 1), boundary_spec=em.BoundarySpec.all_sides(em.PML()))
+    found = fem.modes(sim, near=(0.46 * unit, 0.58 * unit))
+    # the frequency follows from the energy, and is off by the square of the error of the field: 2.3e-3; so is
+    # the energy that leaves, and with it the quality factor by twice as much
+    missed = _missed(2, mesh.PER_WAVELENGTH[2])[1] ** 2
+    assert found.freqs / unit == pytest.approx([x.real], rel=missed)
+    assert found.q == pytest.approx([-x.real / 2 / x.imag], rel=2 * missed)
 
 
 def test_a_line_between_two_ports():
@@ -509,6 +564,49 @@ def test_a_coaxial_line_from_a_wave_port_to_a_ring_port():
         assert got.line["wave"][0] == pytest.approx(zc, rel=1e-3) and "ring" not in got.line
 
 
+@pytest.mark.parametrize("height, limit, gain", [(0, 2e-2, 2), (2e3, 2e-3, 5)], ids=["sheet", "square"])
+def test_the_field_at_a_sharp_edge(height, limit, gain, monkeypatch):
+    """The impedance of a strip without thickness between two plates and of a square bar in a square tube,
+    both known from conformal maps.
+
+    Polynomials of any order miss the energy near the edge by a part that falls only with the first power of
+    the element size at a sheet, and with the power 4/3 at a right angle. Elements whose middle nodes are
+    drawn to the edge have the root of the distance among their functions, and all that is left at a sheet is
+    how the field turns around the edge."""
+    from scipy.special import ellipk
+    _gmsh()
+    width, gap, wide = (2e3, 4e3, 4e3) if height else (4e3, 4e3, 16e3)
+    way = math.tanh(math.pi * width / 2 / gap) ** 2
+    exact = em.ETA_0 / (10.2341 if height else 4 * ellipk(way) / ellipk(1 - way))
+    sides = em.BoundarySpec(x=em.Boundary.pec() if height else em.Boundary.pmc(), y=em.Boundary.pec(),
+                            z=em.Boundary.pml())
+    bar = em.Structure(geometry=em.Box(size=(width, height, em.inf)), medium=em.PEC)
+    off = []
+    for _ in range(2):
+        got = fem.run(_sim((wide, gap, 2e3), [bar], boundary_spec=sides),
+                      [WavePort("in", (0, 0, -1e3), (wide, gap, 0))], [2e9])
+        off.append(abs(got.line["in"][0] / exact - 1))
+        monkeypatch.setattr(mesh, "drawn_to", lambda nodes, cells, sharp: nodes)
+    assert off[0] < limit and off[0] < off[1] / gain
+
+
+def test_what_a_disc_scatters():
+    """A disc without thickness and much smaller than the wave, by the series of C. J. Bouwkamp (Philips Res.
+    Rep. 5, 401 (1950)). Nearly all of its field is at the rim. The matched layers, a tenth of a wavelength
+    away, leave about a percent."""
+    _gmsh()
+    radius, ka = 0.25, 0.3
+    freq = em.C_0 * ka / (2 * math.pi * radius)
+    source = em.TFSF(size=(1, 1, 1), injection_axis=2, direction="+",
+                     source_time=em.GaussianPulse(freq0=freq, fwidth=freq / 5))
+    got = fem.run(_sim((1.6, 1.6, 1.6), [em.Structure(geometry=em.Cylinder(radius=radius, length=0, axis=2),
+                                                      medium=em.PEC)], sources=[source], symmetry=(-1, 1, 0),
+                       boundary_spec=em.BoundarySpec.all_sides(em.PML()),
+                       monitors=[em.FluxMonitor(size=(1.3, 1.3, 1.3), freqs=[freq], name="scattered")]))
+    exact = 128 / (27 * math.pi) * radius ** 2 * ka ** 4 * (1 + 22 / 25 * ka ** 2 + 7312 / 18375 * ka ** 4)
+    assert float(got["scattered"].flux[0]) == pytest.approx(exact, rel=0.03)
+
+
 def test_lumped_elements_across_a_line():
     """A resistor and a series of a resistor and a capacitor across the middle of two plates."""
     _gmsh()
@@ -540,7 +638,7 @@ def test_a_sphere_in_a_plane_wave(medium, eps, symmetry, recwarn):
                symmetry=symmetry, boundary_spec=em.BoundarySpec.all_sides(em.PML()), monitors=[
                    em.FieldMonitor(size=(2.9, 0, 2.9), freqs=[freq], name="near"),
                    em.FluxMonitor(size=(3.6, 3.6, 3.6), freqs=[freq], name="scattered")])
-    data = fem.run(sim, order=3, density=1.3)
+    data = fem.run(sim, order=3)
     near = data["near"]
     coords = near.Ex.coords
     points = np.stack(np.meshgrid(*(coords[c].values for c in "xyz"), indexing="ij"), axis=-1).reshape(-1, 3)
@@ -551,9 +649,10 @@ def test_a_sphere_in_a_plane_wave(medium, eps, symmetry, recwarn):
     electric, curl = sphere(points[use], k, radius, eps)
     exact = np.concatenate([electric, curl / (1j * k * em.ETA_0)], axis=1)
     amplitude = math.sqrt(2 * em.ETA_0)                  # 1 W/um^2, without a phase where the box begins
+    limit = _missed(3, mesh.PER_WAVELENGTH[3])[1]        # 0.034
     for part in (slice(0, 3), slice(3, 6)):
         a, b = got[:, part], exact[:, part] * amplitude * np.exp(1.5j * k)
-        assert np.linalg.norm(a - b) < 0.02 * np.linalg.norm(b)
+        assert np.linalg.norm(a - b) < limit * np.linalg.norm(b)
     assert not [w for w in recwarn if "no element" in str(w.message)]
     # scattered power from the series: the far field of the sphere, integrated over all directions
     x, w = np.polynomial.legendre.leggauss(12)
@@ -566,3 +665,107 @@ def test_a_sphere_in_a_plane_wave(medium, eps, symmetry, recwarn):
     power = np.sum(np.cross(electric, np.conj(curl / (1j * k))).real * way / 1.8, axis=1).reshape(12, 24)
     exact = np.sum(w[:, None] * power) * 2 * math.pi / 24 * 1.8 ** 2
     assert float(data["scattered"].flux[0]) == pytest.approx(exact, rel=0.02)
+
+
+# --- descriptions ---------------------------------------------------------------------------------
+
+def _plates(**more):
+    """Two plates 20 mm wide and 5 mm apart with a lossy filling, and a port at either end."""
+    return {"unit": "mm", "solver": "fem", "frequency": {"min": 0.5, "max": 3, "points": 101},
+            "objects": [{"name": "filling", "shape": "box", "center": [0, 0, 0], "size": [60, 30, 10],
+                         "material": {"permittivity": 2.25, "loss_tangent": 0.02}}],
+            "ports": [{"name": n, "center": [x, 0, 0], "size": [0, 20, 5], "voltage_axis": "z",
+                       "impedance": z} for n, x, z in (("a", -25, 50), ("b", 25, 20))], "drive": "all",
+            "monitors": [{"name": "through", "type": "flux", "center": [0, 0, 0], "size": [0, 20, 5]},
+                         {"name": "cut", "type": "field", "center": [0, 0, 0], "size": [50, 0, 5]}],
+            "domain": {"center": [0, 0, 0], "size": [50, 20, 5]}, "mesh": {"order": 3},
+            "boundaries": {"x": "pmc", "y": "pmc", "z": "pec"}, **more}
+
+
+def _of_plates(freqs):
+    """The impedances (ohm) between the two ports of :func:`_plates`, ``(frequencies, 2, 2)``."""
+    index = np.sqrt(2.25 * (1 - 0.02j))                                # as exp(+i w t) has it
+    t = 2 * np.pi * freqs / 299792458.0 * index * 0.05
+    both = np.array([[np.cos(t), np.ones_like(t)], [np.ones_like(t), np.cos(t)]])
+    return np.moveaxis(both * em.ETA_0 / index * 5 / 20 / (1j * np.sin(t)), -1, 0)
+
+
+def test_a_description_runs_with_finite_elements(tmp_path):
+    """The same files as from FDTD, and the exact curve from a few solutions."""
+    from openem import rf
+    from openem.ui import studio
+    _gmsh()
+    said, d = [], _plates(monitors=_plates()["monitors"][1:])
+    expected = studio.preview(d)["report"]["expected"]
+    info = studio.run(d, tmp_path, lambda text: said.append(text))
+    # the mesh is the one that was counted, and only the unknowns at the rims of conductors are guessed
+    assert expected["tetrahedra"] == info["cells"]
+    assert expected["unknowns"] == pytest.approx(info["unknowns"], rel=0.05)
+    got, z = rf.load(tmp_path / "ports.npz"), _of_plates(np.linspace(0.5e9, 3e9, 101))
+    r, g = np.diag([50.0, 20.0]), np.diag([50 ** -0.5, 20 ** -0.5])
+    exact = g @ (z - r) @ np.linalg.inv(z + r) @ np.linalg.inv(g)
+    assert np.abs(got.s - exact).max() < 1e-3
+    assert info["time_steps"] == 0 and info["cells"] > 10 and info["solutions"] < 30
+    assert sum("GHz" in text for text in said) == info["solutions"]
+    shown = studio.results(tmp_path)
+    assert [f["monitor"] for f in shown["fields"]] == ["cut", "cut"] and shown["driven"] == ["a", "b"]
+    assert np.max(shown["fields"][0]["abs"]) > 0
+
+
+def test_a_large_mesh_is_counted_on_a_coarser_one(monkeypatch):
+    """Elements half as long are eight times as many. Those at a surface lie less densely, and the coarser the
+    mesh, the more of all they are: the count is too high, by a share that falls with the element size."""
+    _gmsh()
+    sim = _sim((3, 3, 3), [em.Structure(geometry=em.Sphere(radius=1), medium=BOARD)], boundary_spec=PEC_WALLS)
+    exact = np.array(mesh.count(sim, [em.C_0 / 2], density=2))
+    assert 2e4 < exact[0] < mesh.COUNTED
+    over = []
+    for part in (20, 3):
+        monkeypatch.setattr(mesh, "COUNTED", exact[0] / part)
+        over.append(mesh.count(sim, [em.C_0 / 2], density=2) / exact - 1)
+    assert np.all(np.abs(over[1]) < 0.25) and np.all(np.abs(over[1]) < np.abs(over[0]))
+    with pytest.raises(ValueError, match="density"):
+        mesh.count(sim, [em.C_0 / 2], max_elements=100)
+
+
+def test_ports_driven_together():
+    """As the sum of the solutions with one port driven, here the exact ones."""
+    _gmsh()
+    drive = {"together": [{"port": "a"}, {"port": "b", "amplitude": 0.5, "phase": 90, "delay": 1e-10}]}
+    got = fem.run(_plates(drive=drive, frequency={"min": 0.5, "max": 3, "points": 6}))
+    f = np.linspace(0.5e9, 3e9, 6)
+    source = np.array([np.ones(6), 0.5j * np.exp(-2j * np.pi * f * 1e-10)]).T
+    z, r = _of_plates(f), np.diag([50.0, 20.0])
+    current = np.linalg.solve(z + r, source[..., None])
+    volts = (z @ current)[..., 0].T
+    assert np.allclose(got.source, source.T) and np.allclose(got.v, volts, atol=1e-4)
+    assert np.allclose(got.reflection, 2 * volts / source.T - 1, atol=1e-3)
+    through = np.ravel(got.sim_data["through"].flux.values)
+    here = 0.5 * np.real(got.v[0] * np.conj(got.i[0]))
+    there = -0.5 * np.real(got.v[1] * np.conj(got.i[1]))
+    assert np.all((through < here) & (through > there))             # the filling takes the rest
+
+
+def test_all_resonances_of_a_band(tmp_path):
+    """A box with a lossy filling and two sides of one length: pairs of modes at one frequency are found."""
+    from openem.ui import studio
+    _gmsh()
+    size, eps = np.array([30.0, 20.0, 20.0]), 2.0
+    d = {"unit": "mm", "solver": "fem", "frequency": {"min": 4, "max": 9.5, "points": 3}, "resonances": {},
+         "objects": [{"shape": "box", "center": [0, 0, 0], "size": [40, 40, 40],
+                      "material": {"permittivity": eps, "loss_tangent": 0.01}}],
+         "domain": {"center": [0, 0, 0], "size": size.tolist()}, "mesh": {"order": 3},
+         "boundaries": {"x": "pec", "y": "pec", "z": "pec"},
+         "monitors": [{"name": "cut", "type": "field", "center": [0, 0, 1], "size": [30, 20, 0]}]}
+    exact = []
+    for m in np.ndindex(7, 7, 7):
+        kinds = 2 - m.count(0) if m.count(0) < 2 else 0              # of both kinds, if no number is zero
+        exact += [299792458.0 / 2 * np.linalg.norm(m / size) * 1e3 / math.sqrt(eps)] * kinds
+    exact = np.array(sorted(f for f in exact if 4e9 < f < 9.5e9))
+    studio.run(d, tmp_path)
+    shown = studio.results(tmp_path)
+    got = np.array([[r["frequency_hz"], r["quality_factor"], r["strength"]] for r in shown["rings"]]).T
+    assert len(exact) > 6 and np.sum(np.diff(exact) < 1) >= 2
+    assert np.allclose(got[0], exact, rtol=1e-3) and np.allclose(got[1], 100, rtol=1e-3)
+    assert got[2].max() == 1 and got[2].min() > 1e-3
+    assert [f["run"] for f in shown["fields"]] == [f"{f / 1e9:.6g} GHz" for f in got[0]]

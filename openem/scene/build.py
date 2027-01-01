@@ -348,7 +348,7 @@ def _build(sim: td.Simulation, magnetic_cells: list | None = None) -> Scene:
     tensor = boundaries.fold_absorber_tensor(sim, grid, mats.tensor)
     mons = monitors.build(sim, grid)
     _check_placements(sim, grid, mats, srcs)
-    one_way, pec = oneway.build(sim, grid)
+    one_way, pec = oneway.build(sim, grid, mats.pec, cut)
     if mats.pec is not None or pec:
         nothing = np.zeros(0, np.int64)
         pec = {key: np.union1d(mats.pec[key] if mats.pec is not None else nothing,

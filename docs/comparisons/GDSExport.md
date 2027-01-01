@@ -14,6 +14,8 @@
 | Figures | 3 on the reference side, 3 on ours |
 | Largest pixel difference | 4.73% |
 
+This notebook builds and exports a geometry; no simulation runs in it.
+
 Machine-readable form of everything below: [`data/GDSExport.json`](data/GDSExport.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
 ## Figures

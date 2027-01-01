@@ -175,3 +175,81 @@ def test_both_solvers_agree(monkeypatch, bloch):
             out.append(np.concatenate([np.ravel(getattr(d, n).values) for d in data.data for n in kept
                                        if getattr(d, n, None) is not None and "late" != d.monitor.name]))
         assert np.abs(out[0] - out[1]).max() < 2e-4 * np.abs(out[0]).max()
+
+
+def _rings(halves, band: bool = False, steps: int = 6000):
+    """A square guide of metal, closed at both ends, whose half width in cells changes from layer to
+    layer, with a plane for its first mode and two dipoles that stop early."""
+    dl, n = 1000.0, max(halves)
+    f0 = 1.55 * em.C_0 / (4 * n * dl)
+    plane = dict(size=(2 * n * dl, 2 * n * dl, 0))
+    edge = em.ModeABCBoundary(
+        plane=em.Box(center=(0, 0, 3 * dl), **plane), mode_spec=em.ModeSpec(num_modes=1, target_neff=0.7),
+        freq_spec=em.BroadbandModeABCSpec(frequency_range=(0.9 * f0, 1.1 * f0)) if band else f0)
+    tall = len(halves) * dl
+    sim = em.Simulation(
+        center=(0, 0, tall / 2), size=(2 * (n + 1) * dl, 2 * (n + 1) * dl, tall), run_time=1, shutoff=0,
+        structures=[em.Structure(geometry=em.Box(size=(em.inf,) * 3), medium=em.PECMedium()), *(
+            em.Structure(geometry=em.Box(center=(0, 0, (k + 0.5) * dl), size=(2 * h * dl, 2 * h * dl, dl)),
+                         medium=em.Medium()) for k, h in enumerate(halves))],
+        sources=[em.PointDipole(center=(1.5 * dl, 0.5 * dl, 5 * dl), polarization=p,
+                                source_time=em.GaussianPulse(freq0=f0, fwidth=f0 / 4)) for p in ("Ex", "Ez")],
+        monitors=[em.FieldTimeMonitor(name="at", center=(0.5 * dl, 0.5 * dl, 5.5 * dl), size=(0, 0, 0),
+                                      fields=["Ex", "Ez"], interval=20)],
+        internal_absorbers=[em.InternalAbsorber(center=(0, 0, 2 * dl), direction="-", boundary_spec=edge,
+                                                **plane)],
+        grid_spec=em.GridSpec.uniform(dl), boundary_spec=em.BoundarySpec.pec(True, True, True))
+    return sim.updated_copy(run_time=steps * sim.dt)
+
+
+@pytest.mark.parametrize("band", [False, True])
+def test_a_plane_gives_no_power_where_the_guide_changes(band, monkeypatch):
+    """Nothing but the plane can take power here, or give any: the fields have to die out."""
+    import openem
+    from openem.scene import oneway
+
+    def late(sim) -> float:
+        at = openem.run(sim)["at"]
+        size = np.hypot(*(np.abs(np.ravel(getattr(at, c).values)) for c in ("Ex", "Ez")))
+        return size[-size.size // 8:].max() / size.max()
+
+    narrower, wider = _rings([6] * 3 + [5] * 13, band), _rings([5] * 6 + [6] * 10, band)
+    assert late(narrower) < 1e-3 and late(wider) < 2e-3
+    monkeypatch.setattr(oneway, "_uneven", lambda *args: False)
+    assert late(wider) > 1e-2                       # the plane alone: it grows from here on
+
+
+def test_a_plane_over_a_band_that_gives_no_power():
+    from openem.scene.oneway import _passive
+    f = np.linspace(1.2, 1.7, 7)                    # in units of the cut-off
+    dt = 0.05 / np.pi / f.mean()
+    a, b, terms = _passive(f, np.sqrt(1 - 1 / f ** 2), 0 * f, dt)
+
+    def admittance(z):
+        return a + b * (z + 1) / (z - 1) + sum(g / (z - 2 + w + d + (1 - d) / z) for w, d, g in terms)
+
+    circle = np.exp(1j * np.concatenate([np.geomspace(1e-5, 1e-2, 1000), np.linspace(1e-2, 3.14, 100000)]))
+    assert admittance(circle).real.min() > 0
+    f = np.linspace(1.2, 1.7, 50)
+    there, wanted = admittance(np.exp(2j * np.pi * f * dt)), np.sqrt(1 - 1 / f ** 2)
+    assert np.abs((there - wanted) / (there + wanted)).max() < 1e-3
+    assert _passive(f, np.full(50, 1.5), 0 * f, dt) == (1.5, 0.0, ())
+
+
+def test_where_a_plane_is_made_one_that_gives_no_power(tmp_path, capsys):
+    from openem import scene, serialize
+    same, other = (scene.from_simulation(_rings(h, True)) for h in ([6] * 16, [6] * 12 + [5] * 4))
+    assert same.one_way[0].pole and not same.one_way[0].terms
+    assert other.one_way[0].terms and not other.one_way[0].pole
+    layer = np.ravel_multi_index((7, 7, 2), other.shape)
+    assert layer in other.pec_ez and layer not in same.pec_ez
+    path = str(tmp_path / "scene.npz")
+    serialize.save(other, path)
+    assert serialize.load(path).one_way[0].terms == other.one_way[0].terms
+    # a mode with a field along the guide cannot do without it
+    sim = _rings([6] * 12 + [5] * 4)
+    part, = sim.internal_absorbers
+    edge = part.boundary_spec.updated_copy(mode_spec=em.ModeSpec(num_modes=1, target_neff=0.3),
+                                           freq_spec=1.1 * np.sqrt(2) * em.C_0 / 24e3)
+    tm = scene.from_simulation(sim.updated_copy(internal_absorbers=[part.updated_copy(boundary_spec=edge)]))
+    assert layer not in tm.pec_ez and "can grow without end" in capsys.readouterr().out

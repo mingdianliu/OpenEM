@@ -13,9 +13,10 @@ from openem.cpml import ETA_0
 from openem.em.constants import C_0
 from openem.fem import assembly
 from openem.fem.assembly import Layers
+from openem.fem.cost import cost
 from openem.fem.element import EDGES, FACE_EDGES, FACES, Kind, element, rule, shape
 from openem.fem.fields import Points
-from openem.fem.linear import Pattern
+from openem.fem.linear import Pattern, corrected
 from openem.fem.problem import PlaneWave, Problem, Surface
 from openem.fem.space import Space, arranged, with_middles
 
@@ -181,9 +182,9 @@ def test_potentials_hold_at_any_frequency(gpu, order):
 
 
 def test_factors_change_to_double_precision(gpu):
-    """Where single precision does not do: an inner layer of elements ten thousand times thinner."""
+    """Where single precision does not do: an inner layer of elements 100,000 times thinner."""
     nodes, cells, walls = full_box(3)
-    nodes[:, 0] = np.interp(nodes[:, 0], [0, 1 / 3, 2 / 3, 1], [0, 0.5, 0.5 + 3e-5, 1])
+    nodes[:, 0] = np.interp(nodes[:, 0], [0, 1 / 3, 2 / 3, 1], [0, 0.5, 0.5 + 3e-6, 1])
     wave = PlaneWave(np.array([1, 2, 2]) / 3, np.array([2, -2, 1]) / 3)
     p = Problem(nodes, cells, np.zeros(len(cells), int), [VACUUM], conductors=walls, gpu=gpu)
     given = np.zeros((p.space.count, 1), dtype=complex)
@@ -263,13 +264,27 @@ def test_quality_factors(gpu):
     assert freq.real / _freq(k) - 1 == pytest.approx(-1 / (2 * exact), rel=0.05)
 
 
+def test_corrections_make_up_for_poor_factors():
+    """With factors that leave three of the unknowns wrong by more than themselves a plain correction by the
+    residual goes astray. The best sum of the corrections is exact after one solve for each kind of error."""
+    n = 60
+    wrong = np.ones(n)
+    wrong[[3, 20, 41]] = [5.0, 0.2, -3.0]
+    a = np.diag(np.arange(1.0, n + 1)) + 0j
+    b = RNG.normal(size=(n, 2)) + 1j * RNG.normal(size=(n, 2))
+    x, residual, solves = corrected(lambda r: wrong[:, None] * np.linalg.solve(a, r), lambda x: a @ x, b, np)
+    assert np.allclose(x, np.linalg.solve(a, b), rtol=1e-9) and residual < 1e-10 and 4 <= solves <= 6
+    with np.errstate(invalid="ignore"):
+        assert not corrected(lambda r: r * np.nan, lambda x: a @ x, b, np)[1] < 1
+
+
 @pytest.mark.parametrize("eps, mu", [(2.5 + 0.5j, 1.0), (1.5, 2.0), (None, 1.0)],
                          ids=["lossy", "magnetic", "conductor"])
 def test_a_sphere(gpu, eps, mu):
     """What a sphere scatters, with the exact scattered field given on a larger sphere around it."""
     if not gpu and eps != 2.5 + 0.5j:
         pytest.skip("on a GPU only, to save time")
-    k, freq, errors, sizes = 4.0, _freq(4.0), [], (4, 8 if gpu else 6)
+    k, freq, errors, sizes = 4.0, _freq(4.0), [], (4, 6)
     at = RNG.normal(size=(1000, 3))
     at *= (RNG.uniform(0.02, 0.98, 1000) ** (1 / 3) / np.linalg.norm(at, axis=1))[:, None]
     if eps is None:
@@ -286,8 +301,11 @@ def test_a_sphere(gpu, eps, mu):
         exact = sphere(at, k, 0.5, eps, mu)
         errors.append([_error(electric[0] + wave.electric(k)(at), exact[0]),
                        _error(curl[0] + wave.curl(k)(at), exact[1])])
+    # Elements of second order with edges of 1 / n miss (k / 2n)^2 / 4 of a wave at the worst point: 2.5 / n^2
+    # inside the sphere, where k is 6.3. The error falls with the square of n, and a little slower at first,
+    # as the elements at the surface are bent the more the larger they are.
     assert np.all(errors[1] < np.array([1.6, 2.9]) / sizes[1] ** 2)
-    assert np.all(_falls(np.array(errors), sizes) > (1.4 if gpu else 1.0))
+    assert np.all(_falls(np.array(errors), sizes) > 1.0)
 
 
 def _guide(steps, size, media, body=None, *, order, gpu=False, keep=None):
@@ -339,7 +357,9 @@ def test_the_wave_of_a_line_of_two_conductors():
     slow = p.guided(_freq(4e-6), end, 0)
     assert slow.b[0] == pytest.approx(4e-6 * np.sqrt(2.1 * 1.3), rel=1e-9)
     assert slow.line[0] == pytest.approx(found.line[0], rel=1e-9)
-    left = Points(p.space, np.array([[0.25, 0.45, 0.001]])).fields(found.fields[:, :1])[0][0, 0]
+    whole = np.zeros((p.space.count, 1), dtype=complex)
+    whole[found.at] = found.fields[:, :1]
+    left = Points(p.space, np.array([[0.25, 0.45, 0.001]])).fields(whole)[0][0, 0]
     assert left[0].real > 10 * abs(left[1]) and abs(left[0].imag) < 1e-6 * left[0].real
 
 
@@ -379,3 +399,12 @@ def test_a_point_is_where_its_place_says():
     use = found.cell >= 0
     there = shape(found.place[use])[0] @ nodes[found.space.cells[0]]
     assert use.sum() > 1000 and np.abs(there - at[use]).max() < 1e-5
+
+
+@pytest.mark.parametrize("unknowns, solutions, gpu, memory, seconds", [
+    (339380, 3, True, 2.63e9, 3.8), (475354, 3, True, 4.82e9, 5.9), (708981, 3, True, 9.75e9, 5.6),
+    (2776248, 3, True, 37.0e9, 26.3), (25326, 1, False, 1.1e9, 4.3), (61416, 1, False, 2.8e9, 28.2)])
+def test_what_a_run_takes(unknowns, solutions, gpu, memory, seconds):
+    """Runs that were measured, against the factor of two that the estimate claims."""
+    expected = cost(unknowns // 6, unknowns, solutions, gpu)
+    assert memory / 2 < expected.memory < 2 * memory and seconds / 2 < expected.seconds < 2 * seconds

@@ -19,19 +19,35 @@ amplitudes. They refer to the mode of each port, whatever its impedance is.
 back: the plane has to lie :data:`ROOM` cells or more inside the domain. What the absorber does
 reflect, a part in a thousand or so, is taken out when every port is driven
 (:func:`openem.rf.collect`).
+
+**A closed port stands inside the domain**, as at the foot of a horn in open space: the guide ends there
+on a metal plate. The cell in front of the plate lets the mode out as if the guide went on
+(:class:`openem.em.InternalAbsorber`), the source stands a few cells further in and the waves are read
+:data:`CLOSED_AT` cells from the plate, so that far the guide has to keep its cross-section. The phase of
+the S-parameters is moved back to the plane of the port. Where the guide changes further on (a horn), fields
+below cut-off could draw power from that cell, so it then has no field along the guide
+(:mod:`openem.scene.oneway`). A mode with a field of its own along the guide, a TM mode, cannot do without:
+give it a guide that runs straight over a few of its widths.
 """
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 import numpy as np
+
+from openem.cpml import C_0
+from openem.units import UM
 
 #: The objects that stand for wave ports carry names that start with this.
 NAME_PREFIX = "__openem_waveport_"
 #: Cells from the plane of a port to the source behind it, and to the end of the domain.
 SOURCE_BEHIND = 3
 ROOM = 5
+#: Cells from the plate of a closed port to its absorbing plane, its source and the plane that is read.
+CLOSED_ABSORBER, CLOSED_SOURCE, CLOSED_AT = 1, 3, 6
+#: The mode of a closed port is let out over the band where that is wider than this part of its middle.
+CLOSED_BAND = 0.02
 #: Above this number of frequencies the modes are solved at ``SOLVED_AT`` of them and interpolated.
 SOLVED_AT = 11
 #: Frequencies at which the source has the profile of the mode.
@@ -51,6 +67,7 @@ class WavePort:
         mode_index: Which mode of the guide, counted from 0 in the order of falling effective index.
         impedance: The number a Touchstone file gives for the port, in ohms. The S-parameters do
             not depend on it: they refer to the mode of the guide.
+        closed: Whether the guide ends at the port, on a metal plate, and not in the absorber of the domain.
     """
 
     name: str
@@ -59,6 +76,7 @@ class WavePort:
     direction: str = "+"
     mode_index: int = 0
     impedance: float = 50.0
+    closed: bool = False
 
     def __post_init__(self):
         object.__setattr__(self, "center", tuple(float(v) for v in self.center))
@@ -121,8 +139,46 @@ def _inner(sim, port: WavePort) -> tuple[tuple, tuple]:
     return tuple(float(v) for v in center), tuple(float(v) for v in size)
 
 
+def _in_front(sim, port: WavePort, cells: int) -> float:
+    """The grid line so many cells in front of the plate of a closed port, in um."""
+    lines, tol = _lines(sim, port.axis)
+    at = port.center[port.axis]
+    ahead = lines[lines > at + tol] if port.direction == "+" else lines[lines < at - tol][::-1]
+    if ahead.size <= CLOSED_AT:
+        raise ValueError(f"port '{port.name}': a closed port needs more than {CLOSED_AT} cells of its guide "
+                         f"before it, and the domain has {ahead.size} from {'xyz'[port.axis]} = {at:g} um")
+    return float(ahead[cells - 1])
+
+
+def _moved(port: WavePort, at: float) -> tuple:
+    """The centre of the plane of ``port`` with another place along the guide."""
+    return tuple(at if d == port.axis else v for d, v in enumerate(port.center))
+
+
+def read_at(sim, port: WavePort) -> tuple:
+    """The centre of the plane on which the waves of ``port`` are read, in um."""
+    return _moved(port, _in_front(sim, port, CLOSED_AT)) if port.closed else port.center
+
+
+def absorbers(sim, port: WavePort, freqs, lib) -> list:
+    """The plane that lets the mode out of the closed end of a port; nothing where the guide goes on."""
+    if not port.closed:
+        return []
+    low, high = float(np.min(freqs)), float(np.max(freqs))
+    wide = high - low > CLOSED_BAND * 0.5 * (low + high)
+    place = {"center": _moved(port, _in_front(sim, port, CLOSED_ABSORBER)), "size": port.size}
+    edge = lib.ModeABCBoundary(
+        plane=lib.Box(center=read_at(sim, port), size=port.size), mode_index=int(port.mode_index),
+        mode_spec=lib.ModeSpec(num_modes=int(port.mode_index) + 1),
+        freq_spec=lib.BroadbandModeABCSpec(frequency_range=(low, high)) if wide else 0.5 * (low + high))
+    back = "-" if port.direction == "+" else "+"
+    return [lib.InternalAbsorber(direction=back, boundary_spec=edge, **place)]
+
+
 def _behind(sim, port: WavePort) -> float:
     """Where the source of ``port`` lies along the guide, in um; refuses a port without room."""
+    if port.closed:
+        return _in_front(sim, port, CLOSED_SOURCE)
     lines, tol = _lines(sim, port.axis)
     at = port.center[port.axis]
     if port.direction == "+":
@@ -146,15 +202,14 @@ def objects(sim, port: WavePort, freqs, source_time, lib) -> tuple[list, list]:
     behind = _behind(sim, port)
     sources = []
     if source_time is not None:
-        center = list(port.center)
-        center[port.axis] = behind
         sources.append(lib.ModeSource(
-            center=tuple(center), size=port.size, direction=port.direction, source_time=source_time,
+            center=_moved(port, behind), size=port.size, direction=port.direction, source_time=source_time,
             mode_spec=lib.ModeSpec(**spec), mode_index=int(port.mode_index), num_freqs=SOURCE_FREQS,
             name=source_name(port.name)))
-    inner = _inner(sim, port)
+    at = read_at(sim, port)
+    inner = _inner(sim, replace(port, center=at))
     monitors = [
-        lib.ModeMonitor(center=port.center, size=port.size, freqs=tuple(float(f) for f in freqs),
+        lib.ModeMonitor(center=at, size=port.size, freqs=tuple(float(f) for f in freqs),
                         mode_spec=lib.ModeSpec(**read), name=monitor_name(port.name)),
         lib.FluxTimeMonitor(center=inner[0], size=inner[1], interval=1,
                             name=power_name(port.name))]
@@ -165,10 +220,16 @@ def waves(sim_data, port: WavePort) -> tuple[np.ndarray, np.ndarray]:
     """``(in, out)``: the amplitudes of the mode that enter the structure through ``port`` and leave
     it, over frequency, with ``|amplitude|^2`` in watts (those that the cells of the grid carry,
     :func:`openem.scene.guided.monitor_data`) and the time dependence ``exp(+j w t)``."""
-    amps = sim_data[monitor_name(port.name)].amps
+    data = sim_data[monitor_name(port.name)]
     there = {"+": "-", "-": "+"}[port.direction]
-    return tuple(np.conj(np.asarray(amps.sel(direction=d, mode_index=int(port.mode_index)).values,
-                                    dtype=np.complex128)) for d in (port.direction, there))
+    enter, leave = (np.conj(np.asarray(data.amps.sel(direction=d, mode_index=int(port.mode_index)).values,
+                                       dtype=np.complex128)) for d in (port.direction, there))
+    if port.closed:                             # from the plane that is read back to that of the port
+        index = np.conj(np.asarray(data.n_complex.sel(mode_index=int(port.mode_index)).values))
+        way = abs(data.monitor.center[port.axis] - port.center[port.axis]) * UM
+        turn = np.exp(2j * np.pi * np.asarray(data.amps.f) / C_0 * index * way)
+        enter, leave = enter * turn, leave / turn
+    return enter, leave
 
 
 def line_impedance(sim_data, port: WavePort) -> np.ndarray | None:
@@ -214,5 +275,5 @@ def ringing(sim_data, ports, fwidth: float, part: float = 0.1, stretches: int = 
     return tail, error
 
 
-__all__ = ["ROOM", "SOURCE_BEHIND", "WavePort", "monitor_name", "objects", "power_name", "ringing",
-           "source_name", "waves"]
+__all__ = ["ROOM", "SOURCE_BEHIND", "WavePort", "absorbers", "monitor_name", "objects", "power_name",
+           "read_at", "ringing", "source_name", "waves"]

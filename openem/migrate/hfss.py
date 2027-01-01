@@ -609,12 +609,16 @@ class _Model(comsol._Model):
             except (comsol._Refused, HfssError, ExpressionError) as e:
                 self.report.refused(what, f"{e}; {self._told(2, faces)}")
                 continue
-            self.report.converted(what, self._told(2, faces))
+            if faces:
+                self.report.converted(what, self._told(2, faces))
+            else:
+                self.report.changed(what, "a wire between two points has no thickness of its own and is as "
+                                    "thin as the cells: the finer they are, the larger its inductance")
         self.driven = [p["name"] for p in self.ports]        # HFSS gives the whole matrix
 
     def _gap(self, c, faces) -> dict:
-        """A lumped port or element: a rectangle between two conductors."""
-        axis, low, high, turn = self._between(faces)
+        """A lumped port or element: a rectangle between two conductors, or a wire where it has no face."""
+        axis, low, high, turn = self._between(faces) if faces else self._wire(c.args["line"])
         out = {"name": c.name, "center": comsol._clean((low + high) / 2), "size": comsol._clean(high - low),
                "voltage_axis": "xyz"[axis]}
         line = c.args.get("line")
@@ -640,6 +644,19 @@ class _Model(comsol._Model):
             raise HfssError("it has no resistance, inductance or capacitance")
         return {**out, **given, **({"connection": "parallel"} if len(given) > 1 and c.args.get(
             "parallel", True) else {})}
+
+    def _wire(self, line) -> tuple:
+        ends = np.array([self.values.point(p) for p in line])
+        low, high = ends.min(axis=0), ends.max(axis=0)
+        long = np.flatnonzero(high - low > self.near)
+        if len(long) != 1:
+            raise HfssError("a wire that runs along no axis")
+        led = {k for k, (kind, _) in self.on.items() if kind in ("pec", "metal")} | {
+            k for k, d in self.beside.items() if any(i in self.metal for i in d)}
+        for p in ends:
+            if not any(self.solids.holds(self.shape, k, p, self.near) for k in led):
+                raise HfssError(f"its end at {comsol._short(p)} lies on no conductor")
+        return int(long[0]), low, high, 0
 
     def _guide(self, c, faces) -> list:
         """A wave port at the end of the model, one for each of its modes."""

@@ -456,7 +456,9 @@ class OneWay:
 
         (1 + a + b) E' = (1 - a - b) F' + (a - 1 - b) E + (1 + a - b) F - (Q' - Q)
 
-    and the ``pole`` ``(w, g)`` steps ``Q' = 2 Q - Q_before - w Q + g (E + F)``.
+    and the ``pole`` ``(w, g)`` steps ``Q' = 2 Q - Q_before - w Q + g (E + F)``. Each of the ``terms``
+    ``(w, d, g)`` is another such Q, of an oscillator with loss:
+    ``Q' = 2 Q - Q_before - w Q + d (Q_before - Q) + g (E + F)``.
 
     Attributes:
         axis / node: the normal axis and the node of the plane on it, 0 to n; n is the end of the
@@ -466,6 +468,7 @@ class OneWay:
         ranges: for each, the cells ``((lo, hi), (lo, hi))`` along the other axes, ascending.
         a / b: for each, numbers or arrays over these cells.
         pole: ``(w, g)`` or None, for a wave number that follows the frequency over a band.
+        terms: the same with a plane that never gives power to any wave (:mod:`openem.scene.oneway`).
     """
 
     axis: int
@@ -476,6 +479,7 @@ class OneWay:
     a: tuple
     b: tuple
     pole: tuple | None = None
+    terms: tuple = ()
 
 
 @dataclass(frozen=True)

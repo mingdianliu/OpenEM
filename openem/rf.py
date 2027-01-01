@@ -285,9 +285,11 @@ def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None,
     pulses = {name: _fed(_delayed(source_time, float(delays.get(name, 0.0))), feeds.get(name, 1))
               for name in driven}
     made, monitors = {}, list(sim.monitors)                                 # the sources of every driven port
+    absorbing = []
     for p in guides:
         made[p.name], more = _waves.objects(sim, p, freqs, pulses.get(p.name), lib)
         monitors += more
+        absorbing += _waves.absorbers(sim, p, freqs, lib)
     ports = [p for p in ports if not isinstance(p, WavePort)]
     for p in ports:
         if p.name not in driven:
@@ -316,8 +318,9 @@ def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None,
         spec["ports"] = [p.as_dict() for p in ports]
         spec["drive"] = drive
         attrs[_core.ATTRS_KEY] = spec
+    closing = {"internal_absorbers": [*sim.internal_absorbers, *absorbing]} if absorbing else {}
     out = sim.updated_copy(sources=sources, monitors=monitors, attrs=attrs,
-                           normalize_index=0 if sources else None)
+                           normalize_index=0 if sources else None, **closing)
     out = _record_on_the_port_planes(out, ports)
     recorded = {_core.monitor_name(p.name) for p in ports}
     step = record_interval(out, recorded, source_time) if drive is not None else 1

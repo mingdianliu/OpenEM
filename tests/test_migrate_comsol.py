@@ -12,7 +12,7 @@ import json
 import numpy as np
 import pytest
 
-from openem import migrate, spec
+from openem import migrate, rf, spec
 from openem.migrate.__main__ import main
 from openem.migrate.comsol import ComsolError
 from openem.migrate.solids import Solids
@@ -79,8 +79,8 @@ def material(tag, on, **settings) -> list:
     ]
 
 
-def condition(tag, kind, on, **settings) -> list:
-    return [f'{E}.create("{tag}", "{kind}", 2);', f'{E}.feature("{tag}").selection().{on};',
+def condition(tag, kind, on, dimension=2, **settings) -> list:
+    return [f'{E}.create("{tag}", "{kind}", {dimension});', f'{E}.feature("{tag}").selection().{on};',
             *(f'{E}.feature("{tag}").set("{k}", {java(v)});' for k, v in settings.items())]
 
 
@@ -184,11 +184,10 @@ def test_what_is_not_supported_is_an_error_that_names_all_of_it(tmp_path):
     assert len(out.report.missing) == 2 and len(out.description["ports"]) == 2
 
 
-@pytest.mark.parametrize("dimension", [1, 2])
-def test_plane_models_are_refused(tmp_path, dimension):
-    with pytest.raises(NotImplementedError) as e:
+@pytest.mark.parametrize("dimension, says", [(1, "1D"), (2, "three components")])
+def test_models_on_a_line_or_with_three_components_in_a_plane_are_refused(tmp_path, dimension, says):
+    with pytest.raises(NotImplementedError, match=says):
         read(tmp_path, start(dimension=dimension), study())
-    assert f"{dimension}D" in str(e.value)
 
 
 def test_a_study_without_frequencies_asks_for_them(tmp_path):
@@ -733,6 +732,32 @@ def test_a_wave_equation_with_its_own_permittivity(tmp_path):
     assert d["materials"]["glass"] == {"permittivity": pytest.approx(3), "loss_tangent": pytest.approx(0.01)}
 
 
+def test_a_metal_at_optical_frequencies(tmp_path):
+    parts = (start("nm"), block("blk1", (0, 0, 0), (200, 200, 400)),
+             block("blk2", (0, 0, 180), (200, 200, 210)), [f"{G}.run();"],
+             material("air", "all()", relpermittivity="1"))
+    film = 'named("film")'
+    out = read(tmp_path, *parts, within("film", (0, 0, 180), (200, 200, 210), 3),
+               material("silver", film, relpermittivity="-16-0.5*i"), study("500[THz]"))
+    assert out.description["materials"]["silver"] == {"permittivity": -16.0, "permittivity_imag": 0.5}
+    assert "those of free charges" not in str(out.report)           # one frequency: nothing to add
+    with pytest.raises(migrate.NotSupported, match="a relative permittivity of -16"):
+        read(tmp_path, *parts, within("film", (0, 0, 180), (200, 200, 210), 3),
+             material("silver", film, relpermittivity="-16"), study("500[THz]"))
+
+
+def test_a_field_that_comes_in_through_an_open_side_is_not_left_out_in_silence(tmp_path):
+    parts = (start(), block("blk1", (-20, -20, -20), (20, 20, 20)), [f'{G}.run();'],
+             material("air", "all()", relpermittivity="1"))
+    for enters in ("EField", "GaussianBeam"):
+        with pytest.raises(migrate.NotSupported, match=f"comes in through an open side, {enters}"):
+            read(tmp_path, *parts, condition("sctr1", "Scattering", "all()", IncidentField=enters),
+                 study("5[GHz]"))
+    out = read(tmp_path, *parts, condition("sctr1", "Scattering", "all()", IncidentField="NoIncidentField"),
+               study("5[GHz]"))
+    assert out.description["boundaries"] == {a: ["pml", "pml"] for a in "xyz"}
+
+
 def outside(*field) -> list:
     return [f'{E}.prop("BackgroundField").set("SolveFor", "scatteredField");',
             f'{E}.prop("BackgroundField").set("Eb", {java(field)});']
@@ -815,3 +840,242 @@ def test_an_extrusion_downwards(tmp_path):
     d = read(tmp_path, *open_model(*down), glass).description
     box, = [o for o in d["objects"] if o["material"] == "glass"]
     assert box["size"] == pytest.approx([2, 3, 1.5]) and box["center"] == pytest.approx([0, 0.5, 1.25])
+
+
+# -- two dimensions -------------------------------------------------------------------------------
+
+def drawing(*shapes, unit="mm", around=None, field=None) -> list:
+    """The start of a model of two dimensions: a plane one whose ``field`` is "inplane" or "outofplane", or
+    one around an axis whose field runs ``around`` it so many times."""
+    return [*start(unit, 2), *([f"{G}.axisymmetric(true);"] if around is not None else []),
+            *(line for shape in shapes for line in shape),
+            *([f'{E}.prop("components").set("components", "{field}");'] if field else []),
+            *([f'{E}.prop("outofplanewavenumber").set("mFloquet", {around});'] if around else [])]
+
+
+def rectangle(tag, low, high) -> list:
+    return made(G, tag, "Rectangle", size=[b - a for a, b in zip(low, high)], pos=low)
+
+
+def edges(tag, low, high) -> list:
+    """A selection of the edges that lie in a rectangle."""
+    return [v for v in within(tag, (*low, 0), (*high, 0), 1) if '"zm' not in v]
+
+
+def test_a_plane_guide_with_a_plate_across_it(tmp_path, monkeypatch):
+    """A hollow guide seen from above, its field out of the plane, against the closed form for a plate."""
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path)
+    wide, thick, long = 22.86, 5.0, 40.0
+    d = read(tmp_path, drawing(rectangle("r1", (0, 0), (long, wide)),
+                               rectangle("r2", (18, 0), (18 + thick, wide)), field="outofplane"),
+             edges("left", (0, 0), (0, wide)), edges("right", (long, 0), (long, wide)),
+             [v for v in within("plate", (18, 0, 0), (18 + thick, wide, 0)) if '"zm' not in v],
+             material("air", "all()", relpermittivity="1"),
+             material("glass", 'named("plate")', relpermittivity="2.5"),
+             condition("port1", "Port", 'named("left")', 1, PortType="Rectangular", PortExcitation="on"),
+             condition("port2", "Port", 'named("right")', 1, PortType="Rectangular"),
+             study("range(9[GHz],0.5[GHz],11[GHz])")).description
+    assert d["boundaries"]["z"] == ["pec", "pec"] and [p["direction"] for p in d["ports"]] == ["+", "-"]
+    built = spec.build(d)
+    assert min(built.sim.grid.num_cells) <= 2
+    data = rf.solve(built.sim, built.ports, built.freqs, drive=built.drive, verbose=False)
+    k = 2 * np.pi * built.freqs / 299792458e3                      # in 1/mm
+    b0, b1 = np.sqrt(k ** 2 - (np.pi / wide) ** 2), np.sqrt(2.5 * k ** 2 - (np.pi / wide) ** 2)
+    g, p = (b0 - b1) / (b0 + b1), np.exp(-1j * b1 * thick)
+    first = built.ports[0].name
+    for port, exact in zip(built.ports, (g * (1 - p ** 2) / (1 - g ** 2 * p ** 2),
+                                         (1 - g ** 2) * p / (1 - g ** 2 * p ** 2))):
+        assert np.max(np.abs(np.abs(data.s_param(port.name, first)) - np.abs(exact))) < 0.02
+
+
+def horn(*more) -> tuple:
+    """A horn around an axis on a round guide whose port lies inside the model, over a layer that absorbs."""
+    outline = [["5", "0"], ["5", "12"], ["12", "24"], ["0", "24"], ["0", "0"]]
+    return (drawing(made(G, "r1", "Rectangle", size=[30, 70], pos=[0, -20]),
+                    [f'{G}.create("pol1", "Polygon");', f'{G}.feature("pol1").set("source", "table");',
+                     *(f'{G}.feature("pol1").setIndex("table", "{v}", {n}, {m});'
+                       for n, row in enumerate(outline) for m, v in enumerate(row))], around=1),
+            edges("foot", (0, 0), (5, 0)), edges("guide", (5, 0), (5, 12)), edges("flare", (5, 12), (12, 24)),
+            edges("below", (0, -20), (30, -20)), edges("above", (0, 50), (30, 50)),
+            edges("beside", (30, -20), (30, 50)), material("air", "all()", relpermittivity="1"),
+            condition("port1", "Port", 'named("foot")', 1, PortType="Circular", PortSlit=True),
+            condition("pec2", "PerfectElectricConductor", 'named("guide")', 1),
+            condition("pec3", "PerfectElectricConductor", 'named("flare")', 1),
+            *(condition(f"sctr{n}", "Scattering", f'named("{on}")', 1)
+              for n, on in enumerate(("below", "above", "beside"))),
+            [f'{E}.create("ffd1", "FarFieldDomain", 2);'], *more, study("20[GHz]"))
+
+
+def test_a_horn_around_an_axis_with_its_port_inside(tmp_path):
+    """A quarter between the walls that the standing wave allows, whose port ends the guide on a plate."""
+    d = read(tmp_path, *horn()).description
+    assert d["boundaries"] == {"x": ["pec", "pml"], "y": ["pmc", "pml"], "z": ["pml", "pml"]}
+    (port,), (far,) = d["ports"], d["monitors"]
+    assert (port["center"], port["size"]) == ([2.5, 2.5, 0], [5, 5, 0])
+    assert port["direction"] == "+" and port["closed"] is True
+    assert far["type"] == "far_field" and far["whole"] is True
+    metal = [o for o in d["objects"] if o["material"] == "pec"]
+    low, high = (pick([spec.bounds(o)[n] for o in metal], axis=0) for n, pick in ((0, np.min), (1, np.max)))
+    assert low[2] == pytest.approx(0, abs=1) and high[2] == pytest.approx(24, abs=1)
+    assert 12 <= high[0] < 13.5 and low[0] == pytest.approx(-high[0], abs=0.1)
+
+
+def test_a_port_in_the_middle_of_a_guide_does_not_say_where_it_leads(tmp_path):
+    more = [*rectangle("r3", (0, -9), (5, 0)), ]
+    parts = list(horn())
+    parts[0] = [*parts[0][:-1], *more, parts[0][-1]]
+    parts[2] = edges("guide", (5, -9), (5, 12))
+    with pytest.raises(migrate.NotSupported, match="on which side its guide lies"):
+        read(tmp_path, *parts)
+
+
+def drawn(*shapes):
+    """A drawing, carried out and lifted by one."""
+    from openem.migrate.comsol_geometry import build
+    from openem.migrate.expressions import Names
+    from openem.migrate.java import calls
+    from openem.migrate.tree import grow
+    model, _, _ = grow(calls(wrap(*drawing(*shapes))))
+    return build(model.all("component")["comp1"].all("geom")["geom1"], model, Names())
+
+
+def areas(built, name) -> list:
+    """The areas of the parts of an object, whether it is still there or went into another one."""
+    rows = built.objects.get(name) or built.used.get(name) or []
+    return sorted(round(built.shape.domains[i]["measure"], 6) for d, i in rows if d == 3)
+
+
+def picked(tag, *names) -> list:
+    listed = ", ".join(f'"{n}"' for n in names)
+    return [f'{G}.feature("{tag}").selection("input").set({listed});']
+
+
+@pytest.mark.parametrize("formula, area", [
+    ("sq1*(c1-c2)", 3 * np.pi / 4), ("sq1*c1-c2", 3 * np.pi / 4), ("c2+sq1", 4 + 3 * np.pi / 4),
+    ("c1-(sq1+c2)", 9 * np.pi / 4)])
+def test_figures_put_together_by_a_formula(formula, area):
+    parts = (made(G, "c1", "Circle", r=2), made(G, "c2", "Circle", r=1),
+             made(G, "sq1", "Square", size=2, pos=[0, -2]))
+    built = drawn(*parts, made(G, "co1", "Compose", formula=formula, intbnd=False),
+                  picked("co1", "c1", "c2", "sq1"))
+    assert areas(built, "co1") == [pytest.approx(area, rel=1e-6)] and len(built.shape.domains) == 1
+
+
+def test_an_arc_between_two_points():
+    """A lens of two arcs of the radius 2 around (0, 0) and (2, 2), once with and once against the clock."""
+    def arc(tag, **more):
+        return made(G, tag, "CircularArc", specify="endsangle1", **more)
+    for back in ({"point1": [0, 2], "point2": [2, 0], "angle1": 180},
+                 {"point1": [2, 0], "point2": [0, 2], "angle1": 270, "clockwise": True}):
+        built = drawn(arc("ca1", point1=[2, 0], point2=[0, 2], angle1=0), arc("ca2", **back),
+                      made(G, "csol1", "ConvertToSolid"), picked("csol1", "ca1", "ca2"))
+        assert areas(built, "csol1") == [pytest.approx(2 * np.pi - 4, rel=1e-6)]
+
+
+def test_a_bent_curve_whose_points_are_set_one_by_one():
+    """Four quarters of a circle, as curves of the second order with the usual weights; a coordinate that is
+    not set is zero."""
+    def quarter(tag, *rows):
+        return [f'{G}.create("{tag}", "QuadraticBezier");', *(
+            f'{G}.feature("{tag}").setIndex("p", {v}, {i}, {j});' for i, row in enumerate(rows)
+            for j, v in enumerate(row) if v)]
+    built = drawn(quarter("qb1", (3, 3, 0), (0, 3, 3)), quarter("qb2", (0, -3, -3), (3, 3, 0)),
+                  quarter("qb3", (-3, -3, 0), (0, -3, -3)), quarter("qb4", (0, 3, 3), (-3, -3, 0)),
+                  made(G, "csol1", "ConvertToSolid"), picked("csol1", "qb1", "qb2", "qb3", "qb4"))
+    assert areas(built, "csol1") == [pytest.approx(9 * np.pi, rel=1e-4)]
+
+
+def test_a_polygon_with_points_that_are_there_twice():
+    """Steps, one of which has no height, and a last point that is the first."""
+    built = drawn(made(G, "pol1", "Polygon", source="vectors", x="0 0 1 1 2 2 0", y="0 2 2 2 2 0 0"))
+    assert areas(built, "pol1") == [4] and len(built.shape.domains) == 1
+
+
+def test_copies_at_the_values_of_a_range():
+    built = drawn(rectangle("r1", (0, 0), (1, 1)),
+                  made(G, "mov1", "Move", displx="range(-3/2,1,3/2)*2", disply="1"), picked("mov1", "r1"))
+    assert sorted(d["center"][0] for d in built.shape.domains) == pytest.approx([-2.5, -0.5, 1.5, 3.5])
+    assert all(d["center"][1] == pytest.approx(1.5) for d in built.shape.domains)
+
+
+def test_an_object_is_followed_through_steps_that_no_selection_names():
+    """A figure that goes into a union, of which a difference takes a piece away."""
+    built = drawn(made(G, "r1", "Rectangle", size=[3, 1], selresult=True), rectangle("r2", (3, 0), (5, 1)),
+                  made(G, "uni1", "Union", intbnd=True), picked("uni1", "r1", "r2"),
+                  rectangle("r3", (2, 0), (4, 1)), made(G, "dif1", "Difference"), picked("dif1", "uni1"),
+                  [f'{G}.feature("dif1").selection("input2").set("r3");'])
+    assert areas(built, "r1") == [2] and areas(built, "dif1") == [1, 2]
+    assert "uni1" not in built.used and "r2" not in built.used
+
+
+@pytest.mark.parametrize("angles, wave", [
+    ({}, ("x", "+", "z")), ({"anglePitch": "90[deg]"}, ("z", "-", "x")),
+    ({"angleYaw": "pi/2"}, ("y", "+", "z")), ({"angleRoll": "90[deg]"}, ("x", "+", "y")),
+    ({"anglePitch": "90[deg]", "angleYaw": "90[deg]"}, ("z", "-", "y"))])
+def test_a_wave_from_outside_that_is_given_by_angles(tmp_path, angles, wave):
+    model = (start(), block("blk1", (-20, -20, -20), (20, 20, 20)), block("blk2", (-4, -4, -4), (4, 4, 4)),
+             [f'{G}.run();'], within("body", (-4, -4, -4), (4, 4, 4), 3),
+             material("air", "all()", relpermittivity="1"),
+             material("glass", 'named("body")', relpermittivity="2.25"),
+             condition("sctr1", "Scattering", "all()"))
+
+    def lit(**more):
+        field = {"SolveFor": "scatteredField", "WaveType": "LinearPolByAngle", **more}
+        return [f'{E}.prop("BackgroundField").set("{k}", {java(v)});' for k, v in field.items()]
+    (found,) = read(tmp_path, *model, lit(**angles), study("5[GHz]")).description["sources"]
+    assert (found["axis"], found["direction"], found["polarization"]) == wave
+    with pytest.raises(migrate.NotSupported, match="does not run along"):
+        read(tmp_path, *model, lit(angleYaw="20[deg]"), study("5[GHz]"))
+
+
+def test_files_with_bodies_go_with_three_dimensions(tmp_path):
+    model = (drawing(rectangle("r1", (0, 0), (20, 20)), field="outofplane"),
+             material("air", "all()", relpermittivity="1"), study("5[GHz]"))
+    for given in ({"geometry": "all.step"}, {"r1": "one.step"}, {"geometry": "all.mphtxt"}):
+        with pytest.raises(ComsolError, match="three dimensions"):
+            read(tmp_path, *model, shapes=given)
+
+
+@pytest.mark.parametrize("field, lit", [("outofplane", ("0", "0", "1")), ("inplane", ("0", "1", "0"))])
+def test_a_wave_from_outside_in_a_plane_model_passes_a_rod(tmp_path, monkeypatch, field, lit):
+    """A round rod of glass in a wave along x, against the series of Mie for a cylinder."""
+    from scipy.special import h1vp, hankel1, jv, jvp
+
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path)
+    radius, side, n = 6.0, 36.0, 1.5
+    d = read(tmp_path, drawing(rectangle("r1", (-side / 2, -side / 2), (side / 2, side / 2)),
+                               made(G, "c1", "Circle", r=str(radius)), field=field),
+             [v for v in within("rod", (-radius, -radius, 0), (radius, radius, 0)) if '"zm' not in v],
+             edges("left", (-side / 2, -side / 2), (-side / 2, side / 2)),
+             edges("right", (side / 2, -side / 2), (side / 2, side / 2)),
+             edges("below", (-side / 2, -side / 2), (side / 2, -side / 2)),
+             edges("above", (-side / 2, side / 2), (side / 2, side / 2)),
+             material("air", "all()", relpermittivity="1"),
+             material("glass", 'named("rod")', relpermittivity=str(n**2)),
+             *(condition(f"sctr{k}", "Scattering", f'named("{on}")', 1)
+               for k, on in enumerate(("left", "right", "below", "above"))),
+             outside(*(f"{e}*exp(-j*emw.k0*x)" for e in lit)), study("10[GHz]")).description
+    assert d["boundaries"]["z"] == ["periodic", "periodic"]
+    pol = d["sources"][0]["polarization"]
+    assert pol == ("z" if field == "outofplane" else "y")
+    d["mesh"]["cells_per_wavelength"] = 24
+    data = backend.run(spec.build(d).sim, task_name="rod", verbose=False)["field"]
+    found = (data.Ez if field == "outofplane" else data.Hz).squeeze(drop=True)
+    turns = np.radians(np.arange(5, 360, 10))
+
+    def ring(r) -> np.ndarray:
+        return np.array([complex(found.interp(x=1e3 * r * np.cos(t), y=1e3 * r * np.sin(t))) for t in turns])
+    k = 2 * np.pi * 10e9 / 299792458e3
+    x, m, orders = k * radius, n, np.arange(-12, 13)[:, None]
+    p, q = (1, m) if field == "outofplane" else (m, 1)         # the continuous slope is that of E or of H
+    back = (p * jv(orders, m * x) * jvp(orders, x) - q * jvp(orders, m * x) * jv(orders, x)) / (
+        p * jv(orders, m * x) * h1vp(orders, x) - q * jvp(orders, m * x) * hankel1(orders, x))
+    wave = 1j**orders * np.exp(1j * orders * turns)
+    inside, beyond = 8.0, 16.0                               # of the box, outside which there is no wave
+    near = (wave * (jv(orders, k * inside) - back * hankel1(orders, k * inside))).sum(axis=0)
+    far = -(wave * back * hankel1(orders, k * beyond)).sum(axis=0)
+    strength = np.vdot(near, ring(inside)) / np.vdot(near, near)
+    assert np.abs(ring(inside) / strength - near).max() < 0.05 * np.abs(near).max()
+    assert np.abs(ring(beyond) / strength - far).max() < 0.05 * np.abs(far).max()
