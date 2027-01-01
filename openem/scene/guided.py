@@ -47,13 +47,16 @@ DEPS_STEP = 1e-4
 class Section(NamedTuple):
     """The cells of a simulation that a plane covers: the normal axis and the transverse ones in
     cyclic order, the grid line the plane lies on, the first cell and one past the last cell along
-    u and v, and the mirror planes that are used, as :func:`openem.waveguide.solve` takes them."""
+    u and v, the mirror planes that are used, and the magnetic walls of the domain that the plane
+    reaches below and above, all as :func:`openem.waveguide.solve` takes them."""
 
     normal: int
     axes: tuple
     at: int
     cells: tuple
     mirror: tuple
+    below: tuple = (0, 0)
+    above: tuple = (0, 0)
 
     @property
     def index(self) -> tuple:
@@ -79,7 +82,7 @@ def section(sim, grid, box) -> Section:
     the middle of them, only the upper half is taken."""
     normal = normal_axis(box.size)
     axes = cyclic_axes(normal)
-    cells, mirror = [], []
+    cells, mirror, below, above = [], [], [], []
     for a in axes:
         edges = grid.axes[a].edges
         n = grid.axes[a].n
@@ -94,8 +97,12 @@ def section(sim, grid, box) -> Section:
                 lo, half = middle, int(sim.symmetry[a])
         cells.append((lo, hi))
         mirror.append(half)
+        wide, ends = hi - lo > 1, (grid.axes[a].boundary_lo, grid.axes[a].boundary_hi)
+        below.append(int(wide and not half and lo == 0 and ends[0] == "PMCBoundary"))
+        above.append(int(wide and hi == n and ends[1] == "PMCBoundary"))
     return Section(normal, axes, min(plane_index(grid, normal, box.center[normal]),
-                                     grid.axes[normal].n - 1), tuple(cells), tuple(mirror))
+                                     grid.axes[normal].n - 1), tuple(cells), tuple(mirror),
+                   tuple(below), tuple(above))
 
 
 @dataclass
@@ -237,7 +244,7 @@ def solve(this: Cut, spec, freq: float, direction: str = "+") -> waveguide.Modes
         theta, phi = -theta, phi + np.pi
     modes = waveguide.solve(
         *this.lines, eps, freq, num_modes=int(spec.num_modes), target_index=spec.target_neff,
-        symmetry=s.mirror, pml=pml, pec=this.pec, cut=this.cut,
+        symmetry=tuple(m or b for m, b in zip(s.mirror, s.below)), upper=s.above, pml=pml, pec=this.pec, cut=this.cut,
         bend_radius=None if bend is None else float(bend) * UM,
         bend_axis=None if bend is None else place.index(int(spec.bend_axis)),
         angle_theta=theta, angle_phi=phi,
@@ -274,7 +281,7 @@ def _whole(modes: waveguide.Modes, s: Section) -> waveguide.Modes:
             fields[q] = np.stack(parts) / np.sqrt(2.0)
         x = lines[d]
         lines[d] = np.concatenate([2 * x[0] - x[:0:-1], x])
-    return replace(modes, E=fields[0], H=fields[1], u=lines[0], v=lines[1], symmetry=(0, 0))
+    return replace(modes, E=fields[0], H=fields[1], u=lines[0], v=lines[1], symmetry=s.below)
 
 
 def through_plane(this: Cut, modes: waveguide.Modes, freq: float) -> np.ndarray:
@@ -289,13 +296,13 @@ def through_plane(this: Cut, modes: waveguide.Modes, freq: float) -> np.ndarray:
     return (ahead * np.exp(-1j * k * behind) + behind * np.exp(1j * k * ahead)) / (behind + ahead)
 
 
-def _to_lines(field: np.ndarray, x: np.ndarray, axis: int) -> np.ndarray:
+def _to_lines(field: np.ndarray, x: np.ndarray, axis: int, below: int = 0, above: int = 0) -> np.ndarray:
     """Samples at the middle of the cells along ``axis`` interpolated to all lines ``x``; the outer
-    lines take the value of the cell beside them."""
+    lines take the value of the cell beside them, or none at a magnetic wall ``below`` or ``above``."""
     f = np.moveaxis(field, axis, 0)
     d = np.diff(x).reshape(-1, *[1] * (f.ndim - 1))
     inner = (f[:-1] * d[1:] + f[1:] * d[:-1]) / (d[1:] + d[:-1])
-    return np.moveaxis(np.concatenate([f[:1], inner, f[-1:]]), 0, axis)
+    return np.moveaxis(np.concatenate([f[:1] * (1 - below), inner, f[-1:] * (1 - above)]), 0, axis)
 
 
 def _flux(modes: waveguide.Modes) -> np.ndarray:
@@ -304,9 +311,11 @@ def _flux(modes: waveguide.Modes) -> np.ndarray:
     rule. It is lower than the power on the Yee cells, which a mode has before, by a term of
     second order in the cell size. Along an axis with a single cell nothing is interpolated."""
     size = []
-    for x in (modes.u, modes.v):
+    for x, above in zip((modes.u, modes.v), modes.upper):
         d = np.diff(x)
         size.append(d if d.size == 1 else 0.5 * (np.append(d, 0.0) + np.insert(d, 0, 0.0)))
+        if above:
+            size[-1][-1] = 0.0                         # the last line is behind the magnetic wall
     e, h = at_crossings(modes)
     density = e[0] * h[1].conj() - e[1] * h[0].conj()
     return 0.5 * np.einsum("i,j,ijm->m", *size, density).real
@@ -327,10 +336,11 @@ def at_crossings(modes: waveguide.Modes) -> tuple[np.ndarray, np.ndarray]:
             for axis, x in enumerate((modes.u, modes.v)):
                 if x.size == 2:
                     continue
+                below, above = int(modes.symmetry[axis] == 1), modes.upper[axis]
                 if middle[axis] != flip:
-                    field = _to_lines(field, x, axis)
-                else:                                  # the last line is a wall without a sample
-                    field = np.concatenate([field, np.zeros_like(field.take([0], axis))], axis)
+                    field = _to_lines(field, x, axis, below, above)
+                else:            # the last line is a wall without a sample, or the image of the one before
+                    field = np.concatenate([field, above * field.take([-1], axis)], axis)
             parts.append(field)
         out.append(np.stack(parts))
     return tuple(out)
@@ -597,7 +607,11 @@ def separate_conductors(this: Cut) -> np.ndarray | None:
     joined = np.zeros([2 * n for n in ew.shape], dtype=bool)
     joined[::2, ::2], joined[1::2, ::2], joined[::2, 1::2] = ew, eu, ev
     labels, count = ndimage.label(joined)
-    at_the_edge = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
+    s = this.section                                     # a magnetic wall is no conductor
+    edges = [edge for edge, magnetic in ((labels[0], s.below[0]), (labels[-1], s.above[0]),
+                                         (labels[:, 0], s.below[1]), (labels[:, -1], s.above[1]))
+             if not magnetic]
+    at_the_edge = np.unique(np.concatenate([*edges, [0]]))
     labels = np.where(np.isin(labels, at_the_edge), 0, labels)[::2, ::2]
     return labels if labels.any() else None
 

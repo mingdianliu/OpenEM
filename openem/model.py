@@ -1161,11 +1161,18 @@ class SurfaceLoss:
     impedance ``C j w sum_k c_k / (j w + p_k)`` with ``C = edge_ohm sqrt(2 / omega)``, beside
     the permittivity at the edge (:meth:`edge_terms`).
 
+    Where the surface of a conductor cuts the cells (:class:`Conformal`), Faraday's law is taken
+    over the ``part`` of a face that lies outside, and both what the step adds to H and the loss go
+    over that part: the entry does both, after the curl, and the table of the cut faces leaves it
+    out (:meth:`Conformal.without`). ``sigma`` is then the magnetic conductivity over that part.
+
     Attributes:
         comp: ``(n_entry,)`` component, 0/1/2 -> Hx/Hy/Hz.
         cell: ``(n_entry,)`` flat cell index ``(i*ny + j)*nz + k``; a pair (comp, cell) appears
             once.
         sigma: ``(n_entry,)`` magnetic conductivity [ohm/m], above 0.
+        part: ``(n_entry,)`` the part of the face that Faraday's law is taken over; empty when it is
+            the whole face for all of them. It may be a little above 1: the field inside the metal.
         edge_comp: ``(n_edge,)`` component of the edges on a rim, 0/1/2 -> Ex/Ey/Ez.
         edge_cell: ``(n_edge,)`` their flat cell index; each is a cell of the PEC masks.
         edge_ohm: ``(n_edge,)`` their resistance per length times the area of their dual face
@@ -1180,6 +1187,7 @@ class SurfaceLoss:
     comp: np.ndarray
     cell: np.ndarray
     sigma: np.ndarray
+    part: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
     edge_comp: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int32))
     edge_cell: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
     edge_ohm: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
@@ -1192,6 +1200,8 @@ class SurfaceLoss:
             raise ValueError("a rate and a weight per relaxation term")
         if self.rates.size and not self.omega > 0.0:
             raise ValueError("relaxation terms need the frequency at which the table holds")
+        if self.part.size not in (0, self.comp.size):
+            raise ValueError("a part of the face per entry, or none at all")
 
     @property
     def n_entry(self) -> int:
@@ -1209,9 +1219,9 @@ class SurfaceLoss:
     def after_curl(self, dt: float) -> bool:
         """Whether the faces are stepped at the end of the H update, from the H of before it
         (:meth:`h_terms`), and not by a decrement before the curl (:meth:`factors`): a table
-        over a band always, a table of one frequency when one of its faces is stiff
-        (:data:`FACE_STIFF`)."""
-        if self.wide:
+        over a band always and so is one with faces that are cut, a table of one frequency when one
+        of its faces is stiff (:data:`FACE_STIFF`)."""
+        if self.wide or self.part.size:
             return True
         return self.n_entry > 0 and float(np.max(self.sigma)) * dt / (2.0 * cpml.MU_0) > FACE_STIFF
 
@@ -1240,6 +1250,13 @@ class SurfaceLoss:
         stiff = h > RIM_STIFF
         return np.where(stiff, h / (1.0 + h), 0.0), np.where(stiff, ohm / (1.0 + h), ohm)
 
+    def gains(self) -> np.ndarray:
+        """``(n_entry,)`` what is added to what a step gives the H of each entry, as a multiple of
+        it: one over the part of the face, less one."""
+        if not self.part.size:
+            return np.zeros(self.n_entry)
+        return 1.0 / np.asarray(self.part, dtype=np.float64) - 1.0
+
     def _steps(self, dt: float) -> tuple[np.ndarray, np.ndarray]:
         """Per relaxation term ``(am1, half)``: a term ``dX/dt = -p X + s`` steps by the
         trapezoidal rule as ``X' = (1 + am1) X + half (s' + s)``."""
@@ -1252,6 +1269,7 @@ class SurfaceLoss:
 
             H' = H* - [g (H* + H) + sum_k am1_k M_k] / (1 + g),    g = scale_e total
 
+        where ``H*`` has first got the :meth:`gains` of a face that is cut.
         Over a band, term ``k`` of entry ``e`` obeys ``dM/dt = -p_k M + scale_e c_k H`` and
         steps as ``M' = (1 + am1_k) M + scale_e b_k (H' + H)``; Faraday's law then reads
         ``mu0 d(H + sum_k M_k)/dt = -curl E``, and ``total`` is the sum of ``b``. A table of
@@ -1289,8 +1307,8 @@ class SurfaceLoss:
 
 @dataclass(frozen=True)
 class Conformal:
-    """Perfect conductors whose surfaces do not follow the grid, in the conformal treatment of
-    Dey and Mittra (:mod:`openem.scene.conformal`).
+    """Conductors whose surfaces do not follow the grid, in the conformal treatment of Dey and
+    Mittra (:mod:`openem.scene.conformal`).
 
     Faraday's law is taken over the part of a cell face that lies outside the conductor, with
     the E of an edge stored as its average over the whole edge (zero on the part inside). The
@@ -1348,6 +1366,17 @@ class Conformal:
         """``(n_face,)`` what is added to the H of a face on top of what the plain update gave
         it, as a multiple of that: ``1 / face_part - 1``."""
         return 1.0 / np.asarray(self.face_part, dtype=np.float64) - 1.0
+
+    def without(self, loss: SurfaceLoss | None) -> "Conformal":
+        """The table without the faces that ``loss`` steps (:attr:`SurfaceLoss.part`), which is the
+        one the solvers run. A face that is held at zero stays."""
+        if loss is None or not loss.part.size:
+            return self
+        size = 1 + int(max(loss.cell.max(), self.face_cell.max(initial=0)))
+        keep = np.isinf(self.face_part) | ~np.isin(self.face_comp.astype(np.int64) * size + self.face_cell,
+                                                   loss.comp.astype(np.int64) * size + loss.cell)
+        return replace(self, face_comp=self.face_comp[keep], face_cell=self.face_cell[keep],
+                       face_part=self.face_part[keep])
 
 
 @dataclass(frozen=True)

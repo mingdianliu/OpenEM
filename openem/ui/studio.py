@@ -166,7 +166,8 @@ def _far_fields(built, run_name: str, data, ports, saved: list, arrays: dict) ->
         arrays[f"{key}_d"] = np.stack([p.directivity for p in patterns]).astype(np.float32)
         saved.append({"key": key, "run": run_name, "monitor": record["name"],
                       "type": "far_field", "summary": rows,
-                      "ground": [["xyz"[w[0]], w[2]] for w in record["walls"]]})
+                      "ground": [] if record.get("whole") else [
+                          ["xyz"[w[0]], w[2]] for w in record["walls"]]})
 
 
 def _orders(md, key: str, arrays: dict, ports, run_name: str) -> dict:

@@ -30,8 +30,9 @@ How a cell is handled depends on what cuts its volume:
   substrate): the visible fractions are exact, by inclusion and exclusion of the boxes;
 - anything else (a curved surface meeting another shape inside one cell): the volume is sampled.
 
-Two things happen at the ends of the grid (see :class:`Lattice`). On a periodic axis the volume on
-the first grid line continues at the far end of the domain. Towards an absorbing layer the geometry
+Three things happen at the ends of the grid (see :class:`Lattice`). On a periodic axis the volume on
+the first grid line continues at the far end of the domain. On a magnetic wall, a plane of symmetry, it
+is the half inside the domain. Towards an absorbing layer the geometry
 can be frozen: beyond a given grid line every shape is replaced by its cross-section at that line,
 so that the medium does not change along the normal of the layer.
 
@@ -134,12 +135,15 @@ class Lattice:
         periodic: per axis. The grid repeats along a periodic axis: the lower half of the volume
             on its first grid line is the last half cell of the domain. On any other axis that
             half reaches into a mirror image of the first cell.
+        magnetic: per axis. A magnetic wall stands on the first grid line: what lies behind it is the
+            image of what lies before it, so the volume there is the upper half.
         clip: per axis ``(lo, hi)``, grid line indices or None. Below line ``lo`` and above line
             ``hi`` the geometry is frozen: every shape is replaced there by its cross-section at
             that line, extruded outwards. A pair that leaves nothing in between is ignored.
     """
 
-    def __init__(self, edges, axis: int, periodic=(False, False, False), clip=None):
+    def __init__(self, edges, axis: int, periodic=(False, False, False), clip=None,
+                 magnetic=(False, False, False)):
         self.axis = int(axis)
         self.edges = [np.asarray(e, dtype=np.float64) for e in edges]
         self.shape = tuple(e.size - 1 for e in self.edges)
@@ -166,6 +170,8 @@ class Lattice:
                 if not self.periodic[d]:
                     below[0] = dl[0]
                 self.coord.append(e[:-1].copy())
+                if magnetic[d]:
+                    below[0] = 0.0
                 self.minus.append(0.5 * below)
                 self.plus.append(0.5 * dl)
         self.node = self.coord

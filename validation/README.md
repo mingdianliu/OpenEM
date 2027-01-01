@@ -857,8 +857,8 @@ plates, closed at its ends, whose nine modes lie 1.1 GHz apart (`boards.py`):
 | | over the band | −0.2 % | +0.2 % | +0.6 % | 0.6 % |
 | The same, over a board with a loss tangent of 0.02 at every frequency | at the middle | 5.49 | 1.00 | 0.55 | |
 | | over the band | 0.98 | 1.00 | 1.01 | |
-| Resonator: quality factor of the modes at 1.1 / 5.5 / 9.9 GHz | at the middle | 9.99 | 49.94 | 89.64 | 0.39 % from the closed form |
-| | over the band | 50.70 | 49.72 | 49.19 | 0.25 % from the closed form |
+| Resonator: quality factor of the modes at 1.1 / 5.5 / 9.9 GHz | at the middle | 9.99 | 49.94 | 89.64 | 0.40 % from the closed form |
+| | over the band | 50.71 | 49.72 | 49.20 | 0.24 % from the closed form |
 
 - **With the conductivity a line loses 5.4 times what the board loses at 1 GHz, and 0.58 of it at
   10 GHz.** Held over the band it is within 5 % from one end to the other, which is how far the
@@ -888,7 +888,7 @@ section above; and the 50 Ω line of 35 µm copper foil with 12 × 6 cells:
 
 | | Loss | Low end | Middle | High end | Largest in the band |
 |---|---|---|---|---|---|
-| Two plates: quality factor of the modes at 1.1 / 5.5 / 9.9 GHz | at the middle | 14.91 | 74.50 | 133.74 | 0.34 % from the closed form |
+| Two plates: quality factor of the modes at 1.1 / 5.5 / 9.9 GHz | at the middle | 14.91 | 74.50 | 133.74 | 0.35 % from the closed form |
 | | over the band | 33.83 | 74.95 | 100.42 | 0.21 % from the closed form |
 | Waveguide of copper, 8 / 10 / 12 GHz: attenuation, error against the closed form of the model | at the middle | +0.04 % | +0.41 % | +0.77 % | 0.77 % |
 | | over the band | +0.01 % | +0.49 % | +0.77 % | 0.77 % |
@@ -1715,15 +1715,16 @@ difference is larger they are called near.
 
 | Pages | Structures | Compared so far | Agree | Near | Open | Pictures only |
 |---|---|---|---|---|---|---|
-| COMSOL Multiphysics | 135 | 129 | 75 | 49 | 3 | 2 |
+| COMSOL Multiphysics | 135 | 133 | 74 | 56 | 1 | 2 |
 | Ansys HFSS, PyAEDT | 24 | 21 | 8 | 10 | 3 | 0 |
 
 Part of a difference comes from the page, whose own mesh may be coarse or whose plot can only be read to a
-percent, and part from OpenEM's mesh at round or very thin metal. Six do not agree yet: the plasmonic
-color filter, the beam that focuses itself, the frequency doubling in the time domain, the dielectric
-resonator antenna, the microstrip low-pass filter and the spiral with eight sides. Two of the HFSS pages
-publish no result to compare with. These comparisons are work in progress: no result files are kept in
-`results/`, and a structure being here does not mean that it is confirmed.
+percent, and part from OpenEM's mesh at round or very thin metal. Four do not agree yet: the frequency
+doubling in the time domain, the dielectric resonator antenna, the microstrip low-pass filter and the spiral
+with eight sides. Two of the COMSOL structures, the spherical radome and the metalens whose shape is
+optimized, are still being compared. Two of the HFSS pages publish no result to compare with. These
+comparisons are work in progress: no result files are kept in `results/`, and a structure being here does
+not mean that it is confirmed.
 
 ## References
 

@@ -46,11 +46,12 @@ from openem.model import (
 #: conductivity and several frequencies of it, the poles beside a full tensor medium, and
 #: nonlinear media (Nonlinearity), the time of a plane wave with a fixed angle (Tilt) and the
 #: incident wave of a TFSF box as a column of cells (ColumnWave); from 15 on, whether lumped
-#: elements hold energy; from 16 on, the second order of nonlinear media.
-#: Reading accepts 1..16, writing is always the newest version. The bloch_k of an old npz
+#: elements hold energy; from 16 on, the second order of nonlinear media; from 17 on, the part
+#: outside the conductor of the faces of a SurfaceLoss.
+#: Reading accepts 1..17, writing is always the newest version. The bloch_k of an old npz
 #: reads as all zeros: those could only ever be k=0 scenes (k≠0 already failed closed on the
 #: extraction side in v8 and earlier).
-FORMAT_VERSION = 16
+FORMAT_VERSION = 17
 
 _PML_FIELDS = ("a_E", "b_E", "inv_kappa_E", "a_H", "b_H", "inv_kappa_H")
 _DMIX_FIELDS = ("comp", "cell", "p_ofs", "pa", "pb", "q_ofs", "qa", "qb",
@@ -169,6 +170,8 @@ def _save_arrays(d: dict, sc: Scene) -> None:
         d["surface_loss_comp"] = sc.surface_loss.comp
         d["surface_loss_cell"] = sc.surface_loss.cell
         d["surface_loss_sigma"] = sc.surface_loss.sigma
+        if sc.surface_loss.part.size:
+            d["surface_loss_part"] = sc.surface_loss.part
         if sc.surface_loss.n_edge:
             d["surface_loss_edge_comp"] = sc.surface_loss.edge_comp
             d["surface_loss_edge_cell"] = sc.surface_loss.edge_cell
@@ -196,6 +199,7 @@ def _load_arrays(z) -> dict:
         "surface_loss": (SurfaceLoss(
             comp=z["surface_loss_comp"], cell=z["surface_loss_cell"],
             sigma=z["surface_loss_sigma"],
+            **({"part": z["surface_loss_part"]} if "surface_loss_part" in z else {}),
             **({name: z["surface_loss_" + name]
                 for name in ("edge_comp", "edge_cell", "edge_ohm")}
                if "surface_loss_edge_comp" in z else {}),

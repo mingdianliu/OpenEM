@@ -172,6 +172,18 @@ def mirrored(lines: np.ndarray, center: float) -> np.ndarray:
     return np.concatenate([2 * center - upper[:0:-1], upper])
 
 
+def up_to_a_magnetic_wall(lines: np.ndarray, wall: float) -> np.ndarray:
+    """The lines for a domain whose upper end is a magnetic ``wall``: one and a half cells in place of the
+    last one, so that the wall lies in the middle of the last cell. Where the lines end before the wall, it
+    is the middle of one more cell. The H along the wall, which is zero there, is in the middle of the
+    cells; the E along it, which is not, would lie on a line that the solver does not keep."""
+    last = lines[-1] - lines[-2]
+    if wall - lines[-1] < 1e-6 * last:
+        lines = np.append(lines[:-1], wall - last / 3)
+    # a hair nearer to the wall than the line before it, for whatever takes the line closest to the wall
+    return np.append(lines, wall + (1 - 2e-6) * (wall - lines[-1]))
+
+
 def extended(lines: np.ndarray, below: int, above: int) -> np.ndarray:
     """The lines with ``below`` and ``above`` more cells at either end, as large as the last."""
     return np.concatenate([

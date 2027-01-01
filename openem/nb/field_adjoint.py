@@ -95,7 +95,7 @@ def _spread(run, monitor, component: str, points: list, moments: np.ndarray) -> 
         lo, hi = max(int(used[0]) - 1, 0), min(int(used[-1]) + 2, axis.n)
         share = np.zeros((axis.n, matrix.shape[1]), dtype=matrix.dtype)
         share[origin[ax]:origin[ax] + matrix.shape[0]] = matrix
-        cell = 1.0 if axis.n == 1 else (axis.dl if centred else axis.dl_dual)[lo:hi, None] / UM
+        cell = 1.0 if axis.n == 1 else (axis.dl if centred else axis.dl_inside)[lo:hi, None] / UM
         density = np.moveaxis(np.tensordot(share[lo:hi] / cell, density, axes=(1, ax)), 0, ax)
         where.append((axis.centers if centred else axis.edges[:-1])[lo:hi] / UM)
     return where, density
@@ -201,7 +201,7 @@ def _on_samples(run, component: str, start, moments: np.ndarray) -> tuple:
         density = np.pad(density, [rows if d == ax else (0, 0) for d in range(3)])
         there = slice(lo - rows[0], hi + rows[1])
         if axis.n > 1:
-            cell = (axis.dl if centred else axis.dl_dual)[there] / UM
+            cell = (axis.dl if centred else axis.dl_inside)[there] / UM
             density = density / cell.reshape([-1 if d == ax else 1 for d in range(3)])
         where.append((axis.centers if centred else axis.edges[:-1])[there] / UM)
     return where, density

@@ -81,7 +81,7 @@ def test_the_conducting_components_are_the_same(name, monkeypatch):
     one_by_one = conformal.Cut(sim)
     assert cut.n_cut == one_by_one.n_cut > 1000
     for a, b in zip(cut.windows, one_by_one.windows, strict=True):
-        np.testing.assert_array_equal(a.perfect, b.perfect)
+        np.testing.assert_array_equal(a.solid, b.solid)
         for (cells, part), (cells_b, part_b) in zip(a.cuts, b.cuts, strict=True):
             np.testing.assert_equal(cells, cells_b)
             np.testing.assert_array_equal(part, part_b)

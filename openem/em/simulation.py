@@ -13,11 +13,12 @@ import numpy as np
 
 from openem.em.base import (Component, component, entry, finite, flag, instance, not_negative,
                             number, one_of, optional, point, positive, several, text)
-from openem.em.boundary import AbsorbingEdge, BlochBoundary, BoundarySpec, Periodic
+from openem.em.boundary import AbsorbingEdge, BlochBoundary, BoundarySpec, Periodic, PMCBoundary
 from openem.em.constants import C_0
 from openem.em.geometry import Box, Geometry, flat_axis
 from openem.em.grid import (MARGIN, AutoGrid, Coords, CustomGridBoundaries, Grid, GridSpec,
-                            QuasiUniformGrid, UniformGrid, around, cells_of_span, extended, mirrored)
+                            QuasiUniformGrid, UniformGrid, around, cells_of_span, extended, mirrored,
+                            up_to_a_magnetic_wall)
 from openem.em.medium import AbstractMedium, AnisotropicMedium, LossyMetalMedium, Medium, PECMedium
 from openem.em.sheet import Medium2D, on_the_grid, sheet_axis
 from openem.em.source import FixedAngleSpec, PlaneWave
@@ -232,6 +233,8 @@ class Simulation(Component):
         for axis, spec in enumerate(self._placed()):
             center, size = self.center[axis], self.size[axis]
             b = spec.lines(center, size)
+            if size and isinstance(self.boundary_spec.to_list[axis][1], PMCBoundary):
+                b = up_to_a_magnetic_wall(b, center + size / 2)
             if self.symmetry[axis] and size:
                 b = mirrored(b, center)
             lines.append(extended(b, *self.num_pml_layers[axis]))

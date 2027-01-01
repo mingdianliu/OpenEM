@@ -48,7 +48,7 @@ FLAT_AXIS_M = 1.0e-6
 
 
 def axis_dl(ax) -> tuple[np.ndarray, np.ndarray]:
-    """``(dl, dl_dual)`` of one axis, with a 2D flat axis replaced by :data:`FLAT_AXIS_M`.
+    """``(dl, dl_inside)`` of one axis, with a 2D flat axis replaced by :data:`FLAT_AXIS_M`.
 
     Everything that computes a face element or a transverse extent goes through it
     (:func:`area_weights`, scene/modes._yee_power, the diffraction orders in nb.backend).
@@ -57,7 +57,7 @@ def axis_dl(ax) -> tuple[np.ndarray, np.ndarray]:
     if ax.is_flat:          # only sim.size==0 axes; a 1-cell size!=0 axis keeps its real dl
         one = np.array([FLAT_AXIS_M], dtype=np.float64)
         return one, one
-    return ax.dl, ax.dl_dual
+    return ax.dl, ax.dl_inside
 
 
 #: Old name, kept for the places that still refer to ``flux._axis_dl``.

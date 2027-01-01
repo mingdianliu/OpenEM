@@ -115,6 +115,7 @@ class Modes:
     pml: tuple = (0, 0)
     angle_theta: float = 0.0
     group_index: np.ndarray | None = None
+    upper: tuple = (0, 0)
 
     @property
     def num_modes(self) -> int:
@@ -129,8 +130,11 @@ class Modes:
     def effective_area(self) -> np.ndarray:
         """``(int |E|^2)^2 / int |E|^4`` in m^2 (Agrawal, Nonlinear Fiber Optics, section 2.3), of
         all three components of E, each squared and then brought to the cell centres."""
-        cells = np.outer(*(_sizes(x, n, s)[0] for x, n, s in _axes_of(self)))
-        to_u, to_v = (_to_centre(x.size - 1) for x in (self.u, self.v))
+        sizes = [_sizes(x, n, s)[0] for x, n, s in _axes_of(self)]
+        for d, wall in zip(sizes, self.upper):
+            d[-1] *= 0.5 if wall else 1.0                # the other half is behind the magnetic wall
+        cells = np.outer(*sizes)
+        to_u, to_v = (_to_centre(x.size - 1, wall) for x, wall in zip((self.u, self.v), self.upper))
         out = []
         for m in range(self.num_modes):
             eu2, ev2, ew2 = np.abs(self.E[..., m]) ** 2
@@ -205,8 +209,8 @@ def _swap(a: np.ndarray) -> np.ndarray:
 
 
 def solve(u, v, eps, freq: float, *, num_modes: int = 1, target_index: float | None = None,
-          symmetry: tuple = (0, 0), pml: tuple = (0, 0), bend_radius: float | None = None,
-          bend_axis: int | None = None, angle_theta: float = 0.0, angle_phi: float = 0.0,
+          symmetry: tuple = (0, 0), upper: tuple = (0, 0), pml: tuple = (0, 0),
+          bend_radius: float | None = None, bend_axis: int | None = None, angle_theta: float = 0.0, angle_phi: float = 0.0,
           direction: str = "+", pec=None, cut=None, group_index: bool = False, deps_dfreq=None) -> Modes:
     """The modes of a cross-section.
 
@@ -226,10 +230,13 @@ def solve(u, v, eps, freq: float, *, num_modes: int = 1, target_index: float | N
             the transparent materials in the plane. In a bend, or for a mode bound to a metal, the
             wanted mode may lie elsewhere.
         symmetry: What stands on the first line of each axis: 0 or -1 a perfect electric
-            conductor, 1 a perfect magnetic one (a mirror with a tangential E). All other walls
-            are perfect electric conductors.
+            conductor, 1 a perfect magnetic one (a mirror with a tangential E).
+        upper: What stands at the upper end of each axis: 0 a perfect electric conductor on the last
+            line, 1 a perfect magnetic one in the middle of the last cell, where the solver in time
+            has it.
         pml: Number of absorbing cells inside the lines at both ends of each axis, or only at the
-            upper end where ``symmetry`` is not 0.
+            one without a mirror: the upper end where ``symmetry`` is not 0, the lower one where
+            ``upper`` is not.
         bend_radius: Radius in metres of the bend through the middle of the plane, positive when
             the centre of curvature lies on the low side.
         bend_axis: The axis (0: u, 1: v) about which the waveguide bends.
@@ -260,7 +267,7 @@ def solve(u, v, eps, freq: float, *, num_modes: int = 1, target_index: float | N
         raise ValueError(f"num_modes must be at least 1, got {num_modes}")
 
     def plane_at(f, permittivity):
-        return _plane(u, v, permittivity, pec, cut, f, symmetry, pml, bend_radius, bend_axis,
+        return _plane(u, v, permittivity, pec, cut, f, symmetry, upper, pml, bend_radius, bend_axis,
                       angle_theta, angle_phi)
 
     plane = plane_at(freq, eps)
@@ -271,7 +278,8 @@ def solve(u, v, eps, freq: float, *, num_modes: int = 1, target_index: float | N
 
     n_eff, e, h = _eigenmodes(plane, num_modes, target, sign)
     modes = Modes(n_eff, e, h / ETA_0, plane.u.lines, plane.v.lines, float(freq), direction,
-                  tuple(int(s) for s in symmetry), tuple(int(p) for p in pml), float(angle_theta))
+                  tuple(int(s) for s in symmetry), tuple(int(p) for p in pml), float(angle_theta),
+                  upper=tuple(int(s) for s in upper))
     modes = _normalized(modes, num_modes)
     if group_index:
         slopes = [np.zeros_like(part) for part in eps] if deps_dfreq is None else deps_dfreq
@@ -333,20 +341,24 @@ class _Plane(NamedTuple):
         return self.a != 0.0 or self.b != 0.0
 
 
-def _to_centre(n: int) -> sp.csr_matrix:
-    """Mean of the two lines of each cell; the last line is a wall and counts as zero."""
+def _to_centre(n: int, upper: int = 0) -> sp.csr_matrix:
+    """Mean of the two lines of each cell; the last line is a wall and counts as zero, or as the image of
+    the one before it where ``upper`` is a magnetic wall between them."""
     if n == 1:
         return sp.identity(1, format="csr")
-    return sp.diags([0.5, 0.5], [0, 1], shape=(n, n), format="csr")
+    return sp.diags([np.append(np.full(n - 1, 0.5), 1.0 if upper else 0.5), np.full(n - 1, 0.5)], [0, 1],
+                    format="csr")
 
 
-def _sizes(lines: np.ndarray, npml: int, symmetry: int) -> tuple[np.ndarray, np.ndarray]:
+def _sizes(lines: np.ndarray, npml: int, walls: tuple) -> tuple[np.ndarray, np.ndarray]:
     """Cell sizes along an axis and the sizes that belong to its lines (half the two cells beside
     each), without the absorbing cells."""
     d = np.diff(lines)
     if npml:
-        d[-npml:] = 0.0
-        if symmetry == 0:
+        below, above = walls
+        if not above:
+            d[-npml:] = 0.0
+        if not below:
             d[:npml] = 0.0
     return d, _line_sizes(d)
 
@@ -358,7 +370,7 @@ def _line_sizes(d: np.ndarray) -> np.ndarray:
 
 
 def _axes_of(modes: Modes):
-    return zip((modes.u, modes.v), modes.pml, modes.symmetry)
+    return zip((modes.u, modes.v), modes.pml, zip(modes.symmetry, modes.upper))
 
 
 def _areas(modes: Modes) -> np.ndarray:
@@ -368,18 +380,22 @@ def _areas(modes: Modes) -> np.ndarray:
     return np.stack([np.outer(du, lv), np.outer(lu, dv), np.outer(lu, lv)])
 
 
-def _axis(name: str, lines, k0: float, symmetry: int, npml: int, index: tuple) -> _Axis:
+def _axis(name: str, lines, k0: float, symmetry: int, upper: int, npml: int, index: tuple) -> _Axis:
     """``index``: the mean refractive index at the low and the high end, for the absorber."""
     lines = np.asarray(lines, dtype=np.float64)
     if lines.ndim != 1 or lines.size < 2 or not np.all(np.isfinite(lines)) or np.any(np.diff(lines) <= 0):
         raise ValueError(f"{name}: the grid lines have to be at least two finite, increasing numbers")
     if symmetry not in (-1, 0, 1):
         raise ValueError(f"symmetry along {name} must be -1, 0 or 1, got {symmetry}")
+    if upper not in (0, 1):
+        raise ValueError(f"upper along {name} must be 0 or 1, got {upper}")
     n, d = lines.size - 1, np.diff(lines)
-    ends = ("hi",) if symmetry else ("lo", "hi")
-    if n == 1 and (symmetry or npml):
+    ends = tuple(end for end, wall in (("lo", symmetry), ("hi", upper)) if not wall)
+    if n == 1 and (symmetry or upper or npml):
         raise ValueError(f"{name} has a single cell, so nothing varies along it: it takes no "
                          "symmetry and no pml")
+    if npml and not ends:
+        raise ValueError(f"pml along {name}: both of its ends are mirrors")
     if npml < 0 or npml * len(ends) >= n:
         raise ValueError(f"pml along {name}: {npml} absorbing cells per end do not leave a cell "
                          f"of the {n} between them")
@@ -406,15 +422,18 @@ def _axis(name: str, lines, k0: float, symmetry: int, npml: int, index: tuple) -
     at_line = at_line - at_line[first] + lines[first]
     at_centre = 0.5 * (at_line[:-1] + at_line[1:])
     ones = np.ones(n)
-    forward = sp.diags(1.0 / (k0 * d_centre)) @ sp.diags([-ones, ones[1:]], [0, 1])
+    # at a magnetic wall in the middle of the last cell E is the same on both sides of it
+    forward = sp.diags(1.0 / (k0 * d_centre)) @ sp.diags(
+        [-np.append(ones[1:], 0.0 if upper else 1.0), ones[1:]], [0, 1])
     # On the first line a mirror makes the tangential H odd: twice the first sample over the first
     # cell. At a conductor this row only yields the surface current.
     backward = sp.diags(1.0 / (k0 * d_line)) @ sp.diags([ones, -ones[1:]], [0, -1])
-    return _Axis(lines, slice(first, n - npml), forward.tocsr(), backward.tocsr(), _to_centre(n),
+    return _Axis(lines, slice(first, n - npml if "hi" in ends else n), forward.tocsr(), backward.tocsr(),
+                 _to_centre(n, upper),
                  at_line[:-1], at_centre, d_line, d_centre)
 
 
-def _plane(u, v, eps, pec, cut, freq, symmetry, pml, bend_radius, bend_axis, theta, phi) -> _Plane:
+def _plane(u, v, eps, pec, cut, freq, symmetry, upper, pml, bend_radius, bend_axis, theta, phi) -> _Plane:
     if not (np.isfinite(freq) and freq > 0.0):
         raise ValueError(f"the frequency must be positive, got {freq}")
     shape = (np.size(u) - 1, np.size(v) - 1)
@@ -444,6 +463,11 @@ def _plane(u, v, eps, pec, cut, freq, symmetry, pml, bend_radius, bend_axis, the
         live[1][0, :] = live[2][0, :] = False
     if shape[1] > 1 and symmetry[1] != 1:
         live[0][:, 0] = live[2][:, 0] = False
+    # the E across a magnetic wall, which lies in the middle of the last cell
+    if upper[0]:
+        live[0][-1, :] = False
+    if upper[1]:
+        live[1][:, -1] = False
     if not any(np.iscomplexobj(part) and part.imag.any() for part in eps):
         eps = [np.array(part.real, dtype=np.float64) for part in eps]     # real numbers are faster
     for part, alive in zip(eps, live):
@@ -454,8 +478,8 @@ def _plane(u, v, eps, pec, cut, freq, symmetry, pml, bend_radius, bend_axis, the
 
     k0 = 2.0 * np.pi * freq / C_0
     mean = np.sqrt(np.abs(sum(part.real for part in eps) / 3.0))
-    axes = [_axis(name, x, k0, int(s), int(p), (edge[0].mean(), edge[-1].mean()))
-            for name, x, s, p, edge in zip("uv", (u, v), symmetry, pml, (mean, mean.T))]
+    axes = [_axis(name, x, k0, int(s), int(w), int(p), (edge[0].mean(), edge[-1].mean()))
+            for name, x, s, w, p, edge in zip("uv", (u, v), symmetry, upper, pml, (mean, mean.T))]
 
     # the direction t of the waveguide over the plane
     if not 0.0 <= theta < 0.5 * np.pi:
@@ -468,7 +492,7 @@ def _plane(u, v, eps, pec, cut, freq, symmetry, pml, bend_radius, bend_axis, the
         if bend_axis not in (0, 1):
             raise ValueError("a bend needs bend_axis: 0 or 1, the axis it turns about")
         radial = 1 - bend_axis
-        if symmetry[radial]:
+        if symmetry[radial] or upper[radial]:
             raise ValueError(f"a bend about {'uv'[bend_axis]} has no mirror symmetry along "
                              f"{'uv'[radial]}: solve the whole plane")
         x = axes[radial]
@@ -485,7 +509,7 @@ def _plane(u, v, eps, pec, cut, freq, symmetry, pml, bend_radius, bend_axis, the
             c[key] = np.broadcast_to(part[:, None] if radial == 0 else part[None, :], shape)
     elif bend_axis is not None:
         raise ValueError("bend_axis is given without bend_radius")
-    if (a and symmetry[0]) or (b and symmetry[1]):
+    if (a and (symmetry[0] or upper[0])) or (b and (symmetry[1] or upper[1])):
         raise ValueError("a waveguide at an angle has no mirror symmetry along the axis it leans "
                          "to: solve the whole plane")
     return _Plane(*axes, tuple(part.ravel() for part in eps), tuple(part.ravel() for part in live),

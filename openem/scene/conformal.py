@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Mingdian Liu
-"""Perfect conductors whose surfaces do not follow the grid: the conformal treatment.
+"""Conductors whose surfaces do not follow the grid: the conformal treatment.
 
 A staircase gives every E component either wholly to a conductor or wholly to the space around
 it, so a round or slanted surface lies up to half a cell off, and the error falls only slowly as
@@ -23,12 +23,16 @@ grid, and a scene whose conductors all follow the grid, is untouched.
 
 **Where the surface is.** A grid node is in a conductor when one of the eight points beside it
 is (:data:`openem.scene.media.SURFACE_MARGIN`, as for the staircase: a surface on a grid line
-belongs to the conductor whichever way the last bit falls). An edge with one end in a perfect
-conductor and the other in no conductor is cut, and the place is found by halving. A face takes
+belongs to the conductor whichever way the last bit falls; with a loss within :data:`SNAP` of a cell). An edge
+with one end in a conductor with a volume and the other in no conductor is cut, and the place is found
+by halving. A face takes
 its part from its four corners and the cuts of its edges, the surface being a straight line
 between them. Every other edge is what the staircase makes of it, which also keeps conductors
-thinner than a cell, sheets and conductors with a loss as they were: the treatment is for
-perfect conductors with a volume.
+thinner than a cell and sheets as they were: the treatment is for conductors with a volume.
+
+**Which conductors.** Perfect ones, and metals with a loss whose treatment gives up the time step this
+takes (``SurfaceImpedance.timestep_reduction`` above 0; 0.3 is what it needs). Without it a metal with
+a loss stays a staircase. The loss of the surface that is cut is in :mod:`openem.scene.cut_loss`.
 
 **The time step.** A small face with long edges is stiff. With ``l`` the outside part of an
 edge and ``A`` that of a face, the update is stable when, for every edge, the sum over its four
@@ -40,17 +44,34 @@ stays below 4 (``d``, ``d'``: the cell size across the face and the spacing of t
 there; on a uniform grid ``Q = (c dt / d)^2 sum(l) / A``). This follows from the Cauchy-Schwarz
 inequality on the curl of every face, and it holds for whole faces whenever the time step is
 0.7 of the usual limit or less, which is what Tidy3D takes for its conformal treatment
-(``PECConformal.timestep_reduction`` = 0.3). A face that asks for more than its share has its
-part raised until it fits: a face may take a quarter of the budget, and what the other faces of
-an edge leave unused is divided among those that ask for more. The raised faces are small ones,
-and their count is in the table (``limited``).
+(``PECConformal.timestep_reduction`` = 0.3). A face may take a quarter of the budget, and
+what the other faces of an edge leave unused is divided among those that ask for more. What is done
+with a face that asks for more than that depends on the conductors:
+
+- **Perfect conductors: the part of the face is raised** until it fits. The count of these faces is in
+  the table (``limited``).
+- **With a loss: the edges along the wall are made slower.** Two cut faces that share an edge along the
+  wall share the current there as one over their parts. Where one of them is raised, the field of that
+  edge drives the H of the other up, and the loss comes out too high: by some 2 % on the average with
+  24 cells across a tube and 1.4 % with 48. So the faces keep their parts. A long edge of a small face
+  runs along the wall at a small distance from it, where E is next to nothing, and its permittivity is
+  raised instead (:attr:`Cut.slower`), that of the edges with the largest share of Q first
+  (:func:`_share`). Only where the edges are mostly in the conductor (:data:`ALONG`), as those of a
+  small triangle at the corner of a cell, is the part raised: such edges run into the wall and have the
+  full E there.
+
+On perfect spheres neither rule is the better one throughout. With slower edges the four lowest modes
+of a hollow sphere come closer at 12 to 48 cells across (rms 0.70 to 0.64 %, 0.079 to 0.064 %), and the
+backscatter of two spheres is farther off at 20 and 40 cells per wavelength (mean 5.3 to 5.6 %, 1.8 to
+1.9 %). So perfect conductors keep the simpler one.
 
 A short time step raises hardly any face, and there the rounding needs a limit of its own. The H
 update adds ``1 / A - 1`` times the change of H, which single precision knows to some 1e-7 of H:
 with a face of a millionth of its cell every step added some per cent of H at random, and the
 fields grew although the update is stable. No face is taken smaller than :data:`LEAST`.
 
-Inside the absorbing layers the staircase stays.
+The cells are cut inside the absorbing layers as well: a round line that went on into them as steps
+sent back a part of what arrives, a coaxial line with 20 cells across -30 dB instead of -81 dB.
 """
 
 from __future__ import annotations
@@ -58,7 +79,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import itertools
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
@@ -68,15 +89,16 @@ from openem.ports import ATTRS_KEY, CONFORMAL
 from openem.scene import geometry as _geometry
 from openem.scene import media
 from openem.scene._util import E_KEYS
-from openem.scene.kinds import is_a, name_of
+from openem.scene.boundaries import PERIODIC, boundary_types
+from openem.scene.kinds import is_a
 from openem.scene.poles import is_pec_like
 
 if TYPE_CHECKING:
     import tidy3d as td
 
-#: What a point is in: nothing that conducts, a conductor that stays a staircase, or a perfect
-#: conductor with a volume.
-FREE, OTHER, PERFECT = 0, 1, 2
+#: What a point is in: nothing that conducts, a conductor that stays a staircase, or a conductor
+#: with a volume whose surface cuts the cells.
+FREE, OTHER, SOLID = 0, 1, 2
 
 #: An edge with less than this part outside is conducting, with less than this inside it is free.
 SNAP = 1e-3
@@ -89,6 +111,9 @@ STEP = 1.0 / 4096
 
 #: Whether the parts are left as they are found, see :func:`exact`.
 _EXACT = contextvars.ContextVar("openem_conformal_exact", default=False)
+
+#: With a loss, an edge is made slower only when at least this part of it is outside.
+ALONG = 0.8
 
 #: How often the place of a cut is halved.
 HALVINGS = 30
@@ -119,7 +144,7 @@ def _treats_conductors(subpixel) -> bool:
 
 def wanted(sim: td.Simulation) -> bool:
     """Whether ``sim`` is to have the conformal treatment: its perfect conductors are set to
-    ``PECConformal`` (which is what gives it the time step), and it asks for it
+    ``PECConformal`` (also where all its conductors have a loss), and it asks for it
     (``attrs["openem"]["conformal"]``, as a description with ``mesh.conformal`` does).
     ``OPENEM_PEC=conformal`` gives it to every simulation set to ``PECConformal``, Tidy3D's
     default; ``OPENEM_PEC=staircase`` to none."""
@@ -146,11 +171,28 @@ def _along(values: np.ndarray, axis: int) -> np.ndarray:
     return np.asarray(values).reshape(shape)
 
 
+class Part(NamedTuple):
+    """A structure as the cut cells see it: the test of a point, what it is (:data:`FREE`,
+    :data:`OTHER`, :data:`SOLID`), its bounds and its medium."""
+
+    inside: object
+    kind: int
+    low: np.ndarray
+    high: np.ndarray
+    medium: object
+
+
+def _cuts(sim: td.Simulation, medium) -> bool:
+    """Whether the surface of a conductor of ``medium`` cuts the cells: that of a perfect one, and
+    that of a metal with a loss where its treatment gives up the time step that this takes."""
+    return not media.is_lossy_metal(medium) or bool(
+        getattr(getattr(sim.subpixel, "lossy_metal", None), "timestep_reduction", 0.0))
+
+
 def _parts(sim: td.Simulation, margins) -> list:
-    """The structures of ``sim``, the later one winning, as ``(inside, kind, low, high)``: the
-    test of a point, what the structure is (:data:`FREE`, :data:`OTHER`, :data:`PERFECT`) and
-    its bounds. The shapes are those the staircase asks (:func:`openem.scene.media.conducting`):
-    sheets with a thickness, round shapes that are no conductors a little larger."""
+    """The structures of ``sim`` as :class:`Part`, the later one winning. The shapes are those the
+    staircase asks (:func:`openem.scene.media.conducting`): sheets with a thickness, round shapes
+    that are no conductors a little larger."""
     out = []
     for st in sim.scene.sorted_structures:
         if is_a(st.medium, "Medium2D"):
@@ -159,37 +201,42 @@ def _parts(sim: td.Simulation, margins) -> list:
         sheet = shape is not st.geometry
         if not is_pec_like(st.medium):
             shape, kind = media.with_round_surface_out(shape, margins), FREE
-        elif name_of(st.medium) == "PECMedium" and not sheet:
-            kind = PERFECT
+        elif not sheet and _cuts(sim, st.medium):
+            kind = SOLID
         else:
             kind = OTHER
         low, high = shape.bounds
-        out.append((_geometry._inside(shape), kind, np.asarray(low, float),
-                    np.asarray(high, float)))
+        out.append(Part(_geometry._inside(shape), kind, np.asarray(low, float),
+                        np.asarray(high, float), st.medium))
     return out
+
+
+def _last_at(parts: list, x, y, z) -> np.ndarray:
+    """The place in ``parts`` of the last structure that holds each point; -1 for none."""
+    found = np.full(np.shape(x), -1, dtype=np.int32)
+    flat = found.reshape(-1)
+    x, y, z = (np.ravel(v) for v in (x, y, z))
+    for place, (inside, _, low, high, _) in enumerate(parts):
+        near = np.flatnonzero((x >= low[0]) & (x <= high[0]) & (y >= low[1]) & (y <= high[1])
+                              & (z >= low[2]) & (z <= high[2]))
+        if near.size:
+            flat[near[np.asarray(inside(x[near], y[near], z[near]), dtype=bool)]] = place
+    return found
 
 
 def _kind_at(parts: list, x, y, z) -> np.ndarray:
     """What the points are in: the kind of the last structure that holds each."""
-    kind = np.full(np.shape(x), FREE, dtype=np.int8)
-    flat = kind.reshape(-1)
-    x, y, z = (np.ravel(v) for v in (x, y, z))
-    for inside, what, low, high in parts:
-        near = np.flatnonzero((x >= low[0]) & (x <= high[0]) & (y >= low[1]) & (y <= high[1])
-                              & (z >= low[2]) & (z <= high[2]))
-        if near.size:
-            flat[near[np.asarray(inside(x[near], y[near], z[near]), dtype=bool)]] = what
-    return kind
+    return np.array([*(p.kind for p in parts), FREE], dtype=np.int8)[_last_at(parts, x, y, z)]
 
 
-def _boxes(sim: td.Simulation, parts: list, lines: list, margins, within=None) -> list:
-    """The ranges of grid nodes around the perfect conductors, first and last node per axis,
-    with a node to spare on every side and without the absorbing layers; ranges that meet are
-    one. ``within`` limits them to a range per axis."""
-    layers = sim.num_pml_layers
+def _boxes(parts: list, lines: list, margins, within=None) -> list:
+    """The ranges of grid nodes around the conductors whose surfaces cut the cells, first and last
+    node per axis, with a node to spare on every side; ranges that meet are one. The last node of an axis
+    of ``n`` cells is the node ``n`` on its high side.
+    ``within`` limits them to a range per axis."""
     boxes = []
-    for _, kind, low, high in parts:
-        if kind != PERFECT:
+    for _, kind, low, high, _ in parts:
+        if kind != SOLID:
             continue
         box = []
         for a in range(3):
@@ -200,8 +247,7 @@ def _boxes(sim: td.Simulation, parts: list, lines: list, margins, within=None) -
             first = int(np.searchsorted(lines[a], low[a] - margins[a], side="left")) - 1
             last = int(np.searchsorted(lines[a], high[a] + margins[a], side="right"))
             low_most, high_most = (0, n) if within is None else within[a]
-            box.append((max(first, int(layers[a][0]), low_most),
-                        min(last, n - 1 - int(layers[a][1]), high_most)))
+            box.append((max(first, low_most), min(last, high_most)))
         if all(hi > lo for lo, hi in box):
             boxes.append(box)
     merged = True
@@ -217,81 +263,200 @@ def _boxes(sim: td.Simulation, parts: list, lines: list, margins, within=None) -
     return boxes
 
 
-class _Window:
-    """The nodes of one range around perfect conductors: which of them are in a conductor, the
-    edges that the surface cuts, and after :meth:`take` the outside part of every edge."""
+#: The bits of :attr:`_Window.beside`: one for each of the eight points beside a node.
+BESIDE = {signs: 1 << i for i, signs in enumerate(itertools.product((-1, 1), repeat=3))}
 
-    def __init__(self, parts: list, lines: list, margins, box: list):
-        self.box = box
+
+def _open_area(corner: list, la0, la1, lb0, lb1) -> np.ndarray:
+    """The part of a face outside the conductor, whose surface is straight between its cuts.
+
+    Args:
+        corner: whether the four corners are in the conductor, in the order (0, 0), (1, 0), (1, 1),
+            (0, 1) of their places along the axes ``a`` and ``b`` of the face.
+        la0, la1: the parts outside of the two edges along ``a``, before and after the face.
+        lb0, lb1: those of the two edges along ``b``.
+    """
+    pair = [(la0, lb0), (la0, lb1), (la1, lb1), (la1, lb0)]   # the edges at a corner
+    n_in = sum(p.astype(np.int8) for p in corner)
+    clipped = sum(p * 0.5 * (1.0 - u) * (1.0 - v) for p, (u, v) in zip(corner, pair))
+    left = sum(~p * 0.5 * u * v for p, (u, v) in zip(corner, pair))
+    along_a = (corner[0] & corner[1]) | (corner[3] & corner[2])
+    along_b = (corner[0] & corner[3]) | (corner[1] & corner[2])
+    area = np.ones(n_in.shape)
+    area = np.where(n_in == 1, 1.0 - clipped, area)
+    area = np.where(n_in == 2, np.where(along_a, 0.5 * (lb0 + lb1),
+                                        np.where(along_b, 0.5 * (la0 + la1),
+                                                 1.0 - clipped)), area)
+    return np.where(n_in == 4, 0.0, np.where(n_in == 3, left, area))
+
+
+def _share(q: list, room: np.ndarray) -> np.ndarray:
+    """The largest ``t`` for which the sum of ``min(q, t)`` over the edges of a face is within
+    ``room``; above every ``q`` where their whole sum is."""
+    if not q:
+        return np.full(room.shape, np.inf)
+    largest = -np.sort(-np.stack(q), axis=0)
+    rest = largest.sum(axis=0) - np.cumsum(largest, axis=0)
+    return np.max([(room - r) / (k + 1) for k, r in enumerate(rest)], axis=0)
+
+
+def _slow_beside(w: _Window, axes: tuple, unit: np.ndarray, weight: list, metric: list, room: np.ndarray,
+                 slower: list) -> np.ndarray:
+    """Make the faces of a window across one axis fit into ``room`` (see "The time step" in the text of
+    this module): raise the factors ``slower`` of the edges along their walls, and return the factor by
+    which the part of each face is raised.
+
+    Args:
+        axes: the two axes the faces extend along.
+        unit: ``(c dt)^2`` over the part of each face, 0 for a face that is not cut.
+        weight: per axis the outside part of every edge over its permittivity.
+        metric: per axis the size of every cell times the spacing of the dual grid at its two ends.
+    """
+    q, along = {}, {}
+    for axis, across in (axes, axes[::-1]):
+        lo, hi = w.box[across]
+        for end, side in enumerate((LO, HI)) if across not in w.flat_axes else ():
+            at = axis, across, end
+            q[at] = unit * _take(weight[axis], {across: side}) / _along(metric[across][end][lo:hi], across)
+            along[at] = _take(w.part[axis], {across: side}) >= ALONG
+    if not q:
+        return np.ones(room.shape)
+    into = sum(np.where(along[at], 0.0, of) for at, of in q.items())
+    alone = ~np.any([along[at] & (of > 0.0) for at, of in q.items()], axis=0)
+    raised = np.maximum(1.0, into / np.where(alone, 1.0, 0.75) / room)
+    most = _share([np.where(along[at], of / raised, 0.0) for at, of in q.items()], room - into / raised)
+    for at, of in q.items():
+        axis, across, end = at
+        beside = _take(slower[axis], {across: (LO, HI)[end]})
+        here = along[at] & (of > 0.0)
+        beside[here] = np.maximum(beside, of / raised / np.where(here, most, 1.0))[here]
+    return raised
+
+
+class _Window:
+    """The nodes of one range around conductors: which of them are in a conductor, the edges that
+    the surface cuts, and after :meth:`take` the outside part of every edge.
+
+    The arrays of the grid have no place for the node on the high side of an axis. Along a periodic
+    axis that node is the first one of the grid, along an axis of one cell the two nodes are one, and
+    elsewhere it is the last of the domain. The window holds it like every other, and what belongs to
+    it goes into no table (:meth:`once`).
+
+    Attributes:
+        beside: per node, which of the eight points beside it are in a conductor whose surface cuts
+            the cells (:data:`BESIDE`).
+        solid: per node, whether one of them is.
+        cuts: per axis, the edges that are cut and their parts outside (:meth:`_cut`).
+        held: per axis, the edges along a wall that are conducting whatever the staircase says of
+            them: where the ``margins`` are wider than those of the staircase (``wide``).
+        part: per axis, the outside part of every edge.
+    """
+
+    def __init__(self, parts: list, lines: list, margins, box: list, wrap: list, wide: bool = False):
+        self.box, self.margins = box, margins
         self.coords = [lines[a][lo:hi + 1] for a, (lo, hi) in enumerate(box)]
-        # along an axis of one cell the two nodes are one, whose place is the middle
-        self.flat_axes = [a for a in range(3) if lines[a].size == 2]
-        for a in self.flat_axes:
-            self.coords[a] = np.full(2, lines[a].mean())
+        self.at = [c.copy() for c in self.coords]                       # where a node is asked
+        self.last = [a for a, (_, hi) in enumerate(box) if hi == lines[a].size - 1]
+        self.flat_axes = [a for a in self.last if lines[a].size == 2]
+        self.wrap = [a for a in self.last if wrap[a] or a in self.flat_axes]
+        for a in self.wrap:
+            self.at[a][-1] = lines[a][0]
+        for a in self.flat_axes:                    # nothing changes along an axis of one cell
+            self.coords[a] = self.at[a] = np.full(2, lines[a].mean())
         shape = tuple(c.size for c in self.coords)
-        self.perfect = np.zeros(shape, dtype=bool)
+        self.beside = np.zeros(shape, dtype=np.uint8)
         other = np.zeros(shape, dtype=bool)
-        for signs in itertools.product((-1.0, 1.0), repeat=3):
+        for signs, bit in BESIDE.items():
             x, y, z = np.meshgrid(*(c + sign * m for c, sign, m
-                                    in zip(self.coords, signs, margins)), indexing="ij")
+                                    in zip(self.at, signs, margins)), indexing="ij")
             kind = _kind_at(parts, x, y, z)
-            self.perfect |= kind == PERFECT
+            self.beside[kind == SOLID] |= np.uint8(bit)
             other |= kind == OTHER
-        other &= ~self.perfect
+        self.solid = self.beside != 0
+        other &= ~self.solid
         self.cuts = [self._cut(parts, other, a) for a in range(3)]
+        none = (np.zeros(0, dtype=np.int64),) * 3
+        self.held = [self._beside_middle(parts, a) if wide else none for a in range(3)]
         self.part = [None, None, None]
 
     def _cut(self, parts: list, other: np.ndarray, a: int) -> tuple:
-        """The edges along ``a`` with one end in a perfect conductor and the other in no
+        """The edges along ``a`` with one end in a conductor with a volume and the other in no
         conductor: the indices of their lower nodes and the part of each that is outside."""
-        p0, p1 = _take(self.perfect, {a: LO}), _take(self.perfect, {a: HI})
+        p0, p1 = _take(self.solid, {a: LO}), _take(self.solid, {a: HI})
         cut = (p0 != p1) & ~np.where(p0, _take(other, {a: HI}), _take(other, {a: LO}))
         index = np.nonzero(cut)
         if not index[0].size:
             return index, np.zeros(0)
-        low_in = p0[index]
-        low = [self.coords[d][index[d]] for d in range(3)]
-        high = list(low)
-        high[a] = self.coords[a][index[a] + 1]
-        start = [np.where(low_in, u, v) for u, v in zip(low, high)]      # the end inside
-        end = [np.where(low_in, v, u) for u, v in zip(low, high)]
-        near, far = np.zeros(low_in.size), np.ones(low_in.size)
-        for _ in range(HALVINGS):
-            mid = 0.5 * (near + far)
-            inside = _kind_at(parts, *(s + mid * (e - s) for s, e in zip(start, end))) == PERFECT
-            near, far = np.where(inside, mid, near), np.where(inside, far, mid)
-        part = 1.0 - 0.5 * (near + far)
+        part = self.outside(parts, a, index, p0[index])
         if not _EXACT.get():
             part = np.round(part / STEP) * STEP
         part[part < SNAP] = 0.0
         part[part > 1.0 - SNAP] = 1.0
         return index, part
 
+    def _beside_middle(self, parts: list, a: int) -> tuple:
+        """The edges along ``a`` with both ends in a conductor and one of the eight points beside
+        their middle as well."""
+        index = np.nonzero(_take(self.solid, {a: LO}) & _take(self.solid, {a: HI}))
+        at = [self.at[d][index[d]] for d in range(3)]
+        at[a] = 0.5 * (self.coords[a][index[a]] + self.coords[a][index[a] + 1])
+        held = np.zeros(index[0].size, dtype=bool)
+        for signs in BESIDE:
+            held |= _kind_at(parts, *(x + s * m for x, s, m in zip(at, signs, self.margins))) == SOLID
+        return tuple(i[held] for i in index)
+
+    def outside(self, parts: list, a: int, index: tuple, low_in: np.ndarray, aside=(0, 0, 0),
+                halvings: int = HALVINGS) -> np.ndarray:
+        """The part outside the conductor of edges along ``a``: ``index`` are their lower nodes and
+        ``low_in`` says which of their two ends is the one in the conductor. ``aside``: per axis, by
+        how much the edges are looked at beside their place."""
+        low = [self.at[d][index[d]] + aside[d] for d in range(3)]
+        low[a] = self.coords[a][index[a]]
+        high = list(low)
+        high[a] = self.coords[a][index[a] + 1]
+        start = [np.where(low_in, u, v) for u, v in zip(low, high)]      # the end inside
+        end = [np.where(low_in, v, u) for u, v in zip(low, high)]
+        near, far = np.zeros(low_in.size), np.ones(low_in.size)
+        for _ in range(halvings):
+            mid = 0.5 * (near + far)
+            inside = _kind_at(parts, *(s + mid * (e - s) for s, e in zip(start, end))) == SOLID
+            near, far = np.where(inside, mid, near), np.where(inside, far, mid)
+        return 1.0 - 0.5 * (near + far)
+
     def cells(self, a: int) -> tuple:
-        """The slices of the grid that hold the edges along ``a`` of this window (or, with the
-        number of a normal, the faces across it: see :meth:`faces`). Along an axis of one cell it is
-        that one."""
-        return tuple(slice(lo, hi) if d == a or d in self.flat_axes else slice(lo, hi + 1)
+        """The slices of the grid that hold the edges along ``a`` of this window, without those on
+        the node past the last cell."""
+        return tuple(slice(lo, hi) if d == a or d in self.last else slice(lo, hi + 1)
                      for d, (lo, hi) in enumerate(self.box))
+
+    def once(self, values: np.ndarray, a: int) -> np.ndarray:
+        """``values`` of the edges along ``a`` without those on the node past the last cell, which
+        the grid has no place for."""
+        return _take(values, {d: LO for d in self.last if d != a})
+
+    def whole(self, values: np.ndarray, a: int) -> np.ndarray:
+        """``values`` of the grid at the edges along ``a`` of this window, with those on the node
+        past the last cell: the first ones of a periodic axis, and the last ones elsewhere."""
+        index = [np.arange(lo, hi if d == a else hi + 1) for d, (lo, hi) in enumerate(self.box)]
+        for d in self.last:
+            if d != a:
+                index[d][-1] = 0 if d in self.wrap else index[d][-1] - 1
+        return values[np.ix_(*index)]
 
     def take(self, a: int, mask: np.ndarray) -> None:
         """Given the staircase of the E components along ``a`` (a boolean array of the grid),
         settle the outside part of every edge of the window and write back which of them are
         conducting: the cut ones by their part, the others as the staircase has them."""
-        view = mask[self.cells(a)]
-        part = np.where(view, 0.0, 1.0)
-        for d in self.flat_axes:
-            if d != a:
-                part = np.repeat(part, 2, axis=d)
+        part = np.where(self.whole(mask, a), 0.0, 1.0)
+        for d in set(self.last) - {a, *self.wrap}:      # an edge the staircase does not have
+            end = {d: slice(-1, None)}
+            held = _take(self.solid, end)
+            _take(part, end)[...] = ~(_take(held, {a: LO}) & _take(held, {a: HI}))
         index, cut = self.cuts[a]
         part[index] = cut
-        view[...] = self.once(part) == 0.0
+        part[self.held[a]] = 0.0
+        mask[self.cells(a)] = self.once(part, a) == 0.0
         self.part[a] = part
-
-    def once(self, values: np.ndarray) -> np.ndarray:
-        """``values`` of edges or faces, each of them once: along an axis of one cell the second
-        node is the first."""
-        return _take(values, {d: slice(0, 1) for d in self.flat_axes})
 
     def flat(self, index: tuple, shape: tuple) -> np.ndarray:
         """Flat cell indices of the grid for node indices of the window."""
@@ -300,24 +465,38 @@ class _Window:
 
 
 class Cut:
-    """What the surfaces of the perfect conductors of ``sim`` cut. Made before the staircase is
-    asked; :meth:`take` then corrects the staircase of every E component, and :meth:`table`
+    """What the surfaces of the conductors of ``sim`` with a volume cut. Made before the staircase
+    is asked; :meth:`take` then corrects the staircase of every E component, and :meth:`table`
     makes the table for the solver. ``within``: the only grid nodes of interest, the first and
-    the last per axis."""
+    the last per axis.
+
+    Attributes:
+        slower: once the table is made, per component of E (``ex``/``ey``/``ez``) the flat indices of
+            the edges whose permittivity is to be raised, and the factors. Nothing where no conductor
+            with a loss is cut. See "The time step" in the text of this module.
+    """
 
     def __init__(self, sim: td.Simulation, within=None):
         self.lines = [np.asarray(getattr(sim.grid.boundaries, a), dtype=float) for a in "xyz"]
+        self.wrap = [ends[0] in PERIODIC for ends in boundary_types(sim)]
         margins = media.surface_margins(sim)
-        parts = _parts(sim, margins)
-        self.windows = [_Window(parts, self.lines, margins, box)
-                        for box in _boxes(sim, parts, self.lines, margins, within)]
+        self.parts = _parts(sim, margins)
+        boxes = _boxes(self.parts, self.lines, margins, within)
+        if self.lossy:                      # a node that close to a wall is on it, as its edges are
+            margins = tuple(SNAP * float(np.diff(v).min()) for v in self.lines)
+        self.windows = [_Window(self.parts, self.lines, margins, box, self.wrap, self.lossy) for box in boxes]
+
+    @property
+    def lossy(self) -> bool:
+        """Whether one of the conductors that are cut has a loss."""
+        return any(p.kind == SOLID and media.is_lossy_metal(p.medium) for p in self.parts)
 
     @property
     def n_cut(self) -> int:
         """How many edges are partly in a conductor."""
         return sum(int(np.count_nonzero((part > 0.0) & (part < 1.0) & np.all(
-            [index[d] == 0 for d in w.flat_axes], axis=0)))
-                   for w in self.windows for index, part in w.cuts)
+            [index[d] < w.solid.shape[d] - 1 for d in w.last if d != a], axis=0)))
+                   for w in self.windows for a, (index, part) in enumerate(w.cuts))
 
     def take(self, a: int, mask: np.ndarray) -> np.ndarray:
         """The staircase ``mask`` of the E components along ``a`` with the cut edges settled:
@@ -328,8 +507,8 @@ class Cut:
 
     def table(self, sim: td.Simulation, eps: dict) -> Conformal | None:
         """The table for the solver, with the parts of the faces raised where the time step of
-        ``sim`` needs it. ``eps``: the relative permittivity at the E components, by
-        ``ex``/``ey``/``ez``, as the solver gets it.
+        ``sim`` needs it, or with a loss the edges beside them made :attr:`slower`. ``eps``: the
+        relative permittivity at the E components, by ``ex``/``ey``/``ez``, as the solver gets it.
 
         Raises:
             NotImplementedError: the time step is too long for whole faces, so no raising of
@@ -338,44 +517,37 @@ class Cut:
         shape = tuple(v.size - 1 for v in self.lines)
         scale = (C_0 * float(sim.dt)) ** 2
         size = [np.diff(v) * 1e-6 for v in self.lines]                  # of the cells, m
-        # at the nodes, with the first once more for an axis of one cell
-        dual = [0.5 * (d + np.concatenate([d[:1], d[:-1]])) for d in size]
-        dual = [np.append(d, d[:1]) for d in dual]
+        # at the nodes, the first and the last of a periodic axis being one
+        dual = [0.5 * (np.append(d, d[0 if wrap else -1]) + np.insert(d, 0, d[-1 if wrap else 0]))
+                for d, wrap in zip(size, self.wrap)]
+        # of the two edges along another axis that a cell has across each axis: size times spacing there
+        metric = [(size[d] * dual[d][:-1], size[d] * dual[d][1:]) for d in range(3)]
         quarter = BUDGET / 4.0
         edges = {name: [] for name in ("comp", "cell", "part")}
         faces = {name: [] for name in ("comp", "cell", "part")}
         limited = 0
+        self.slower = {key: [] for key in E_KEYS}
         for w in self.windows:
             lo = [b[0] for b in w.box]
             hi = [b[1] for b in w.box]
             # l / eps_r of every edge
-            weight = [w.part[a] / np.asarray(eps[E_KEYS[a]][w.cells(a)], dtype=float)
+            weight = [w.part[a] / np.asarray(w.whole(eps[E_KEYS[a]], a), dtype=float)
                       for a in range(3)]
             used = [np.zeros(w.part[a].shape) for a in range(3)]       # by the faces of an edge
             # across an axis of one cell the two faces of an edge are one, whose parts cancel: they count,
             # one for each of the two nodes that are summed below, and use nothing
             count = [np.full(w.part[a].shape, float(any(d != a for d in w.flat_axes))) for a in range(3)]
             asking = [np.zeros(w.part[a].shape) for a in range(3)]
+            slower = [np.ones(w.part[a].shape) for a in range(3)]
             found = []
             for c in range(3):
                 a, b = (c + 1) % 3, (c + 2) % 3
                 la0, la1 = _take(w.part[a], {b: LO}), _take(w.part[a], {b: HI})
                 lb0, lb1 = _take(w.part[b], {a: LO}), _take(w.part[b], {a: HI})
-                corner = [_take(w.perfect, {a: s, b: t})
+                corner = [_take(w.solid, {a: s, b: t})
                           for s, t in ((LO, LO), (HI, LO), (HI, HI), (LO, HI))]
-                pair = [(la0, lb0), (la0, lb1), (la1, lb1), (la1, lb0)]   # the edges at a corner
                 n_in = sum(p.astype(np.int8) for p in corner)
-                # the part of the face outside, the surface being straight between its cuts
-                clipped = sum(p * 0.5 * (1.0 - u) * (1.0 - v) for p, (u, v) in zip(corner, pair))
-                left = sum(~p * 0.5 * u * v for p, (u, v) in zip(corner, pair))
-                along_a = (corner[0] & corner[1]) | (corner[3] & corner[2])
-                along_b = (corner[0] & corner[3]) | (corner[1] & corner[2])
-                area = np.ones(n_in.shape)
-                area = np.where(n_in == 1, 1.0 - clipped, area)
-                area = np.where(n_in == 2, np.where(along_a, 0.5 * (lb0 + lb1),
-                                                    np.where(along_b, 0.5 * (la0 + la1),
-                                                             1.0 - clipped)), area)
-                area = np.where(n_in == 3, left, area)
+                area = _open_area(corner, la0, la1, lb0, lb1)
                 cut = (n_in >= 1) & (n_in <= 3)
                 # Q times the part of the face
                 ga, gb = weight[a] * (b not in w.flat_axes), weight[b] * (a not in w.flat_axes)
@@ -388,9 +560,9 @@ class Cut:
                     * _along(1.0 / size[a][lo[a]:hi[a]], a))
                 if np.any(stiff[~cut] > quarter):
                     raise NotImplementedError(
-                        "the time step is too long for the conformal treatment of perfect "
-                        "conductors: it takes 0.7 of the usual limit or less (set the perfect "
-                        "conductors to PECConformal, whose timestep_reduction does that)")
+                        "the time step is too long for the conformal treatment of conductors: it takes "
+                        "0.7 of the usual limit or less (a timestep_reduction of 0.3 in the PECConformal "
+                        "of perfect conductors, or in the SurfaceImpedance of metals with a loss)")
                 with np.errstate(divide="ignore", invalid="ignore"):
                     ask = np.where(cut, np.where(stiff > 0.0, stiff / area, 0.0), stiff)
                 more = cut & (ask > quarter)
@@ -416,19 +588,37 @@ class Cut:
                 room = quarter + np.minimum.reduce(
                     [_take(spare[axis], {across: side}) for axis, across in ((a, b), (b, a))
                      for side in (LO, HI) if across not in w.flat_axes])
-                part = np.where(cut & (stiff > 0.0), np.maximum(np.maximum(area, LEAST), stiff / room), 1.0)
-                index = np.nonzero(w.once(part) < 1.0 - 1e-6)
+                least = np.maximum(area, LEAST)
+                if self.lossy:
+                    unit = np.where(cut, scale / least, 0.0)
+                    least = least * _slow_beside(w, (a, b), unit, weight, metric, room, slower)
+                else:
+                    least = np.maximum(least, stiff / room)
+                part = np.where(cut & (stiff > 0.0), least, 1.0)
+                # a face across ``c`` lies at a node along ``c`` and between two along ``a`` and ``b``
+                index = np.nonzero(_take(part, {c: LO} if c in w.last else {}) < 1.0 - 1e-6)
                 limited += int(np.count_nonzero(part[index] > area[index] + 1e-9))
                 faces["comp"].append(np.full(index[0].size, c, dtype=np.int32))
                 faces["cell"].append(w.flat(index, shape))
                 faces["part"].append(part[index])
-            for a in range(3):
-                index = np.nonzero((w.once(w.part[a]) > 0.0) & (w.once(w.part[a]) < 1.0))
+            for a, key in enumerate(E_KEYS):
+                for d in range(3):
+                    if d != a and d in w.wrap:              # the first and the last node are one
+                        ends = np.moveaxis(slower[a], d, 0)
+                        ends[[0, -1]] = np.maximum(ends[0], ends[-1])
+                factor = w.once(slower[a], a)
+                index = np.nonzero(factor > 1.0 + 1e-9)
+                factor = factor[index]
+                if not _EXACT.get():        # powers of 2^(1/4), for the table of coefficients of the E update
+                    factor = 2.0 ** (np.ceil(4.0 * np.log2(factor) - 1e-6) / 4.0)
+                self.slower[key].append((w.flat(index, shape), factor))
+                index = np.nonzero((w.once(w.part[a], a) > 0.0) & (w.once(w.part[a], a) < 1.0))
                 edges["comp"].append(np.full(index[0].size, a, dtype=np.int32))
                 edges["cell"].append(w.flat(index, shape))
                 edges["part"].append(w.part[a][index])
         edges = {name: np.concatenate(v) if v else np.zeros(0) for name, v in edges.items()}
         faces = {name: np.concatenate(v) if v else np.zeros(0) for name, v in faces.items()}
+        self.slower = {key: tuple(np.concatenate(x) for x in zip(*v)) for key, v in self.slower.items() if v}
         if not edges["comp"].size and not faces["comp"].size:
             return None
         return Conformal(
@@ -439,8 +629,8 @@ class Cut:
 
 
 def cut(sim: td.Simulation, within=None) -> Cut | None:
-    """What the surfaces of the perfect conductors of ``sim`` cut; None when ``sim`` does not ask
-    for the treatment (:func:`wanted`) or all its perfect conductors follow the grid, and the
+    """What the surfaces of the conductors of ``sim`` cut; None when ``sim`` does not ask
+    for the treatment (:func:`wanted`) or all its conductors follow the grid, and the
     staircase is then the whole of it. ``within``: see :class:`Cut`."""
     if not wanted(sim):
         return None

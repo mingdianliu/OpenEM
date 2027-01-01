@@ -37,8 +37,8 @@ STEPS = 260
 
 def _line(k: int) -> float:
     """Grid line ``k``. A source or a monitor on the boundary itself counts as outside, one that is a
-    quarter of a cell inside it is brought to the first or the last line."""
-    return float(np.clip(k * DL - L / 2, -L / 2 + DL / 4, L / 2 - DL / 4))
+    hair inside it is brought to the first or the last line."""
+    return float(np.clip(k * DL - L / 2, -L / 2 + 1e-7 * DL, L / 2 - 1e-7 * DL))
 
 
 def _sim(axis: int, at: dict, source: float, ends: em.Boundary, **fields) -> em.Simulation:
@@ -62,7 +62,8 @@ def _sim(axis: int, at: dict, source: float, ends: em.Boundary, **fields) -> em.
 def _run(sim, engine="cpu", steps=STEPS) -> tuple[dict, dict]:
     """``{name: phasors}`` and ``{name: power}`` of the flux planes."""
     sc = scene_mod.from_simulation(sim)
-    assert sc.shape == (N, N, N)
+    # a magnetic wall at the upper end stands in the middle of a cell of its own
+    assert sc.shape == tuple(N + (x.boundary_hi == "PMCBoundary") for x in sc.grid.axes)
     kw = dict(num_steps=steps, use_shutoff=False, verbose=False)
     if engine == "cpu":
         res = cpu_solver.run(sc, **kw)

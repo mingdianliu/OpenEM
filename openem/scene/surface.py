@@ -37,8 +37,14 @@ A conducting wall of the domain counts as a conductor in this, one without loss,
 the outer side of an absorber. A sheet that is to lose power in place of a wall lies on the low
 wall of its axis, or at least a cell inside the domain.
 
-Two things keep this right on a wall that does not follow the grid, which the masks draw in
-steps (every E component is sampled at its own place):
+With the conformal treatment (:mod:`openem.scene.conformal`) a round or slanted wall cuts the cells, and
+the H of a face that is cut takes the loss of the wall within it (:mod:`openem.scene.cut_loss`) in place
+of what the steps would give. Such a simulation has the reactance of the surface at one frequency too:
+the inductance ``Rs / w0`` of the field inside the metal, for which the part of every face beside a
+lossy wall is larger by ``(Rs / d) / (w0 mu0)``, half a skin depth.
+
+Two things keep this right on a wall that does not follow the grid and is drawn in steps (every E
+component is sampled at its own place):
 
 - The four edges around an H component are two pairs, the edges of a pair a cell apart. A pair
   whose two edges both conduct is the two walls of a gap one cell wide, and counts twice, only
@@ -62,9 +68,9 @@ loss of the rim of such a foil as well, on the H beyond the rim and on the edge 
 itself (:mod:`openem.scene.rim`). Without a thickness a sheet has the loss of its faces alone,
 and a strip loses too little.
 
-What this leaves out: without a band, the change of ``Rs`` with the frequency and the
-inductive half of the surface impedance; with one, whatever keeps the surface impedance of a
-conductor from going as the square root of the frequency (a foil that is not several skin
+What this leaves out: without a band, the change of ``Rs`` with the frequency and, unless a lossy wall
+cuts the cells, the inductive half of the surface impedance; with one, whatever keeps the surface
+impedance of a conductor from going as the square root of the frequency (a foil that is not several skin
 depths thick at the low end of the band, a rough surface). In both: conductors that are not
 several skin depths thick, the steps of walls other than those cylinders (a sphere, the slanted
 side of a polygon), and the two side walls of a gap one cell wide in the one cell where a wall
@@ -85,7 +91,7 @@ import numpy as np
 from openem import wideband
 from openem.grid import ABSORBING, unravel_cells
 from openem.model import SurfaceLoss
-from openem.scene import media, rim
+from openem.scene import cut_loss, media, rim
 from openem.scene import wideband as scene_wideband
 from openem.scene._util import E_KEYS
 from openem.scene.kinds import is_a, name_of
@@ -119,6 +125,16 @@ def surface_resistance(medium, freq: float | None = None) -> float:
     if own is not None:
         return float(np.real(np.asarray(own(np.array([f0])))).ravel()[0])
     return math.sqrt(math.pi * f0 * MU_0 / (float(medium.conductivity) * 1e6))
+
+
+def _middle(kinds: list) -> float:
+    """The frequency in Hz at which the surface resistance of the metals ``kinds`` is taken."""
+    middles = {float(np.mean(k.frequency_range)) for k in kinds}
+    if max(middles) > (1.0 + 1e-9) * min(middles):
+        raise NotImplementedError(
+            "metals with a loss and a surface that cuts the cells take their surface impedance at one "
+            "frequency, and these have frequency_range with different middles: give them the same")
+    return middles.pop()
 
 
 def foil_thickness(medium) -> float:
@@ -327,7 +343,7 @@ def _step_weight(lines: list, c: int, cross: int, walls) -> np.ndarray | float:
 
 
 def magnetic_conductivity(grid, pec: dict, rs: dict, walls=(),
-                          thickness: dict | None = None) -> SurfaceLoss | None:
+                          thickness: dict | None = None, cut=None) -> SurfaceLoss | None:
     """The magnetic conductivity of the H components next to the edges of lossy conductors, and
     the resistance of the edges on the rims of sheets that have a thickness.
 
@@ -340,6 +356,9 @@ def magnetic_conductivity(grid, pec: dict, rs: dict, walls=(),
         walls: the cylinders whose sides are round walls (:func:`round_walls`).
         thickness: per component the thickness in metres of the foil each of those cells stands
             for, 0 for none (:func:`edge_thickness`). Without it no sheet has one.
+        cut: per component of H the faces beside a wall that cuts the cells, with their magnetic
+            conductivity (:class:`openem.scene.cut_loss.Faces`), which takes the place of that of the
+            staircase. None where every wall is one.
 
     Returns:
         None when no edge is lossy.
@@ -347,6 +366,7 @@ def magnetic_conductivity(grid, pec: dict, rs: dict, walls=(),
     shape = grid.shape
     where = [unravel_cells(np.asarray(pec[key])[np.asarray(rs[key]) > 0], shape)
              for key in E_KEYS]
+    where += [unravel_cells(f.cell, shape) for f in cut or ()]
     if not any(w[0].size for w in where):
         return None
     wrap = [a.is_periodic for a in grid.axes]
@@ -410,8 +430,11 @@ def magnetic_conductivity(grid, pec: dict, rs: dict, walls=(),
         # of the conductor (all four: H_c stays zero)
         across_v[pair_v[0] & pair_v[1] & (pair_u[0] | pair_u[1])] = 0.0
         across_u[pair_u[0] & pair_u[1] & (pair_v[0] | pair_v[1])] = 0.0
-        total = (across_v * _step_weight(lines, c, v, walls)
-                 + across_u * _step_weight(lines, c, u, walls) + more[c])
+        total = across_v * _step_weight(lines, c, v, walls) + across_u * _step_weight(lines, c, u, walls)
+        if cut is not None:
+            here = tuple(i - low for i, low in zip(unravel_cells(cut[c].cell, shape), lo))
+            total[here] = cut[c].sigma + (1.0 - cut[c].share) * total[here]
+        total = total + more[c]
         at = np.nonzero(total)
         comp.append(np.full(at[0].size, c, dtype=np.int32))
         cell.append(((at[0] + lo[0]) * shape[1] + (at[1] + lo[1])) * shape[2] + at[2] + lo[2])
@@ -422,8 +445,30 @@ def magnetic_conductivity(grid, pec: dict, rs: dict, walls=(),
     return out if out.n_entry else None
 
 
-def build(sim: td.Simulation, grid, pec: dict | None) -> SurfaceLoss | None:
-    """The surface loss of a simulation, or None when all its conductors are perfect.
+def _with_parts(loss: SurfaceLoss, conf, omega: float | None) -> SurfaceLoss:
+    """``loss`` with the part of every face that lies outside the conductors, by the table ``conf`` of
+    the faces that are cut: what the magnetic conductivity over the whole face is divided by. With the
+    angular frequency ``omega`` the walls have the reactance of the surface impedance ``Rs (1 + j)``
+    as well. It is the inductance ``Rs / omega``, which adds to the permeability as the loss adds to
+    the magnetic conductivity: the field reaches half a skin depth into the metal, and the part of the
+    face is larger by that."""
+    size = 1 + int(max(loss.cell.max(), conf.face_cell.max(initial=0)))
+    cut, order = conf.face_comp.astype(np.int64) * size + conf.face_cell, np.argsort(
+        conf.face_comp.astype(np.int64) * size + conf.face_cell)
+    mine = loss.comp.astype(np.int64) * size + loss.cell
+    place = np.minimum(np.searchsorted(cut[order], mine), max(cut.size - 1, 0))
+    part = np.ones(mine.size)
+    if cut.size:
+        part = np.where(cut[order][place] == mine, conf.face_part[order][place], 1.0)
+    if omega is not None:
+        part = part + loss.sigma / (omega * MU_0)
+    return dataclasses.replace(loss, sigma=loss.sigma / part, part=part)
+
+
+def build(sim: td.Simulation, grid, pec: dict | None, cut=None, conf=None) -> SurfaceLoss | None:
+    """The surface loss of a simulation, or None when all its conductors are perfect. ``cut`` and
+    ``conf`` are what the surfaces of its conductors cut and the table of it
+    (:mod:`openem.scene.conformal`), where they have the conformal treatment.
 
     Without a band it is that of the surface resistance of every metal at the middle of its own
     frequency range. With one (:func:`openem.scene.wideband.band`) it is that of the surface
@@ -436,7 +481,19 @@ def build(sim: td.Simulation, grid, pec: dict | None) -> SurfaceLoss | None:
     f0 = None if limits is None else 0.5 * (limits[0] + limits[1])
     rs = _per_edge(owner, [surface_resistance(k, f0) for k in kinds])
     foil = _per_edge(owner, [foil_thickness(k) for k in kinds])
-    loss = magnetic_conductivity(grid, pec, rs, round_walls(sim), foil)
+    faces = omega = None
+    if cut is not None:
+        metal = [surface_resistance(p.medium, f0) if media.is_lossy_metal(p.medium) else 0.0
+                 for p in cut.parts]
+        faces = cut_loss.faces(cut, grid, pec, rs, metal)
+        if not any(np.any(f.sigma) for f in faces):
+            faces = None                     # the surfaces that are cut are those of perfect conductors
+    # the walls that are cut have no steps to weigh
+    loss = magnetic_conductivity(grid, pec, rs, round_walls(sim) if faces is None else (), foil, faces)
+    if loss is not None and faces is not None:
+        if limits is None:
+            omega = 2.0 * math.pi * _middle(kinds)
+        loss = _with_parts(loss, conf, omega)
     if loss is None or limits is None:
         return loss
     terms = wideband.inverse_root(*limits, tolerance=wideband.SURFACE_TOLERANCE)

@@ -159,7 +159,10 @@ monitors     {"name": "cut", "type": "field", "center": [x, y, z], "size": [sx, 
               directivity, gain, radiation efficiency, beamwidths and pattern cuts. It takes no
               center or size: it encloses all objects. There has to be air between the objects
               and the absorber on every open side, except around the guide of a wave port that
-              feeds the antenna; a "pec" wall acts as an unbounded ground plane.
+              feeds the antenna; a "pec" wall acts as an unbounded ground plane. With
+              "whole": true the "pec" and "pmc" walls are planes of symmetry instead: the model is
+              a half or a quarter of an antenna that radiates to all sides, and pattern, gain and
+              efficiency are those of the whole antenna.
 domain       {"padding": "auto"}  (default) a quarter wavelength of air around everything;
              {"padding": 10}; {"padding": [[x_low, x_high], [y_low, y_high], [z_low, z_high]]};
              or {"center": [x, y, z], "size": [sx, sy, sz]}
@@ -192,11 +195,12 @@ mesh         {"cells_per_wavelength": 20, "min_cells": {"substrate": [0, 0, 3]},
               "max_step": {"arm": 0.2} asks for cells no longer than this length (or [x, y, z]) in
               the box around a named object: for slanted and round traces, which min_cells does
               not know the width of. Across a flat object it holds for the cells on its two sides.
-              "conformal": true puts the round or slanted surface of a "pec" object with a
+              "conformal": true puts the round or slanted surface of a metal object with a
               volume (a sphere, a cylinder, a tilted block) where it is drawn instead of on a
               staircase of cells: on the same mesh the error of a conducting sphere is about a
-              tenth. The time step is then 0.7 of the usual one, so a run takes about 1.4 times
-              the steps. Flat metal along the grid, sheets and metals with a loss are as before.
+              tenth. That goes for "pec" and for a metal with a conductivity, whose loss is then
+              that of the true surface. The time step is 0.7 of the usual one, so a run takes
+              about 1.4 times the steps. Flat metal along the grid and sheets are as before.
 run          {"time": "auto", "shutoff": 1e-6}  time in seconds; the run stops earlier once the
              energy of the field has decayed to the shutoff level, as a fraction of its peak.
              At 1e-6 the S-parameters of the two built-in antennas are within 0.002 of those of
@@ -743,8 +747,12 @@ def normalize(spec: dict) -> dict:
         kind = _choice(m.get("type") if isinstance(m, dict) else None, f"{path}.type",
                        ("field", "flux", "far_field", "diffraction"))
         if kind == "far_field":
-            _keys(m, path, ("name", "type", "frequencies"), ("name",))
+            _keys(m, path, ("name", "type", "frequencies", "whole"), ("name",))
             mon = {"name": _name(m["name"], f"{path}.name"), "type": kind}
+            if m.get("whole", False) not in (True, False):
+                raise SpecError(f"{path}.whole must be true or false")
+            if m.get("whole"):
+                mon["whole"] = True
         elif kind == "diffraction":
             _keys(m, path, ("name", "type", "axis", "position", "direction", "frequencies"),
                   ("name", "axis", "position"))
@@ -1357,6 +1365,7 @@ def far_field_box(name: str, freqs, spec: dict, parts_lo, parts_hi, d_lo, d_hi, 
         ``(record, monitors)``. The record holds ``name``, ``freqs`` (Hz), ``low`` and ``high``
         (the box, um), ``origin`` (um), ``faces`` as ``[axis, sign, monitor name]``,
         ``walls`` as ``[axis, side, kind]`` and ``guides`` as ``[monitor name, [low, high], [low, high]]``.
+        With ``whole`` the walls are planes of symmetry (:func:`openem.farfield.mirror`).
     """
     if lib is None:
         from openem import em as lib
@@ -1726,8 +1735,7 @@ def _round_advice(spec: dict, lines: list, k: float) -> list:
             qlo, qhi = bounds(objects[j])
             if np.all(qlo <= lo) and np.all(qhi >= hi) and np.all(qhi > qlo):
                 metal = properties(objects[j]["material"], spec)
-                inside = (is_metal(metal, spec)
-                          and not (spec["mesh"]["conformal"] and metal.get("pec")))
+                inside = is_metal(metal, spec) and not spec["mesh"]["conformal"]
         if not inside:
             continue
         w = "xyz".index(o["axis"])
@@ -2294,6 +2302,11 @@ def build(spec: dict) -> Built:
                 parts_lo, parts_hi = np.minimum(parts_lo, held[0]), np.maximum(parts_hi, held[1])
             record, faces = far_field_box(m["name"], np.sort(mf), spec, parts_lo, parts_hi,
                                           d_lo, d_hi, k, feeds=feeds)
+            if m.get("whole"):
+                if not record["walls"]:
+                    raise SpecError(f'monitor {m["name"]!r}: "whole" is for a model with "pec" or '
+                                    '"pmc" walls')
+                record["whole"] = True
             if held is not None:
                 # what the objects take out of the wave goes in through a surface between them and the box
                 wave = spec["sources"][0]
@@ -2334,9 +2347,9 @@ def build(spec: dict) -> Built:
         if "resonances" not in spec:
             notes.append(f"run time: up to {time * 1e9:.4g} ns; the run stops earlier once the "
                          f"field has decayed to {spec['run']['shutoff']:g} of its peak")
-    # Metal is a staircase unless the mesh asks for the conformal treatment of perfect
-    # conductors (openem/scene/conformal.py), which takes 30 % off the time step as Tidy3D's
-    # does. Without it that would only add time steps.
+    # Metal is a staircase unless the mesh asks for the conformal treatment
+    # (openem/scene/conformal.py), which takes 30 % off the time step as Tidy3D's does. Without it
+    # that would only add time steps.
     # what the solver is asked to hold over the whole band
     over_band = {key: [f_lo, f_hi] for key, wanted in (
         (wideband.BAND, spec.get("loss") == "wideband"), (oblique.BAND, tilted is not None))
@@ -2349,7 +2362,10 @@ def build(spec: dict) -> Built:
                         medium=background,
                         boundary_spec=boundary_spec, shutoff=spec["run"]["shutoff"],
                         subpixel=em.SubpixelSpec(
-                            pec=em.PECConformal() if conformal else em.Staircasing()),
+                            pec=em.PECConformal() if conformal else em.Staircasing(),
+                            lossy_metal=em.SurfaceImpedance(
+                                timestep_reduction=em.PECConformal().timestep_reduction if conformal
+                                else 0.0)),
                         grid_spec=em.GridSpec.uniform(dl=float(np.max(size)) * k / 10),
                         **({"attrs": {ATTRS_KEY: over_band}} if over_band else {}))
 

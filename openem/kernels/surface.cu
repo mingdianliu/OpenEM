@@ -68,11 +68,16 @@ extern "C" __global__ void surface_loss_h(
 //
 // Without terms (nterm = 0, K = a, bsum = 1) this is the first line of this file as it stands,
 // H' = [(1 - a) H - (dt/mu0) curl E^n] / (1 + a): the loss at one frequency for stiff faces.
+//
+// A face that the surface of the conductor cuts has Faraday's law over its part A outside, as in
+// kernels/conformal.cu: what the step adds is divided by A first (gain = 1/A - 1, and 0 on a
+// whole face, which then stays as it is to the last bit), and K is that of sigma_m over A.
 extern "C" __global__ void surface_wide_h(
     float* __restrict__ Hx, float* __restrict__ Hy, float* __restrict__ Hz,
     const int* __restrict__ flat,      // (n,) flat indices in the layout of the fields
     const int* __restrict__ comp,      // (n,) 0/1/2
     const float* __restrict__ scale,   // (n,) K
+    const float* __restrict__ gain,    // (n,) 1/A - 1
     const float* __restrict__ am1,     // (nterm,)
     const float* __restrict__ b,       // (nterm,)
     float* __restrict__ m,             // (n * nterm,) the terms, zero at the start
@@ -87,10 +92,11 @@ extern "C" __global__ void surface_wide_h(
     float* h = &Hp[comp[t]][flat[t]];
     float* mt = m + (size_t)t * nterm;
     const float before = prev[t];
+    const float star = *h + gain[t] * (*h - before);
     const float g = scale[t] * bsum;
     float acc = 0.0f;
     for (int k = 0; k < nterm; ++k) acc += am1[k] * mt[k];
-    const float now = *h - (g * (*h + before) + acc) / (1.0f + g);
+    const float now = star - (g * (star + before) + acc) / (1.0f + g);
     const float both = scale[t] * (now + before);
     for (int k = 0; k < nterm; ++k) mt[k] += am1[k] * mt[k] + b[k] * both;
     *h = now;

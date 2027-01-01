@@ -375,6 +375,9 @@ def _conformal_table(sc: Scene, d: Dims) -> dict | None:
     conf = sc.conformal
     if conf is None or not conf.n_face:
         return None
+    conf = conf.without(sc.surface_loss)
+    if not conf.n_face:
+        return None
     return {
         "n": np.int32(conf.n_face),
         "flat": cp.asarray(_repitch_cells(np.ascontiguousarray(conf.face_cell, np.int64),
@@ -438,6 +441,7 @@ def _surface_wide_tables(sc: Scene, d: Dims) -> tuple[dict | None, dict | None]:
     if loss.n_entry:
         am1, b, scale, total = loss.h_terms(sc.dt)
         faces = table(loss.cell, loss.comp, scale, am1, b, total)
+        faces["gain"] = _f32(loss.gains())
     if loss.n_edge and loss.wide:
         am1, step, now, scale, q = loss.edge_terms(sc.dt, sc.rim_eps())
         # for an edge "total" is the resistance within one step over its scale

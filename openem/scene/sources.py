@@ -293,6 +293,8 @@ def _axis_weights_uniform(grid: Grid, ax: int, low: float, high: float, coords: 
     middle = 0.5 * (coords[1:] + coords[:-1])
     walls = (np.asarray(grid.axes[ax].edges, dtype=np.float64) if centred
              else np.concatenate([[coords[0] - measure[0] / 2], middle, [coords[-1] + measure[-1] / 2]]))
+    if not centred and grid.axes[ax].boundary_lo == "PMCBoundary":
+        walls[0] = coords[0]                             # behind the wall the current goes on as its image
     share = np.minimum(high * UM, walls[1:]) - np.maximum(low * UM, walls[:-1])
     if getattr(src, "confine_to_bounds", False):
         tiny = 1e-6 * float(measure.min())

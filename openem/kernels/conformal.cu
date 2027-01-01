@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Mingdian Liu
-// Faces that are partly in a perfect conductor (openem/scene/conformal.py).
+// Faces that are partly in a conductor (openem/scene/conformal.py); those with a loss are in surface.cu.
 //
 // Faraday's law over the part A of a cell face that lies outside the conductor, with the E of
 // every edge stored as its average over the whole edge:

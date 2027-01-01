@@ -11,7 +11,8 @@ directions.
 A conducting wall that the structure stands on (a ground plane, written as a ``pec`` boundary) is
 handled by image theory: the face on the wall is left out, and the field of the mirrored currents
 is added. The same holds for a ``pmc`` wall with the opposite sign. The origin of the far field
-has to lie on every such wall.
+has to lie on every such wall. Where a wall is a plane of symmetry instead, and the model is a half or
+a quarter of something that radiates to all sides, the far field is that of the whole (``whole``).
 
 Conventions: fields are phasors with the time dependence ``exp(-i w t)`` (that of the field data
 of a run), lengths are in metres, and angles follow the physics convention, ``theta`` from the
@@ -278,8 +279,8 @@ def _currents(face: dict) -> tuple[dict, dict]:
     return {b: (-s, h["v"]), c: (s, h["u"])}, {b: (s, e["v"]), c: (-s, e["u"])}
 
 
-def mirror(e_theta: np.ndarray, e_phi: np.ndarray, axis: int, side: int, kind: str = "pec"
-           ) -> tuple[np.ndarray, np.ndarray]:
+def mirror(e_theta: np.ndarray, e_phi: np.ndarray, axis: int, side: int, kind: str = "pec",
+           whole: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """Add the field of the images in a conducting wall through the origin.
 
     Args:
@@ -289,9 +290,12 @@ def mirror(e_theta: np.ndarray, e_phi: np.ndarray, axis: int, side: int, kind: s
         side: -1 when the structure lies on the positive side of the wall (the wall is the low
             boundary of the domain), +1 when it lies on the negative side.
         kind: ``"pec"`` or ``"pmc"``.
+        whole: The wall is a plane of symmetry of a larger structure, and there is space on both sides of
+            it. What is returned is then the field of both halves in all directions, over the square root
+            of 2: as if the two together were fed with the power that the one half got.
 
     Returns:
-        The total field; it is zero in the half space behind the wall.
+        The total field; it is zero in the half space behind the wall, unless ``whole``.
     """
     nt, npi = e_theta.shape[-2:]
     if (nt - 1) % 2 or (npi - 1) % 4:
@@ -316,6 +320,8 @@ def mirror(e_theta: np.ndarray, e_phi: np.ndarray, axis: int, side: int, kind: s
     # the mirror in z keeps phi-hat and turns theta-hat, the mirrors in x and y do the opposite
     img_theta = -s * sign_theta * e_theta[..., it, :][..., :, ip]
     img_phi = -s * sign_phi * e_phi[..., it, :][..., :, ip]
+    if whole:
+        return (e_theta + img_theta) / np.sqrt(2.0), (e_phi + img_phi) / np.sqrt(2.0)
     keep = (front * (-side) > 1e-12).astype(float)
     edge = (np.abs(front) <= 1e-12).astype(float)        # directions along the wall itself
     mask = keep + edge
@@ -439,19 +445,20 @@ def beamwidth(angle_deg: np.ndarray, values: np.ndarray, level: float = 0.5) -> 
     return float(abs(edges[1] - edges[0]))
 
 
-def pattern(faces: list, freq: float, origin=(0.0, 0.0, 0.0), walls=(), step_deg: float = 3.0
-            ) -> Pattern:
+def pattern(faces: list, freq: float, origin=(0.0, 0.0, 0.0), walls=(), step_deg: float = 3.0,
+            whole: bool = False) -> Pattern:
     """The radiation pattern of the currents on ``faces`` at one frequency.
 
     Args:
         walls: Conducting walls through ``origin`` that the structure stands on, as
             ``(axis, side, kind)`` with the meanings of :func:`mirror`; at most one per axis.
+        whole: Whether the walls are planes of symmetry instead, with space behind them.
     """
     theta, phi = angles(step_deg)
     e_theta, e_phi = transform(faces, freq, theta, phi, origin)
     for axis, side, kind in walls:
-        e_theta, e_phi = mirror(e_theta, e_phi, axis, side, kind)
-    return Pattern(theta, phi, e_theta, e_phi, walls, index_around(faces))
+        e_theta, e_phi = mirror(e_theta, e_phi, axis, side, kind, whole)
+    return Pattern(theta, phi, e_theta, e_phi, () if whole else walls, index_around(faces))
 
 
 def cut_field(faces: list, freq: float, phi: float, origin=(0.0, 0.0, 0.0), walls=(),
@@ -553,7 +560,7 @@ def from_data(data, record: dict, step_deg: float = 3.0) -> list:
     """
     origin = np.asarray(record["origin"], dtype=float) * 1e-6
     walls = [tuple(w) for w in record["walls"]]
-    return [pattern(faces, freq, origin, walls, step_deg)
+    return [pattern(faces, freq, origin, walls, step_deg, record.get("whole", False))
             for faces, freq in zip(faces_of(data, record), record["freqs"])]
 
 
@@ -727,8 +734,9 @@ def slopes_of_faces(data, record: dict, found: dict, step_deg: float = 3.0) -> d
     ``found = {array: dJ/dRe z + i dJ/dIm z}``, to that with respect to the fields on the faces,
     ``{(monitor, array): ...}`` in the shape of the data: :func:`transform` and :func:`mirror`
     backwards."""
-    if record.get("guides"):
-        raise NotImplementedError("the gradient of a far field whose box a guide goes through")
+    if record.get("guides") or record.get("whole"):
+        raise NotImplementedError("the gradient of a far field whose box a guide goes through, or of a whole "
+                                  "structure of which the model holds a part")
     um = 1e-6
     theta, phi = angles(step_deg)
     origin = np.asarray(record["origin"], dtype=float) * um

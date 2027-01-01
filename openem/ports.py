@@ -214,18 +214,21 @@ def _transverse_columns(axis_obj, lo: float, hi: float, what: str) -> tuple[int,
       from one grid line to another then carries the same conductance per unit width everywhere.
 
     On a periodic axis a port either stays clear of the upper end of the period or spans the whole
-    period; on any other axis it must stay clear of both ends of the domain, where there is no
-    field to drive.
+    period. It may reach up to a magnetic wall, as half of a port that a plane of symmetry cuts. It must
+    stay clear of every other end of the domain, where there is no field to drive.
     """
     edges = np.asarray(axis_obj.edges, dtype=np.float64)
     n = axis_obj.n
     periodic = bool(axis_obj.is_periodic)
+    below, above = axis_obj.boundary_lo == "PMCBoundary", axis_obj.boundary_hi == "PMCBoundary"
     outer = f"{what}: the port touches the outer boundary of the domain"
     if hi == lo:
         i = nearest_edge_index(edges, lo)
         if i == n and periodic:
             i = 0
-        if i == n or (i == 0 and not periodic):
+        if i == n and above:
+            i = n - 1                                    # the line beside the wall
+        if i == n or (i == 0 and not (periodic or below)):
             raise ValueError(outer)
         return i, np.ones(1)
     i0, i1 = nearest_edge_index(edges, lo), nearest_edge_index(edges, hi)
@@ -235,12 +238,14 @@ def _transverse_columns(axis_obj, lo: float, hi: float, what: str) -> tuple[int,
             "it a single column, or refine the grid")
     if periodic and i0 == 0 and i1 == n:
         return 0, np.asarray(axis_obj.dl_dual, dtype=np.float64).copy()
-    if i1 == n or (i0 == 0 and not periodic):
+    if (i1 == n and not above) or (i0 == 0 and not (periodic or below)):
         raise ValueError(
             outer + (" (on a periodic axis it may span the whole period, or end below the last "
                      "grid line)" if periodic else ""))
     centers = np.asarray(axis_obj.centers, dtype=np.float64)
     a, b = float(edges[i0]), float(edges[i1])
+    if i1 == n:
+        i1, b = n - 1, float(centers[-1])                # the wall, in the middle of the last cell
     w = np.empty(i1 - i0 + 1)
     for m, i in enumerate(range(i0, i1 + 1)):
         d_lo = float(centers[i - 1]) if i > 0 else a
@@ -357,8 +362,7 @@ def locate(grid: Grid, port: LumpedPort) -> PortCells:
     shape2[t2] = count[t2]
     if not port.is_turned:
         w = weights[t1].reshape(shape1) * weights[t2].reshape(shape2)
-    dual1 = np.asarray(grid.axes[t1].dl_dual, dtype=np.float64)[first[t1]:first[t1] + count[t1]]
-    dual2 = np.asarray(grid.axes[t2].dl_dual, dtype=np.float64)[first[t2]:first[t2] + count[t2]]
+    dual1, dual2 = (grid.axes[t].dl_inside[first[t]:first[t] + count[t]] for t in (t1, t2))
     area = dual1.reshape(shape1) * dual2.reshape(shape2)
     n = tuple(count)
     frac = np.broadcast_to(w / w.sum(), n).copy()

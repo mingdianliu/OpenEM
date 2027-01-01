@@ -202,6 +202,28 @@ def test_power_in_front_of_a_wall_is_half_of_the_power_of_source_and_image(axis,
     assert pat.peak()["directivity"] == pytest.approx(2 * free.peak()["directivity"], rel=1e-2)
 
 
+def test_a_quarter_between_planes_of_symmetry_has_the_pattern_of_the_whole():
+    """A dipole in the corner between an electric and a magnetic wall stands for four of them: with ``whole``
+    the pattern is theirs in all directions, and its power is what the one quarter radiated."""
+    at, moment = np.array([0.012, 0.007, 0.009]), np.array([0.6e-12, -0.8e-12, 1e-12])
+    flips = np.array([[1, 1, 1], [-1, 1, 1], [1, -1, 1], [-1, -1, 1]])
+    parity = [1, -1, 1, -1]                                   # electric wall at x = 0, magnetic one at y = 0
+    sources = [(at * f, s * moment * f) for f, s in zip(flips, parity)]
+    half = 0.45 * WAVELENGTH
+    faces = box_faces(np.array([0, 0, -half]), np.full(3, half), sources, WAVELENGTH / 40,
+                      skip=[(0, -1), (1, -1)])
+    walls = [(0, -1, "pec"), (1, -1, "pmc")]
+    pat = farfield.pattern(faces, FREQ, walls=walls, whole=True)
+    want = [sum(x) for x in zip(*(far_of_dipole(pat.theta, pat.phi, *s) for s in sources))]
+    scale = np.max(np.abs(want[0])) + np.max(np.abs(want[1]))
+    for got, w in zip((pat.e_theta, pat.e_phi), want):
+        assert np.max(np.abs(2 * got - w)) < 6e-3 * scale     # the power of four goes with twice the field
+    free = farfield.Pattern(pat.theta, pat.phi, *want)
+    assert pat.peak()["directivity"] == pytest.approx(free.peak()["directivity"], rel=1e-2)
+    in_front = farfield.pattern(faces, FREQ, walls=walls)
+    assert pat.radiated_power == pytest.approx(in_front.radiated_power, rel=5e-3)
+
+
 def test_the_peak_at_a_pole_reports_phi_zero():
     theta, phi = farfield.angles(15.0)
     e_theta = np.cos(theta)[:, None] * np.ones(phi.size)[None, :] + 0j

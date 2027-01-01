@@ -181,11 +181,13 @@ The pieces behind the page also work on their own from Python:
 - **Periodic structures** in a description: a plane wave that arrives at an angle, a phase between
   the cells of a phased array (the reflection of an element inside the scanned array), and the
   power and angle of every diffraction order, on the GPU and on the numpy solver.
-- **Curved perfect conductors** (`openem.scene.conformal`): with `"conformal": true` in the `mesh` of a
+- **Curved conductors** (`openem.scene.conformal`): with `"conformal": true` in the `mesh` of a
   description, the surface of a sphere, a cylinder or a tilted block cuts the cells where it is drawn
   instead of following their edges (the method of Dey and Mittra). On the same grid the backscatter of
   a conducting sphere is then off by 0.6 % instead of 8.7 % (rms over ka = 0.8 to 7.7), for 43 % more
-  time steps. It is off by default.
+  time steps. A metal with a loss loses what its true surface does (`openem.scene.cut_loss`): with 24
+  cells across, the quality factors of a cylinder and of a hollow sphere are within 1 %, and the loss of a
+  coaxial line is off by 0.7 % (rms over its place on the grid, 1.9 % at worst). It is off by default.
 - **Large scatterers** (`openem.scene.wavespeed`): a wave on the grid is a little slower than the true one,
   and the error of its phase grows with the size of the object. With
   `attrs={"openem": {"compensate_wave_speed": True}}` a simulation of `openem.em` or Tidy3D records its
@@ -445,9 +447,9 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   of a medium that varies in space is staircased unless the medium says `subpixel=True`, as in Tidy3D.
   `ContourPathAveraging` is taken as `PolarizedAveraging`, with a remark.
 - **Conductors are staircased unless the conformal treatment is switched on**, and that treatment covers
-  perfect conductors with a volume only: metal sheets and metals with a loss stay as they are, and so
-  does the part of a surface inside an absorbing layer. It cannot be combined with a phase between
-  periodic cells. For a `td.Simulation` it is switched on by `OPENEM_PEC=conformal`.
+  conductors with a volume only: metal sheets stay as they are. For a `td.Simulation` it is switched on
+  by `OPENEM_PEC=conformal`, for a metal with a loss only where its `SurfaceImpedance` has a
+  `timestep_reduction` (0.3 is what it takes).
 - **With subpixel averaging off, a field sample lying exactly on an interface is assigned differently
   from Tidy3D's solver.** OpenEM rasterizes such simulations with tidy3d's point sampling (it pins the client's
   local-subpixel switch off, so the result does not depend on whether `tidy3d-extras` is installed); the
@@ -481,7 +483,8 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   √(π f μ0 / σ) of the middle of the band (for a `LossyMetalMedium`, the real part of Tidy3D's
   surface impedance there, which knows the roughness and the thickness the medium may carry). The
   real one grows as the root of the frequency: over 8 to 12 GHz the model loses 12 % too much at
-  the low end and 9 % too little at the high end. The reactance of the surface is left out. With
+  the low end and 9 % too little at the high end. The reactance of the surface is left out, except in a
+  simulation where a lossy surface cuts the cells (the conformal treatment). With
   `"loss": "wideband"` in a description the surfaces carry the surface impedance √(j ω μ0 / σ) over
   the band instead, resistance and reactance: a waveguide is then within 0.8 % from 8 to 12 GHz,
   and the quality factors of nine modes between two plates within 0.3 % from 1.1 to 9.9 GHz. That
@@ -512,8 +515,9 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   warns. A foil drawn with its thickness, as a box one or two cells thick, does no better (34 to 45
   % too little in the strip), has 2 to 8 % less impedance than the sheet and a time step two to six
   times shorter; the builder says to draw a sheet with a `thickness`. A rim that crosses the grid
-  in steps keeps the loss of its faces alone. A wall that does not follow the grid is drawn in
-  steps, and only the side of a cylinder along a grid axis is corrected for them: the stepped part
+  in steps keeps the loss of its faces alone. Without the conformal treatment a wall that does not
+  follow the grid is drawn in steps, and only the side of a cylinder along a grid axis is corrected for
+  them: the stepped part
   of a sphere, a cone or a slanted side of a polygon loses between 17 % too little and 27 % too
   much, depending on the direction of the current. A flat wall between two grid lines is drawn on
   the nearer one, and a round wall can act up to 0.3 cell farther out than it is drawn: the TE111

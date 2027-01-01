@@ -43,7 +43,7 @@ OPTICS = ("brewster_interface", "graphene_metamaterial_perfect_absorber", "hexag
           "metasurface_beam_deflector", "microstructured_optical_fiber", "plasmonic_wire_grating",
           "slot_waveguide", "spp_otto_kretschmann", *layers.PUBLISHED, *beams.PUBLISHED,
           *(name for name in optics.PUBLISHED if name != "quarter_wave_transformer"),
-          "dielectric_slab_waveguide", "metalens_topology_optimization", "step_index_fiber_bend",
+          "dielectric_slab_waveguide", "step_index_fiber_bend",
           "whispering_gallery_mode_resonator",
           *(name for name in light.PUBLISHED
             if name not in ("cylinder_graphene_cloak", "embedded_scatterer_on_substrate")),

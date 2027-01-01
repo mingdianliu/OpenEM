@@ -102,18 +102,22 @@ def interp_to(
 
 
 def with_neighbours(sc, vals: np.ndarray, coords: list[np.ndarray], origin, targets, freqs=None):
-    """``(vals, coords)`` with the samples of the neighbouring periods where ``targets`` need them.
+    """``(vals, coords)`` with the samples beyond the ends of the domain where ``targets`` need them.
 
     At the two ends of a periodic axis the point half a cell away lies in the next period. It is
     the sample at the other end, with the phase that the field gains over a period: that of the
     Bloch vector, or, for a plane wave of a fixed angle (:mod:`openem.tilted`), one that goes with
     the frequency (``freqs``, along the first dimension of ``vals``). Only for a box that covers
-    the whole period, as nothing else stores the other end.
+    the whole period, as nothing else stores the other end. At a wall the wall says what the sample is
+    (:func:`_beyond_walls`).
     """
     first = vals.ndim - 3
     out = list(coords)
     for ax, (axis, x, to) in enumerate(zip(sc.grid.axes, coords, targets)):
-        if not axis.is_periodic or origin[ax] != 0 or x.size != axis.n or x.size == 1:
+        if not axis.is_periodic and axis.n > 1:
+            vals, out[ax] = _beyond_walls(axis, vals, x, origin[ax], to, first + ax)
+            continue
+        if origin[ax] != 0 or x.size != axis.n or x.size == 1:
             continue
         period = float(axis.edges[-1] - axis.edges[0])
         turn = np.exp(2j * np.pi * sc.bloch_k[ax]) if sc.bloch_k[ax] else 1.0
@@ -130,6 +134,23 @@ def with_neighbours(sc, vals: np.ndarray, coords: list[np.ndarray], origin, targ
             vals = np.concatenate([vals, after], axis=first + ax)
             out[ax] = np.concatenate([out[ax], [x[0] + period]])
     return vals, out
+
+
+def _beyond_walls(axis, vals: np.ndarray, x: np.ndarray, start: int, to, along: int):
+    """``(vals, x)`` with the samples that the walls at the ends of ``axis`` stand for. In front of a
+    magnetic wall at the low end a component known at the centres of the cells is the negative of its
+    image behind it. On a conducting wall at the high end, which has no sample of its own, one known on
+    the grid lines is zero."""
+    tiny = 1e-9 * float(axis.edges[-1] - axis.edges[0])
+    centred = x[0] > axis.edges[start] + tiny
+    if centred and start == 0 and axis.boundary_lo == "PMCBoundary" and np.min(to) < x[0] - tiny:
+        vals = np.concatenate([-np.take(vals, [0], axis=along), vals], axis=along)
+        x = np.concatenate([[2 * axis.edges[0] - x[0]], x])
+    elif (not centred and start + x.size == axis.n and axis.boundary_hi == "PECBoundary"
+          and np.max(to) > x[-1] + tiny):
+        vals = np.concatenate([vals, np.zeros_like(np.take(vals, [0], axis=along))], axis=along)
+        x = np.concatenate([x, axis.edges[-1:]])
+    return vals, x
 
 
 def snap_floor(edges, center: float, tol: float) -> float:

@@ -101,7 +101,7 @@ def marine_csem(out, fine: float = 1.0) -> dict:
         center=(0, 0, 150 * m), size=(20 * m, 0, 0), polarization="Ex", current_amplitude_definition="total",
         source_time=em.GaussianPulse(freq0=1.0, fwidth=0.6))
     at = np.arange(200.0, 4501.0, 50.0)
-    values, curves = {}, {"x": at, "exact": 20 * np.log10([over_layers(r) for r in at])}
+    values, curves = {}, {"x": at, "without_by_sum": 20 * np.log10([over_layers(r) for r in at])}
     for name, bodies in (("with oil", [*layers, block]), ("without", layers)):
         data, cells = _run(
             out, name.replace(" ", "_"), **_grid(m * x, m * y, m * z), medium=air, structures=bodies,
@@ -113,7 +113,7 @@ def marine_csem(out, fine: float = 1.0) -> dict:
         def size(part, heights):
             """The strength at ``heights`` in cells from the floor, over the distances ``at``."""
             rows = [part.values[:, 0, np.argmin(abs(part.z.values / m - h * step)), 0] for h in heights]
-            return [np.exp(np.interp(at, part.x.values / m, np.log(np.abs(row)))) for row in rows]
+            return [np.exp(np.interp(at, part.x.values / m, np.log(np.abs(row) + 1e-300))) for row in rows]
 
         along, (below, deeper, above, higher) = size(data["floor"].Ex, [0])[0], size(
             data["floor"].Ez, [-0.5, -1.5, 0.5, 1.5])
@@ -217,28 +217,24 @@ def anechoic_chamber(out, fine: float = 1.0) -> dict:
     alone = biconical_frame_antenna(fine)
     alone["frequency"] = {"min": 0.2, "max": 0.28, "unit": "GHz", "points": 81}
     alone.pop("monitors")
-    # one wall towards +z: the corners of a pyramid on its slab, and how each of them is shared out
-    middles = 150.0 * (np.arange(20) - 9.5)
-    corners = np.array([[-75, -75, 0], [75, -75, 0], [75, 75, 0], [-75, 75, 0], [0, 0, 400.0]])
-    wall = np.concatenate([corners + [u, v, 0] for u in middles for v in middles])
-    sides = np.array([[0, 2, 1], [0, 3, 2], [0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]])
-    faces = np.concatenate([sides + 5 * n for n in range(400)]).tolist()
-    foam = []
-    for axis, far in enumerate((1950, 1950, 1650)):
-        for side in (-1, 1):
-            turn = [(axis + 1) % 3, (axis + 2) % 3, axis]
-            points = np.empty_like(wall)
-            points[:, turn] = wall * [1, 1, -side] + [0, 0, side * (far - 50)]
-            slab = np.empty((2, 3))
-            slab[:, turn] = [[-1500, -1500, side * (far - 50)], [1500, 1500, side * far]]
-            name = f"{'xyz'[axis]}{side}"
-            foam += [{"name": f"pyramids {name}", "shape": "mesh", "material": "foam",
-                      "vertices": points.tolist(), "faces": faces},
-                     {"name": f"slab {name}", "shape": "box", "center": slab.mean(0).tolist(),
-                      "size": abs(slab[1] - slab[0]).tolist(), "material": "foam"}]
-    room = {**alone, "objects": [*foam, *alone["objects"]],
-            "materials": {**alone["materials"], "foam": {"permittivity": 1.0, "conductivity": 0.5}},
-            "domain": {"center": [0, 0, 0], "size": [3900, 3900, 3300]},
+    # the part of each cube of 25 mm that the foam fills: slabs of 50 mm, and pyramids that end 400 mm above
+    size, half = 25.0, (1950, 1950, 1650)
+    at = [np.arange(-far + size / 2, far, size) for far in half]
+    foam = np.zeros([a.size for a in at])
+    for axis, far in enumerate(half):
+        u, v = (at[a] for a in range(3) if a != axis)
+        deep = far - np.abs(at[axis])
+        for shift in np.linspace(-0.5, 0.5, 13)[1::2] * size:               # planes through a cube
+            wide = 75 * np.clip(1 - (deep + shift - 50) / 400, 0, 1)        # half a pyramid, 75 in the slab
+            parts = [np.clip(np.minimum(from_middle + size / 2, wide[:, None])
+                             - np.maximum(from_middle - size / 2, -wide[:, None]), 0, size) / size
+                     * (np.abs(a) < 1500) for a in (u, v) for from_middle in [np.mod(a, 150) - 75]]
+            foam += np.moveaxis(parts[0][:, :, None] * parts[1][:, None, :], 0, axis) / 6
+    coords = {c: 1e3 * a for c, a in zip("xyz", at)}
+    foam = em.Structure(geometry=em.Box(size=(em.inf, em.inf, em.inf)), medium=em.CustomMedium(
+        permittivity=em.SpatialDataArray(np.ones(foam.shape), coords=coords), interp_method="linear",
+        conductivity=em.SpatialDataArray(0.5 / M * foam, coords=coords)))
+    room = {**alone, "domain": {"center": [0, 0, 0], "size": [3900, 3900, 3300]},
             "boundaries": dict.fromkeys("xyz", "pec")}
     steps = np.array([1.75, 2.5, 6, 20]) / fine
     values, curves = {}, {}
@@ -247,7 +243,9 @@ def anechoic_chamber(out, fine: float = 1.0) -> dict:
         z = _both(*zip((0, 2.5, 25, 685, ends[1]), (*steps, 1)))
         record, planes = farfield.box("far", [f0], (-6e5, -6e5, -8e5), (6e5, 6e5, 8e5), origin=(0, 0, 0))
         built = sp.build(description)
-        sim = built.sim.updated_copy(monitors=planes, **_grid(1e3 * x, 1e3 * x, 1e3 * z))
+        sim = built.sim.updated_copy(monitors=planes, run_time=2.5e-7, **_grid(1e3 * x, 1e3 * x, 1e3 * z))
+        if description is room:
+            sim = sim.updated_copy(structures=[foam, *sim.structures])
         data = rf.solve(sim, built.ports, built.freqs, task_name=name.replace(" ", "_"), verbose=False)
         s11, around = data.s_param("feed", "feed"), np.radians(np.arange(0, 360, 5))
         faces_of = farfield.faces_of(data.sim_data["feed"], record)[0]

@@ -147,8 +147,10 @@ def refuse_unsupported_topology(grid: Grid) -> None:
     # The test: the |Ex|/max of the last point of a standing wave hits cos(pi/N) at both N=40 and
     # N=80, i.e. the wall pulled in by half a cell, and rules out cos(2*pi/N), the wall at its
     # nominal position. The consequence is an O(dl) geometric error: a PEC-plus-PMC cavity is
-    # effectively dl/2 short. Fixing it needs one more stored column of tangential E at node n on
-    # that axis, or a special case in the kernel.
+    # effectively dl/2 short. The grids of openem.em therefore put the wall in the middle of the last
+    # cell (openem.em.grid.up_to_a_magnetic_wall); those of Tidy3D end on the wall. Fixing it there
+    # needs one more stored column of tangential E at node n on that axis, or a special case in the
+    # kernel.
     wall_ok = (*ABSORBING, "PECBoundary", "PMCBoundary", "ABCBoundary", "ModeABCBoundary")
     bad = []
     for ax, a in zip("xyz", grid.axes):

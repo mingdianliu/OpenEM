@@ -720,12 +720,17 @@ def test_a_far_field_monitor_gets_its_surface():
     (record,) = ground.far_fields
     assert len(record["faces"]) == 5 and record["walls"] == [[2, -1, "pec"]]
     assert record["low"][2] == 0.0 and record["origin"][2] == 0.0
+    assert "whole" not in record
+    half = dipole("pec")
+    half["monitors"][0]["whole"] = True
+    assert sp.build(half).far_fields[0]["whole"]
 
     for change, says in (
             (lambda d: d["boundaries"].update(x="periodic"), "periodic structure"),
             (lambda d: d["boundaries"].update(z=["pec", "pec"]), "conducting walls on both sides"),
             (lambda d: d["domain"].update(padding=[[60, 60], [60, 60], [60, 0]]),
-             "no air between the objects and the absorber")):
+             "no air between the objects and the absorber"),
+            (lambda d: d["monitors"][0].update(whole=True), "for a model with")):
         d = dipole()
         change(d)
         with pytest.raises(sp.SpecError, match=says):

@@ -226,6 +226,15 @@ class Axis:
         return 0.5 * (dl + prev)
 
     @property
+    def dl_inside(self) -> np.ndarray:
+        """What of every dual cell lies inside the domain ``(n,)``, used when adding something up over it:
+        on a magnetic wall at the low end, where E is not zero, the half behind the wall is an image."""
+        sizes = self.dl_dual
+        if self.boundary_lo == "PMCBoundary":
+            sizes[0] *= 0.5
+        return sizes
+
+    @property
     def centers(self) -> np.ndarray:
         """Cell centre coordinates ``(n,)``."""
         return 0.5 * (self.edges[:-1] + self.edges[1:])

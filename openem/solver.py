@@ -1031,7 +1031,7 @@ def _launch_h_phase(P: StepPlan) -> None:
     if P.wide_faces is not None:
         w = P.wide_faces
         P.kwide_h(w["launch"][0], w["launch"][1],
-                  (P.hx, P.hy, P.hz, w["flat"], w["comp"], w["scale"], w["am1"], w["step"],
+                  (P.hx, P.hy, P.hz, w["flat"], w["comp"], w["scale"], w["gain"], w["am1"], w["step"],
                    w["terms"], w["prev"], w["total"], w["nterm"], w["n"]))
     if P.conformal is not None:
         _launch_conformal(P, P.conformal, P.h_arr)
@@ -1688,7 +1688,7 @@ def _launch_wide_c(P: StepPlan, which: int) -> None:
         if which == 0 and faces is not None:
             w = faces
             P.kwide_h(w["launch"][0], w["launch"][1],
-                      (*h3, w["flat"], w["comp"], w["scale"], w["am1"], w["step"],
+                      (*h3, w["flat"], w["comp"], w["scale"], w["gain"], w["am1"], w["step"],
                        w["terms"], w["prev"], w["total"], w["nterm"], w["n"]))
         if which == 1 and edges is not None:
             w = edges

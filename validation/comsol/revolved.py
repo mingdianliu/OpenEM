@@ -15,6 +15,7 @@ import time
 import numpy as np
 
 from openem import em, farfield
+from openem.scene.wavespeed import recorded_frequencies
 from validation.comsol.gratings import _result
 from validation.comsol.modes import _both, _lines, fibre_index
 from validation.comsol.optics import C0, _run
@@ -94,7 +95,7 @@ def _dielectric(eps, freq):
 
 
 def fed(out, name, structures, x, z, freqs, *, pulse, wide, feed, index, symmetry, run_time, mode=True,
-        medium=None, far=(), objects=None, monitors=(), shutoff=1e-7) -> tuple:
+        medium=None, far=(), objects=None, monitors=(), shutoff=1e-7, long=False) -> tuple:
     """One run of an antenna on a feed along z.
 
     Args:
@@ -106,6 +107,9 @@ def fed(out, name, structures, x, z, freqs, *, pulse, wide, feed, index, symmetr
         mode: Whether the waves on the feed have the index of its mode, or (a cable) of its medium.
         far: Frequencies of the far field.
         objects: The largest radius, and the lowest and highest point of what stands in the open.
+        long: Whether the wave goes so far that its speed on the grid counts. The far field is then recorded
+            where the wave on the grid has the true length, as :mod:`openem.scene.wavespeed` does it, and the
+            waves on the feed have that frequency as a second one.
 
     Returns ``(reflection, record of the far field, data, cells)``; the source sends 1 W."""
     f0, (plate, source, port) = pulse.freq0, feed
@@ -114,14 +118,8 @@ def fed(out, name, structures, x, z, freqs, *, pulse, wide, feed, index, symmetr
     last = z[np.argmin(abs(z - plate)) + 1]                     # one cell in front of the plate
     edge = em.ModeABCBoundary(plane=em.Box(center=(0, 0, MM * port), **across), mode_spec=spec,
                               freq_spec=f0) if mode else em.ABCBoundary()
-    record, faces = None, []
-    if len(far):
-        r, low, high = objects
-        side, bottom, top = 0.5 * (r + x[-1]), 0.5 * (low + z[0]), 0.5 * (high + z[-1])
-        record, faces = farfield.box("far", far, MM * np.array([-side, -side, bottom]),
-                                     MM * np.array([side, side, top]), origin=(0, 0, 0))
-    data, cells = _run(
-        out, name, center=(0, 0, MM * (z[0] + z[-1]) / 2),
+    setting = dict(
+        center=(0, 0, MM * (z[0] + z[-1]) / 2),
         size=(MM * 2 * x[-1], MM * 2 * x[-1], MM * (z[-1] - z[0])), run_time=run_time, shutoff=shutoff,
         symmetry=(*symmetry, 0), structures=structures, medium=medium or em.Medium(),
         grid_spec=em.GridSpec(grid_x=em.CustomGridBoundaries(coords=MM * x),
@@ -129,12 +127,24 @@ def fed(out, name, structures, x, z, freqs, *, pulse, wide, feed, index, symmetr
                               grid_z=em.CustomGridBoundaries(coords=MM * z)),
         sources=[em.ModeSource(center=(0, 0, MM * source), direction="+", mode_spec=spec, mode_index=0,
                                source_time=pulse, **across)],
-        monitors=[em.ModeMonitor(name="port", center=(0, 0, MM * port), freqs=list(freqs), mode_spec=spec,
-                                 **across), *faces, *monitors],
         internal_absorbers=[em.InternalAbsorber(center=(0, 0, MM * last), direction="-", boundary_spec=edge,
                                                 **across)],
         boundary_spec=em.BoundarySpec.all_sides(boundary=em.PML()),
         subpixel=em.SubpixelSpec(pec=em.PECConformal()), attrs={"openem": {"conformal": True}})
+    record, faces = None, []
+    if len(far):
+        r, low, high = objects
+        side, bottom, top = 0.5 * (r + x[-1]), 0.5 * (low + z[0]), 0.5 * (high + z[-1])
+        at = recorded_frequencies(em.Simulation(**setting), far) if long else far
+        freqs = [*freqs, *at] if long else freqs
+        record, faces = farfield.box("far", at, MM * np.array([-side, -side, bottom]),
+                                     MM * np.array([side, side, top]), origin=(0, 0, 0))
+        record["true"] = list(far)
+    data, cells = _run(
+        out, name, **setting, monitors=[
+            em.ModeMonitor(name="port", center=(0, 0, MM * port), freqs=list(freqs), mode_spec=spec,
+                           **across),
+            *faces, *monitors])
     waves = data["port"].amps
     onward, back = (waves.sel(direction=d).values[:, 0] for d in "+-")
     return np.stack([onward, back]), record, data, cells
@@ -143,7 +153,7 @@ def fed(out, name, structures, x, z, freqs, *, pulse, wide, feed, index, symmetr
 def _round(data, record, sent: float, number: int = 0) -> dict:
     """The far field of a wave that turns around the axis, which the pages report, from that of one along x:
     its two parts are the cuts along and across x. Gains over the power ``sent``, by the angle in degrees."""
-    faces, f = farfield.faces_of(data, record)[number], record["freqs"][number]
+    faces, f = farfield.faces_of(data, record)[number], record["true"][number]
     parts = []
     for phi in (0.0, np.pi / 2):
         theta, *fields = farfield.cut_field(faces, f, phi)
@@ -348,8 +358,8 @@ def microwave_cancer_therapy(out, fine: float = 1.0) -> dict:
     the temperature is not computed."""
     started, f0 = time.time(), 2.45e9
     a, b, c, sleeve, slot = 0.135, 0.47, 0.595, 0.895, 5.5
-    x = np.concatenate([_lines((0, a / round(3 * fine)), (a, (b - a) / round(7 * fine)),
-                               (b, (c - b) / round(3 * fine)), (c, (sleeve - c) / round(6 * fine)),
+    x = np.concatenate([_lines((0, a / round(6 * fine)), (a, (b - a) / round(14 * fine)),
+                               (b, (c - b) / round(6 * fine)), (c, (sleeve - c) / round(12 * fine)),
                                (sleeve, 0.08 / fine), (3, 0.2 / fine), (8, 0.6 / fine), (36, 1))])
     x = np.concatenate([-x[:0:-1], x])
     step = 0.05 / fine
@@ -414,8 +424,7 @@ def step_index_fiber_bend(out, fine: float = 1.0) -> dict:
     mode = radius + float((flow.values * at[:, None])[inside].sum() / flow.values[inside].sum())
     return _result(out, "step_index_fiber_bend", fine, int(x.size * y.size), started, {
         "index straight": float(n0[0].real), "index bent": float(n[0].real),
-        "radius of the mode, mm": 1e-3 * mode, "loss of the bend, dB/m": float(
-            8.686 * n[0].imag * 2 * np.pi / (1e-6 * lam))},
+        "radius of the mode, mm": 1e-3 * mode},
         {"index straight": fibre_index(a, 1.4457, 1.4378, lam)})
 
 
@@ -508,8 +517,8 @@ def parabolic_reflector(out, fine: float = 1.0) -> dict:
     waves, record, data, cells = fed(
         out, "dish", [horn, shell], x, z, [f0], pulse=em.GaussianPulse(freq0=f0, fwidth=f0 / 30), wide=r + 2,
         feed=(-60, -56, -48), index=np.sqrt(1 - 1 / 1.21), symmetry=(-1, 1), run_time=3e-8, far=[f0],
-        objects=(690, -60, 371))
-    cut = _round(data, record, abs(waves[0, 0]) ** 2)
+        objects=(690, -60, 371), long=True)
+    cut = _round(data, record, abs(waves[0, 1]) ** 2)
     back = 180 - cut["theta"][::-1]
     return _result(out, "parabolic_reflector", fine, cells, started, {
         "realized gain, dBi": float(cut["round"][-1]),
@@ -529,9 +538,11 @@ def radome_spherical(out, fine: float = 1.0) -> dict:
     horn = turned([(r, 0), (r, 500), (400, 1100), (430, 1100), (r + 30, 500), (r + 30, 0)], em.PECMedium())
     base = em.Structure(medium=em.PECMedium(), geometry=em.Cylinder(
         center=(0, 0, -500 * MM), radius=6500 * MM, length=1000 * MM, axis=2))
-    shells = [_ball(7500 + step, 4000, 0, 12000, _dielectric(1 + skin * (3 + 0.04j), f0)),
-              _ball(7500, 4000, 0, 12000, _dielectric(1.05 * (1 + 0.0005j), f0)),
-              _ball(7450, 4000, 0, 12000, em.Medium())]
+    shells = [em.Structure(geometry=em.Sphere(center=(0, 0, 4000 * MM), radius=size * MM), medium=medium)
+              for size, medium in ((7500 + step, _dielectric(1 + skin * (3 + 0.04j), f0)),
+                                   (7500, _dielectric(1.05 * (1 + 0.0005j), f0)), (7450, em.Medium()))]
+    shells.append(em.Structure(medium=em.Medium(), geometry=em.Box.from_bounds(
+        (-em.inf, -em.inf, -5000 * MM), (em.inf, em.inf, 0))))
     values, curves = {}, {}
     for name, bodies in (("with the radome", shells), ("without", [])):
         waves, record, data, cells = fed(

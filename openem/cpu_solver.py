@@ -401,6 +401,7 @@ def _conformal(sc: Scene, dtype=F32) -> list:
     conf = sc.conformal
     if conf is None or not conf.n_face:
         return []
+    conf = conf.without(sc.surface_loss)
     gain = conf.gains().astype(F32)
     return [SimpleNamespace(comp=c, cells=np.ascontiguousarray(conf.face_cell[conf.face_comp == c],
                                                                dtype=np.int64),
@@ -418,6 +419,7 @@ def _surface_wide(sc: Scene, dtype=F32) -> tuple[list, list]:
     if loss is None or not loss.after_curl(sc.dt):
         return [], []
     am1, b, scale, total = loss.h_terms(sc.dt)
+    gain = loss.gains().astype(F32)
     faces = []
     for c in range(3):
         pick = loss.comp == c
@@ -426,7 +428,7 @@ def _surface_wide(sc: Scene, dtype=F32) -> tuple[list, list]:
         kb = (scale[pick][:, None] * b[None, :]).astype(F32)
         faces.append(SimpleNamespace(
             comp=c, cells=np.ascontiguousarray(loss.cell[pick], dtype=np.int64), kb=kb,
-            g=(scale[pick] * total).astype(F32), am1=am1.astype(F32),
+            g=(scale[pick] * total).astype(F32), am1=am1.astype(F32), gain=gain[pick],
             m=np.zeros(kb.shape, dtype), prev=np.zeros(kb.shape[0], dtype)))
     edges = []
     if not loss.wide:                              # edges of one frequency are in ca and cb
@@ -1012,6 +1014,7 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
             # their share of it, H' = H* - [g (H* + H) + sum am1 M] / (1 + g)
             flat = h[t.comp].reshape(-1)
             new = flat[t.cells]
+            new += t.gain * (new - t.prev)         # a face that is cut: over its part outside
             new -= (t.g * (new + t.prev) + t.m @ t.am1) / (F32(1.0) + t.g)
             t.m += t.m * t.am1 + t.kb * (new + t.prev)[:, None]
             flat[t.cells] = new

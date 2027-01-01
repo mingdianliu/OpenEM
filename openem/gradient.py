@@ -475,7 +475,7 @@ def _volumes(grid, layers: dict, dt: float, freq: float) -> dict:
     turn = np.exp(2j * np.pi * freq * dt)
     lines = []
     for a, x in enumerate(grid.axes):
-        sizes = {"E": x.dl_dual.astype(np.complex128), "H": x.dl.astype(np.complex128)}
+        sizes = {"E": x.dl_inside.astype(np.complex128), "H": x.dl.astype(np.complex128)}
         for side in ("lo", "hi"):
             layer = layers.get((a, side))
             if layer is None:
@@ -913,13 +913,17 @@ def _sampled_shapes(sim) -> list:
 def _refuse_moved_conductors(sim, other, index) -> None:
     """A staircase of conducting cells jumps from cell to cell; only the conformal treatment of
     perfect conductors with a volume follows a surface continuously."""
-    from openem.scene import conformal
+    from openem.scene import conformal, media
 
     before, after = _conductors(sim), _conductors(other)
     if len(before) != len(after):
         raise NotImplementedError(f"the number of perfect conductors changes with parameter {index}")
     changed = [b for a, b in zip(before, after) if a != b]
     solid = all(np.all(np.subtract(st.geometry.bounds[1], st.geometry.bounds[0]) > 0.0) for st in changed)
+    if any(media.is_lossy_metal(st.medium) for st in changed):
+        raise NotImplementedError(
+            f"a conductor with a loss changes with parameter {index}, and what its loss changes by is not "
+            "worked out: there is a derivative only for perfect conductors (PECMedium)")
     if not conformal.wanted(sim) or not solid:
         raise NotImplementedError(
             f"a perfect conductor changes with parameter {index}, and its cells jump from one to the "

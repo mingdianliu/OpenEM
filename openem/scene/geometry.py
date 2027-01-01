@@ -269,7 +269,8 @@ def _build(sim: td.Simulation, axis: int, index: list[int], ways: tuple) -> mixi
     edges = [np.asarray(getattr(sim.grid.boundaries, a), dtype=np.float64) for a in "xyz"]
     periodic = tuple(type(sim.boundary_spec[a].plus).__name__ in ("Periodic", "BlochBoundary")
                      for a in "xyz")
-    lat = mixing.Lattice(edges, axis, periodic, clip_lines(sim))
+    magnetic = tuple(type(sim.boundary_spec[a].minus).__name__ == "PMCBoundary" for a in "xyz")
+    lat = mixing.Lattice(edges, axis, periodic, clip_lines(sim), magnetic)
     return mixing.mix(lat, layers, n_media=len(ways), ways=ways)
 
 

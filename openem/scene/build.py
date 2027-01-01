@@ -9,6 +9,7 @@ physics live in their own modules.
 from __future__ import annotations
 
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -115,8 +116,9 @@ def _check_tensor_placement(tensor, shape, srcs) -> None:
 
 
 class Materials(NamedTuple):
-    """The eight things the material side builds. ``pec``, ``disp``, ``disp_mix``, ``mod``,
-    ``tensor`` and ``conformal`` are None when the scene has nothing of that kind."""
+    """What the material side builds. ``pec``, ``disp``, ``disp_mix``, ``mod``, ``tensor`` and
+    ``conformal`` are None when the scene has nothing of that kind; ``cut`` is what ``conformal`` was
+    made from (:class:`openem.scene.conformal.Cut`)."""
 
     eps: dict
     sigma: dict
@@ -126,6 +128,7 @@ class Materials(NamedTuple):
     mod: object
     tensor: object
     conformal: object = None
+    cut: object = None
 
 
 def _materials(sim: td.Simulation, grid) -> Materials:
@@ -164,7 +167,11 @@ def _materials(sim: td.Simulation, grid) -> Materials:
         eps, sigma, pec = media.epsilon_and_sigma(plain, cut=cut)
     if cut is not None:
         conf = cut.table(sim, eps)
-        _check_cut_edges(conf, disp, disp_mix)
+        _check_cut_edges(conf, cut.slower, disp, disp_mix)
+        for key, (cells, factor) in cut.slower.items():
+            for values in (eps[key], sigma[key]):
+                if values is not None:
+                    values.reshape(-1)[cells] *= factor.astype(values.dtype)
     if has_tensor:
         tensor, disp, disp_mix = media.tensor_entries(sim, grid, eps, sigma, pec, disp, disp_mix)
     if modulation.any_modulated(sim):
@@ -173,8 +180,8 @@ def _materials(sim: td.Simulation, grid) -> Materials:
         # kmod; the recurrence coefficients of the ADE depend only on the pole parameters and dt,
         # are unaffected by the modulation, and stay as they are.
         mod = modulation.build(sim, grid, eps, sigma, pec)
-        _check_modulated_cells(mod, disp_mix, tensor)
-    return Materials(eps, sigma, pec, disp, disp_mix, mod, tensor, conf)
+        _check_modulated_cells(mod, disp_mix, tensor, conf)
+    return Materials(eps, sigma, pec, disp, disp_mix, mod, tensor, conf, cut)
 
 
 def _stores(sim) -> bool:
@@ -185,28 +192,36 @@ def _stores(sim) -> bool:
                for n in networks)
 
 
-def _check_cut_edges(conf, disp, disp_mix) -> None:
+def _check_cut_edges(conf, slower, disp, disp_mix) -> None:
     """Fail closed where the surface of a conductor cuts an edge that lies in a dispersive medium:
-    the update of such an edge is scaled as a whole, its polarization current with it."""
+    the update of such an edge is scaled as a whole, its polarization current with it. The same where
+    an edge beside it is made ``slower`` (:attr:`openem.scene.conformal.Cut.slower`)."""
     if conf is None or not conf.n_edge:
         return
-    size = 1 + max([int(conf.edge_cell.max())]
+    comp = np.concatenate([conf.edge_comp]
+                          + [np.full(c.size, E_KEYS.index(k)) for k, (c, _) in slower.items()])
+    cell = np.concatenate([conf.edge_cell, *(c for c, _ in slower.values())])
+    size = 1 + max([int(cell.max())]
                    + [int(t.cell.max()) for t in (disp, disp_mix) if t is not None and t.n_entry])
-    cut = conf.edge_comp.astype(np.int64) * size + conf.edge_cell
+    cut = comp.astype(np.int64) * size + cell
     held = [t.comp.astype(np.int64) * size + t.cell for t in (disp, disp_mix) if t is not None]
     if held and np.isin(cut, np.concatenate(held)).any():
         raise NotImplementedError(
-            "a perfect conductor with the conformal treatment touches a dispersive medium: not "
-            "supported yet. Set the perfect conductors to Staircasing (SubpixelSpec.pec)")
+            "a conductor with the conformal treatment touches a dispersive medium: not supported "
+            "yet. Set the conductors to staircases: Staircasing in SubpixelSpec.pec, and a "
+            "SurfaceImpedance without a timestep_reduction in SubpixelSpec.lossy_metal")
 
 
-def _check_modulated_cells(mod, disp_mix, tensor) -> None:
+def _check_modulated_cells(mod, disp_mix, tensor, conf) -> None:
     """Fail closed where a modulated field component is one whose update is not made from
-    ``ca`` and ``cb`` (a slanted dispersive interface, a full tensor or a cell next to one)."""
-    size = 1 + max([int(mod.cell.max())]
-                   + [int(t.cell.max()) for t in (disp_mix, tensor) if t is not None and t.n_entry])
+    ``ca`` and ``cb`` (a slanted dispersive interface, a full tensor or a cell next to one), or one on
+    an edge that the surface of a conductor cuts, whose ``cb`` holds the part of the edge outside."""
+    cut = None if conf is None or not conf.n_edge else SimpleNamespace(comp=conf.edge_comp, cell=conf.edge_cell)
+    size = 1 + max([int(mod.cell.max())] + [int(t.cell.max()) for t in (disp_mix, tensor, cut)
+                                            if t is not None and t.cell.size])
     here = mod.comp.astype(np.int64) * size + mod.cell
-    for table, what in ((disp_mix, "on a slanted interface of a dispersive medium (switch the "
+    for table, what in ((cut, "on a surface of a conductor that cuts the cells (the conformal treatment)"),
+                        (disp_mix, "on a slanted interface of a dispersive medium (switch the "
                                    "subpixel averaging of dielectrics off)"),
                         (tensor, "in or right beside a fully anisotropic medium")):
         if table is not None and np.isin(here, table.comp.astype(np.int64) * size + table.cell).any():
@@ -348,7 +363,7 @@ def _build(sim: td.Simulation, magnetic_cells: list | None = None) -> Scene:
         pec_ex=pec.get("ex"),
         pec_ey=pec.get("ey"),
         pec_ez=pec.get("ez"),
-        surface_loss=surface.build(sim, grid, mats.pec),
+        surface_loss=surface.build(sim, grid, mats.pec, mats.cut, mats.conformal),
         conformal=magnetic.faces(magnetic_cells, mats.conformal),
         dispersion=mats.disp,
         dispersion_mix=mats.disp_mix,
