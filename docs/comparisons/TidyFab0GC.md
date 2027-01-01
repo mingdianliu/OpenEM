@@ -211,7 +211,7 @@ One row per number the two sides printed in the same place. `near-zero` marks a 
 
 ## Figures
 
-Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. This is a screening number, not a physical error: an autoscaled colour bar, antialiasing, or a shifted tick label all register. Figures were also compared by eye, and the verdict reflects that.
+Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. This is a screening number, not a physical error: an autoscaled colour bar, antialiasing, or a shifted tick label all register. The figures were also looked at side by side; a second check of the curves and fields as data is under way.
 
 | Cell | Figure | Pixel difference |
 |---:|---:|---:|

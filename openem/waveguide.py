@@ -63,6 +63,9 @@ EXTRA = 2
 #: The stretched cells of an absorber have modes of their own, with an index that can lie anywhere
 #: near those of the waveguide. A mode with more than this share of its ``|E|^2`` there is left out.
 ABSORBED = 0.25
+#: The product of the two operators is made without the part of it that is zero once the rounding of
+#: that part, by its largest terms, could reach this much: for cells under about 1/8000 of a wavelength.
+ROUNDING = 0.01
 #: Relative change of the frequency for the derivative of the operator in the group index.
 STEP = 1e-5
 #: Below this number of unknowns the full matrix is diagonalized: the iteration needs more
@@ -537,12 +540,14 @@ class _Operators(NamedTuple):
         n E = eh h - i ee x      n h = he x - i hh h      E = alive x
         Hw = -i hw x             Dw = i dw h              Ew = dw_to_ew Dw
 
-    ``ee`` and ``hh`` are None unless the waveguide is at an angle. Where a conductor cuts an edge,
+    ``ee`` and ``hh`` are None unless the waveguide is at an angle, and ``eh_he``, the product of the two,
+    is None if it is. Where a conductor cuts an edge,
     the curl of H counts by the part outside, which is a permittivity divided by it; where it cuts
     a face, Faraday's law holds over the part outside, which is a permeability of that size."""
 
     eh: sp.csr_matrix
     he: sp.csr_matrix
+    eh_he: sp.csr_matrix | None
     ee: sp.csr_matrix | None
     hh: sp.csr_matrix | None
     alive: np.ndarray
@@ -598,12 +603,17 @@ def _operators(plane: _Plane) -> _Operators:
                         dv_b @ tilt_h + a * mean_u @ curl_h], "csr")
         c = {**c, "cc": c_h}
     curl_e = diag(1.0 / mu_w) @ curl_e
-    eh = sp.vstack([du_f, dv_f], "csr") @ along + sp.bmat([[None, diag(c["cl"] * mu_v)],
-                                                           [-diag(c["lc"] * mu_u), None]], "csr")
-    he = (-sp.vstack([du_b, dv_b], "csr") @ diag(c["cc"]) @ curl_e
-          + sp.bmat([[None, -diag(own_v)], [diag(own_u), None]], "csr"))
-    return _Operators(eh.tocsr(), he.tocsr(), ee, hh, alive, curl_e, curl_h,
-                      live_w / eps_w)
+    grad_e, turn_e = sp.vstack([du_f, dv_f], "csr") @ along, sp.bmat(
+        [[None, diag(c["cl"] * mu_v)], [-diag(c["lc"] * mu_u), None]], "csr")
+    grad_h, turn_h = -sp.vstack([du_b, dv_b], "csr") @ diag(c["cc"]) @ curl_e, sp.bmat(
+        [[None, -diag(own_v)], [diag(own_u), None]], "csr")
+    eh, he = (grad_e + turn_e).tocsr(), (grad_h + turn_h).tocsr()
+    eh_he = None if plane.tilted else eh @ he
+    if eh_he is not None and np.finfo(float).eps * abs(eh).max() * abs(he).max() > ROUNDING:
+        # cells far below the wavelength: grad_e grad_h holds the curl of a gradient, which is zero, but its
+        # terms, the fourth power of wavelength over cell, leave more in rounding than n^2 amounts to
+        eh_he = (grad_e @ turn_h + turn_e @ grad_h + turn_e @ turn_h).tocsr()
+    return _Operators(eh, he, eh_he, ee, hh, alive, curl_e, curl_h, live_w / eps_w)
 
 
 def _nearest(matrix, alive: np.ndarray, shift: float, ordering: dict):
@@ -646,7 +656,7 @@ def _eigenmodes(plane: _Plane, num_modes: int, target: float,
         matrix = sp.bmat([[-1j * op.ee, op.eh], [op.he, -1j * op.hh]], "csr")
         closest = _nearest(matrix, np.concatenate([op.alive, np.ones(half)]), sign * shift, BY_COLUMNS)
     else:
-        closest = _nearest(op.eh @ op.he, op.alive, shift ** 2, SYMMETRIC)
+        closest = _nearest(op.eh_he, op.alive, shift ** 2, SYMMETRIC)
     absorber = plane.u.absorbs or plane.v.absorbs
     most = int(np.count_nonzero(op.alive))
     for more in ((1, 4, 16) if absorber else (1,)):

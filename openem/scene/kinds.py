@@ -32,3 +32,18 @@ def is_own(obj) -> bool:
 def library(obj):
     """The module whose classes ``obj`` is made of: :mod:`openem.em` or ``tidy3d``."""
     return importlib.import_module("openem.em" if is_own(obj) else "tidy3d")
+
+
+def pinned_grid(sim):
+    """A ``GridSpec`` that gives a copy of ``sim`` with other bodies the grid ``sim`` has.
+
+    The lines are handed over as they are, except along an axis with uniform cells and a symmetry
+    plane, which keeps its own entry. Such cells are counted from the plane outwards and the last one
+    may reach beyond the domain; among lines given one by one, those outside the domain are left out,
+    and the grid would lose a cell on either side. Uniform cells do not depend on the bodies.
+    """
+    spec = library(sim).GridSpec.from_grid(sim.grid)
+    own = {name: getattr(sim.grid_spec, name) for name, sign in zip(("grid_x", "grid_y", "grid_z"),
+                                                                    sim.symmetry)
+           if sign and name_of(getattr(sim.grid_spec, name)) == "UniformGrid"}
+    return spec.updated_copy(**own) if own else spec

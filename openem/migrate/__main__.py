@@ -31,12 +31,22 @@ def main(argv=None) -> int:
     )
     p.add_argument("--numbers", help="the list of faces and domains that comsol_numbers.java, which is in "
                    f"{os.path.dirname(os.path.abspath(__file__))}, writes in COMSOL")
+    p.add_argument("--geometry", metavar="FILE", help="the finished geometry as a STEP file, exported "
+                   "from the other program, in place of the steps in the project that draw it")
+    p.add_argument("--shape", action="append", default=[], metavar="FEATURE=FILE", help="what one feature of the "
+                   "geometry leaves, as such a file: for an imported body, a part of a library, or a feature that "
+                   "is not supported; may be given more than once")
     a = p.parse_args(argv)
     if a.band and len(a.band) not in (2, 3):
         p.error("--band takes two or three numbers")
     band = a.band and (a.band[0] * 1e9, a.band[1] * 1e9, *(int(n) for n in a.band[2:]))
+    shapes = dict(s.partition("=")[::2] for s in a.shape)
+    if not all(shapes.values()):
+        p.error("--shape takes FEATURE=FILE, such as imp1=body.step")
+    if a.geometry:
+        shapes["geometry"] = a.geometry
     try:
-        out = read(a.project, a.study, a.partial, band, a.numbers)
+        out = read(a.project, a.study, a.partial, band, a.numbers, shapes)
     except NotSupported as e:
         print(e.report)
         print(f"error: {e}", file=sys.stderr)

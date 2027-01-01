@@ -13,7 +13,9 @@ import numpy as np
 import pytest
 
 from openem import migrate, spec
+from openem.migrate.__main__ import main
 from openem.migrate.comsol import ComsolError
+from openem.migrate.solids import Solids
 from openem.nb import backend
 from openem.ui import studio
 from test_migrate import wrap
@@ -285,6 +287,85 @@ def test_a_list_of_numbers_from_comsol_goes_before_the_rule(tmp_path):
     with pytest.raises(ComsolError) as e:
         picked(path)
     assert "faces" in str(e.value)
+
+
+# -- bodies from files ----------------------------------------------------------------------------
+
+def in_file(path, *boxes, mm=1.0) -> None:
+    """A STEP file with boxes given by their corners in units of ``mm``; one that is flat is a sheet."""
+    with Solids() as s:
+        for low, high in boxes:
+            low, high = (np.array(v) * mm for v in (low, high))
+            if np.all(high > low):
+                s.occ.addBox(*low, *(high - low))
+            else:
+                a, b = (np.eye(3)[k] * (high - low) for k in np.flatnonzero(high > low))
+                s.polygon([low, low + a, low + a + b, low + b])
+        s.occ.synchronize()
+        s.gmsh.write(str(path))
+
+
+def bare(description) -> dict:
+    """A description without its title, and with its bodies in the order of their places."""
+    out = {k: v for k, v in description.items() if k != "title"}
+    return {**out, "objects": sorted(
+        ({k: v for k, v in o.items() if k != "name"} for o in out["objects"]), key=lambda o: str(o))}
+
+
+@pytest.mark.parametrize("unit, mm", [("mm", 1.0), ("m", 1000.0), ("um", 1e-3)])
+def test_an_imported_body_is_found_beside_the_project(tmp_path, unit, mm):
+    """Whatever the unit of the model: a STEP file says its own."""
+    def model(first):
+        return (start(unit), first, block("blk2", (-5, -5, 0), (25, 5, 6)),
+                within("board", (0, -5, 0), (20, 5, 1), 3), within("end", (0, -5, 0), (0, 5, 1)),
+                material("air", "all()", relpermittivity="1"),
+                material("laminate", 'named("board")', relpermittivity="3.5"),
+                condition("lport1", "LumpedPort", 'named("end")', PortExcitation="on"), study())
+    drawn = read(tmp_path, *model(block("blk1", (0, -5, 0), (20, 5, 1))))
+    there = model(made(G, "imp1", "Import", filename="C:\\\\drawings\\\\board.mphbin"))
+    with pytest.raises(ComsolError) as e:
+        read(tmp_path, *there)
+    assert "board.mphbin" in str(e.value) and "--shape imp1=" in str(e.value) and "--geometry" in str(e.value)
+    in_file(tmp_path / "board.step", ((0, -5, 0), (20, 5, 1)), mm=mm)
+    brought = read(tmp_path, *there)
+    assert str(bare(brought.description)) == str(bare(drawn.description))
+    assert "board.step" in str(brought.report)
+    (tmp_path / "board.step").rename(tmp_path / "other.step")
+    named_file = read(tmp_path, *there, shapes={"imp1": tmp_path / "other.step"})
+    assert bare(named_file.description) == bare(brought.description)
+
+
+def test_a_file_in_place_of_a_feature_that_is_not_supported(tmp_path):
+    """A sweep uses up the profile that it draws along a curve."""
+    parts = list(line())
+    parts[1] = plate("wp0", "yz", 0, (-5, 0), (10, 1)) + made(G, "swe1", "Sweep") + [
+        f'{G}.feature("swe1").selection("input").set("wp0");']
+    with pytest.raises(ComsolError) as e:
+        read(tmp_path, *parts)
+    assert "--shape swe1=" in str(e.value)
+    in_file(tmp_path / "swept.step", ((0, -5, 0), (20, 5, 1)))
+    brought = read(tmp_path, *parts, shapes={"swe1": tmp_path / "swept.step"})
+    assert bare(brought.description) == bare(read(tmp_path, *line()).description)
+
+
+def test_the_whole_geometry_from_a_file(tmp_path, capsys):
+    """Solids that touch and sheets, which the file holds side by side: cut against each other they are what
+    the steps of the project draw, with the same numbers."""
+    parts = line(condition("pec3", "PerfectElectricConductor", "set(new int[]{5})"))
+    drawn, path = read(tmp_path, *parts), tmp_path / "all.step"
+    in_file(path, ((0, -5, 0), (20, 5, 1)), ((-5, -5, 0), (25, 5, 6)), ((0, -1, 1), (20, 1, 1)),
+            ((0, -1, 0), (0, 1, 1)), ((20, -1, 0), (20, 1, 1)))
+    brought = read(tmp_path, *parts, shapes={"geometry": path})
+    assert bare(brought.description) == bare(drawn.description)
+    told = {what: how for what, _, how in drawn.report.entries if "pec3" in what}
+    assert told == {what: how for what, _, how in brought.report.entries if "pec3" in what}
+    assert main([str(tmp_path / "model.java"), "--geometry", str(path)]) == 0
+    assert "all.step" in capsys.readouterr().out
+    for given, said in (({"blk7": path}, ("blk7", "blk1")),
+                        ({"geometry": tmp_path / "none.step"}, ("none.step",))):
+        with pytest.raises(ComsolError) as e:
+            read(tmp_path, *parts, shapes=given)
+        assert all(word in str(e.value) for word in said)
 
 
 # -- shapes ---------------------------------------------------------------------------------------
@@ -717,6 +798,14 @@ def test_the_index_by_the_formula_of_sellmeier(tmp_path):
     parts[-2] = study("c_const/1.55[um]")
     d = read(tmp_path, *parts).description
     assert d["materials"]["glass"]["permittivity"] == pytest.approx(1.4440 ** 2, abs=1e-4)
+
+
+def test_a_body_made_larger_has_faces_of_their_own_size(tmp_path):
+    """The kernel turns the faces of a stretched body into splines, which are larger than the faces."""
+    parts = list(line())
+    parts[1] = [*block("blk1", (0, -2.5, 0), (10, 2.5, 0.5)), *made(G, "sca1", "Scale", isotropic="2"),
+                f'{G}.feature("sca1").selection("input").set("blk1");']
+    assert bare(read(tmp_path, *parts).description) == bare(read(tmp_path, *line()).description)
 
 
 def test_an_extrusion_downwards(tmp_path):

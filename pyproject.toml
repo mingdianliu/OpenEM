@@ -38,6 +38,9 @@ tidy3d = ["tidy3d==2.12.0"]
 # The solver works without it: OpenEM then averages the permittivity itself (openem.mixing).
 # Test cases that need it skip themselves.
 subpixel = ["tidy3d==2.12.0", "tidy3d-extras"]
+# The finite elements of openem.fem: the mesh, and the direct solver on a GPU with CUDA 12 (with CUDA 13
+# it is nvidia-cudss-cu13). Without a GPU gmsh alone is enough.
+fem = ["gmsh>=4.11", "nvidia-cudss-cu12"]
 # The tests of the shapes hold areas of polygons against the ones matplotlib finds.
 dev = ["pytest>=8", "ruff>=0.5", "matplotlib>=3.7"]
 

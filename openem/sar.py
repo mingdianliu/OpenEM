@@ -31,6 +31,7 @@ The field belongs to the power that the source of the run sends; for an antenna 
 from __future__ import annotations
 
 import numpy as np
+from scipy.ndimage import map_coordinates
 
 EPS_0 = 8.8541878128e-12
 
@@ -128,34 +129,32 @@ def averaged(density, edges, mass_density, mass: float = 1e-3) -> np.ndarray:
     weight, power = integral(rho), integral(np.where(rho > 0, density, 0.0))
     inside = np.argwhere(rho > 0)
     middle = [1e-6 * 0.5 * (e[:-1] + e[1:])[inside[:, a]] for a, e in enumerate(edges)]
+    lines = [1e-6 * np.asarray(e) for e in edges]
 
-    def within(table, half):
-        """What the cubes of the given half sides hold."""
-        places = []
-        for a, e in enumerate(edges):
-            pair = []
-            for s in (-1, 1):
-                at = np.interp(middle[a] + s * half, 1e-6 * np.asarray(e), np.arange(len(e)))
-                low = np.minimum(at.astype(int), len(e) - 2)
-                pair.append((low, at - low))
-            places.append(pair)
-        out = 0.0
-        for corner in np.ndindex(2, 2, 2):
-            for side in np.ndindex(2, 2, 2):
-                share, index = 1.0, []
-                for a in range(3):
-                    low, rest = places[a][corner[a]]
-                    share = share * (rest if side[a] else 1 - rest)
-                    index.append(low + side[a])
-                out = out + (-1) ** (3 - sum(corner)) * share * table[tuple(index)]
-        return out
+    def within(table, half, cells=slice(None)):
+        """What the cubes of the given half sides around ``cells`` hold: the integral at their corners."""
+        places = [[np.interp(middle[a][cells] + s * half, e, np.arange(len(e))) for s in (-1, 1)]
+                  for a, e in enumerate(lines)]
+        return sum((-1) ** (3 - sum(corner)) * map_coordinates(
+            table, [places[a][side] for a, side in enumerate(corner)], order=1, mode="nearest")
+            for corner in np.ndindex(2, 2, 2))
 
-    low = np.zeros(len(inside))
-    high = np.full(len(inside), 1e-6 * max(e[-1] - e[0] for e in edges))
-    for _ in range(30):
-        half = 0.5 * (low + high)
-        enough = within(weight, half) >= mass
-        low, high = np.where(enough, low, half), np.where(enough, half, high)
+    # A cube in even tissue has its size at once. The others grow or shrink as if the tissue around them went
+    # on as it is inside, and by halves where that leaves the bounds that are known by then or takes long.
+    half = 0.5 * np.cbrt(mass / rho[rho > 0])
+    low, high = np.zeros(len(inside)), np.full(len(inside), max(e[-1] - e[0] for e in lines))
+    open_, rounds = np.arange(len(inside)), 0
+    while open_.size:
+        rounds += 1
+        size = half[open_]
+        weighs = within(weight, size, open_)
+        enough = weighs >= mass
+        low[open_], high[open_] = np.where(enough, low[open_], size), np.where(enough, size, high[open_])
+        new = size * np.cbrt(mass / np.maximum(weighs, 1e-3 * mass))
+        outside = (new < low[open_]) | (new > high[open_]) | (rounds > 20)
+        new = np.where(outside, 0.5 * (low[open_] + high[open_]), new)
+        half[open_] = new
+        open_ = open_[np.abs(new - size) > 1e-6 * size]
     out = np.zeros(rho.shape)
-    out[tuple(inside.T)] = within(power, high) / within(weight, high)
+    out[tuple(inside.T)] = within(power, half) / within(weight, half)
     return out

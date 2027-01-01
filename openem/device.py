@@ -143,15 +143,15 @@ PROF = Profiler(int(knobs.env("PROFILE")))
 
 
 class Kernels:
-    """Load and cache every .cu under kernels/.
+    """Load and cache every .cu under kernels/, or those whose name fits ``files``.
 
     When ``PROF`` is on (``OPENEM_PROFILE=<n>``) this returns a callable wrapped with timing,
     otherwise the RawKernel itself, so with it off there is no overhead.
     """
 
-    def __init__(self, options: tuple[str, ...] = NVRTC_OPTIONS) -> None:
+    def __init__(self, options: tuple[str, ...] = NVRTC_OPTIONS, files: str = "*.cu") -> None:
         self._fn: dict[str, cp.RawKernel] = {}
-        for path in sorted(KERNEL_DIR.glob("*.cu")):
+        for path in sorted(KERNEL_DIR.glob(files)):
             code = path.read_text(encoding="utf-8")
             mod = cp.RawModule(code=code, options=options, backend="nvrtc",
                                name_expressions=None)

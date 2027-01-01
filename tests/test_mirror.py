@@ -137,3 +137,28 @@ def test_half_of_a_design_of_pixels(lib):
     # the pixel edges are grid lines here: leave out the positions on them, where either pixel does
     np.testing.assert_allclose(a[1][::2, :, :][:, 1:], b[1][::2, :, :][:, 1:], rtol=1e-9)
     assert np.ptp(a[1]) > 3
+
+
+@pytest.mark.parametrize("sign", (1, -1))
+def test_uniform_cells_that_reach_beyond_the_domain_stay(lib, sign):
+    """Half of the domain is 15.5 cells long here, so that the grid under a symmetry plane ends half
+    a cell outside the domain. Bodies that are completed or taken out must not cost it those cells."""
+    half = lib.Structure(geometry=lib.Box.from_bounds((-0.3, 0.1, -0.2), (0.3, 0.45, 0.2)),
+                         medium=lib.Medium(permittivity=4.0))
+    metal = lib.Structure(geometry=lib.Box(center=(0, 0.6, 0), size=(0.2, 0.2, 0.2)),
+                          medium=lib.PECMedium())
+    sim = lib.Simulation(
+        size=(1.0, 3.1, 1.0), run_time=1e-13, structures=[half, metal], symmetry=(0, sign, 0),
+        grid_spec=lib.GridSpec(grid_x=lib.UniformGrid(dl=0.1), grid_y=lib.UniformGrid(dl=0.1),
+                               grid_z=lib.UniformGrid(dl=0.1)),
+        boundary_spec=lib.BoundarySpec.all_sides(lib.PML()),
+        sources=[lib.PointDipole(center=(0, 0, 0.35), polarization="Ex" if sign > 0 else "Ey",
+                                 source_time=lib.GaussianPulse(freq0=F0, fwidth=F0 / 10))])
+    lines = np.asarray(sim.grid.boundaries.y)
+    layers = sim.num_pml_layers[1][1]
+    assert lines[-1 - layers] > 1.55 + 0.04                # the case at hand
+    whole = mirror.complete(sim)
+    assert len(whole.structures) == 2 and whole is not sim
+    np.testing.assert_array_equal(np.asarray(whole.grid.boundaries.y), lines)
+    scene = scene_mod.from_simulation(sim)                 # takes the metal out as well
+    np.testing.assert_allclose(np.asarray(scene.grid.y.edges) * 1e6, lines, rtol=1e-12, atol=1e-12)

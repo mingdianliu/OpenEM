@@ -175,6 +175,18 @@ def test_a_round_guide_with_its_wall_cut():
         solve(np.arange(5.0), np.arange(5.0), flat, C0, cut=(flat, flat), angle_theta=0.1)
 
 
+@pytest.mark.parametrize("freq", [1e12, 3e10, 1e9, 1e8])
+def test_a_line_far_smaller_than_the_wavelength(freq):
+    """A strip in a metal box full of one material: its index is that of the material, whatever the cells
+    and the frequency. Here a cell is 1/300 to 1/3,000,000 of a wavelength."""
+    lines = np.concatenate([np.arange(0, 30), 30 + 1.1 ** np.arange(12)]) * 1e-6
+    shape = (lines.size - 1,) * 2
+    metal = [np.zeros(shape, dtype=bool) for _ in range(3)]
+    metal[0][8:18, 10] = metal[2][8:19, 10] = True                     # a strip of 10 cells, one line thick
+    modes = solve(lines, lines, [np.full(shape, 4.0)] * 3, freq, pec=metal)
+    assert abs(modes.n_eff[0] - 2.0) < 1e-5
+
+
 def test_cut_off():
     """On a uniform grid the cut-off is known exactly: ``(2/h) sin(p pi / (2 N))`` in place of
     ``p pi / a``. TE10 is found just above it and refused just below."""

@@ -78,6 +78,7 @@ from typing import NamedTuple
 import numpy as np
 
 from openem import knobs
+from openem.scene.kinds import pinned_grid
 
 _STATE: dict = {"on": False, "orig_cmp": None, "orig_proc": None, "sim": None, "index": None}
 
@@ -470,7 +471,7 @@ def _numerical_medium_vjp(structure, info) -> dict:
         structures = list(sim.structures)
         structures[idx] = structure.updated_copy(
             medium=medium.updated_copy(**{name: getattr(medium, name) + by}))
-        return sim.updated_copy(structures=structures, grid_spec=td.GridSpec.from_grid(sim.grid))
+        return sim.updated_copy(structures=structures, grid_spec=pinned_grid(sim))
 
     out = {}
     for path in info.paths:
@@ -549,7 +550,7 @@ def _numerical_geometry_vjp(structure, info) -> dict:
             g = _with(g, sub, value)
         structures = list(sim.structures)
         structures[idx] = structure.updated_copy(geometry=g)
-        return sim.updated_copy(structures=structures, grid_spec=td.GridSpec.from_grid(sim.grid))
+        return sim.updated_copy(structures=structures, grid_spec=pinned_grid(sim))
 
     # The eps queries must use the same subpixel convention as the solver; the global extras switch
     # may have been turned off by the mode solve or another path (see media.set_local_subpixel)

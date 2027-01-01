@@ -161,7 +161,10 @@ The pieces behind the page also work on their own from Python:
   error, not a silent omission. So far it reads three-dimensional models: with ports, periodic cells lit by a
   plane wave, a plane wave that falls on a body, and studies for eigenfrequencies. That is 41 of the 181
   public RF and wave optics models as a whole (three of them, which step through time, need `--band`); finding
-  faces needs `pip install gmsh`.
+  faces needs `pip install gmsh`. Bodies that the file does not hold (imported ones, parts of a library) or
+  that the importer does not draw (a helix, a sweep) come from STEP files: `--shape imp1=body.step` for what one
+  feature leaves, `--geometry all.step` for the whole finished geometry. COMSOL writes STEP files with its CAD
+  Import Module, its Design Module or a LiveLink for a CAD program.
 - **Resonances** (`openem.resonance`, or `"resonances": {}` in a description): frequency and quality factor of
   everything that rings in a band (the eigenmodes), in cavities, filters, photonic crystals, periodic cells and
   ring resonators.
@@ -202,6 +205,25 @@ The pieces behind the page also work on their own from Python:
 
 [`docs/chat.md`](docs/chat.md) describes the page, the description format and these pieces.
 
+## Finite elements
+
+`openem.fem` solves the same simulation with finite elements, one frequency at a time:
+
+```python
+from openem import fem
+result = fem.run(sim, ports, freqs=np.linspace(1e9, 5e9, 9))    # an openem.rf.PortData, as from rf.solve
+data = fem.run(sim)                                             # a plane wave: fields, fluxes, far fields
+found = fem.modes(sim, near=9.7e9, count=3)                     # resonances with their quality factors
+```
+
+Edge elements of order 1 to 3 on tetrahedra with curved sides, lumped ports, wave ports and ring ports of
+cables, lumped elements, walls and sheets of real metals, matched layers, symmetry planes, and any frequency
+down to 1 Hz. The mesh comes from Gmsh (`pip install gmsh`) and the system is solved on the GPU by cuDSS
+(`pip install nvidia-cudss-cu12`); both are optional, and without a GPU scipy solves small models. It suits
+structures with fine details or curved conductors and sharp resonances, and a second opinion on a result of
+the FDTD solver, which stays the default. Periodic sides and mode monitors are not supported yet. See
+[`docs/finite_elements.md`](docs/finite_elements.md).
+
 ## What it covers
 
 | | |
@@ -223,11 +245,11 @@ quietly substituting something else.
 
 **Optical examples, with the results of Tidy3D's solver as the reference.**
 
-- **128 notebooks** from the Tidy3D example library, each run end to end and compared number by number
-  and figure by figure with the reference output: **99 agree**, **11 agree within a wider band**, and
+- **124 notebooks** from the Tidy3D example library, each run end to end and compared number by number
+  and figure by figure with the reference output: **95 agree**, **11 agree within a wider band**, and
   **18 differ only in the trajectory** a non-convex optimizer walks (forward results and the first-step
   gradient still line up). The per-notebook table, with the actual numbers, is in
-  [`docs/validation.md`](docs/validation.md); 11 further notebooks are held back and the reasons are
+  [`docs/validation.md`](docs/validation.md); 15 further notebooks are held back and the reasons are
   listed there too.
 - **23 golden simulations** (`tools/golden.py`) compared **bit for bit** against the baseline. Only the
   flux-objective gradient carries a tolerance, for the reason under Limitations.
@@ -555,9 +577,10 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 |---|---|
 | [`docs/tutorial.md`](docs/tutorial.md) | three worked steps: slab transmission against the analytic formula, a waveguide mode source and mode monitor, the gradient with respect to three dimensions |
 | [`docs/chat.md`](docs/chat.md) | the chat interface of `openem serve`, the simulation description format, lumped ports, the mesher, OpenEM's own subpixel averaging, running without a GPU and sharing one machine behind a site's sign-in |
+| [`docs/finite_elements.md`](docs/finite_elements.md) | the finite element solver `openem.fem`: when to use it, how, what it supports and how it works |
 | [`docs/architecture.md`](docs/architecture.md) | directory tree, one line per module, and the import boundaries the tests lock down |
-| [`docs/validation.md`](docs/validation.md) | the 128-notebook comparison, one row per notebook |
-| [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 6,003 paired numbers and 1,125 figures, one page and one JSON file per notebook |
+| [`docs/validation.md`](docs/validation.md) | the 124-notebook comparison, one row per notebook |
+| [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 5,984 paired numbers and 1,090 figures, one page and one JSON file per notebook |
 | [`docs/performance.md`](docs/performance.md) | the time of every example beside that of Tidy3D, and the time of complete runs |
 | [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 42 runs of periodic cells (plane waves at an angle, phased-array cells, diffraction orders) against formulas, a row of cells and openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D; models of 159 structures from the public pages of COMSOL and HFSS, 149 of them compared with the pages so far |
 | [`evaluation/README.md`](evaluation/README.md) | the assistant of the chat interface measured on 30 tasks with two language models |

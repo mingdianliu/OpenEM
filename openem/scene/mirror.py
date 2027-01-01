@@ -16,7 +16,7 @@ from collections import OrderedDict
 import numpy as np
 
 from openem.scene.geometry import surface_of
-from openem.scene.kinds import library, name_of
+from openem.scene.kinds import library, name_of, pinned_grid
 
 #: Positions closer than this fraction of the domain are the same.
 TOLERANCE = 1e-9
@@ -46,7 +46,7 @@ def complete(sim):
     if len(structures) != len(sim.structures) or any(
             a is not b for a, b in zip(structures, sim.structures)):
         out = sim.updated_copy(structures=structures,
-                               grid_spec=library(sim).GridSpec.from_grid(sim.grid))
+                               grid_spec=pinned_grid(sim))
         for a in "xyz":
             if not np.array_equal(np.asarray(getattr(sim.grid.boundaries, a)),
                                   np.asarray(getattr(out.grid.boundaries, a))):

@@ -92,9 +92,9 @@ class Selections:
         feature = self.geom.all("feature").get(name) if self.geom else None
         if feature is not None and feature.type.endswith("Selection"):
             return self._node(feature, dimension, self.geom.all("feature"))
-        raise SelectionError(
-            f"the selection {self.geom_tag}_{name} was made in the geometry in a way that is not supported"
-        )
+        raise SelectionError(f"the selection {self.geom_tag}_{name} was made in the geometry " + (
+            "in a way that is not supported" if b.tags else
+            "by its steps, which a geometry from a file does not have: bring files for single features instead"))
 
     def _objects(self, objects, dimension: int) -> set:
         parts = [p for o in objects for p in self._last(o)]

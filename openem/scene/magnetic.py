@@ -21,7 +21,7 @@ import numpy as np
 
 from openem.model import Conformal
 from openem.scene._util import yee_coords
-from openem.scene.kinds import is_a, library, name_of
+from openem.scene.kinds import is_a, name_of, pinned_grid
 from openem.scene.media import _assert_same_grid
 
 if TYPE_CHECKING:
@@ -51,7 +51,7 @@ def take_out(sim: td.Simulation) -> tuple:
                   for side in (-1, 1)]
         held.append(np.flatnonzero(inside[0] & inside[1]))
     rest = sim.updated_copy(structures=[st for st in sim.structures if not _is_pmc(st.medium)],
-                            grid_spec=library(sim).GridSpec.from_grid(sim.grid))
+                            grid_spec=pinned_grid(sim))
     _assert_same_grid(sim, rest, "taking out the magnetic conductors")
     return rest, held
 

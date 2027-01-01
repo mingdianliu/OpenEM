@@ -1,0 +1,157 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mingdian Liu
+"""The system of linear equations: where its entries lie, and the programs that solve it.
+
+:class:`Pattern` finds the entries that the elements touch. A solver is made once for a pattern; its
+``factor(values)`` takes the entries at one frequency and ``solve(sides)`` any number of right-hand
+sides ``(unknowns, sides)`` at once. Without a GPU this is :class:`SuperLU`, with one
+:class:`openem.fem.cudss.CuDSS`.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+from scipy import sparse
+from scipy.sparse import linalg
+
+
+class Pattern:
+    """The upper half of the entries of a symmetric matrix that is a sum of small ones, by rows.
+
+    Args:
+        groups: Arrays ``(n, m)`` with the equations that one small matrix each joins; -1 for none.
+        size: The number of equations.
+        xp: The array library, numpy or cupy.
+
+    Attributes:
+        start, columns: The rows of the matrix, as in :class:`scipy.sparse.csr_matrix`.
+    """
+
+    def __init__(self, groups, size: int, xp=np):
+        self.size, self.xp = size, xp
+        keys = xp.zeros(0, dtype=np.int64)
+        for rows in groups:
+            i, j = np.triu_indices(rows.shape[1])
+            for block in np.array_split(rows, max(1, len(rows) * len(i) // 20_000_000)):
+                block = xp.asarray(block)
+                new = self._keys(block[:, xp.asarray(i)], block[:, xp.asarray(j)])
+                new = xp.unique(new)
+                keys = xp.unique(xp.concatenate([keys, new[new < size * size]]))
+        self.keys = keys
+        self.start = xp.searchsorted(keys, xp.arange(size + 1, dtype=np.int64) * size).astype(np.int32)
+        self.columns = (keys % size).astype(np.int32)
+
+    def _keys(self, a, b):
+        """Row and column of the entries between equations as one number, size^2 for no entry."""
+        xp = self.xp
+        low, high = xp.minimum(a, b).astype(np.int64), xp.maximum(a, b)
+        return xp.where(low >= 0, low * self.size + high, self.size * self.size)
+
+    def places(self, a, b):
+        """Where the entries between the equations ``a`` and ``b`` lie; one behind the last for none."""
+        return self.xp.searchsorted(self.keys, self._keys(a, b))
+
+    def add(self, values, a, b, small) -> None:
+        """Add the entries ``small`` between ``a`` and ``b`` to ``values``, which has one entry more than the
+        matrix. An entry and its mirror image are given once."""
+        a, b, small = (self.xp.asarray(x) for x in (a, b, small))
+        add_at(values, self.places(a, b), small, self.xp)
+
+    def add_small(self, values, rows, small) -> None:
+        """The same for small matrices between the equations ``rows`` ``(n, m)``, given by their pairs
+        i <= j ``(n, pairs)``. Two functions of one matrix may have the same equation."""
+        i, j = np.triu_indices(rows.shape[1])
+        a, b = rows[:, i], rows[:, j]
+        self.add(values, a, b, np.where((a == b) & (i != j), 2, 1) * small)
+
+    def product(self, values):
+        """The function that multiplies the whole matrix with ``(size, n)``."""
+        if self.xp is np:
+            from scipy import sparse as of
+        else:
+            from cupyx.scipy import sparse as of
+        half = of.csr_matrix((values, self.columns, self.start), shape=(self.size, self.size))
+        diagonal = half.diagonal()[:, None]
+        return lambda x: half @ x + half.T @ x - diagonal * x
+
+
+def add_at(out, at, values, xp) -> None:
+    """Add complex ``values`` to the entries ``at`` of ``out``, some of which come more than once."""
+    at, values = at.ravel(), values.ravel()
+    if xp is np:
+        out += np.bincount(at, values.real, len(out)) + 1j * np.bincount(at, values.imag, len(out))
+    else:                                                    # cupy adds only real numbers this way
+        xp.add.at(out.real, at, values.real)
+        xp.add.at(out.imag, at, values.imag)
+
+
+def scales(rows, columns, values, size: int, xp):
+    """Factors for the rows and columns of a symmetric matrix that bring its entries to about 1."""
+    largest, each = xp.zeros(size), xp.abs(values)
+    for at in (rows, columns):
+        xp.maximum.at(largest, at, each)
+    return 1 / xp.sqrt(largest)
+
+
+#: The residual, as a part of the right-hand side, that a solution must have, and how often it is corrected at
+#: most. Corrections go on below that while they help: they cost little, and a magnetic field that is a small
+#: difference of large numbers, as at a low frequency, takes its digits from them.
+RESIDUAL, CORRECTIONS = 1e-10, 12
+#: A solution is given with a warning if its residual, or the error of something it rests on, is above this
+DOUBTFUL = 1e-6
+
+
+def corrected(solve, times, sides, xp) -> tuple:
+    """Solutions ``(unknowns, n)`` with the approximate ``solve``, corrected by what the residual gives while
+    that falls to less than half.
+
+    Returns:
+        ``(solutions, residual, solves)``: the largest residual of them as a part of its right-hand side.
+    """
+    size = xp.linalg.norm(sides, axis=0)
+    size = xp.where(size == 0, 1.0, size)
+    x, left, last = xp.zeros_like(sides), sides, 1.0
+    for solves in range(1, CORRECTIONS + 1):
+        new = x + solve(left / size) * size
+        left = sides - times(new)
+        residual = float((xp.linalg.norm(left, axis=0) / size).max())
+        if solves == 1 or residual < last:
+            x = new
+        if not residual < 0.5 * last:
+            break
+        last = residual
+    return x, residual if solves == 1 or np.isnan(residual) else min(residual, last), solves
+
+
+class SuperLU:
+    """scipy's factorization, without a GPU.
+
+    Attributes:
+        residual, solves: How good the last solution is, and how many solves it took (:func:`corrected`).
+        single: Whether the factors are in single precision: never here.
+    """
+
+    single = False
+
+    def __init__(self, pattern: Pattern):
+        self.pattern, self.residual, self.solves = pattern, 0.0, 0
+        rows = np.repeat(np.arange(pattern.size), np.diff(pattern.start))
+        off = np.nonzero(rows != pattern.columns)[0]
+        here = np.concatenate([np.arange(len(rows)), off])
+        full = sparse.csc_matrix((here + 1.0, (np.concatenate([rows, pattern.columns[off]]),
+                                              np.concatenate([pattern.columns, rows[off]]))),
+                                 shape=(pattern.size, pattern.size))
+        self.rows, self.full, self.source = rows, full, full.data.astype(np.int64) - 1
+
+    def factor(self, values) -> None:
+        full, self.scale = self.full, scales(self.rows, self.pattern.columns, values, self.pattern.size, np)
+        values = values * self.scale[self.rows] * self.scale[self.pattern.columns]
+        self.times = self.pattern.product(values)
+        matrix = sparse.csc_matrix((values[self.source], full.indices, full.indptr), shape=full.shape)
+        self.factors = linalg.splu(matrix, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,
+                                   options=dict(SymmetricMode=True))
+
+    def solve(self, sides) -> np.ndarray:
+        sides = np.asarray(sides, dtype=np.complex128) * self.scale[:, None]
+        x, self.residual, self.solves = corrected(self.factors.solve, self.times, sides, np)
+        return x * self.scale[:, None]

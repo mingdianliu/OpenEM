@@ -13,6 +13,7 @@ Gmsh (https://gmsh.info, ``pip install gmsh``) is needed only here.
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -72,6 +73,7 @@ class Solids:
             gmsh.initialize([], readConfigFiles=False, interruptible=False)
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.option.setNumber("Geometry.OCCUnionUnify", 0)   # faces that lie in one plane stay apart
+        gmsh.option.setString("Geometry.OCCTargetUnit", "MM")
         gmsh.model.add("migrate")
         self.occ = gmsh.model.occ
         return self
@@ -317,12 +319,22 @@ class Solids:
         self.occ.remove([first, second], recursive=True)
         return [d for d in made if d[0] == 3]
 
-    def read(self, path) -> list:
-        """The bodies of a STEP, IGES or BREP file, in millimetres as Gmsh gives them."""
+    def read(self, path, millimetre: float) -> list:
+        """The bodies of a STEP file, whatever its unit: ``millimetre`` is one in the unit of the caller. Sheets,
+        curves and points that bound no body stay as they are."""
+        if not os.path.isfile(path):
+            raise SolidsError(f"there is no file {path}")
+        if not str(path).lower().endswith((".step", ".stp")):
+            raise SolidsError(f"{path} is not a STEP file")
+        # a scale of its own after reading would turn every plane and cylinder into a surface of splines
+        self.gmsh.option.setNumber("Geometry.OCCScaling", self.scale * millimetre)
         try:
-            return self.occ.importShapes(str(path), highestDimOnly=True)
-        except Exception as e:
+            made = self._own(self.occ.importShapes(str(path), highestDimOnly=False))
+        except Exception as e:                               # Gmsh raises Exception itself
             raise SolidsError(f"{path} cannot be read: {e}") from None
+        if not made:
+            raise SolidsError(f"{path} has no body in it")
+        return made
 
     # -- moving -------------------------------------------------------------------------------
 
@@ -562,13 +574,10 @@ class Solids:
                 if dim == 1 and m.getType(*d) == "Unknown":  # the edge without length at the pole of a sphere
                     continue
                 bounds = [abs(t) for _, t in m.getBoundary([d], combined=False, oriented=False)]
-                box = np.array(m.getBoundingBox(*d)) / s
                 row = {
                     "tag": d[1],
                     "center": (np.array(self.occ.getCenterOfMass(*d)) / s).tolist(),
                     "measure": self.occ.getMass(*d) / s**dim,
-                    "low": box[:3].tolist(),
-                    "high": box[3:].tolist(),
                 }
                 if dim < 3:
                     row["form"] = self._form(d)
@@ -579,6 +588,7 @@ class Solids:
                     below = sorted({index[dim - 1, t] for t in bounds if (dim - 1, t) in index})
                     row["edges" if dim == 2 else "faces"] = below
                     row["corners"] = sorted({c for i in below for c in out.of(dim - 1)[i]["corners"]})
+                row["low"], row["high"] = self._box(d, row, out)
                 index[d] = len(out.of(dim))
                 out.of(dim).append(row)
         bounding = {k for row in out.domains for k in row["faces"]}
@@ -590,6 +600,25 @@ class Solids:
                         own.setdefault("within", []).append(k)
                         break
         return out
+
+    def _box(self, d, row, shape) -> tuple:
+        """The corners of the box around an edge, a face or a domain. The kernel's own box of a face made of
+        splines holds the whole surface that the face was cut from, so such a face is measured."""
+        m, s = self.gmsh.model, self.scale
+        around = [shape.of(d[0] - 1)[i] for i in row.get("edges", row.get("faces", ()))]
+        if d[0] == 1 and row["form"] == "Line":
+            at = np.array(row["points"])
+        elif d[0] == 1 or not around or d[0] == 2 and not m.getType(*d).startswith(("BSpline", "Bezier")):
+            at = np.array(m.getBoundingBox(*d)).reshape(2, 3) / s
+        else:
+            at = np.array([p for r in around for p in (r["low"], r["high"])])
+            if d[0] == 2 and row["form"] != "Plane":
+                low, high = m.getParametrizationBounds(*d)
+                u, v = (np.linspace(a, b, 33) for a, b in zip(low, high))
+                uv = np.stack(np.meshgrid(u, v, indexing="ij"), axis=-1).reshape(-1, 2)
+                uv = [p for p in uv.tolist() if m.isInside(2, d[1], p, True)]
+                at = np.concatenate([at, np.array(m.getValue(*d, sum(uv, []))).reshape(-1, 3) / s])
+        return at.min(axis=0).tolist(), at.max(axis=0).tolist()
 
     def _on(self, face: int) -> list:
         """A point on a face, away from its edges."""

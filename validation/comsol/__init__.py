@@ -19,8 +19,9 @@ What differs from the pages is the same everywhere unless a model says otherwise
 from __future__ import annotations
 
 from validation.comsol import (
-    antennas, arrays, axial, beams, boards, cells, circuits, coupled, designs, fed, gratings, guides,
-    harmonics, layers, light, lines, modes, networks, optics, outdoors, planar, revolved, scattering)
+    antennas, arrays, axial, beams, boards, bodies, cells, circuits, coupled, designs, devices, fed, filters,
+    gratings, guides, harmonics, layers, light, lines, mockup, modes, networks, optics, outdoors, patches,
+    planar, revolved, scattering, tissue)
 
 
 def page(name: str) -> str:
@@ -33,7 +34,7 @@ def page(name: str) -> str:
 #: what the page of each one reports.
 PARTS = (circuits, antennas, arrays, fed, guides, boards, lines, cells, gratings, scattering, modes,
          layers, optics, axial, beams, revolved, light, outdoors, planar, networks, designs, harmonics,
-         coupled)
+         coupled, filters, patches, bodies, devices, tissue, mockup)
 MODELS = {f.__name__: f for part in PARTS for f in getattr(part, "MODELS", ())}
 MEASURES = {f.__name__: f for part in PARTS for f in getattr(part, "MEASURES", ())}
 PUBLISHED = {name: told for part in PARTS for name, told in part.PUBLISHED.items()}

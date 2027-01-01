@@ -152,7 +152,19 @@ openem/
 ├── autograd_hook.py       转发 shim → nb/autograd_hook.py
 ├── shapegrad.py           转发 shim → nb/shapegrad.py
 │
-└── kernels/               22 个 .cu 文件，一共 78 个内核，全是 extern "C" __global__
+├── fem/                   有限元求解器，在频域里解同一个仿真；网格用 Gmsh，方程组用 cuDSS 或 scipy，都是用到时才加载
+│   ├── solve.py           入口：run() 和 modes()，把端口、平面波和监视器接到方程上，结果和 FDTD 的是同一种对象
+│   ├── mesh.py            用 Gmsh 画出结构、切开、决定单元大小，生成四面体网格
+│   ├── problem.py         方程：介质、导体、表面阻抗、吸收层、端口的源、谐振
+│   ├── guide.py           波端口：截面三角形上的导波模式，以及它们构成的端口
+│   ├── space.py           未知数的编号：边、面、单元内部，以及低频时用的节点电位
+│   ├── element.py         单元上的边元和节点函数、积分点、弯曲单元的坐标映射
+│   ├── assembly.py        单元矩阵和表面积分（numpy）
+│   ├── gpu.py             同样的矩阵用 kernels/fem.cu 在显卡上算
+│   ├── linear.py          稀疏矩阵、残差修正、scipy 的分解
+│   ├── cudss.py           cuDSS 的接口
+│   └── fields.py          从解里取出任意点上的场
+└── kernels/               23 个 .cu 文件，一共 80 个内核，全是 extern "C" __global__
     ├── yee.cu             通用非均匀 Yee 更新 + 三轴 CPML（每轴独立地是周期或吸收，介质可有损）
     ├── yee_lean.cu        内域瘦内核 + 边界壳分治（默认关，实测更慢）
     ├── yee_habs.cu        update_h 与 H 族吸收衰减融成一个内核
@@ -199,7 +211,8 @@ openem/
   `scene/` 的环境里单独跑。
 - **只有求解链路的少数模块能 import cupy**：`solver`、`device`、`device_tables`、`sources_setup`、
   `monitors_setup`、`dispersion_setup`、`pitch`、`coeffs`、`fusion`、`readout`
-  （`setup_tables` 只是它们的再导出 shim），`tfsf1d` 只在可选的 GPU 路径里局部 import。
+  （`setup_tables` 只是它们的再导出 shim），以及有限元的 `fem/gpu` 和 `fem/cudss`；`tfsf1d` 只在可选的
+  GPU 路径里局部 import。
   其余模块（`model` `grid` `cpml` `waveform` `serialize` `flux` `fold` `normalize` `colocate`
   `td_readout` `shutoff` `apodization` `tfsf_oblique` `results` `units` `knobs`）只见 numpy，
   在没有 GPU 的机器上照样能 import 和测试——CI 就是这么跑的。`tests/test_no_cupy_leak.py` 锁住。

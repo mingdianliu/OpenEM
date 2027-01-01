@@ -45,7 +45,7 @@ EXAMPLES = {
     "iris_filter": "radiofrequency_mmwave/iris_filter", "stripline": "radiofrequency_mmwave/stripline",
     "coplanar_waveguide": "radiofrequency_mmwave/coplanar_waveguide",
     "lumped_filter": "radiofrequency_mmwave/lumped_element", "octagon_spiral": "radiofrequency_mmwave/spiral",
-    "patch_antenna": "antenna/patch", "series_array": "antenna/antenna_parametrics_5G",
+    "coax_patch": "antenna/patch", "series_array": "antenna/antenna_parametrics_5G",
     "wire_dipole": "antenna/dipole", "flex_cable": "emc/flex_cable"}
 
 
@@ -115,7 +115,7 @@ PUBLISHED = {
     "lumped_filter": {"s21_minima_hz": [0.62e9, 1.62e9]},
     "octagon_spiral": {"values": {"L of zero GHz": 14.8, "lowest Q": -4.65, "at GHz": 7.5,
                                   "L at 2 GHz nH": 2.37, "L at 5 GHz nH": 2.59, "L at 10 GHz nH": 3.99}},
-    "patch_antenna": {"lowest_reflection_hz": 9.97e9, "lowest_reflection_db": -16.1},
+    "coax_patch": {"lowest_reflection_hz": 9.97e9, "lowest_reflection_db": -16.1},
     # its radius and gap are not printed
     "wire_dipole": {"lowest_reflection_hz": 1.28e9, "lowest_reflection_db": -18.4, "gain_dbi": 2.2},
 }
@@ -818,7 +818,7 @@ def lumped_filter(fine: float = 1.0, scale: float = 0.2) -> dict:
             "mesh": {"cells_per_wavelength": 20 * fine, "max_step": {"circuit": 0.125 * scale / fine}}}
 
 
-def patch_antenna(fine: float = 1.0, feed: float = 0.2425, pin: float = 0.25, wall: bool = True) -> dict:
+def coax_patch(fine: float = 1.0, feed: float = 0.2425, pin: float = 0.25, wall: bool = True) -> dict:
     """From the PyAEDT example "patch", in mm: a patch of 9.57 by 9.25 on 0.5 of RT/duroid 5880 over
     a ground plane as large as the board, 1.5 times the patch. The example ends the air 3 from the
     board, a tenth of a wavelength, in the absorbing wall of its solver (:func:`_region`); without
@@ -831,7 +831,7 @@ def patch_antenna(fine: float = 1.0, feed: float = 0.2425, pin: float = 0.25, wa
     parts = [box("substrate", (-1.5 * x, 1.5 * x), (-1.5 * y, 1.5 * y), (0, h), "board"),
              box("ground", (-1.5 * x, 1.5 * x), (-1.5 * y, 1.5 * y), (0, 0)),
              box("patch", (-x, x), (-y, y), (h, h))]
-    out = {"title": "patch_antenna", "unit": "mm",
+    out = {"title": "coax_patch", "unit": "mm",
            "frequency": {"min": 8, "max": 12, "unit": "GHz", "points": 401},
            "materials": {"board": DUROID}, "objects": parts,
            "ports": [port("feed", (2 * feed * x, 0, h / 2), (0, pin, h))],
@@ -939,7 +939,7 @@ def octagon_spiral(fine: float = 1.0, inside: int = 4) -> dict:
 DESCRIPTIONS = {f.__name__: f for f in (
     band_stop, low_pass, spiral, cube, array_cell, screen, resonator, slot_patch, probe_patch, sleeve_dipole,
     coax_tee, coax_bend, cavity_filter, waveguide_tee, iris_filter, combiner, coplanar_waveguide, stripline,
-    flex_cable, lumped_filter, octagon_spiral, patch_antenna, series_array, wire_dipole)}
+    flex_cable, lumped_filter, octagon_spiral, coax_patch, series_array, wire_dipole)}
 
 
 # ----------------------------------------------------------------------------------------------

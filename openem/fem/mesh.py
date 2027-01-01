@@ -1,0 +1,1069 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mingdian Liu
+"""A mesh of tetrahedra for the objects of a simulation, made with Gmsh.
+
+:func:`make` draws every structure as a solid or a surface, cuts all of them against each other and
+against the domain, so that the elements of two neighbours share their faces, and decides for each
+piece which structure holds there: the last one in ``sim.scene.sorted_structures``, as on the grid.
+
+* Metals with a volume are left out of the mesh. Their surface is a conducting wall, perfect or with
+  the surface impedance of the metal.
+* Metals without a thickness are faces inside the mesh. Where such a sheet has an impedance, the
+  mesh is opened along it, so that the currents on its two sides are independent of each other.
+* An absorbing side gets a shell of perfectly matched layers outside the domain, as thick as half a
+  wavelength. What meets the side of the domain goes on through the shell.
+* With a symmetry only the upper half is meshed.
+* What lies behind a wave port, over the size of the port and to the end of the domain, is left out: the
+  port stands for it.
+
+The size of the elements follows the wavelength in each medium. Towards the sharp edges of metals
+it shrinks to a part of the distance to the nearest other conductor or edge, and round surfaces get
+a number of elements per turn.
+
+Gmsh (https://gmsh.info, ``pip install gmsh``) is needed only here.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from openem.em.boundary import (AbsorbingEdge, ABCBoundary, BlochBoundary, PECBoundary, Periodic,
+                                PMCBoundary)
+from openem.em.constants import C_0
+from openem.em.geometry import (Box, ClipOperation, Cylinder, GeometryArray, GeometryGroup, PolySlab, Sphere,
+                                Transformed)
+from openem.em.lumped import CoaxialLumpedResistor, LumpedElement
+from openem.em.medium import LossyMetalMedium, PECMedium, PMCMedium
+from openem.em.sheet import PEC2D, Medium2D
+from openem.em.triangles import TriangleMesh
+from openem.fem.space import with_middles
+from openem.waveports import WavePort
+
+#: Elements per wavelength in a medium, by the order of the elements
+PER_WAVELENGTH = {1: 15.0, 2: 6.0, 3: 3.0}
+#: Elements across the distance from a sharp edge of a metal to what is next to it, at the edge
+AT_EDGES = 2.0
+#: Elements per full turn of a round surface
+PER_TURN = 12
+#: How fast the elements grow away from an edge: length per length
+GROWTH = 0.8
+#: The matched layers: their thickness in wavelengths, and the least number of elements through them by
+#: the order of the elements
+SHELL, THROUGH = 0.5, {1: 4, 2: 4, 3: 2}
+#: Least number of elements from one periodic side to the other: with fewer than three, two elements
+#: could have the same corners once the sides are one
+PER_PERIOD = 4
+#: The largest extent of the domain in the unit of the mesh, and the size of what is rounded away
+EXTENT, ROUNDING = 10.0, 1e-9
+#: Gmsh's numbers of the two kinds of elements, (tetrahedra, triangles), by their order
+KINDS = {1: (4, 2), 2: (11, 9)}
+
+
+def library():
+    """The module ``gmsh``, or an ImportError that says how to get it."""
+    try:
+        import gmsh
+    except (ImportError, OSError) as err:
+        raise ImportError("a mesh of tetrahedra needs Gmsh, which could not be loaded "
+                          f"({err}): install it with  pip install gmsh") from err
+    return gmsh
+
+
+@dataclass
+class Mesh:
+    """Tetrahedra and triangles with what they belong to.
+
+    Attributes:
+        unit: um per unit of length of the mesh.
+        centre: Point of the simulation (um) at the origin of the mesh.
+        nodes: ``(n, 3)`` in the unit of the mesh.
+        cells: Elements, ``(n, 10)`` nodes each: four corners and the middles of the edges, in the
+            order of Gmsh.
+        bodies: The number of each element's entry in ``volumes``.
+        triangles: ``(n, 6)`` nodes of triangles on walls, sheets and ports.
+        sides: The number of each triangle's entry in ``faces``.
+        volumes: ``(medium, whether it is a matched layer)``.
+        faces: What a face is: ``"pec"`` for perfect conductors, ``"wall"`` for the electric walls
+            of the domain, ``"pmc"`` for magnetic ones of both kinds, ``"behind"`` for the wall behind the
+            matched layers, ``("metal", medium)``, ``("port", name)``, ``("guide", name)`` for a wave
+            port, ``("element", name)`` for a lumped element, or ``("periodic", axis)``.
+        low, high, depth: The corners of the domain without the matched layers, and their
+            thickness (0 for none), in the unit of the mesh.
+        planes: Per axis, what stands at the centre plane when half of the domain is meshed
+            (1 for a magnetic and -1 for an electric wall) and 0 otherwise.
+    """
+
+    unit: float
+    centre: np.ndarray
+    nodes: np.ndarray
+    cells: np.ndarray
+    bodies: np.ndarray
+    triangles: np.ndarray
+    sides: np.ndarray
+    volumes: list
+    faces: list
+    low: np.ndarray
+    high: np.ndarray
+    depth: float
+    planes: tuple = (0, 0, 0)
+
+    def edge_lengths(self) -> tuple[float, float]:
+        """The shortest and the longest edge in um."""
+        corner = self.nodes[self.cells[:, :4]]
+        lengths = np.linalg.norm(corner[:, [0, 0, 0, 1, 1, 2]] - corner[:, [1, 2, 3, 2, 3, 3]], axis=2)
+        return float(lengths.min() * self.unit), float(lengths.max() * self.unit)
+
+    def side(self, *kinds) -> np.ndarray:
+        """The triangles whose entry in ``faces`` is one of these."""
+        return self.triangles[np.isin(self.sides, [n for n, k in enumerate(self.faces) if k in kinds])]
+
+    def inward(self, points) -> np.ndarray:
+        """Points of the simulation (um) in the unit of the mesh."""
+        return (np.asarray(points, dtype=np.float64) - self.centre) / self.unit
+
+
+@dataclass(frozen=True)
+class CoaxialPort:
+    """A port on the ring between the two conductors of a coaxial line, for :func:`openem.fem.run`: a
+    voltage source in series with ``impedance`` (ohm), spread over the ring as the current of the
+    line is. At the end of a line whose own impedance it has, it takes up what arrives. The voltage is
+    that of the inner conductor against the outer one. Lengths are in um.
+
+    The ring lies across ``normal_axis`` (0, 1 or 2), inside the domain or on a side of it.
+    """
+
+    name: str
+    center: tuple
+    inner_diameter: float
+    outer_diameter: float
+    normal_axis: int
+    impedance: float = 50.0
+
+    def __post_init__(self) -> None:
+        if not 0 < self.inner_diameter < self.outer_diameter:
+            raise ValueError(f"port {self.name!r}: the diameters must be positive, the outer one larger")
+        if self.normal_axis not in (0, 1, 2) or not self.impedance > 0:
+            raise ValueError(f"port {self.name!r} needs a normal_axis of 0, 1 or 2 and a positive impedance")
+
+    @property
+    def geometry(self) -> ClipOperation:
+        """The ring."""
+        return CoaxialLumpedResistor(
+            name=self.name, resistance=self.impedance, center=self.center, normal_axis=self.normal_axis,
+            inner_diameter=self.inner_diameter, outer_diameter=self.outer_diameter).geometry
+
+
+# --- media and sides -----------------------------------------------------------------------------
+
+def kind(medium) -> str:
+    """What becomes of a medium: ``"pec"``, ``"pmc"``, ``"metal"`` (a wall with an impedance) or
+    ``"solid"``, which is meshed."""
+    if isinstance(medium, PECMedium) or medium == PEC2D:
+        return "pec"
+    if isinstance(medium, PMCMedium):
+        return "pmc"
+    if isinstance(medium, LossyMetalMedium) and not medium.penetrable:
+        return "metal"
+    if isinstance(medium, Medium2D):
+        raise NotImplementedError("openem.fem takes a sheet only as a perfect conductor or a "
+                                  "LossyMetalMedium: give the layer its thickness, as a Box of a Medium")
+    return "solid"
+
+
+def _sides(sim) -> list:
+    """``[[minus, plus], ...]`` with ``"shell"``, ``"pec"`` or ``"pmc"`` for each side."""
+    out = []
+    for axis, edges in zip("xyz", sim.boundary_spec.to_list):
+        row = []
+        for edge in edges:
+            if isinstance(edge, (AbsorbingEdge, ABCBoundary)):
+                row.append("shell")
+            elif isinstance(edge, PECBoundary):
+                row.append("pec")
+            elif isinstance(edge, PMCBoundary):
+                row.append("pmc")
+            elif isinstance(edge, Periodic) or isinstance(edge, BlochBoundary) and not edge.bloch_vec:
+                row.append("periodic")
+            else:
+                raise NotImplementedError(
+                    f"the {axis} axis has a {type(edge).__name__}: openem.fem takes absorbing sides, "
+                    "electric and magnetic walls, and periodic sides without a phase; solve the others "
+                    "with openem.run")
+        out.append(row)
+    return out
+
+
+def conducts(what) -> bool:
+    """Whether a face, as in :attr:`Mesh.faces`, is the surface of a conductor."""
+    return what in ("pec", "wall") or what[0] == "metal"
+
+
+class Frame:
+    """The domain in the unit of the mesh, whose origin is the centre of the domain.
+
+    ``low`` and ``high`` are the corners of the domain (of its upper half along an axis with a
+    symmetry), ``outer_low`` and ``outer_high`` those with the matched layers.
+    """
+
+    def __init__(self, sim, shell: float):
+        if 0 in sim.size:
+            raise NotImplementedError(f"the domain is flat along {'xyz'[sim.size.index(0)]}: openem.fem is "
+                                      "three-dimensional; solve a flat domain with openem.run")
+        self.centre = np.array(sim.center, dtype=np.float64)
+        self.unit = max(sim.size) / EXTENT
+        half = np.array(sim.size, dtype=np.float64) / 2 / self.unit
+        self.sides = _sides(sim)
+        self.planes = tuple(int(s) for s in sim.symmetry)
+        self.low, self.high = np.round(-half, 9), np.round(half, 9)
+        for axis, sign in enumerate(self.planes):
+            if sign and "periodic" in self.sides[axis]:
+                raise NotImplementedError(f"periodic sides and a symmetry along {'xyz'[axis]}: give magnetic "
+                                          "walls for the symmetry 1 and electric ones for -1, which are the "
+                                          "same then")
+            if sign:
+                self.low[axis] = 0.0
+                self.sides[axis][0] = "pmc" if sign > 0 else "pec"
+        depth = round(shell / self.unit, 9)
+        add = np.array([[depth * (s == "shell") for s in row] for row in self.sides])
+        self.outer_low, self.outer_high = self.low - add[:, 0], self.high + add[:, 1]
+        self.depth = depth if add.any() else 0.0
+        #: the shortest distance between two periodic sides
+        self.period = min([w for w, row in zip(self.high - self.low, self.sides) if "periodic" in row],
+                          default=math.inf)
+        self.beyond = 0.05 * float(np.max(self.outer_high - self.outer_low))
+
+    def length(self, value: float) -> float:
+        return round(float(value) / self.unit, 9)
+
+    def point(self, p) -> np.ndarray:
+        """A point in um; an infinite coordinate stays infinite."""
+        return np.round((np.asarray(p, dtype=np.float64) - self.centre) / self.unit, 9)
+
+    def stretch(self, low: float, high: float, axis: int) -> tuple[float, float]:
+        """An extent along an axis: an end at or beyond a side of the domain goes on through the
+        matched layers, and past them, so that it leaves no face there."""
+        if high >= self.high[axis] - ROUNDING:
+            high = float(self.outer_high[axis]) + self.beyond
+        if low <= self.low[axis] + ROUNDING:
+            low = float(self.outer_low[axis]) - self.beyond
+        return low, high
+
+
+# --- drawing -------------------------------------------------------------------------------------
+
+class Draw:
+    """Draws the shapes of :mod:`openem.em` with the kernel OpenCASCADE of Gmsh.
+
+    Calling it with a shape gives ``[(dimension, number), ...]``, 3 for solids and 2 for surfaces.
+    """
+
+    def __init__(self, gmsh, frame: Frame):
+        self.occ, self.frame = gmsh.model.occ, frame
+        self.free = False                  # inside a Transformed: in its own frame, not stretched
+
+    def __call__(self, shape) -> list:
+        for cls, draw in ((Box, self._box), (Sphere, self._sphere), (Cylinder, self._cylinder),
+                          (PolySlab, self._slab), (GeometryGroup, self._group),
+                          (GeometryArray, self._array), (ClipOperation, self._clip),
+                          (Transformed, self._moved), (TriangleMesh, self._triangles)):
+            if type(shape) is cls:
+                return draw(shape)
+        raise NotImplementedError(f"openem.fem cannot draw a {type(shape).__name__} yet: give the "
+                                  "shape as boxes, spheres, cylinders, polygon slabs or a TriangleMesh")
+
+    def _span(self, low, high, axis) -> tuple[float, float]:
+        if self.free:
+            if math.isinf(low) or math.isinf(high):
+                raise ValueError("a shape of infinite extent cannot be transformed: give it a finite size "
+                                 "that reaches well outside the simulation")
+            return low, high
+        return self.frame.stretch(low, high, axis)
+
+    def _box(self, box) -> list:
+        low, high = (self.frame.point(p) for p in box.bounds)
+        flat = [a for a in range(3) if not high[a] - low[a] > ROUNDING]
+        if len(flat) > 1:
+            raise NotImplementedError("openem.fem cannot draw a wire without a thickness (a Box with "
+                                      "two sizes of zero): give it a width, as a flat strip or a cylinder")
+        for a in range(3):
+            if a not in flat:
+                low[a], high[a] = self._span(low[a], high[a], a)
+        if not flat:
+            return [(3, self.occ.addBox(*low, *(high - low)))]
+        return [(2, self.rectangle(low, high, flat[0]))]
+
+    def rectangle(self, low, high, axis: int) -> int:
+        """The flat surface across an axis between two corners in the unit of the mesh."""
+        p, q = (a for a in range(3) if a != axis)
+        corners = np.tile(low, (4, 1))
+        corners[1:3, p], corners[2:4, q] = high[p], high[q]
+        return self._surface(corners)
+
+    def _surface(self, corners, arcs=None) -> int:
+        """A flat surface with straight edges, or arcs through the points ``arcs`` (None: straight)."""
+        occ = self.occ
+        points = [occ.addPoint(*c) for c in corners]
+        lines = []
+        for i, a in enumerate(points):
+            b = points[(i + 1) % len(points)]
+            if arcs is None or arcs[i] is None:
+                lines.append(occ.addLine(a, b))
+            else:
+                lines.append(occ.addCircleArc(a, occ.addPoint(*arcs[i]), b, center=False))
+        return occ.addPlaneSurface([occ.addWire(lines)])
+
+    def _sphere(self, sphere) -> list:
+        return [(3, self.occ.addSphere(*self.frame.point(sphere.center), self.frame.length(sphere.radius)))]
+
+    def _cylinder(self, c) -> list:
+        axis, unit = c.axis, np.eye(3)[c.axis]
+        centre = self.frame.point(c.center)
+        half = c.length / 2 / self.frame.unit
+        low, high = np.round([centre[axis] - half, centre[axis] + half], 9)
+        if not high - low > ROUNDING:
+            r = self.frame.length(c.radius)
+            return [(2, self.occ.addDisk(*centre, r, r, zAxis=unit))]
+        if c.sidewall_angle:
+            ends = [self.frame.length(r) for r in (c.radius_bottom, c.radius_top)]
+            if min(ends) < 0:
+                raise NotImplementedError("a Cylinder whose slanted wall ends in a tip inside its length: "
+                                          "make it shorter, so that it ends at the tip")
+            centre[axis] = low
+            return [(3, self.occ.addCone(*centre, *(unit * (high - low)), *ends))]
+        low, high = self._span(low, high, axis)
+        centre[axis] = low
+        return [(3, self.occ.addCylinder(*centre, *(unit * (high - low)), self.frame.length(c.radius)))]
+
+    def _slab(self, slab) -> list:
+        axis = slab.axis
+        p, q = (a for a in range(3) if a != axis)
+
+        def at(polygon, level) -> np.ndarray:
+            out = np.full((len(polygon), 3), level)
+            for a, values in zip((p, q), np.asarray(polygon).T):
+                out[:, a] = np.round((values - self.frame.centre[a]) / self.frame.unit, 9)
+            return out
+
+        low, high = np.round((np.array(slab.slab_bounds) - self.frame.centre[axis]) / self.frame.unit, 9)
+        if slab.sidewall_angle:
+            wires = []
+            for polygon, level in ((slab.base_polygon, low), (slab.top_polygon, high)):
+                points = [self.occ.addPoint(*c) for c in at(polygon, level)]
+                wires.append(self.occ.addWire([self.occ.addLine(a, b) for a, b
+                                               in zip(points, points[1:] + points[:1])]))
+            return [d for d in self.occ.addThruSections(wires, makeRuled=True) if d[0] == 3]
+        flat = not high - low > ROUNDING
+        if not flat:
+            low, high = self._span(low, high, axis)
+        arcs = None
+        corners = slab.reference_polygon
+        if slab.bulges is not None and any(slab.bulges):
+            corners = slab.vertices
+            ahead = np.roll(corners, -1, axis=0)
+            # the point in the middle of an arc lies beside the chord by half of it times the bulge
+            middle = (corners + ahead) / 2 + np.array(slab.bulges)[:, None] / 2 * np.stack(
+                [(ahead - corners)[:, 1], -(ahead - corners)[:, 0]], axis=1)
+            arcs = [m if b else None for m, b in zip(at(middle, low), slab.bulges)]
+        face = self._surface(at(corners, low), arcs)
+        if flat:
+            return [(2, face)]
+        made = self.occ.extrude([(2, face)], *(np.eye(3)[axis] * (high - low)))
+        return [d for d in made if d[0] == 3]
+
+    def _group(self, group) -> list:
+        return [d for part in group.geometries for d in self(part)]
+
+    def _array(self, array) -> list:
+        return self._group(array._geometry_group)
+
+    def _clip(self, clip) -> list:
+        a, b = self(clip.geometry_a), self(clip.geometry_b)
+        if clip.operation == "union":
+            return a + b
+        if clip.operation == "intersection":
+            return self.occ.intersect(a, b)[0]
+        if clip.operation == "difference":
+            return self.occ.cut(a, b)[0]
+        first = self.occ.cut(a, b, removeObject=False, removeTool=False)[0]
+        return first + self.occ.cut(b, a)[0]
+
+    def _moved(self, moved) -> list:
+        before, self.free = self.free, True
+        try:
+            shapes = self(moved.geometry)
+        finally:
+            self.free = before
+        # x -> L x + t in um, where the unit of the mesh is u and its origin c: X = (x - c) / u
+        linear, c = moved.transform[:3, :3], self.frame.centre
+        shift = (linear @ c + moved.transform[:3, 3] - c) / self.frame.unit
+        size = abs(np.linalg.det(linear)) ** (1 / 3)
+        turn = linear / size
+        if not np.allclose(turn @ turn.T, np.eye(3), atol=1e-9):
+            matrix = np.eye(4)
+            matrix[:3, :3], matrix[:3, 3] = linear, shift
+            self.occ.affineTransform(shapes, list(matrix.ravel()))
+            return shapes
+        if abs(size - 1) > 1e-12:
+            self.occ.dilate(shapes, 0, 0, 0, size, size, size)
+        if np.linalg.det(turn) < 0:        # a mirror in the plane x = 0 and a turn
+            self.occ.mirror(shapes, 1, 0, 0, 0)
+            turn = turn @ np.diag([-1.0, 1.0, 1.0])
+        angle = math.acos(min(1.0, max(-1.0, (np.trace(turn) - 1) / 2)))
+        if angle > 1e-12:
+            values, vectors = np.linalg.eigh((turn + turn.T) / 2)
+            about = vectors[:, np.argmax(values)]
+            # the sense of the turn, seen on the part of the matrix that changes sign with it
+            odd = np.array([turn[2, 1] - turn[1, 2], turn[0, 2] - turn[2, 0], turn[1, 0] - turn[0, 1]])
+            self.occ.rotate(shapes, 0, 0, 0, *about, angle if odd @ about >= 0 else -angle)
+        self.occ.translate(shapes, *np.round(shift, 9))
+        return shapes
+
+    def _triangles(self, mesh) -> list:
+        if len(mesh.triangles) > 5000:
+            raise NotImplementedError(f"a TriangleMesh of {len(mesh.triangles)} triangles: openem.fem "
+                                      "draws at most 5000; give the shape with fewer of them")
+        corners, number = np.unique(self.frame.point(mesh.triangles.reshape(-1, 3)), axis=0,
+                                    return_inverse=True)
+        occ, lines = self.occ, {}
+        points = [occ.addPoint(*c) for c in corners]
+        faces = []
+        for tri in number.reshape(-1, 3):
+            if len(set(tri)) < 3:
+                continue
+            loop = []
+            for a, b in zip(tri, np.roll(tri, -1)):
+                key = (min(a, b), max(a, b))
+                if key not in lines:
+                    lines[key] = occ.addLine(points[key[0]], points[key[1]])
+                loop.append(lines[key])
+            faces.append(occ.addPlaneSurface([occ.addWire(loop)]))
+        return [(3, occ.addVolume([occ.addSurfaceLoop(faces, sewing=True)]))]
+
+
+# --- pieces --------------------------------------------------------------------------------------
+
+@dataclass
+class _Pieces:
+    """What the cutting gives: numbers of the solids and faces that are meshed, and what they are."""
+
+    volumes: dict                 # solid: (medium, in the matched layers)
+    faces: dict                   # face: as in Mesh.faces
+    sheets: set                   # faces of metals without a thickness
+    of: dict                      # name of a structure: {(dimension, number)}
+
+
+def _cut(gmsh, sim, frame: Frame, ports) -> _Pieces:
+    """Draw everything, cut it, and remove what is not meshed."""
+    occ, model = gmsh.model.occ, gmsh.model
+    draw = Draw(gmsh, frame)
+    structures = [s for s in sim.scene.sorted_structures]
+    inner = (3, occ.addBox(*frame.low, *(frame.high - frame.low)))
+    inputs, owner = [inner], ["inner"]
+    if frame.depth:
+        inputs.append((3, occ.addBox(*frame.outer_low, *(frame.outer_high - frame.outer_low))))
+        owner.append("outer")
+    for i, s in enumerate(structures):
+        what = kind(s.medium)
+        drawn = draw(s.geometry)
+        flat = [d for d in drawn if d[0] == 2]
+        if flat and what == "solid":       # a layer without a thickness does nothing to the fields
+            occ.remove(flat, recursive=True)
+            drawn = [d for d in drawn if d[0] == 3]
+        if flat and what == "pmc":
+            raise NotImplementedError("openem.fem takes no magnetic conductor without a thickness: "
+                                      "give it one")
+        inputs += drawn
+        owner += [i] * len(drawn)
+    for p in ports:
+        face = _face(p, frame)
+        if getattr(p, "turn", 0):
+            face = Box(size=face.size).rotated(math.radians(p.turn), p.voltage_axis).translated(*face.center)
+        if isinstance(p, WavePort):
+            low, high = _behind(p, face, frame)
+            if high[p.axis] - low[p.axis] > ROUNDING:
+                inputs.append((3, occ.addBox(*low, *(high - low))))
+                owner.append("left out")
+            low[p.axis] = high[p.axis] = frame.point(p.center)[p.axis]
+            inputs.append((2, draw.rectangle(low, high, p.axis)))
+        else:
+            inputs += draw(face)
+        owner.append(p)
+    _, kids = occ.fragment(inputs[:1], inputs[1:])
+    occ.synchronize()
+
+    holds, sheet, port = {}, {}, {}
+    inside, domain, gone = set(kids[0]), set(), set()
+    of = {}
+    for what, parts in zip(owner, kids):
+        if what in ("inner", "outer"):
+            domain |= set(parts)
+            continue
+        if what == "left out":
+            gone |= {n for _, n in parts}
+            continue
+        for d, n in parts:
+            if not isinstance(what, int):
+                port.setdefault(n, _key(what))
+            else:
+                (holds if d == 3 else sheet)[n] = what
+                if structures[what].name:
+                    of.setdefault(structures[what].name, set()).add((d, n))
+    media = [s.medium for s in structures]
+    kinds = [kind(m) for m in media]
+
+    neighbours, buried = {}, set()
+    for d, v in model.getEntities(3):
+        if (d, v) in domain:
+            embedded = {n for e, n in model.mesh.getEmbedded(3, v) if e == 2}
+            buried |= embedded
+            for f in set(model.getAdjacencies(3, v)[1]) | embedded:
+                neighbours.setdefault(int(f), []).append(v)
+
+    volumes, faces, sheets = {}, {}, set()
+    for d, v in domain:
+        if v not in gone and (v not in holds or kinds[holds[v]] == "solid"):
+            volumes[v] = (media[holds[v]] if v in holds else sim.medium, (d, v) not in inside)
+    for f, around in neighbours.items():
+        meshed = [v for v in around if v in volumes]
+        if not meshed:
+            continue
+        in_shell = all(volumes[v][1] for v in meshed)
+        metal = [holds[v] for v in around if v in holds and kinds[holds[v]] != "solid"]
+        if f in sheet and any(holds.get(v, -1) < sheet[f] for v in around):
+            metal.append(sheet[f])
+            sheets.add(f)
+        if metal:
+            if f in port and port[f][0] != "guide":
+                raise ValueError(f"{port[f][0]} {port[f][1]!r} lies on a conductor, which shorts it: it must "
+                                 "span the gap between two conductors")
+            top = max(metal)
+            if kinds[top] == "pmc":
+                faces[f] = "pmc"
+            elif in_shell:                 # a matched layer has no place for the loss of a wall
+                faces[f] = "wall"
+            else:
+                faces[f] = ("metal", media[top]) if kinds[top] == "metal" else "pec"
+        elif f in port:
+            faces[f] = port[f]
+        elif any(v in gone for v in around):
+            faces[f] = "wall"
+        elif len(around) == 1 and f not in buried:
+            faces[f] = _wall(model, f, frame)
+    found = set(faces.values())
+    for p in ports:
+        if _key(p) not in found:
+            raise ValueError(f"port {p.name!r} lies outside the domain or inside a conductor")
+    if sheets and any("periodic" in row for row in frame.sides) and any(
+            faces[f][0] == "metal" for f in sheets):
+        raise NotImplementedError("openem.fem takes no lossy metal without a thickness between periodic "
+                                  "sides: give it one")
+    # what is not meshed goes, and with it the faces, curves and points nothing else needs
+    occ.remove([e for e in model.getEntities(3) if e[1] not in volumes], recursive=True)
+    occ.remove([e for e in occ.getEntities(2) if e[1] not in neighbours or e[1] not in faces
+                and not any(v in volumes for v in neighbours[e[1]])], recursive=True)
+    occ.synchronize()
+    return _Pieces(volumes, faces, sheets, of)
+
+
+def _curves(model, face: int) -> set:
+    """The curves around a face and those that lie in it."""
+    return {int(c) for c in model.getAdjacencies(2, face)[1]} | {
+        n for d, n in model.mesh.getEmbedded(2, face) if d == 1}
+
+
+def _key(port) -> tuple:
+    """What the face of a port or of a lumped element is called in :attr:`Mesh.faces`."""
+    return ("element" if isinstance(port, LumpedElement) else
+            "guide" if isinstance(port, WavePort) else "port"), port.name
+
+
+def _face(port, frame: Frame):
+    """The face of a port or a lumped element, half of it where a plane of symmetry runs through it."""
+    if isinstance(port, (CoaxialPort, CoaxialLumpedResistor)):
+        for a, sign in enumerate(frame.planes):
+            off = abs(port.center[a] - frame.centre[a])
+            if sign and 1e-9 * port.outer_diameter < off and (
+                    a == port.normal_axis or off < port.outer_diameter / 2):
+                raise ValueError(f"{_key(port)[0]} {port.name!r} crosses the plane of symmetry without being "
+                                 "symmetric")
+        return port.geometry               # what lies beyond the plane is not meshed
+    flat = [a for a in range(3) if port.size[a] == 0]
+    if len(flat) != 1:
+        raise NotImplementedError(f"{_key(port)[0]} {port.name!r} has the size {tuple(port.size)}: for "
+                                  "openem.fem it is a flat rectangle, with one size of zero across its "
+                                  "voltage_axis")
+    box = Box(center=port.center, size=port.size)
+    low, high = (np.array(b) for b in box.bounds)
+    for a, sign in enumerate(frame.planes):
+        if sign and low[a] < frame.centre[a]:
+            if abs(port.center[a] - frame.centre[a]) > 1e-9 * max(port.size) and high[a] > frame.centre[a]:
+                raise ValueError(f"{_key(port)[0]} {port.name!r} crosses the plane of symmetry without being "
+                                 "symmetric")
+            low[a] = frame.centre[a]
+    return Box.from_bounds(low, high)
+
+
+def _behind(port: WavePort, face: Box, frame: Frame) -> tuple[np.ndarray, np.ndarray]:
+    """The corners of the box behind a wave port with the rectangle ``face``, through the matched layers."""
+    low, high = (np.clip(frame.point(b), frame.low, frame.high) for b in face.bounds)
+    if port.direction == "+":
+        low[port.axis] = frame.outer_low[port.axis]
+    else:
+        high[port.axis] = frame.outer_high[port.axis]
+    return low, high
+
+
+def _wall(model, face: int, frame: Frame):
+    """What the outermost face ``face`` is, from the side of the box it lies on."""
+    box = np.array(model.getBoundingBox(2, face)).reshape(2, 3)
+    for side, ends in enumerate((frame.outer_low, frame.outer_high)):
+        for a in range(3):
+            if np.all(np.abs(box[:, a] - ends[a]) < 1e-5):
+                what = frame.sides[a][side]
+                return {"shell": "behind", "pec": "wall", "pmc": "pmc", "periodic": ("periodic", a)}[what]
+    raise RuntimeError("a face at the outside of the mesh lies on none of the walls of the domain")
+
+
+# --- the size of the elements --------------------------------------------------------------------
+
+def _sharp_edges(model, pieces: _Pieces) -> list:
+    """Curves at which the field of a metal grows without bound: rims of sheets and edges where the
+    metal fills less than half of the surroundings. Each as ``(curve, points, directions)``."""
+    metals = {f for f, k in pieces.faces.items() if k == "pec" or k[0] == "metal"}
+    hull = {f for f, k in pieces.faces.items()
+            if k in ("wall", "pmc", "behind") or k[0] in ("periodic", "guide")}
+    by_curve = {}
+    for f in metals | hull:
+        for c in model.getAdjacencies(2, f)[1]:
+            by_curve.setdefault(int(c), []).append(f)
+    out = []
+    for c, faces in by_curve.items():
+        mine = [f for f in faces if f in metals]
+        if not mine or len(mine) < len(faces):            # it ends at a wall of the domain
+            continue
+        low, high = (v[0] for v in model.getParametrizationBounds(1, c))
+        at = low + (high - low) * np.array([0.03, 0.25, 0.5, 0.75, 0.97])
+        points = np.array(model.getValue(1, c, at)).reshape(-1, 3)
+        along = np.array(model.getDerivative(1, c, at)).reshape(-1, 3)
+        length = np.linalg.norm(along, axis=1, keepdims=True)
+        if not np.all(length > 0):
+            continue
+        along = along / length
+        if len(mine) > 1 and not _opens_up(model, c, mine, pieces, points[2], along[2], at[2]):
+            continue
+        out.append((c, points, along))
+    return out
+
+
+def _opens_up(model, curve, faces, pieces, point, along, at) -> bool:
+    """Whether the field has more than half of the space around a curve between ``faces``."""
+    normals = []
+    for f in faces:
+        uv = model.reparametrizeOnSurface(1, curve, [at], f)
+        normals.append(np.array(model.getNormal(f, uv)))
+    for i, a in enumerate(normals):
+        if any(abs(abs(a @ b) - 1) < 1e-6 for b in normals[:i]):
+            return False                                  # the metal goes on straight across
+    # look around the curve at a small distance: which directions are in the mesh?
+    first = np.cross(along, np.eye(3)[np.argmin(np.abs(along))])
+    first /= np.linalg.norm(first)
+    second = np.cross(along, first)
+    reach = 1e-3 * max(model.occ.getMass(1, curve), 1e-3)
+    turns = 2 * np.pi * (np.arange(24) + 0.37) / 24
+    there = point + reach * (np.cos(turns)[:, None] * first + np.sin(turns)[:, None] * second)
+    meshed = sum(any(model.isInside(3, v, list(p)) for v in pieces.volumes) for p in there)
+    return meshed > 13
+
+
+def _to_segments(p, a, b) -> tuple[np.ndarray, np.ndarray]:
+    """Nearest points on the segments ``a``-``b`` ``(m, 3)`` to the points ``p`` ``(n, 3)``: the
+    vectors that lead there ``(n, m, 3)`` and their lengths."""
+    d = b - a
+    t = np.einsum("nmk,mk->nm", p[:, None] - a[None], d) / np.maximum(np.einsum("mk,mk->m", d, d), 1e-300)
+    to = a[None] + np.clip(t, 0, 1)[..., None] * d[None] - p[:, None]
+    return to, np.linalg.norm(to, axis=2)
+
+
+def _segments(model, curve: int) -> np.ndarray:
+    """A curve as straight pieces ``(n, 2, 3)``."""
+    low, high = (v[0] for v in model.getParametrizationBounds(1, curve))
+    count = 2 if model.getType(1, curve) == "Line" else 25
+    line = np.array(model.getValue(1, curve, np.linspace(low, high, count))).reshape(-1, 3)
+    return np.stack([line[:-1], line[1:]], axis=1)
+
+
+def _clearance(model, edges, pieces: _Pieces) -> list:
+    """For every sharp edge, the distance from it to the nearest other edge across from it or to the
+    nearest conductor it does not touch: the length over which the field at the edge changes."""
+    if not edges:
+        return []
+
+    def across(to, along) -> np.ndarray:
+        """Lengths of the vectors ``to``, infinite where they run along the edge or to itself."""
+        far = np.linalg.norm(to, axis=-1)
+        return np.where((np.abs(np.sum(to * along, axis=-1)) < 0.35 * far) & (far > 1e-6), far, np.inf)
+
+    at = np.concatenate([points for _, points, _ in edges])
+    along = np.concatenate([a for _, _, a in edges])
+    edge = np.repeat(np.arange(len(edges)), [len(points) for _, points, _ in edges])
+    best = np.full(len(at), np.inf)
+    for n, (c, _, _) in enumerate(edges):
+        parts = _segments(model, c)
+        use = edge != n
+        to = _to_segments(at[use], parts[:, 0], parts[:, 1])[0]
+        best[use] = np.minimum(best[use], across(to, along[use][:, None]).min(axis=1, initial=np.inf))
+
+    def corners(curves) -> set:
+        return {int(p) for c in curves for p in model.getAdjacencies(1, c)[1]}
+
+    own = [corners([c]) for c, _, _ in edges]
+    for f, k in pieces.faces.items():
+        if not conducts(k):
+            continue
+        # a conductor the edge touches, if only at its end, is not across from it
+        curves = _curves(model, f)
+        reached = corners(curves) | {n for d, n in model.mesh.getEmbedded(2, f) if d == 0}
+        use = np.nonzero(np.array([not reached & mine for mine in own])[edge])[0]
+        if not len(use):
+            continue
+        # the nearest point lies within the face or on the curves around it
+        for parts in (_segments(model, c) for c in curves):
+            to = _to_segments(at[use], parts[:, 0], parts[:, 1])[0]
+            best[use] = np.minimum(best[use], across(to, along[use][:, None]).min(axis=1))
+        below, place = (np.array(v).reshape(len(use), -1)
+                        for v in model.getClosestPoint(2, f, at[use].ravel()))
+        far = across(below - at[use], along[use])
+        for i in np.nonzero(far < best[use])[0]:
+            if model.isInside(2, f, list(place[i]), parametric=True):
+                best[use[i]] = far[i]
+    return [float(best[edge == n].min()) for n in range(len(edges))]
+
+
+def _set_sizes(gmsh, frame: Frame, pieces: _Pieces, freqs, per_wavelength, through, density, sizes,
+               at_edges, finest, limit) -> None:
+    """Size fields of Gmsh: the smallest of all holds."""
+    model, fields = gmsh.model, []
+    add = model.mesh.field
+
+    def constant(value, volumes=(), faces=()):
+        n = add.add("Constant")
+        add.setNumber(n, "VIn", value)
+        add.setNumber(n, "VOut", 1e22)
+        add.setNumbers(n, "VolumesList", list(volumes))
+        add.setNumbers(n, "SurfacesList", list(faces))
+        fields.append(n)
+
+    groups = {}
+    for v, key in pieces.volumes.items():
+        groups.setdefault(key, []).append(v)
+    expected = 0.0
+    largest = 0.0
+    for (medium, shell), volumes in groups.items():
+        index = max(float(np.max(np.abs(np.sqrt(np.atleast_1d(e))))) for f in freqs
+                    for e in medium.eps_diagonal(f))
+        size = frame.length(C_0 / max(freqs) / max(index, 1e-3)) / per_wavelength / density
+        if shell:
+            size = min(size, frame.depth / through / density)
+        size = min(size, frame.period / PER_PERIOD)
+        largest = max(largest, size)
+        constant(size, volumes)
+        expected += sum(model.occ.getMass(3, v) for v in volumes) / size ** 3 * 8.5
+    for name, value in (sizes or {}).items():
+        if name not in pieces.of:
+            raise ValueError(f"sizes names {name!r}, but no structure is called that")
+        value = frame.length(value) / density
+        solids = [n for d, n in pieces.of[name] if d == 3 and n in pieces.volumes]
+        constant(value, solids, [n for d, n in pieces.of[name] if d == 2])
+        expected += sum(model.occ.getMass(3, v) for v in solids) / value ** 3 * 8.5
+    if expected > limit:
+        raise ValueError(f"the mesh would have about {expected:.2g} tetrahedra, more than max_elements "
+                         f"({limit:.2g}): make the domain smaller, lower the highest frequency or the "
+                         "density, or draw a good conductor with a LossyMetalMedium, whose inside is not "
+                         "meshed")
+
+    edges = _sharp_edges(model, pieces) if at_edges else []
+    wanted = {}
+    for (c, _, _), near in zip(edges, _clearance(model, edges, pieces)):
+        wanted[c] = max(near / at_edges, finest) / density
+    for f, k in pieces.faces.items():
+        if k[0] in ("port", "element") and at_edges:
+            curves = [int(c) for c in model.getAdjacencies(2, f)[1]]
+            if any(model.getType(1, c) != "Line" for c in curves):
+                continue                       # the current of a ring does not crowd at its rims
+            short = min(model.occ.getMass(1, c) for c in curves)
+            for c in curves:
+                wanted[c] = min(wanted.get(c, np.inf), short / max(at_edges, AT_EDGES) / density)
+    # edges with about the same size and as many points along them share a field
+    classes = {}
+    for c, size in wanted.items():
+        if size < largest:
+            step = round(4 * math.log2(size))
+            points = 2 ** math.ceil(math.log2(max(2.0, model.occ.getMass(1, c) / size)))
+            classes.setdefault((step, min(points, 4096)), []).append(c)
+    for (step, points), curves in classes.items():
+        size = 2 ** (step / 4)
+        far = add.add("Distance")
+        add.setNumbers(far, "CurvesList", curves)
+        add.setNumber(far, "Sampling", points + 1)
+        n = add.add("Threshold")
+        add.setNumber(n, "InField", far)
+        add.setNumber(n, "SizeMin", size)
+        add.setNumber(n, "SizeMax", size + GROWTH * 1000)
+        add.setNumber(n, "DistMin", size)
+        add.setNumber(n, "DistMax", size + 1000)
+        fields.append(n)
+    least = add.add("Min")
+    add.setNumbers(least, "FieldsList", fields)
+    add.setAsBackgroundMesh(least)
+    gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
+    gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", PER_TURN * density)
+    gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
+
+
+# --- the mesh itself -----------------------------------------------------------------------------
+
+def _elements(model, which: int, parts: dict, numbers: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Nodes ``(n, k)`` and group numbers ``(n,)`` of all elements of the kind ``which`` in the
+    parts ``{number of the part: key}``."""
+    count = 10 if which == 11 else 6 if which == 9 else 4 if which == 4 else 3
+    nodes, tags = [np.empty((0, count), np.int64)], [np.empty(0, np.int64)]
+    for part, key in parts.items():
+        found = model.mesh.getElementsByType(which, part)[1].astype(np.int64).reshape(-1, count)
+        nodes.append(found)
+        tags.append(np.full(len(found), numbers[key]))
+    return np.concatenate(nodes), np.concatenate(tags)
+
+
+#: Corners and, for curved elements, the nodes in the middle of the edges of the four faces of a
+#: tetrahedron, in the order of Gmsh
+_FACES = np.array([[0, 1, 2, 4, 5, 6], [0, 1, 3, 4, 9, 7], [0, 2, 3, 6, 8, 7], [1, 2, 3, 5, 8, 9]])
+
+
+def open_along(nodes: np.ndarray, tets: np.ndarray, triangles: np.ndarray, sheet: np.ndarray):
+    """Open a mesh along faces inside it, so that its two sides share no node there but at the rim.
+
+    Args:
+        nodes: ``(n, 3)`` coordinates.
+        tets: ``(m, 4 or 10)`` node numbers from 0.
+        triangles: ``(k, 3 or 6)`` of all faces that carry a condition.
+        sheet: ``(k,)`` which of them to open the mesh along.
+
+    Returns:
+        ``(nodes, tets, triangles, source)``: the sheet's triangles come once for each side that has
+        elements, and ``source`` ``(k',)`` says which of the given triangles each one was.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    width = 3 if tets.shape[1] == 4 else 6
+    faces = tets[:, _FACES[:, :width]].reshape(-1, width)
+    owner = np.repeat(np.arange(len(tets)), 4)
+
+    def key(f):
+        f = np.sort(f[:, :3], axis=1).astype(np.int64)
+        return (f[:, 0] * len(nodes) + f[:, 1]) * len(nodes) + f[:, 2]
+
+    order = np.argsort(key(faces), kind="stable")
+    sorted_keys = key(faces)[order]
+    wanted = key(triangles)
+    first = np.searchsorted(sorted_keys, wanted)
+    if np.any(first >= len(order)) or np.any(sorted_keys[np.minimum(first, len(order) - 1)] != wanted):
+        raise RuntimeError("a face of the mesh belongs to no tetrahedron")
+    second = np.minimum(first + 1, len(order) - 1)
+    has_two = (second > first) & (sorted_keys[second] == wanted)
+
+    # the pairs (tetrahedron, node) around the sheet, joined where two elements share a face off it
+    touched = np.zeros(len(nodes), dtype=bool)
+    touched[triangles[sheet]] = True
+    t, c = np.nonzero(touched[tets])
+    pair = t * len(nodes) + tets[t, c]                    # ascending within and across elements?
+    pairs = np.unique(pair)
+    twin = np.nonzero(sorted_keys[1:] == sorted_keys[:-1])[0]
+    twin = twin[~np.isin(sorted_keys[twin], wanted[sheet])]
+    one, two = order[twin], order[twin + 1]
+    shared = np.sort(faces[one], axis=1)
+    use = touched[shared]
+    at = shared[use]
+    a = np.searchsorted(pairs, (np.repeat(owner[one], width).reshape(-1, width)[use]) * len(nodes) + at)
+    b = np.searchsorted(pairs, (np.repeat(owner[two], width).reshape(-1, width)[use]) * len(nodes) + at)
+    graph = coo_matrix((np.ones(len(a), dtype=np.int8), (a, b)), shape=(len(pairs),) * 2)
+    part = connected_components(graph, directed=False)[1]
+    node = pairs % len(nodes)
+    # each part of the surroundings of a node gets a node of its own; the first keeps the old one
+    groups, which = np.unique(np.stack([node, part]), axis=1, return_inverse=True)
+    which = np.asarray(which).reshape(-1)
+    fresh = np.concatenate([[False], groups[0][1:] == groups[0][:-1]])
+    number = np.where(fresh, len(nodes) + np.cumsum(fresh) - 1, groups[0])
+    new_tets = tets.copy()
+    new_tets[t, c] = number[which[np.searchsorted(pairs, pair)]]
+    new_nodes = np.concatenate([nodes, nodes[groups[0][fresh]]])
+
+    def seen_from(face_rows, rows):
+        """The triangles ``rows`` with the node numbers of the elements that own ``face_rows``."""
+        old = faces[face_rows]
+        new = new_tets[:, _FACES[:, :width]].reshape(-1, width)[face_rows]
+        place = np.argmax(old[:, None, :] == triangles[rows][:, :, None], axis=2)
+        return np.take_along_axis(new, place, axis=1)
+
+    every = np.arange(len(triangles))
+    back = every[sheet & has_two]
+    return (new_nodes, new_tets,
+            np.concatenate([seen_from(order[first], every), seen_from(order[second[back]], back)]),
+            np.concatenate([every, back]))
+
+
+def make(sim, freqs, *, ports=(), order: int = 2, per_wavelength: float | None = None,
+         density: float = 1.0, edges: float = AT_EDGES, finest: float = 0.0, sizes: dict | None = None,
+         shell: float | None = None, max_elements: float = 3e6) -> Mesh:
+    """Mesh a simulation.
+
+    Args:
+        sim: An :class:`openem.em.Simulation`. Its grid, sources and monitors play no part.
+        freqs: The frequencies to be solved, in Hz: the highest sets the size of the elements.
+        ports: :class:`openem.rf.LumpedPort` objects, each a flat rectangle between two conductors or
+            over the whole length between two periodic sides, :class:`CoaxialPort` and
+            :class:`openem.rf.WavePort` objects.
+        order: The order of the finite elements the mesh is for: how many a wavelength needs.
+        per_wavelength: Elements per wavelength in each medium, instead of :data:`PER_WAVELENGTH`.
+        density: Divides all sizes, for a study of the convergence.
+        edges: Elements, at a sharp edge of a metal, across the distance from there to the nearest
+            other edge or conductor. The field is singular at such an edge, and the elements there
+            limit the accuracy of a circuit more than those elsewhere. 0 for no refinement.
+        finest: No element at such an edge is made smaller than this, in um (divided by ``density``).
+            With it, many elements at the edges of wide strips need not mean as many across a narrow
+            gap, which would be most of the mesh.
+        sizes: ``{name of a structure: largest element in um}``.
+        shell: Thickness of the matched layers in um, instead of half a wavelength at the middle of
+            the band.
+        max_elements: Refuse a mesh with more tetrahedra than about this.
+
+    Returns:
+        A :class:`Mesh`.
+    """
+    freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
+    if not (len(freqs) and np.all(freqs > 0)):
+        raise ValueError("freqs must be positive frequencies in Hz")
+    if not density > 0:
+        raise ValueError(f"density must be positive, not {density}")
+    if shell is None:
+        index = math.sqrt(abs(sim.medium.eps_model(float(freqs.max()))))
+        shell = SHELL * C_0 / math.sqrt(freqs.min() * freqs.max()) / index
+    frame = Frame(sim, shell)
+    if any(getattr(p, "turn", 0) for p in ports) and any(sim.symmetry):
+        raise NotImplementedError("turned ports cannot be used with a symmetry: solve the whole structure")
+    gmsh = library()
+    started = not gmsh.isInitialized()
+    if started:
+        gmsh.initialize(readConfigFiles=False, interruptible=False)
+    gmsh.option.setNumber("General.Terminal", 0)
+    gmsh.model.add("openem")
+    try:
+        ports = [*ports, *sim.lumped_elements]
+        pieces = _cut(gmsh, sim, frame, ports)
+        _check_ports(gmsh.model, pieces, ports, frame)
+        _repeat(gmsh.model, pieces, frame)
+        _set_sizes(gmsh, frame, pieces, freqs, per_wavelength or PER_WAVELENGTH[order], THROUGH[order],
+                   density, sizes, edges, frame.length(finest), max_elements)
+        curved = any(gmsh.model.getType(2, f) != "Plane" for _, f in gmsh.model.getEntities(2))
+        gmsh.option.setNumber("Mesh.ElementOrder", 2 if curved else 1)
+        gmsh.option.setNumber("Mesh.HighOrderOptimize", 2 if curved else 0)
+        gmsh.option.setNumber("Mesh.Algorithm3D", 1)
+        gmsh.model.mesh.generate(3)
+        return _collect(gmsh, frame, pieces, 2 if curved else 1)
+    finally:
+        if started:
+            gmsh.finalize()
+        else:
+            gmsh.model.remove()
+
+
+def _repeat(model, pieces: _Pieces, frame: Frame) -> None:
+    """Ask for the same mesh on both of two periodic sides."""
+    for a in range(3):
+        sides = ([], [])
+        for f, k in pieces.faces.items():
+            if k == ("periodic", a):
+                box = np.array(model.getBoundingBox(2, f))
+                high = int(abs(box[a] - frame.high[a]) < 1e-5)
+                box[[a, a + 3]] = 0.0
+                sides[high].append((f, box, model.occ.getMass(2, f)))
+        low, high = sides
+        pairs = [(f, g) for f, box, size in high for g, other, same in low
+                 if np.abs(box - other).max() < 1e-5 and abs(size - same) < 1e-6 * (size + same)]
+        if not len(pairs) == len(low) == len(high):
+            raise ValueError(f"the structures at the two periodic sides along {'xyz'[a]} differ: what "
+                             "reaches beyond one side must be drawn at the other one, too")
+        if pairs:
+            shift = np.eye(4)
+            shift[a, 3] = frame.high[a] - frame.low[a]
+            model.mesh.setPeriodic(2, [f for f, _ in pairs], [g for _, g in pairs], list(shift.ravel()))
+
+
+def _check_ports(model, pieces: _Pieces, ports, frame: Frame) -> None:
+    """Both ends of every port and element must lie along conductors, or at two periodic sides."""
+    metals = {f for f, k in pieces.faces.items() if conducts(k)}
+    touched = {c for f in metals for c in _curves(model, f)}
+    for p in ports:
+        if isinstance(p, WavePort):
+            continue
+        mine = [f for f, k in pieces.faces.items() if k == _key(p)]
+        curves = {c for f in mine for c in _curves(model, f)}
+        box = _face(p, frame)
+        if not isinstance(box, Box):
+            if any(model.getType(1, c) != "Line" and c not in touched for c in curves):
+                raise ValueError(f"the ring of {_key(p)[0]} {p.name!r} does not end at conductors on both "
+                                 "sides")
+            continue
+        if "periodic" in frame.sides[p.voltage_axis] and box.size[p.voltage_axis] >= (1 - 1e-9) * (
+                frame.high - frame.low)[p.voltage_axis] * frame.unit:
+            continue
+        for end, name in zip(box.bounds, ("lower", "upper")):
+            level = frame.point(end)[p.voltage_axis]
+            at = [c for c in curves if np.all(np.abs(np.array(
+                model.getBoundingBox(1, c)).reshape(2, 3)[:, p.voltage_axis] - level) < 1e-5)]
+            if not at or any(c not in touched for c in at):
+                raise ValueError(f"the {name} end of {_key(p)[0]} {p.name!r} does not lie along a conductor: "
+                                 "it spans the gap between two conductors, which must touch both of its ends")
+
+
+def _collect(gmsh, frame: Frame, pieces: _Pieces, order: int) -> Mesh:
+    """Take the elements from Gmsh and open the sheets with an impedance."""
+    model = gmsh.model
+    which_tet, which_tri = KINDS[order]
+    volumes, faces = (list(dict.fromkeys(d.values())) for d in (pieces.volumes, pieces.faces))
+    body, side = ({k: i for i, k in enumerate(kinds)} for kinds in (volumes, faces))
+    tags, xyz, _ = model.mesh.getNodes()
+    place = np.full(int(tags.max()) + 1, -1)
+    place[tags.astype(np.int64)] = np.arange(len(tags))
+    nodes = xyz.reshape(-1, 3)
+    cells, bodies = _elements(model, which_tet, pieces.volumes, body)
+    opened = {f: k for f, k in pieces.faces.items() if f in pieces.sheets and k[0] == "metal"}
+    closed = {f: k for f, k in pieces.faces.items() if f not in opened}
+    plain, plain_sides = _elements(model, which_tri, closed, side)
+    split, split_sides = _elements(model, which_tri, opened, side)
+    cells, triangles = place[cells], place[np.concatenate([plain, split])]
+    sides = np.concatenate([plain_sides, split_sides])
+    if not len(cells):
+        raise RuntimeError("Gmsh made no tetrahedra")
+    if order == 2:
+        bad = int(np.sum(np.array(model.mesh.getElementQualities(
+            np.concatenate([model.mesh.getElementsByType(which_tet, v)[0] for v in pieces.volumes]),
+            "minSJ")) <= 0))
+        if bad:
+            raise RuntimeError(f"{bad} curved elements are folded over: raise the density, or give sizes for "
+                               "the thin parts next to round surfaces")
+    if len(split):
+        sheet = np.arange(len(triangles)) >= len(plain)
+        nodes, cells, triangles, source = open_along(nodes, cells, triangles, sheet)
+        sides = sides[source]
+    if order == 1:
+        nodes, cells, triangles = with_middles(nodes, cells, triangles)
+    used = np.unique(cells)                               # points no element uses are left out
+    place = np.full(len(nodes), -1)
+    place[used] = np.arange(len(used))
+    return Mesh(unit=frame.unit, centre=frame.centre, nodes=nodes[used], cells=place[cells], bodies=bodies,
+                triangles=place[triangles], sides=sides, volumes=volumes, faces=faces, low=frame.low,
+                high=frame.high, depth=frame.depth, planes=frame.planes)

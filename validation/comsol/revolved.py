@@ -530,7 +530,8 @@ def radome_spherical(out, fine: float = 1.0) -> dict:
     """"Spherical Radome": a horn with a mouth of 0.4 m of radius on a guide of 0.1 m at 1 GHz, on a metal
     base of 6.5 m, under a ball of foam of 7.5 m of radius and 5 cm of thickness with a skin of 2 mm. The skin
     is a layer of one cell here with the same polarization and the same loss along it. The same horn on its
-    base without the radome is the second run."""
+    base without the radome is the second run. What the skin returns goes down to the base and up again, 70
+    wavelengths in all, so the speed of the wave along the axis is corrected for the grid (``long``)."""
     started, r, f0, step = time.time(), 100.0, 1e9, 25.0 / fine
     skin = 2.0 / step
     x = _both((0, step / 2), (450, step), (8000, 1))
@@ -549,9 +550,10 @@ def radome_spherical(out, fine: float = 1.0) -> dict:
             out, name.replace(" ", "_"), [*bodies, base, horn], x, z, [f0],
             pulse=em.GaussianPulse(freq0=f0, fwidth=f0 / 30), wide=r + 20, feed=(0, 50, 150),
             index=np.sqrt(1 - (1.8412 * C0 / (2 * np.pi * r * MM) / f0) ** 2), symmetry=(-1, 1),
-            run_time=3e-7, far=[f0], objects=(7500 + step, -1000, 11500 + step))
-        cut = _round(data, record, abs(waves[0, 0]) ** 2)
-        reflected = float(20 * np.log10(abs(waves[1, 0] / waves[0, 0])))
+            run_time=3e-7, far=[f0],
+            objects=(7500 + step, -1000, 11500 + step), long=True)
+        cut = _round(data, record, abs(waves[0, -1]) ** 2)
+        reflected = float(20 * np.log10(abs(waves[1, -1] / waves[0, -1])))
         values |= {f"realized gain {name}, dBi": float(cut["round"][0]), f"S11 {name}, dB": reflected}
         curves |= {f"{k} {name}": v for k, v in cut.items()}
     return _result(out, "radome_spherical", fine, cells, started, values, **curves)

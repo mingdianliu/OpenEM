@@ -21,7 +21,9 @@ NUMPY_ONLY = ["openem.model", "openem.grid", "openem.cpml", "openem.waveform",
               "openem.results", "openem.units", "openem.knobs",
               # the numpy solver and the modules of the lumped port, the mesh and the averaging
               "openem.cpu_solver", "openem.ports", "openem.mesh", "openem.raster", "openem.mixing",
-              "openem.spec", "openem.antennas"]
+              "openem.spec", "openem.antennas",
+              # the finite elements, which load their GPU modules when a problem is made
+              "openem.fem.solve", "openem.fem.mesh", "openem.fem.problem"]
 
 
 def test_numpy_only_modules_do_not_import_cupy():

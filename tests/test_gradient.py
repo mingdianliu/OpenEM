@@ -362,6 +362,24 @@ def test_a_structure_drawn_on_one_side_of_a_plane_of_symmetry():
     assert half == pytest.approx(whole, rel=1e-6)
 
 
+def test_uniform_cells_that_reach_beyond_the_domain():
+    """Fifteen cells along y under a plane of symmetry: counted from the plane, the last one on either
+    side ends half a cell outside the domain. The value is that of the run, and the run backwards,
+    which has no symmetry, is on the same cells."""
+    def design(p):
+        return _block((p[0], 0.0, p[1]), size=(1.6, 1.5, 1.4), symmetry=(0, 1, 0), **COARSE,
+                      sources=[em.PointDipole(center=(-0.6, 0, 0.01), polarization="Ez",
+                                              source_time=em.GaussianPulse(freq0=F0, fwidth=4e13))])
+
+    start = np.array([0.37, 3.0])
+    assert design(start).grid.boundaries.y[-9] == pytest.approx(0.8)
+    value, slope = gradient.value_and_gradient(design, start, _power)
+    assert value == pytest.approx(_power(gradient._run(design(start))), rel=1e-9)
+    way = np.array([5e-4, 5e-3])
+    ends = [_power(gradient._run(design(start + sign * way))) for sign in (1, -1)]
+    assert float(slope @ way) == pytest.approx((ends[0] - ends[1]) / 2, rel=5e-4)
+
+
 def test_shapes_and_media():
     """A cylinder, a sphere, a polygon with slanted walls and a box, one of a dispersive and one of
     an anisotropic medium: sizes, positions, vertices, permittivities, conductivity and poles.

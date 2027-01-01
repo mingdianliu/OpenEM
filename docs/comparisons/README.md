@@ -1,6 +1,6 @@
 # Per-notebook comparison data
 
-One page per notebook, 128 in all, holding every number and every figure that was compared between the reference implementation and OpenEM. Across the set that is **6,003 paired numbers** (5,219 of them compared; the rest are near-zero) and **1,125 figures**.
+One page per notebook, 124 in all, holding every number and every figure that was compared between the reference implementation and OpenEM. Across the set that is **5,984 paired numbers** (5,206 of them compared; the rest are near-zero) and **1,090 figures**.
 
 The notebooks belong to Flexcompute and are **not** redistributed here. Each page links to the notebook on the official example library; what this directory contains is our own measurement of the difference between the two runs.
 
@@ -11,7 +11,7 @@ The summary table with one row per notebook, including the verdict and a one-lin
 Both sides run the same notebook top to bottom. The reference side is either the output archived with the official notebook, or a rerun against the reference implementation; each page says which. Cells are then matched in order, and within a matched cell:
 
 - **Numbers.** Printed lines carrying numbers are aligned between the two sides. Within an aligned line the numbers are paired left to right, so a line printing three numbers yields three pairs.
-- **Figures.** Images produced by the same cell are compared pixel by pixel, and also by eye. The pixel fraction below is only a screen; see the field table for what it does and does not mean.
+- **Figures.** Images produced by the same cell are compared pixel by pixel, and were looked at side by side. The pixel fraction below is only a screen; see the field table for what it does and does not mean.
 
 ## What the fields mean
 
@@ -22,7 +22,7 @@ Both sides run the same notebook top to bottom. The reference side is either the
 | `numbers[].reference` / `.openem` | the two values |
 | `numbers[].rel_diff` | `abs(reference - openem) / denominator`, as a **fraction**, not a percentage. The denominator is `max(abs(reference), 0.01 * L)` where `L` is the largest absolute value on that same printed line. Using the line maximum keeps a tiny value on a line of large ones from producing a meaningless ratio. |
 | `numbers[].near_zero` | true when `abs(reference) < 0.01 * L`, i.e. this value is at least 100 times smaller than the largest number on its line. These are **excluded** from `n_numbers_compared`, `max_rel_diff`, `n_over_5pct` and `n_over_20pct`. |
-| `figures[].pixel_diff` | fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. A **screening number, not a physical error**: an autoscaled colour bar, antialiasing, or a shifted tick label all register, so a figure can differ by tens of percent by this measure and still show the same physics. Every figure was also compared by eye, and that is what the verdict reflects. |
+| `figures[].pixel_diff` | fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. A **screening number, not a physical error**: an autoscaled colour bar, antialiasing, or a shifted tick label all register, so a figure can differ by tens of percent by this measure and still show the same physics. The figures were also looked at side by side, which has missed differences: a second check, which compares the curves and fields themselves, is under way and has taken four notebooks off this list so far (see the end of [`../validation.md`](../validation.md)). |
 | `cells.mismatched` | cells whose printed lines could not be aligned one to one |
 
 ## Why a scraped number can differ wildly while the notebook still agrees
@@ -33,19 +33,19 @@ The numbers below are **scraped automatically** from printed output. That is a s
 2. **The value is not a physical quantity.** `GeneticAlgorithmReflector` prints the index and bit string of each individual in a genetic algorithm. All 97 of its over-5% entries are those listings, which are stochastic by construction and carry no physics.
 3. **It is a per-iteration value of a non-convex optimization.** `grad_norm` and `objective` printed each iteration follow the optimization trajectory, and two trajectories separate even when the solver agrees step for step. The notebooks where this happens are judged on the first step: `Autograd5BoundaryGradients` on its initial objective, 0.722 against 0.721, and `Autograd21GaPLightExtractor` on its first-step objective, 9.46 against 9.463.
 
-Concretely: of the 99 notebooks judged **agree**, 13 contain at least one scraped number over 5%, and every one of those traces to a cause above. The conclusion quantity of each, which is what the verdict is set on, is in its row of [`../validation.md`](../validation.md) together with a note on what was found.
+Concretely: of the 95 notebooks judged **agree**, 13 contain at least one scraped number over 5%, and every one of those traces to a cause above. The conclusion quantity of each, which is what the verdict is set on, is in its row of [`../validation.md`](../validation.md) together with a note on what was found.
 
 ## The verdicts
 
 | Verdict | Notebooks | Meaning |
 |---|---:|---|
-| **agree** | 99 | largest relative difference at most 5% on every comparable number and conclusion quantity, with no real difference in any figure |
+| **agree** | 95 | largest relative difference at most 5% on every comparable number and conclusion quantity, with no real difference in any figure |
 | **close** | 11 | between 5% and 20%, or the difference sits on near-zero quantities or on a metric that does not itself converge |
 | **trajectory divergence** | 18 | the forward solve and the first-step gradient match, but after a full non-convex optimization the two sides reach different designs; this kind is inherently incomparable |
 
 ## Index
 
-### Tutorial (34)
+### Tutorial (32)
 
 | Notebook | Verdict | Numbers | Largest rel. diff | Figures | Largest pixel diff |
 |---|---|---:|---:|---:|---:|
@@ -66,12 +66,10 @@ Concretely: of the 99 notebooks judged **agree**, 13 contain at least one scrape
 | [MMIMeepBenchmark](MMIMeepBenchmark.md) | agree | 0 | - | 2 | 0.46% |
 | [ModalSourcesMonitors](ModalSourcesMonitors.md) | agree | 23 | 93.63% | 11 | 10.23% |
 | [ModeSimulation](ModeSimulation.md) | agree | 246 | 0.33% | 20 | 9.75% |
-| [ModeSolver](ModeSolver.md) | agree | 12 | 1.13% | 19 | 13.77% |
 | [Near2FarSphereRCS](Near2FarSphereRCS.md) | agree | 1 | 33.91% | 3 | 2.55% |
 | [PECSphereRCS](PECSphereRCS.md) | agree | 0 | - | 2 | 4.84% |
 | [ParameterScan](ParameterScan.md) | agree | 79 | 92.28% | 5 | 6.27% |
 | [ParameterScanWebRun](ParameterScanWebRun.md) | agree | 30 | 680% | 5 | 9.32% |
-| [PlasmonicNanoparticle](PlasmonicNanoparticle.md) | agree | 0 | - | 6 | 17.65% |
 | [Primer](Primer.md) | agree | 90 | 0 | 6 | 0 |
 | [ResonanceFinder](ResonanceFinder.md) | agree | 8 | 2.96% | 4 | 41.44% |
 | [STLImport](STLImport.md) | agree | 0 | - | 11 | 25.13% |
@@ -84,7 +82,7 @@ Concretely: of the 99 notebooks judged **agree**, 13 contain at least one scrape
 | [WaveguidePluginDemonstration](WaveguidePluginDemonstration.md) | agree | 32 | 3.92e-05% | 18 | 7.20% |
 | [WebAPI](WebAPI.md) | agree | 0 | - | 0 | - |
 
-### Example Library (68)
+### Example Library (66)
 
 | Notebook | Verdict | Numbers | Largest rel. diff | Figures | Largest pixel diff |
 |---|---|---:|---:|---:|---:|
@@ -111,7 +109,6 @@ Concretely: of the 99 notebooks judged **agree**, 13 contain at least one scrape
 | [EulerWaveguideBend](EulerWaveguideBend.md) | close | 0 | - | 7 | 5.94% |
 | [FreeFormCoupler](FreeFormCoupler.md) | agree | 0 | - | 3 | 7.84% |
 | [GeneticAlgorithmReflector](GeneticAlgorithmReflector.md) | agree | 511 | 425% | 5 | 9.87% |
-| [GradientMetasurfaceReflector](GradientMetasurfaceReflector.md) | agree | 0 | - | 5 | 7.36% |
 | [GrapheneMetamaterial](GrapheneMetamaterial.md) | agree | 0 | - | 5 | 6.05% |
 | [GratingCoupler](GratingCoupler.md) | agree | 3 | 0 | 4 | 7.84% |
 | [HexagonalLatticeBands](HexagonalLatticeBands.md) | agree | 20 | 0 | 5 | 8.06% |
@@ -129,7 +126,6 @@ Concretely: of the 99 notebooks judged **agree**, 13 contain at least one scrape
 | [NonHermitianMetagratings](NonHermitianMetagratings.md) | agree | 1 | 0.03% | 6 | 14.22% |
 | [OpticalLuneburgLens](OpticalLuneburgLens.md) | agree | 0 | - | 9 | 5.69% |
 | [OpticalSwitchDBS](OpticalSwitchDBS.md) | agree | 25 | 0.12% | 5 | 17.74% |
-| [OptimizedL3](OptimizedL3.md) | agree | 1 | 5.74e-04% | 5 | 11.36% |
 | [ParticleSwarmOptimizedPBS](ParticleSwarmOptimizedPBS.md) | trajectory divergence | 19 | 33.13% | 6 | 14.89% |
 | [PhaseChangeAntennas](PhaseChangeAntennas.md) | agree | 14 | 0.72% | 4 | 25.01% |
 | [PhotonicCrystalWaveguidePolarizationFilter](PhotonicCrystalWaveguidePolarizationFilter.md) | agree | 0 | - | 5 | 11.10% |

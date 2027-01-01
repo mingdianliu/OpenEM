@@ -43,7 +43,7 @@ import numpy as np
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 TYPES = {"float": "f4", "double": "f8", "int": "i4", "unsigned int": "u4", "unsigned short": "u2",
-         "unsigned char": "u1", "long long": "i8", "float2": "c8"}
+         "unsigned char": "u1", "long long": "i8", "float2": "c8", "double2": "c16"}
 _TYPE = "|".join(sorted(TYPES, key=len, reverse=True))
 _POINTER = re.compile(rf"\b((?:const\s+)?(?:{_TYPE}))\s*\*\s*(?:const\s+)?(?:__restrict__\s*)?(?=[A-Za-z_])")
 _PARAMETER = re.compile(rf"^(const\s+)?({_TYPE})\s*\*\s*(const\s*\*\s*)?(?:__restrict__\s*)?(\w+)$")

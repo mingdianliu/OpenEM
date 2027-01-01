@@ -72,6 +72,7 @@ from openem import pullback
 from openem.cpml import EPSILON_0, MU_0
 from openem.grid import YEE_ON_EDGE
 from openem.pullback import E_NAMES
+from openem.scene.kinds import pinned_grid
 from openem.units import UM
 
 __all__ = ["Ports", "Sensitivity", "sensitivity", "value_and_gradient"]
@@ -611,7 +612,14 @@ def _backwards(sim):
     if _has_tensor(sim):
         media = dict(medium=turned_round(sim.medium), structures=tuple(
             st.updated_copy(medium=turned_round(st.medium)) for st in sim.structures))
+    # uniform cells counted from a plane of symmetry may reach beyond the domain
+    size = list(sim.size)
+    for d, (lines, layers) in enumerate(zip(sim.grid.boundaries.to_list, sim.num_pml_layers)):
+        length = float(lines[len(lines) - 1 - layers[1]] - lines[layers[0]])
+        if sim.symmetry[d] and length > size[d] * (1 + 1e-9):
+            size[d] = length
     return sim.updated_copy(symmetry=(0, 0, 0), normalize_index=0 if sim.sources else None, **media,
+                            size=tuple(size), grid_spec=em.GridSpec.from_grid(sim.grid),
                             boundary_spec=sim.boundary_spec.updated_copy(**sides))
 
 
@@ -638,14 +646,14 @@ def sensitivity(sim, objective, cells=None, *, ports=None, far_fields=(), slopes
             i dJ/dIm z`` for every number ``z`` of the array.
         run: what runs a simulation, by default :func:`openem.run`.
     """
-    from openem import em, farfield
+    from openem import farfield
     from openem.scene import boundaries, conformal, mirror
 
     if ports is not None and slopes is not None:
         raise ValueError("with ports the slopes of the objective cannot be given")
     _refuse_unsupported(sim)
     run = run or _run
-    sim = mirror.complete(sim.updated_copy(grid_spec=em.GridSpec.from_grid(sim.grid)))
+    sim = mirror.complete(sim.updated_copy(grid_spec=pinned_grid(sim)))
     grid = boundaries.build_grid(sim)
     cells = tuple(cells or ((0, grid.axes[a].n) for a in range(3)))
     freqs = _frequencies(sim, ports)
@@ -957,13 +965,12 @@ def value_and_gradient(design, params, objective, *, step=STEP, ports=None, far_
     Returns:
         ``(value, gradient)``, the gradient with the shape of ``params``.
     """
-    from openem import em
     from openem.scene import conformal, mirror
 
     params = np.array(params, dtype=np.float64)
     steps = np.broadcast_to(np.asarray(step, dtype=np.float64), params.shape)
     drawn = design(params.copy())
-    pinned = em.GridSpec.from_grid(drawn.grid)
+    pinned = pinned_grid(drawn)
     drawn = drawn.updated_copy(grid_spec=pinned)
     sim = mirror.complete(drawn)
     freqs = _frequencies(sim, ports)

@@ -8,11 +8,11 @@ OpenEM 的正确性判据不是「看起来合理」，而是**把 Tidy3D 官方
 > 两侧吃同一份离散化，差异就只可能来自求解器本身，否则分不清是建模差异还是求解差异。
 > 独立的网格与材料生成模块在后续开发计划里。
 
-本页列出 **128 本**判定为一致 / 基本一致 / 轨迹差异的 notebook
-（一致 99、基本一致 11、轨迹差异 18）。
-另有 11 本未列入，原因见文末。
+本页列出 **124 本**判定为一致 / 基本一致 / 轨迹差异的 notebook
+（一致 95、基本一致 11、轨迹差异 18）。
+另有 15 本未列入，原因见文末。
 
-**每本的逐项对照数据都在 [`comparisons/`](comparisons/) 里**：合计 6,003 个配对数字与 1,125 张图，
+**每本的逐项对照数据都在 [`comparisons/`](comparisons/) 里**：合计 5,984 个配对数字与 1,090 张图，
 每个数字都给出参考值、OpenEM 的值和相对差，每张图给出像素差。表里每一行的「逐项数据」链到对应那页；
 字段定义与比对方法见 [`comparisons/README.md`](comparisons/README.md)。
 
@@ -30,7 +30,7 @@ OpenEM 的正确性判据不是「看起来合理」，而是**把 Tidy3D 官方
 判定为**有差异 / 能力缺口 / 参考存疑 / 不能跑**的不在本页，理由见文末。
 
 
-## Tutorial（入门教程）（34 本）
+## Tutorial（入门教程）（32 本）
 
 | 例子 | 计算量（格×步） | 判定 | 结论量（参考 / OpenEM，相对差） | 备注 |
 |---|---:|---|---|---|
@@ -42,7 +42,6 @@ OpenEM 的正确性判据不是「看起来合理」，而是**把 Tidy3D 官方
 | [TimeModulationTutorial](https://www.flexcompute.com/tidy3d/examples/notebooks/TimeModulationTutorial/) · [逐项数据](comparisons/TimeModulationTutorial.md) | 5.761e+09 | 基本一致 | 调制引起的光子数相对变化：-0.008978 / -0.00755（15.9%） | 结构剖面图相同 |
 | [BeerLambert](https://www.flexcompute.com/tidy3d/examples/notebooks/BeerLambert/) · [逐项数据](comparisons/BeerLambert.md) | 8.863e+09 | 一致 | 总吸收功率（解析 0.99）：0.99 / 1（1.0%） | 复跑：4 个数字最大差 1.0%，Re{Ex} 剖面与 |Ex|² 衰减曲线重合 |
 | [ModeSimulation](https://www.flexcompute.com/tidy3d/examples/notebooks/ModeSimulation/) · [逐项数据](comparisons/ModeSimulation.md) | 1.483e+10 | 一致 | — | 复跑：246 个可比数字最大差 0.3%，20 张图像素差 ≤9.8% |
-| [ModeSolver](https://www.flexcompute.com/tidy3d/examples/notebooks/ModeSolver/) · [逐项数据](comparisons/ModeSolver.md) | 1.483e+10 | 一致 | — | 复跑：12 个可比数字最大差 1.1%，19 张图像素差 ≤13.8% |
 | [VizData](https://www.flexcompute.com/tidy3d/examples/notebooks/VizData/) · [逐项数据](comparisons/VizData.md) | 2.373e+10 | 一致 | 中心频率通量 [W]：0.977 / 0.978（0.1%） | 复跑：36 个可比数字最大差 0.3%，8 张图像素差 ≤1.2% |
 | [GratingEfficiency](https://www.flexcompute.com/tidy3d/examples/notebooks/GratingEfficiency/) · [逐项数据](comparisons/GratingEfficiency.md) | 2.767e+10 | 一致 | 各衍射级功率之和：0.9984 / 0.9997（0.1%） | 修掉斜入射平面波方向/单格 y 轴面积/衍射读出三处 bug（/#24/#25）后重跑：正入射与斜入射总功率 0.9983/1.0001（参考 0.9984… |
 | [StartHere](https://www.flexcompute.com/tidy3d/examples/notebooks/StartHere/) · [逐项数据](comparisons/StartHere.md) | 2.904e+10 | 一致 | Ez 场分布 | 复跑：4 个可比数字一致 |
@@ -66,17 +65,15 @@ OpenEM 的正确性判据不是「看起来合理」，而是**把 Tidy3D 官方
 | [PECSphereRCS](https://www.flexcompute.com/tidy3d/examples/notebooks/PECSphereRCS/) · [逐项数据](comparisons/PECSphereRCS.md) | 1.821e+12 | 一致 | 单站 RCS vs 解析 | 2.43 亿格仿真在作业内建场景+求解+组装后跑通，2 张图像素差 ≤4.8% |
 | [ParameterScan](https://www.flexcompute.com/tidy3d/examples/notebooks/ParameterScan/) · [逐项数据](comparisons/ParameterScan.md) | 1.832e+12 | 一致 | — | 改判一致：差 >5% 的只有两个 amplitude²=0.00 端口（反射/交叉臂）的相位，近零复数的相位是噪声、没有物理意义；有功率的两个端口 ampl… |
 | [CavityFOM](https://www.flexcompute.com/tidy3d/examples/notebooks/CavityFOM/) · [逐项数据](comparisons/CavityFOM.md) | 1.996e+12 | 一致 | 腔 Q（f≈329.7 THz）：9.492e+04 / 9.488e+04（0.0%）<br>V_eff [(λ/n)³]：0.79 / 0.79（0.0%）<br>Purcell 因子 F_p：9173 / 9169（0.0%） | 8 个可比数字相同，3 张图像素差 ≤0.2% |
-| [PlasmonicNanoparticle](https://www.flexcompute.com/tidy3d/examples/notebooks/PlasmonicNanoparticle/) · [逐项数据](comparisons/PlasmonicNanoparticle.md) | 3.461e+12 | 一致 | — | 复跑：6 张图像素差 ≤12.5%，无数字差异 |
 | [GDSExport](https://www.flexcompute.com/tidy3d/examples/notebooks/GDSExport/) · [逐项数据](comparisons/GDSExport.md) | 9.002e+12 | 一致 | GDS 导出几何图（无物理量） | 复跑：3 张图像素差 ≤4.7% |
 
-## Example Library（案例库）（68 本）
+## Example Library（案例库）（66 本）
 
 | 例子 | 计算量（格×步） | 判定 | 结论量（参考 / OpenEM，相对差） | 备注 |
 |---|---:|---|---|---|
 | [DistributedBraggReflectorCavity](https://www.flexcompute.com/tidy3d/examples/notebooks/DistributedBraggReflectorCavity/) · [逐项数据](comparisons/DistributedBraggReflectorCavity.md) | 7.790e+06 | 一致 | 反射带归一化带宽：0.32 / 0.32（0.0%） | 各周期数反射谱曲线重合 |
 | [Bandstructure](https://www.flexcompute.com/tidy3d/examples/notebooks/Bandstructure/) · [逐项数据](comparisons/Bandstructure.md) | 3.331e+08 | 一致 | 首个共振频率 [Hz]：2.559e+13 / 9.858e+13（285.2%） | 能带图与时域信号图像素差 ≤1.1%；唯一 >5% 的数字来自 ResonanceFinder 输出表的行配对错位（两侧找到的谐振数目/顺序不同），不是能带… |
 | [EffectiveIndexApproximation](https://www.flexcompute.com/tidy3d/examples/notebooks/EffectiveIndexApproximation/) · [逐项数据](comparisons/EffectiveIndexApproximation.md) | 5.082e+08 | 一致 | 3D 平均 FSR [nm]：21.08 / 21（0.4%）<br>2D/3D 平均 FSR 差 [nm]：2.5 / 2.417（3.3%） | 合入（notebook 直连的本地 ModeSolver 按参考环境阶梯化）后重跑（23/23，1411 s）：12 个数字 0 处差 >5%，最大 3.3… |
-| [GradientMetasurfaceReflector](https://www.flexcompute.com/tidy3d/examples/notebooks/GradientMetasurfaceReflector/) · [逐项数据](comparisons/GradientMetasurfaceReflector.md) | 1.264e+09 | 一致 | 反射衍射效率与场分布 | 复跑：结构剖面图相同，8 张图（参考复跑漏执行最后 3 个单元时只有 5 张） |
 | [BilayerSiNSiGC](https://www.flexcompute.com/tidy3d/examples/notebooks/BilayerSiNSiGC/) · [逐项数据](comparisons/BilayerSiNSiGC.md) | 2.275e+09 | 基本一致 | — | 全部修复（#62～#71）后整本重跑（29/29，6223 s）：两张参数扫描表逐点对上（121 点反射率表最优点同为 (w=0.44, p=0.88)，2… |
 | [HighQSi](https://www.flexcompute.com/tidy3d/examples/notebooks/HighQSi/) · [逐项数据](comparisons/HighQSi.md) | 2.403e+09 | 一致 | 透射谱（高 Q Fano 共振） | 复跑：透射谱与 Fano 共振位置一致，2 张图像素差 ≤5.6% |
 | [GratingCoupler](https://www.flexcompute.com/tidy3d/examples/notebooks/GratingCoupler/) · [逐项数据](comparisons/GratingCoupler.md) | 2.974e+09 | 一致 | — | 复跑：原来卡在 7×11=77 个 2D 仿真的参数扫描单元（>45 min）超时，工人池下整本跑完 |
@@ -136,7 +133,6 @@ OpenEM 的正确性判据不是「看起来合理」，而是**把 Tidy3D 官方
 | [PhotonicCrystalWaveguidePolarizationFilter](https://www.flexcompute.com/tidy3d/examples/notebooks/PhotonicCrystalWaveguidePolarizationFilter/) · [逐项数据](comparisons/PhotonicCrystalWaveguidePolarizationFilter.md) | 5.584e+12 | 一致 | TE/TM 透射 | 复跑：两种极化的 |E|² 分布与色标一致 |
 | [VortexMetasurface](https://www.flexcompute.com/tidy3d/examples/notebooks/VortexMetasurface/) · [逐项数据](comparisons/VortexMetasurface.md) | 7.045e+12 | 一致 | — | 重跑 14/14 单元无报错 |
 | [DielectricMetasurfaceAbsorber](https://www.flexcompute.com/tidy3d/examples/notebooks/DielectricMetasurfaceAbsorber/) · [逐项数据](comparisons/DielectricMetasurfaceAbsorber.md) | 1.063e+13 | 一致 | 吸收谱与场强 | 复跑：17 个可比数字无差异，7 张图像素差 ≤0.7%（修掉 GaussianBeam direction="-" 注入方向反了的 bug 后一直如此） |
-| [OptimizedL3](https://www.flexcompute.com/tidy3d/examples/notebooks/OptimizedL3/) · [逐项数据](comparisons/OptimizedL3.md) | 1.436e+13 | 一致 | L3 腔 Q（f≈191.8 THz）：8.866e+05 / —（缺） | 复跑：14 个可比数字一致；k 空间分布图逐点相同，像素差来自光锥边界那圈白色遮罩的画法 |
 | [RingResonator](https://www.flexcompute.com/tidy3d/examples/notebooks/RingResonator/) · [逐项数据](comparisons/RingResonator.md) | 1.942e+13 | 一致 | add/drop 透射谱 | 全部修复后重跑（14/14）目检：透射谱五个谐振峰位一一对上（1.513/1.529/1.547/1.565/1.583 µm）、自由光谱范围相同、线宽相同… |
 | [THzDemultiplexerFilter](https://www.flexcompute.com/tidy3d/examples/notebooks/THzDemultiplexerFilter/) · [逐项数据](comparisons/THzDemultiplexerFilter.md) | 2.318e+13 | 一致 | — | 合入（notebook 直连的本地 ModeSolver 按参考环境阶梯化）后重跑（12/12，135 s）：12 个打印数字 0 处差 >1%，5 张图全… |
 | [NanostructuredBoronNitride](https://www.flexcompute.com/tidy3d/examples/notebooks/NanostructuredBoronNitride/) · [逐项数据](comparisons/NanostructuredBoronNitride.md) | 2.669e+13 | 一致 | hBN 声子极化激元场分布 | 重跑 15/15 单元无报错 |
@@ -177,7 +173,7 @@ OpenEM 的正确性判据不是「看起来合理」，而是**把 Tidy3D 官方
 
 上面三张表是 2026 年 9 月跑的。之后 OpenEM 改正了一处判定导体的缺陷：表面正好压在网格线上的导体，
 表面上的场分量会因为浮点数最后一位的舍入被漏掉（经过见 [`validation/README.md`](../validation/README.md)
-里 “A defect that the same grid found” 一节）。128 本里用到理想导体的有 6 本，改正后重新核对了一遍；
+里 “A defect that the same grid found” 一节）。124 本里用到理想导体的有 6 本，改正后重新核对了一遍；
 其余 122 本里没有理想导体，走不到改动的那段代码。核对只用 OpenEM 自己的求解器，没有重跑 Tidy3D，
 参考值是 9 月存下来的 Tidy3D 结果。上面表里的数字没有改，这一节只说变化。
 
@@ -189,16 +185,26 @@ OpenEM 的正确性判据不是「看起来合理」，而是**把 Tidy3D 官方
 | Autograd7Metalens | 导体板上由后画的圆柱开出圆孔。不放柱子的空透镜，焦点功率 0.01675 → 0.01573，Tidy3D 是 0.01781，差从 6.0% 变成 11.7%。原因在网格：这本每个波长只有 10 格，导体板只有三四格厚，改正前少算了一层面，改正后是画出来的厚度；云端对理想导体用的是共形处理（表面可以落在格子内部），阶梯近似在这么粗的网格上对不齐它。把网格加密到每波长 20、30、40 格，改正后依次是 0.01870、0.01966、0.02017，改正前是 0.01884、0.01957、0.02017：到 40 格两者只差 0.02%，而且都还在往上走。这个量在 10 格的网格上本来就没收敛，从 10 格到 40 格变了 28%，比上面那几个百分点大得多 |
 | Autograd29SourceGradients | 同样是导体板加圆孔。基线聚焦功率 0.03958 → 0.03894，Tidy3D 是 0.0413，差从 4.1% 变成 5.7%，原因同上 |
 
-## 未列入的 11 本
+## 未列入的 15 本
 
 - **不能跑** 5 本
 - **能力缺口** 2 本
-- **有差异** 2 本
+- **有差异** 6 本
 - **参考存疑** 2 本
 
 分别是：差异超过 20% 且已定位到具体机制的；用到 OpenEM 还没实现的算法（不是数值误差，是能力缺口）；
 参考侧自身不可复现、我们这侧自洽的；以及超出单卡容量或依赖非 FDTD 求解器（如本征模展开）跑不了的。
-这些例子的差异都查到了机制，但结论仍在演进，等稳定后再发布。
+这 11 本的差异都查到了机制，但结论仍在演进，等稳定后再发布。
+
+另外 4 本原来记为「一致」，把曲线和场的数据重新对过之后撤下，改好、重算、对上之后再放回来：
+
+- [PlasmonicNanoparticle](https://www.flexcompute.com/tidy3d/examples/notebooks/PlasmonicNanoparticle/)：散射出去的总功率没对上，OpenEM 给出的曲线有起伏，有些波长上是负值。
+  原因是运行结束得太早：提前结束的判据只看每个监视面上最大的读数，小得多的读数还没有稳定；
+- [GradientMetasurfaceReflector](https://www.flexcompute.com/tidy3d/examples/notebooks/GradientMetasurfaceReflector/)：最后两条曲线（反射相位和反射率）在 OpenEM 这边是零。
+  衍射级次的数值是对的，但列出来的级次多了不传播的，notebook 取的第一项就成了别的级次；
+- [ModeSolver](https://www.flexcompute.com/tidy3d/examples/notebooks/ModeSolver/)：最后一张图里有一个频率的有效折射率是 1.69，参考值是 1.665。这一步用的介电常数没有做界面平均；
+- [OptimizedL3](https://www.flexcompute.com/tidy3d/examples/notebooks/OptimizedL3/)：谐振频率和参考值差万分之一，品质因子一致。这本的场监视器取的频率不在谐振峰上，读数对谐振频率很敏感，
+  场的幅值因此差到三分之一左右。
 
 ## 怎么复现
 
@@ -207,5 +213,6 @@ OpenEM 的正确性判据不是「看起来合理」，而是**把 Tidy3D 官方
 （`openem.install()`，见 [tutorial.md](tutorial.md)），整本重跑，再与官方页面上的输出对照。
 
 判定按本页开头那张表：可比数字与结论量的最大相对差 ≤5% 记「一致」，5%～20% 记「基本一致」，
-差异集中在近零量或本身不收敛的指标上也归后者。图按像素差目检，只看有没有真差异。
+差异集中在近零量或本身不收敛的指标上也归后者。图先按像素差筛，再并排看有没有真差异。
+这样看漏过几处，所以正在把曲线和场的数据逐张重新对一遍，没对上的会从本页撤下。
 

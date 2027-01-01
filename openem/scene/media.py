@@ -19,7 +19,7 @@ from openem import knobs, waveform
 from openem.scene import balls, mirror, poles as _poles
 from openem.scene._util import COORD_KEYS, E_KEYS, yee_coords
 from openem.scene.boundaries import PERIODIC, boundary_types
-from openem.scene.kinds import is_a, is_own, library, name_of
+from openem.scene.kinds import is_a, is_own, library, name_of, pinned_grid
 from openem.scene.unread import note
 from openem.scene.cache import atomic_write, cache_root, hash_data_arrays
 # ANISOTROPIC / PEC_LIKE / is_pec_like / medium_parts are definitions that depend only on the
@@ -144,7 +144,7 @@ def tensor_free_sim(sim: td.Simulation) -> td.Simulation:
       copy here only feeds the PML/shutoff/TFSF checks, never the physics.
     """
     lib = library(sim)
-    kw: dict = {"grid_spec": lib.GridSpec.from_grid(sim.grid)}
+    kw: dict = {"grid_spec": pinned_grid(sim)}
     if name_of(sim.medium) == "FullyAnisotropicMedium":
         e = np.asarray(sim.medium.permittivity, dtype=np.float64)
         kw["medium"] = lib.AnisotropicMedium(
@@ -495,7 +495,7 @@ def conducting_sheets(sim: td.Simulation) -> td.Simulation:
                     "not supported: use Box, Cylinder, PolySlab or a GeometryGroup of them")
             st = st.updated_copy(geometry=shape, medium=lib.PECMedium())
         sts.append(st)
-    out = sim.updated_copy(structures=sts, grid_spec=lib.GridSpec.from_grid(sim.grid),
+    out = sim.updated_copy(structures=sts, grid_spec=pinned_grid(sim),
                            lumped_elements=[e for e in sim.lumped_elements if e not in wired])
     _assert_same_grid(sim, out, "PEC2D to PECMedium + from_grid")
     return out
@@ -550,7 +550,7 @@ def pec_point_sample_sim(sim: td.Simulation, marked: bool = False) -> td.Simulat
 
     sts = [for_sampling(place, st) for place, st in enumerate(sim.structures)]
     sim2 = sim.updated_copy(subpixel=False, structures=sts,
-                            grid_spec=lib.GridSpec.from_grid(sim.grid))
+                            grid_spec=pinned_grid(sim))
     _assert_same_grid(sim, sim2, "turning subpixel off + LossyMetal→PEC + sheets + from_grid")
     return sim2
 
@@ -812,7 +812,7 @@ def pec_free_sim(sim: td.Simulation) -> td.Simulation:
     """
     keep = [s for s in sim.structures if not is_pec_like(s.medium)]
     sim2 = sim.updated_copy(structures=keep,
-                            grid_spec=library(sim).GridSpec.from_grid(sim.grid))
+                            grid_spec=pinned_grid(sim))
     _assert_same_grid(sim, sim2, "deleting PEC structures + from_grid")
     return sim2
 

@@ -134,7 +134,10 @@ chat-completions 接口：
   另存为“Model File for Java”的模型转成 OpenEM 的描述，包括几何、材料、壁面、端口和频率，并列出每个特征
   怎么处理。转不了的特征会报错，不会悄悄漏掉。目前能读三维模型，包括带端口的模型、平面波照射的周期单元、
   平面波照射的物体，以及求特征频率的模型；公开的 181 个射频和波动光学模型里有 41 个可以完整转换（其中 3 个算的是
-  时域，要用 `--band` 给出频段）。查找模型的面需要 `pip install gmsh`。
+  时域，要用 `--band` 给出频段）。查找模型的面需要 `pip install gmsh`。文件里没有的几何（导入的零件、零件库里的
+  零件），以及目前画不了的特征（螺旋、扫掠），可以用 STEP 文件补上：`--shape imp1=body.step` 给出某个特征的结果，
+  `--geometry all.step` 给出整个几何。在 COMSOL 里导出 STEP 文件需要 CAD Import Module、Design Module，或者连接
+  CAD 软件的 LiveLink。
 - **谐振**（`openem.resonance`，或者在描述里写 `"resonances": {}`）：给出一个频段里所有谐振（本征模）的频率和
   Q 值，谐振腔、滤波器、光子晶体、周期单元和微环都可以用。
 - **网格生成**（`openem.mesh`、`openem.scene.meshing`）：每个界面上都有一条网格线，每种材料里按每波长多少格
@@ -164,6 +167,23 @@ chat-completions 接口：
 
 页面、描述格式和这几块东西的说明在 [`docs/chat.md`](docs/chat.md)。
 
+## 有限元
+
+`openem.fem` 用有限元解同一个仿真，一次解一个频率：
+
+```python
+from openem import fem
+result = fem.run(sim, ports, freqs=np.linspace(1e9, 5e9, 9))    # 和 rf.solve 一样，得到 openem.rf.PortData
+data = fem.run(sim)                                             # 平面波：场、通量、远场
+found = fem.modes(sim, near=9.7e9, count=3)                     # 谐振频率和 Q 值
+```
+
+单元是边可以弯曲的四面体，用一到三阶的边元；支持集总端口、波端口、同轴线的环形端口、集总元件、实际金属的表面和薄片、
+吸收层和对称面，频率可以低到 1 Hz。网格用 Gmsh 生成（`pip install gmsh`），方程组用 cuDSS 在显卡上解
+（`pip install nvidia-cudss-cu12`）；两个都是可选的，没有显卡时用 scipy 解小模型。它适合细节很小或者导体表面弯曲的结构、
+很强的谐振，也可以用来核对 FDTD 的结果；默认的求解器仍然是 FDTD。周期边界和模式监视器还不支持。见
+[`docs/finite_elements.md`](docs/finite_elements.md)。
+
 ## 支持范围
 
 | | |
@@ -184,9 +204,9 @@ chat-completions 接口：
 
 **光学例子，以 Tidy3D 求解器的结果为参考。**
 
-- **128 本** Tidy3D 官方 example library 的 notebook，整本跑完、逐个数字逐张图与参考输出对照：
-  **99 本一致**、**11 本基本一致**、**18 本只有轨迹差异**（非凸优化两侧走到不同设计，但正向结果和首步
-  梯度对得上）。逐本的表和具体数字在 [`docs/validation.md`](docs/validation.md)，另有 11 本暂未发布，
+- **124 本** Tidy3D 官方 example library 的 notebook，整本跑完、逐个数字逐张图与参考输出对照：
+  **95 本一致**、**11 本基本一致**、**18 本只有轨迹差异**（非凸优化两侧走到不同设计，但正向结果和首步
+  梯度对得上）。逐本的表和具体数字在 [`docs/validation.md`](docs/validation.md)，另有 15 本暂未发布，
   原因也在那页。
 - **23 个金标准仿真**（`tools/golden.py`）与基线**按位比对**。只有通量目标的梯度带容差，理由见下面的限制。
 - 测试套件逐块覆盖求解器（`pytest tests`）；没有 GPU 的机器上 CUDA 相关的用例自动跳过。
@@ -411,9 +431,10 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
 |---|---|
 | [`docs/tutorial.md`](docs/tutorial.md) | 三步上手：平板透射对解析公式、波导模式源与模式监视器、对三个几何参数求梯度 |
 | [`docs/chat.md`](docs/chat.md) | `openem serve` 的对话界面、仿真描述的格式、集总端口、网格生成、OpenEM 自己的 subpixel 平均、没有显卡时怎么跑、几个人怎么共用一台机器 |
+| [`docs/finite_elements.md`](docs/finite_elements.md) | 有限元求解器 `openem.fem`：什么时候用、怎么用、支持什么、怎么算的 |
 | [`docs/architecture.md`](docs/architecture.md) | 目录树、每个模块一行职责，以及测试锁住的两条 import 边界 |
-| [`docs/validation.md`](docs/validation.md) | 128 本 notebook 的逐本对照 |
-| [`docs/comparisons/`](docs/comparisons/) | 同一批对照的完整数据：6,003 个配对数字、1,125 张图，一本一页外加一份 JSON |
+| [`docs/validation.md`](docs/validation.md) | 124 本 notebook 的逐本对照 |
+| [`docs/comparisons/`](docs/comparisons/) | 同一批对照的完整数据：5,984 个配对数字、1,090 张图，一本一页外加一份 JSON |
 | [`docs/performance.md`](docs/performance.md) | 每个例子的耗时（旁边列出 Tidy3D 的），以及完整运行的时间 |
 | [`validation/README.md`](validation/README.md) | 179 个传输线、电路、过孔、天线、金属壁面和整个频段上的损耗的算例对照解析公式、实测和功率守恒，其中 33 个还对照了 openEMS；42 次周期单元的运行（斜入射的平面波、相控阵单元、衍射级次）对照解析公式、一排单元和 openEMS；另有 64 次运行取自 openEMS 教程和 Tidy3D 例子网页上的结构；按 COMSOL 和 HFSS 公开页面上的尺寸写的 159 个结构，其中 149 个已经和页面结果对过 |
 | [`evaluation/README.md`](evaluation/README.md) | 对话界面里的助手在 30 个任务上、用两个语言模型做的评测 |

@@ -15,6 +15,7 @@ of their faces (:func:`numbered`).
 from __future__ import annotations
 
 import math
+import os
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -24,6 +25,10 @@ from .expressions import ExpressionError, Names
 from .solids import Shape, Solids, SolidsError
 from .tree import Node
 
+#: How the name of a file with finished bodies ends.
+FILES = (".step", ".stp")
+#: The name that stands for the whole finished geometry among the ``shapes`` that a user brings.
+WHOLE = "geometry"
 #: Corners closer together than this part of the size of a shape count as having the same coordinate.
 SAME = 1e-6
 
@@ -117,23 +122,33 @@ class Built:
 
 
 @contextmanager
-def building(geom: Node, model: Node, names: Names):
+def building(geom: Node, model: Node, names: Names, shapes=None, folder=None):
     """Carry out a geometry sequence of three dimensions: ``(built, solids)``, with the solids still at
-    hand."""
+    hand. ``shapes``: files with what a feature leaves, or with the whole finished geometry, as
+    :func:`openem.migrate.read` takes them. ``folder``: where the project lies, and perhaps the files that it
+    imports."""
     unit = (geom.called("lengthUnit") or ["m"])[0]
     try:
         scale = {"m": 1e3, "cm": 10.0, "km": 1e6, "dm": 100.0}.get(unit, 1.0)
         with Solids(scale) as solids:
             g = _Sequence(solids, geom, model, names.within(unit, "deg"), unit)
-            g.carry_out()
+            g.brought, g.folder = dict(shapes or {}), folder
+            unknown = sorted(set(g.brought) - {WHOLE, *geom.all("feature")})
+            if unknown:
+                raise GeometryError(f"a file was given for {unknown[0]!r}, which is not among the features of "
+                                    f"the geometry: {', '.join(geom.all('feature'))}")
+            if WHOLE in g.brought:
+                g.read_whole(g.brought[WHOLE])
+            else:
+                g.carry_out()
             yield g.finished(), solids
     except (SolidsError, ExpressionError) as e:
         raise GeometryError(str(e)) from None
 
 
-def build(geom: Node, model: Node, names: Names) -> Built:
+def build(geom: Node, model: Node, names: Names, shapes=None) -> Built:
     """A geometry sequence of three dimensions, carried out."""
-    with building(geom, model, names) as (built, _):
+    with building(geom, model, names, shapes) as (built, _):
         return built
 
 
@@ -145,6 +160,7 @@ class _Sequence:
         self.unit, self.plane = unit, plane
         self.objects, self.tags, self.groups, self.frames = {}, {}, {}, {}
         self.notes, self.steps = [], []
+        self.brought, self.folder = {}, None                 # files of the user, for features by their tag
 
     # -- values -------------------------------------------------------------------------------
 
@@ -290,9 +306,10 @@ class _Sequence:
                 or f.type == "Finalize"
             ):
                 continue
-            action = getattr(self, "do_" + f.type, None)
+            action = self.from_file if f.tag in self.brought else getattr(self, "do_" + f.type, None)
             if action is None:
-                raise GeometryError(f"the geometry feature {f.name} of the type {f.type} is not supported")
+                raise GeometryError(f"the geometry feature {f.name} of the type {f.type} is not supported"
+                                    + self._way_out(f))
             try:
                 action(f)
             except (ExpressionError, SolidsError, GeometryError) as e:
@@ -314,7 +331,8 @@ class _Sequence:
         s, all_ = self.s, [(n, d) for n, body in self.objects.items() for d in body]
         if not all_:
             other = self.node.called("insertFile")
-            raise GeometryError(f"it comes from another model, {other[0]!r}, which is not in this file"
+            raise GeometryError(f"it comes from another model, {other[0]!r}, which is not in this file. Export "
+                                "the finished geometry from COMSOL as a STEP file and give it with --geometry FILE"
                                 if other else "the geometry is empty")
         body, owners = [d for _, d in all_], {}
         if len(body) > 1:
@@ -687,26 +705,69 @@ class _Sequence:
         self.make(f, [("", self.s.loft(*faces))])
 
     def do_Sweep(self, f):
-        raise GeometryError("a sweep along a curve is not supported")
+        raise GeometryError("a sweep along a curve is not supported" + self._way_out(f))
 
     def do_Helix(self, f):
-        raise GeometryError("a helix is not supported")
+        raise GeometryError("a helix is not supported" + self._way_out(f))
+
+    # -- bodies from files --------------------------------------------------------------------
+
+    def _way_out(self, f) -> str:
+        """What the user can do about a feature of the main sequence that is not carried out here."""
+        if self.plane or self.node.all("feature").get(f.tag) is not f or self.folder is None:
+            return ""
+        return (f". Export what it leaves from COMSOL as a STEP file and give it with --shape {f.tag}=FILE, or "
+                "the whole finished geometry with --geometry FILE")
+
+    def _read(self, path) -> list:
+        return self.s.read(path, self.length("1[mm]"))
+
+    def read_whole(self, path) -> None:
+        """The finished geometry from a file, in place of the whole sequence."""
+        self.objects = {WHOLE: self._read(path)}
+        self.notes.append(
+            f"the geometry is the finished one from {os.path.basename(path)}. Selections that the features of the "
+            "geometry made are not known in it, those by number, by a box or by other selections are")
+
+    def from_file(self, f) -> None:
+        """What a feature leaves, from the file that the user brought for it. The objects that it works on
+        are used up, unless it keeps them."""
+        names = [i for sel in f.selections.values() for i in sel.items if isinstance(i, str)]
+        used = {o for i in names for o in ([i] if i in self.objects else self.tags.get(i.split(".")[0], []))}
+        if f.get("inputhandling") != "keep" and not any(f.get(k, False) is True for k in (
+                "keep", "keepinput", "keepadd")):
+            for name in sorted(used & set(self.objects)):
+                self.s.remove(self.objects.pop(name))
+        self._import(f, self.brought[f.tag])
+
+    def _import(self, f, path) -> None:
+        bodies = self._read(path)
+        self.make(f, [(str(i + 1) if len(bodies) > 1 else "", [b]) for i, b in enumerate(bodies)])
+        self.notes.append(f"geometry {f.name}: what it leaves is from {os.path.basename(path)}")
 
     def do_Import(self, f):
+        """A file that lies beside the project, under the name that it has there: the one that COMSOL read, or
+        the same body exported as a STEP file."""
         name = f.get("filename", "")
-        raise GeometryError(
-            f"its geometry comes from the file {name!r}: export the finished geometry from COMSOL as a "
-            "STEP file"
-        )
+        plain = os.path.splitext(str(name).replace("\\", "/").rsplit("/", 1)[-1])
+        ends = [plain[1]] if plain[1].lower() in FILES else []
+        for end in [*ends, *FILES] if plain[0] and self.folder is not None else ():
+            path = os.path.join(self.folder, plain[0] + end)
+            if os.path.isfile(path):
+                return self._import(f, path)
+        raise GeometryError(f"its geometry comes from the file {name!r}, which is not beside the project as a "
+                            "STEP file" + self._way_out(f))
 
     do_Import3D = do_Import
 
     def do_PartInstance(self, f):
         part = self.model.all("geom").get(f.get("part", ""))
         if part is None:
-            raise GeometryError(f"the part {f.get('part')!r} comes from a library that is not in this file")
+            raise GeometryError(f"the part {f.get('part')!r} comes from a library that is not in this file"
+                                + self._way_out(f))
         if part.called("load") or part.called("insertFile"):
-            raise GeometryError(f"the part {part.name} comes from a library that is not in this file")
+            raise GeometryError(f"the part {part.name} comes from a library that is not in this file"
+                                + self._way_out(f))
         given = {
             k: v
             for n in ("inputParam", "localParam")

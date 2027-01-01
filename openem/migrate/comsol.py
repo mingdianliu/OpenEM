@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import cmath
 import math
+import os
 
 import numpy as np
 
@@ -63,10 +64,11 @@ class ComsolError(ValueError):
     """A model that cannot be turned into a description. The message says what is in the way."""
 
 
-def read(path, study: int = 1, partial: bool = False, band=None, numbers=None) -> tuple:
+def read(path, study: int = 1, partial: bool = False, band=None, numbers=None, shapes=None) -> tuple:
     """``(description, report)`` of a COMSOL model as it is when its study number ``study`` is solved.
     ``band``: the lowest and the highest frequency in Hz and how many there are, in place of those of the
-    study. ``numbers``: the file that ``comsol_numbers.java`` wrote in COMSOL."""
+    study. ``numbers``: the file that ``comsol_numbers.java`` wrote in COMSOL. ``shapes``: files with what
+    features of the geometry leave, or with all of it, as :func:`openem.migrate.read` takes them."""
     with open(path, encoding="utf-8", errors="replace") as f:
         model, solved, geometries = grow(calls(f.read()), study)
     if study > max(solved, 1):
@@ -88,7 +90,8 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None) -
     if len(solid) > 1:
         raise NotImplementedError("the model has more than one three-dimensional component")
     component, geom = solid[0]
-    out = _Model(model, component, geom, geometries, report, band, numbers).description()
+    out = _Model(model, component, geom, geometries, report, band, numbers,
+                 shapes, os.path.dirname(os.path.abspath(path))).description()
     if report.missing and not partial:
         raise NotSupported(report)
     return out, report
@@ -133,8 +136,8 @@ class _Model:
     """One component with its physics, on the way to a description."""
 
     def __init__(self, model: Node, component: Node, geom: Node, geometries: list, report: Report,
-                 band=None, numbers=None):
-        self.given, self.numbers = band, numbers
+                 band=None, numbers=None, shapes=None, folder=None):
+        self.given, self.numbers, self.shapes, self.folder = band, numbers, shapes, folder
         self.model, self.component, self.geom, self.report = model, component, geom, report
         self.geometries = geometries
         self.names = Names({k: v for p in model.all("param").values() for k, v in p.settings.items()})
@@ -220,7 +223,7 @@ class _Model:
         self.band = self._band()
         self.middle = (self.band["min"] + self.band["max"]) / 2 * 1e9
         try:
-            with building(self.geom, self.model, self.names) as (built, solids):
+            with building(self.geom, self.model, self.names, self.shapes, self.folder) as (built, solids):
                 self.built, self.solids, self.shape = built, solids, built.shape
                 self._listed()
                 self.chosen = Selections(built, self.component, self.names)
