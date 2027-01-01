@@ -4,7 +4,7 @@
 //
 // With u = scale * E in V/um, eps0 times
 //
-//   chi3 u^3 + K(N) u,          K(N) = shift_e N^exp_e + shift_h N^exp_h
+//   chi2 u^2 + chi3 u^3 + K(N) u,          K(N) = shift_e N^exp_e + shift_h N^exp_h
 //
 // comes on top of the linear polarization, and eps0 times (tpa u^3 + fca N u) on top of the
 // current. The linear update of the step is A0 u* = R, with A0 = eps + g + sigma dt / (2 eps0) and
@@ -12,7 +12,7 @@
 // discretized in the same way, the polarization as a difference and the current as the mean of
 // the two ends of the step:
 //
-//   A0 u' + a3 u'^3 + (K' + s) u'  =  A0 u* + b3 u^3 + (K - s) u
+//   A0 u' + a3 u'^3 + chi2 u'^2 + (K' + s) u'  =  A0 u* + b3 u^3 + chi2 u^2 + (K - s) u
 //   a3 = chi3 + tpa dt / 2,   b3 = chi3 - tpa dt / 2,   s = fca N dt / 2
 //
 // u is the field before the step and u' the one after it. It is solved by Newton's method for the
@@ -28,7 +28,7 @@
 // the poles of a dispersive medium take the new field. A scene without them never launches these
 // kernels.
 
-#define N_COEF 10     // a3, b3, fca dt / 2, keep, add, shift_e, shift_h, exp_e, exp_h, carriers
+#define N_COEF 11     // a3, b3, fca dt / 2, keep, add, shift_e, shift_h, exp_e, exp_h, carriers, chi2
 
 __device__ __forceinline__ float shift(const double* c, const double n)
 {
@@ -68,7 +68,7 @@ extern "C" __global__ void nonlinear_post(
     float* E = (comp[e] == 0) ? Ex : ((comp[e] == 1) ? Ey : Ez);
     const float old = before[e];
     const float lin = scale * E[cell[e]];
-    const float a3 = (float)c[0];
+    const float a3 = (float)c[0], a2 = (float)c[10];
 
     float plus = 0.0f, minus = 0.0f;         // K' + s  and  K - s
     if (c[9] != 0.0) {
@@ -80,12 +80,18 @@ extern "C" __global__ void nonlinear_post(
         plus = shift(c, n1) + s;
         minus = shift(c, n0) - s;
     }
-    const float known = (float)c[1] * old * old * old + minus * old;
+    float known = (float)c[1] * old * old * old + minus * old;
+    if (a2 != 0.0f) known += a2 * old * old;
     float d = 0.0f;
     for (int i = 0; i < 5; ++i) {
         const float u = lin + d;
-        d -= (a0[e] * d + plus * u + a3 * u * u * u - known)
-             / (a0[e] + plus + 3.0f * a3 * u * u);
+        float off = a0[e] * d + plus * u + a3 * u * u * u - known;
+        float slope = a0[e] + plus + 3.0f * a3 * u * u;
+        if (a2 != 0.0f) {
+            off += a2 * u * u;
+            slope += 2.0f * a2 * u;
+        }
+        d -= off / slope;
     }
     E[cell[e]] += inv_scale * d;
 }

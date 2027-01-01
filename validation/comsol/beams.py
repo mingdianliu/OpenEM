@@ -294,8 +294,8 @@ def gaussian_beam_propagation_optical_prism(out, fine: float = 1.0) -> dict:
 def nanorods(out, fine: float = 1.0) -> dict:
     """"Nanorods": 40 rods of 20 nm of radius every 150 nm with a permittivity of -20, and a beam of 750 nm of
     wavelength and waist on the first of them. The highest field as a multiple of that in the middle of the
-    beam, with the field of the beam across and along the rods; for the first one also the field in the middle of
-    two gaps far outside the beam, which the rods carry there."""
+    beam, with the field of the beam across and along the rods; for the first one also the field in the middle
+    of two gaps far outside the beam, which the rods carry there."""
     started, wl, r, pitch, near, far = time.time(), 0.75, 0.02, 0.15, 0.002 / fine, 0.016 / fine
     f0 = C0 / wl
     metal = em.Drude(eps_inf=1.0, coeffs=[(np.sqrt(21) * f0, 1e-6 * f0)])

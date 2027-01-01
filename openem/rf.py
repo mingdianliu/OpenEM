@@ -162,7 +162,45 @@ def _delayed(source_time, delay: float):
                                     phase=phase + 2.0 * np.pi * freq0 * delay)
 
 
-def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None, freqs=None):
+def _fed(source_time, feed: complex):
+    """``source_time`` times ``feed``, whose angle is a lead: ``exp(+j w t)``."""
+    if feed == 1:
+        return source_time
+    amplitude, phase = (getattr(source_time, key, None) for key in ("amplitude", "phase"))
+    if amplitude is None or phase is None or not (np.isfinite(feed) and abs(feed) > 0):
+        raise ValueError("a feed has to be a complex number other than 0, and it needs a pulse that has an "
+                         "amplitude and a phase")
+    return source_time.updated_copy(amplitude=float(amplitude) * abs(feed),
+                                    phase=float(phase) - float(np.angle(feed)))
+
+
+#: How far a feed may be from what was asked for at any frequency, as a part of it.
+FEED_TOLERANCE = 1e-2
+
+
+def _check_feeds(source_time, feeds: dict, freqs) -> None:
+    """Refuse a feed that the pulse cannot give over the whole band. A phase moves the carrier under the
+    envelope. That multiplies the spectrum of the real signal by one number only as far as the two halves of
+    it, around the carrier and around minus the carrier, stay apart: in a band of about 1 to 2.5 or less."""
+    length = 2.0 * float(source_time.offset) / (2.0 * np.pi * float(source_time.fwidth))
+    step = 0.05 / (float(source_time.freq0) + 4.0 * float(source_time.fwidth))
+    times = np.arange(0.0, length, step)
+
+    def spectrum(pulse):
+        return _core.transform(np.real(np.asarray(pulse.amp_time(times))), times, freqs)
+
+    plain = spectrum(source_time)
+    for name, feed in feeds.items():
+        off = float(np.max(np.abs(spectrum(_fed(source_time, feed)) / (feed * plain) - 1.0)))
+        if off > FEED_TOLERANCE:
+            raise ValueError(
+                f"the feed of port '{name}' would be off by {off:.0%} at an end of the band: a pulse that "
+                "covers so wide a band cannot keep a phase of its own at every frequency. Take a narrower "
+                "band, feed the ports with a delay, or drive them one at a time")
+
+
+def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None, freqs=None,
+           feeds: dict | None = None):
     """A copy of ``sim`` that carries ``ports``, with the ports of ``drive`` excited.
 
     The copy holds, besides what ``sim`` already has:
@@ -184,7 +222,11 @@ def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None,
         source_time: The pulse of the excitation. Required when ``drive`` is given.
         delays: ``{port name: seconds}`` by which the pulse of a driven port starts later than
             ``source_time``; the ports that are not named start with it.
-        freqs: Frequencies at which wave ports are read, in Hz; needed when there are any.
+        feeds: ``{port name: complex}`` by which the voltage of the source of a driven port is multiplied,
+            at all frequencies alike; 1 at the ports that are not named. Its angle is a lead, as with the
+            time dependence ``exp(+j w t)``.
+        freqs: Frequencies at which wave ports are read, in Hz; needed when there are any. The ``feeds`` are
+            checked at them.
     """
 
     lib = library(sim)
@@ -200,9 +242,11 @@ def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None,
     if len(set(driven)) != len(driven):
         raise ValueError(f"a port is driven once, got {list(driven)}")
     delays = dict(delays or {})
-    for name in delays:
-        if name not in driven:
-            raise ValueError(f"the delay of port '{name}' names a port that is not driven")
+    feeds = dict(feeds or {})
+    for what, named in (("delay", delays), ("feed", feeds)):
+        for name in named:
+            if name not in driven:
+                raise ValueError(f"the {what} of port '{name}' names a port that is not driven")
     # one driven port is stored the way it always was; several are stored in the order of ports
     driven = [n for n in names if n in driven]
     drive = None if not driven else (driven[0] if len(driven) == 1 else driven)
@@ -215,6 +259,9 @@ def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None,
             "normalizes by the port excitation")
     if drive is not None and source_time is None:
         raise ValueError("a driven port needs a source_time")
+    feeds = {name: complex(feed) for name, feed in feeds.items()}
+    if feeds and freqs is not None:
+        _check_feeds(source_time, feeds, np.atleast_1d(np.asarray(freqs, dtype=np.float64)))
     guides = [p for p in ports if isinstance(p, WavePort)]
     if guides:
         if not is_own(sim):
@@ -244,7 +291,7 @@ def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None,
         sources.append(lib.UniformCurrentSource(
             center=tuple(float(v) for v in p.center), size=tuple(float(v) for v in p.size),
             polarization="E" + "xyz"[p.voltage_axis],
-            source_time=_delayed(source_time, float(delays.get(name, 0.0))),
+            source_time=_fed(_delayed(source_time, float(delays.get(name, 0.0))), feeds.get(name, 1)),
             name=_core.source_name(p.name), interpolate=True, **extra))
     for p in ports:
         monitors.append(lib.FieldTimeMonitor(
@@ -542,8 +589,8 @@ class ActiveData:
             sends back over the wave it sends in, while all the others are driven as well. NaN at
             the ports that were not driven.
         source: ``(nport, nf)`` source voltage of every port: 1 at the reference port,
-            ``exp(-j 2 pi f delay)`` at a port that starts ``delay`` after it, 0 at a port that
-            was not driven.
+            ``exp(-j 2 pi f delay)`` at a port that starts ``delay`` after it, the quotient of the feeds
+            where the ports have different ones, 0 at a port that was not driven.
         v: ``(nport, nf)`` port voltages.
         i: ``(nport, nf)`` currents the ports deliver to the structure.
         voltage_time: ``(t, (nport, nt))`` port voltages in time, in volts, for a source pulse of
@@ -553,6 +600,8 @@ class ActiveData:
         decayed: True when the run stopped early because the field had decayed to the
             simulation's ``shutoff`` level.
         sim_data: The ``SimulationData`` of the run.
+        truncation: Estimate of the largest error of the reflections that comes from ending the run before
+            the structure had rung down, as in :class:`PortData`.
     """
 
     ports: list
@@ -566,6 +615,7 @@ class ActiveData:
     tail: float = 0.0
     decayed: bool = False
     sim_data: object = None
+    truncation: float = float("nan")
 
     @property
     def names(self) -> list[str]:
@@ -577,6 +627,17 @@ class ActiveData:
 
     def index(self, name: str) -> int:
         return self.names.index(name)
+
+    def z_in(self, name: str) -> np.ndarray:
+        """:meth:`active_impedance`, by the name it has in :class:`PortData`."""
+        return self.active_impedance(name)
+
+    def s_param(self, out: str, inp: str) -> np.ndarray:
+        """The wave that leaves port ``out`` over the wave that enters the driven port ``inp``, with all the
+        others driven as well: at one port its active reflection coefficient."""
+        k, j = self.index(out), self.index(inp)
+        leaves = self.v[k] - 0.5 * self.source[k]
+        return leaves / (0.5 * self.source[j]) * np.sqrt(self.impedances[j] / self.impedances[k])
 
     def active_reflection(self, name: str) -> np.ndarray:
         """Active reflection coefficient of the driven port ``name`` over frequency."""
@@ -596,6 +657,40 @@ class ActiveData:
         terminations of the other ports take out again is not subtracted."""
         rows = [self.index(name) for name in self.driven]
         return 0.5 * np.real(np.sum(self.v[rows] * np.conj(self.i[rows]), axis=0))
+
+    def save(self, path) -> str:
+        """Write the port quantities to one ``.npz`` file; the field data are not included."""
+        with open(path, "wb") as fh:
+            np.savez_compressed(
+                fh, together=np.array([self.index(name) for name in self.driven], dtype=np.int64),
+                freqs=self.freqs, port_names=np.array(self.names, dtype=np.str_),
+                port_center=np.array([p.center for p in self.ports], dtype=np.float64),
+                port_size=np.array([p.size for p in self.ports], dtype=np.float64),
+                port_axis=np.array([p.voltage_axis for p in self.ports], dtype=np.int64),
+                port_impedance=self.impedances, reflection=self.reflection, source=self.source,
+                v=self.v, i=self.i, t=self.voltage_time[0], vt=self.voltage_time[1],
+                tail=np.float64(self.tail), truncation=np.float64(self.truncation),
+                decayed=np.bool_(self.decayed))
+        return str(path)
+
+    @classmethod
+    def load(cls, path) -> "ActiveData":
+        """Read a file written by :meth:`save`."""
+        with np.load(path, allow_pickle=False) as z:
+            ports = [LumpedPort(name=str(n), center=tuple(c), size=tuple(s), voltage_axis=int(a),
+                                impedance=float(r)) for n, c, s, a, r in zip(
+                z["port_names"], z["port_center"], z["port_size"], z["port_axis"], z["port_impedance"])]
+            return cls(ports=ports, freqs=z["freqs"], driven=[ports[k].name for k in z["together"]],
+                       **{key: z[key] for key in ("reflection", "source", "v", "i")},
+                       voltage_time=(z["t"], z["vt"]), tail=float(z["tail"]),
+                       truncation=float(z["truncation"]), decayed=bool(z["decayed"]))
+
+
+def load(path) -> "PortData | ActiveData":
+    """Read a file that :meth:`PortData.save` or :meth:`ActiveData.save` has written."""
+    with np.load(path, allow_pickle=False) as z:
+        kind = ActiveData if "together" in z.files else PortData
+    return kind.load(path)
 
 
 def between(freqs, s, at, tolerance: float = 1e-7) -> np.ndarray:
@@ -958,7 +1053,7 @@ def collect_together(ports, freqs, data) -> ActiveData:
     driven = [n for n in names if _core.source_name(n) in have]
     if not driven:
         raise ValueError("no port of this run was driven")
-    t, v, _t_half, _v_step, v_bar, t_source = _record(data, ports, freqs, "+".join(driven))
+    t, v, t_half, v_step, v_bar, t_source = _record(data, ports, freqs, "+".join(driven))
     sources = _source_transforms(sim, driven, t_source, freqs)           # (ndriven, nf)
     reference = sources[0]
     reflection = np.full(v_bar.shape, np.nan, dtype=np.complex128)
@@ -973,11 +1068,14 @@ def collect_together(ports, freqs, data) -> ActiveData:
                       source=source, v=v_bar / reference[None, :], i=cur / reference[None, :],
                       voltage_time=(t, v), tail=_tail(v),
                       decayed=bool(t.size < _nominal_samples(sim, _core.monitor_name(names[0]))),
-                      sim_data=data)
+                      sim_data=data, truncation=max(
+                          _core.truncation_error(v_step, t_half, vs_hat, freqs, r, names.index(name))
+                          for name, vs_hat in zip(driven, sources)))
 
 
 def solve_together(sim, ports, freqs, drive=None, delays: dict | None = None, source_time=None,
-                   task_name: str = "ports", verbose: bool = True, run=None) -> ActiveData:
+                   task_name: str = "ports", verbose: bool = True, run=None,
+                   feeds: dict | None = None) -> ActiveData:
     """Run ``sim`` once with several ports driven at the same time.
 
     This is how the elements of an antenna array are fed. By linearity the fields are the sum of
@@ -992,6 +1090,10 @@ def solve_together(sim, ports, freqs, drive=None, delays: dict | None = None, so
         delays: ``{port name: seconds}`` by which a port starts later than the others. Delays
             that grow in proportion to the position of the elements along a direction steer the
             beam of an array, at every frequency at once.
+        feeds: ``{port name: complex}``, the source voltage of a port against that of the others, the same
+            at every frequency; the angle is a lead. ``{"x": 1, "y": -1j}`` feeds two crossed antennas a
+            quarter of a period apart. A band wider than about 1 to 2.5 allows no angle other than 0 and 180
+            degrees, and is refused.
         source_time: The excitation pulse; by default :func:`default_source_time` of ``freqs``.
         task_name: Prefix of the working directory of the run.
         run: The function that solves one simulation, ``run(sim, task_name=..., verbose=...)``.
@@ -1006,6 +1108,10 @@ def solve_together(sim, ports, freqs, drive=None, delays: dict | None = None, so
     if run is None:
         from openem.nb import backend
         run = backend.run
-    data = run(attach(sim, ports, drive=todo, source_time=source_time, delays=delays),
+    data = run(attach(sim, ports, drive=todo, source_time=source_time, delays=delays, feeds=feeds, freqs=freqs),
                task_name=f"{task_name}-together", verbose=verbose)
-    return collect_together(ports, freqs, data)
+    out = collect_together(ports, freqs, data)
+    note = truncation_note(out.truncation, out.decayed) if verbose else None
+    if note:
+        print(f"[openem] ports {', '.join(out.driven)}: {note}")
+    return out

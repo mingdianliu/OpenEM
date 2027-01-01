@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import pathlib
 import zipfile
+from dataclasses import replace
 
 import numpy as np
 
@@ -45,11 +46,11 @@ from openem.model import (
 #: conductivity and several frequencies of it, the poles beside a full tensor medium, and
 #: nonlinear media (Nonlinearity), the time of a plane wave with a fixed angle (Tilt) and the
 #: incident wave of a TFSF box as a column of cells (ColumnWave); from 15 on, whether lumped
-#: elements hold energy.
-#: Reading accepts 1..15, writing is always the newest version. The bloch_k of an old npz
+#: elements hold energy; from 16 on, the second order of nonlinear media.
+#: Reading accepts 1..16, writing is always the newest version. The bloch_k of an old npz
 #: reads as all zeros: those could only ever be k=0 scenes (k≠0 already failed closed on the
 #: extraction side in v8 and earlier).
-FORMAT_VERSION = 15
+FORMAT_VERSION = 16
 
 _PML_FIELDS = ("a_E", "b_E", "inv_kappa_E", "a_H", "b_H", "inv_kappa_H")
 _DMIX_FIELDS = ("comp", "cell", "p_ofs", "pa", "pb", "q_ofs", "qa", "qb",
@@ -506,6 +507,8 @@ def _load_media(z) -> dict:
     if "nonlinear_comp" in z:
         nonlinear = Nonlinearity(**{f: z[f"nonlinear_{f}"] for f in _NONLINEAR_FIELDS[:-1]},
                                  scale=float(z["nonlinear_scale"]))
+        if nonlinear.table.shape[1] == 9:                   # before version 16: without a second order
+            nonlinear = replace(nonlinear, table=np.pad(nonlinear.table, ((0, 0), (0, 1))))
     return {"dispersion": dispersion, "dispersion_mix": dispersion_mix,
             "modulation": modulation, "tensor": tensor, "nonlinear": nonlinear}
 

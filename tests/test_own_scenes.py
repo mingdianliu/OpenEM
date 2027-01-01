@@ -308,7 +308,6 @@ def far_fields(lib):
         lib.FieldProjectionKSpaceMonitor(name="c", ux=[0], uy=[0], proj_axis=2, center=(0, 0, 0.6),
                                          size=(1, 1, 0), freqs=[F0]),
         lib.DirectivityMonitor(name="d", **angles, **box),
-        lib.FluxMonitor(name="e", exclude_surfaces=("x-", "x+"), **box),
         lib.FieldMonitor(name="f", interval_space=(2, 3, 1), **box)])
 
 
@@ -390,3 +389,28 @@ def test_both_libraries_give_the_same_scene(make, monkeypatch, request):
         if np.nanmax(np.abs(ours[path] - theirs[path])) <= 1e-12 * max(group):
             del far[path]
     assert not far, far
+
+
+def test_a_closed_box_of_ours_lies_on_the_lines_of_the_grid():
+    """What a box takes up is a small difference: its faces stand where the grid has the field. A box
+    of Tidy3D's stays where it is."""
+    def faces(lib, size):
+        sim = _simulation(lib, monitors=[lib.FluxMonitor(
+            name="e", center=(0, 0, 0), size=size, freqs=[F0], exclude_surfaces=("x-",))])
+        sc = scene.from_simulation(sim)
+        return sc, sc.flux_monitors
+
+    asked = np.array([1.03, 0.94, 1.11])
+    sc, ours = faces(em, tuple(asked))
+    lines = [axis.edges * 1e6 for axis in sc.grid.axes]
+    assert [(m.axis, m.normal_dir) for m in ours] == [(0, 1), (1, -1), (1, 1), (2, -1), (2, 1)]
+    for m in ours:
+        assert m.in_place
+        for d, (low, high) in zip([d for d in range(3) if d != m.axis], m.t_bounds):
+            for end, wanted in ((low * 1e6, -asked[d] / 2), (high * 1e6, asked[d] / 2)):
+                assert np.abs(lines[d] - end).min() < 1e-9 and abs(end - wanted) <= 0.0251
+    theirs = faces(td, tuple(asked))[1]
+    assert not any(m.in_place for m in theirs)
+    assert np.allclose([m.t_bounds[1][1] * 2e6 for m in theirs], asked[[2, 2, 2, 1, 1]])
+    with pytest.raises(ValueError, match="thinner than a cell along y"):
+        faces(em, (1.0, 0.01, 1.0))

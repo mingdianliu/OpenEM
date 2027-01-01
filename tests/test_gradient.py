@@ -547,6 +547,8 @@ def test_the_read_outs_run_backwards():
     record, monitors = farfield.box("far", [F0], (-0.5, -0.4, 0), (0, 0.4, 0.7), origin=(0, 0, 0),
                                     walls=walls)
     assert len(monitors) == 4
+    around = em.Simulation(size=(2, 2, 2), run_time=1e-13, medium=em.Medium(permittivity=2.25),
+                           grid_spec=em.GridSpec.uniform(0.1))
 
     def fields():
         out = []
@@ -557,7 +559,7 @@ def test_the_read_outs_run_backwards():
             out.append(em.FieldData(monitor=m, **{name: em.ScalarFieldDataArray(
                 rng.normal(size=shape) + 1j * rng.normal(size=shape), coords=dict(zip("xyzf", (*at, [F0]))))
                 for name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")}))
-        return em.SimulationData(simulation=None, data=tuple(out))
+        return em.SimulationData(simulation=around, data=tuple(out))
 
     base, change = fields(), fields()
 

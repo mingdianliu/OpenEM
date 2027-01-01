@@ -220,6 +220,29 @@ def test_two_ports_driven_together():
     np.testing.assert_allclose(alone.active_reflection("b"), one.s[:, 1, 1], atol=1e-12)
 
 
+def test_feeds_with_an_amplitude_and_a_phase():
+    """Two ports fed in one run with different voltages and phases: what comes back at each is the
+    sum of the columns of the S-matrix with those weights, whatever the library of the simulation."""
+    d, band = 40 * DL, FREQS[:5]                       # 20 to 40 GHz: a phase needs less than 1 to 2.5
+    p1, p2 = _across("a", -d / 2, 50.0), _across("b", d / 2, 120.0)
+    sim = _line(run_time=3.0e-9)
+    one = rf.solve(sim, [p1, p2], band, verbose=False)
+    feeds = {"a": 2.0, "b": 0.6 * np.exp(0.7j)}
+    both = rf.solve_together(sim, [p1, p2], band, feeds=feeds, verbose=False)
+    weight = np.array([1.0, feeds["b"] / feeds["a"]])
+    err_source = np.max(np.abs(both.source - weight[:, None]))
+    a = weight / (2.0 * np.sqrt([50.0, 120.0]))
+    err = np.max(np.abs(both.reflection.T - np.einsum("fij,j->fi", one.s, a) / a))
+    _report("feeds", err_reflection=err, err_source=err_source, tail=both.tail)
+    assert err_source < 3e-3, f"the feed of the second port is off by {err_source:.2e}"
+    assert err < 3e-3, f"active reflection off the sum of the S-matrix columns by {err:.2e}"
+    for name in ("a", "b"):
+        np.testing.assert_allclose(both.s_param(name, name), both.active_reflection(name), rtol=1e-9)
+    assert both.truncation < 1e-3
+    with pytest.raises(ValueError, match="so wide a band"):
+        rf.solve_together(sim, [p1, p2], FREQS, feeds=feeds, verbose=False)
+
+
 def test_a_record_too_long_to_store_is_sampled(monkeypatch):
     """A run whose port voltages cannot be stored at every step records them every few steps and
     gives the same S-matrix. Here the store is made small instead of the run long: the band is

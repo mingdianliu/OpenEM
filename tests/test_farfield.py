@@ -88,6 +88,23 @@ def test_a_dipole_off_centre_in_a_box_gives_its_own_far_field(moment):
     assert np.max(np.abs(got[1] - want[1])) < 4e-3 * scale
 
 
+def test_a_dipole_in_a_medium_gives_the_far_field_in_it():
+    """In a medium of index n a dipole has the field of one n^2 times weaker at n times the frequency, with
+    n times the magnetic field: far away it sends out n times what it does in a vacuum."""
+    n, moment = 1.5, (0, 0, 1e-12)
+    alone = tuple(x / n ** 2 for x in moment)
+    half = 0.4 * WAVELENGTH
+    faces = [{**f, "index": n, "h": {q: n * x for q, x in f["h"].items()}}
+             for f in box_faces((-half,) * 3, (half,) * 3, [((0, 0, 0), alone)], WAVELENGTH / 40)]
+    pat = farfield.pattern(faces, FREQ / n, step_deg=15.0)
+    want = far_of_dipole(*farfield.angles(15.0), (0, 0, 0), alone)
+    assert np.max(np.abs(pat.e_theta - want[0])) < 4e-3 * np.max(np.abs(want[0]))
+    current_moment = 2 * np.pi * FREQ / n * moment[2]
+    pat = farfield.pattern(faces, FREQ / n, step_deg=3.0)
+    assert pat.radiated_power == pytest.approx(
+        n * farfield.ETA0 * (K / n) ** 2 * current_moment ** 2 / (12 * np.pi), rel=5e-3)
+
+
 def test_directivity_and_power_of_a_short_dipole():
     moment = (0, 0, 1e-12)
     half = 0.4 * WAVELENGTH

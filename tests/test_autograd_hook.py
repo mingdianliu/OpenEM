@@ -139,6 +139,23 @@ def test_run_plain_batch_and_list_still_local(monkeypatch):
     assert routed["called"] is False
 
 
+def test_a_path_gets_the_file(monkeypatch, tmp_path):
+    """``web.run(sim, path=...)`` and ``Job.run(path=...)``: notebooks read the file back later."""
+    class Data:
+        def to_file(self, path):
+            open(path, "w").write("data")
+
+    monkeypatch.setattr(H, "_solve", lambda s, tag, **kw: [Data()] if isinstance(s, list) else Data())
+    sim = _traced_sim(1.0)
+    job = types.SimpleNamespace(simulation=sim, task_name="t")
+    assert isinstance(H._run_plain(simulation=sim, path=str(tmp_path / "new" / "a.hdf5")), Data)
+    assert isinstance(H._job_run(job, path=str(tmp_path / "b.hdf5")), Data)
+    assert (tmp_path / "new" / "a.hdf5").read_text() == (tmp_path / "b.hdf5").read_text() == "data"
+    assert isinstance(H._run_plain(sim, "t"), Data) and isinstance(H._job_run(job), Data)
+    assert len(H._run_plain([sim], "t", path=str(tmp_path / "c.hdf5"))) == 1    # a list has no file
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["b.hdf5", "new"]
+
+
 def test_openem_run_entry_routes_traced_sim(monkeypatch):
     """Once port_cat has rewritten the notebook's ``web.run`` into ``openem_run``, a traced sim must
     be handed from this entry back to ``autograd_hook._run_plain`` (and on to tidy3d's own autograd

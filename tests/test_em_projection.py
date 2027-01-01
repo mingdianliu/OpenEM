@@ -6,6 +6,7 @@ projector."""
 
 import numpy as np
 import pytest
+from scipy import special
 
 pytest.importorskip("xarray")
 
@@ -209,6 +210,42 @@ def test_cylindrical_waves():
                 for result, off in zip(out, (0.003, 0.05)):
                     got = getattr(result, field + name).values.reshape(th.shape)
                     assert np.abs(got - ref).max() < off * size, (far, field, name)
+
+
+def scattered(points, radius=0.3) -> tuple:
+    """E and H that a conducting cylinder along z sends back of a wave of 1 V/um towards +x with its electric
+    field along z."""
+    n = np.arange(-20, 21)
+    x, y = points[..., 0, None], points[..., 1, None]
+    r, turn = np.hypot(x, y), np.exp(1j * n * np.arctan2(y, x))
+    part = -(1j ** n) * special.jv(n, K * radius) / special.hankel1(n, K * radius) * turn
+    ez = np.sum(part * special.hankel1(n, K * r), axis=-1)
+    # i k eta H = curl E
+    around = -np.sum(part * K * special.h1vp(n, K * r), axis=-1) / (1j * K * ETA)
+    out = np.sum(1j * n * part * special.hankel1(n, K * r), axis=-1) / (1j * K * ETA * r[..., 0])
+    c, s, none = (x / r)[..., 0], (y / r)[..., 0], 0 * ez
+    return np.stack([none, none, ez], -1), np.stack([out * c - around * s, out * s + around * c, none], -1)
+
+
+def test_the_scattering_width_of_a_cylinder():
+    """In a simulation without a size along z the radar cross section is a width, ``2 pi r |Es|^2 / |Ei|^2``,
+    and the directivity the power per angle over its mean; both against the series of the cylinder."""
+    phi, n, a = np.linspace(0, 2 * np.pi, 73), np.arange(-20, 21), K * 0.3
+    flat = simulation(em).updated_copy(size=(2, 2, 0))
+    box = {**BOX, "size": (1, 1.2, em.inf)}
+    near, far = (projected(em, em.DirectivityMonitor(theta=[np.pi / 2], phi=phi, proj_distance=d, **box),
+                           flat, scattered) for d in (1e4, 4e4))
+    part = special.jv(n, a) / special.hankel1(n, a)
+    want = 4 / K * np.abs(np.exp(1j * np.multiply.outer(phi, n)) @ part) ** 2
+    lit = 1 / (2 * ETA)                                                    # W/um^2
+    for data in (near, far):                                               # a width does not fall with r
+        got = data.radar_cross_section.values[0, 0, :, 0] / lit
+        np.testing.assert_allclose(got, want, rtol=0.01)
+        np.testing.assert_allclose(data.directivity.values[0, 0, :, 0], want / want[:-1].mean(), rtol=0.01)
+    assert near.flux.item() == pytest.approx(want[:-1].mean() * lit, rel=0.01)
+    np.testing.assert_allclose(near.renormalize_fields(4e4).Etheta.values, far.Etheta.values, rtol=1e-6)
+    with pytest.raises(NotImplementedError, match="FluxMonitor"):
+        near.flux_from_projected_fields()
 
 
 def test_the_client_projects_the_same():

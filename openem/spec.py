@@ -36,6 +36,7 @@ listed first (:func:`placing_order`).
 
 from __future__ import annotations
 
+import cmath
 import copy
 import itertools
 import json
@@ -104,6 +105,13 @@ elements     lumped resistors, inductors and capacitors, flat rectangles between
              in "series" (the default) or "parallel".
 drive        the ports to excite, one run each: a name, a list of names or "all". Default: the
              first port. Driving all ports gives the full S-matrix.
+             {"together": [{"port": "x"}, {"port": "y", "amplitude": 1, "phase": -90}]} drives
+             several lumped ports in one run, as the elements of an array or the two feeds of a
+             circularly polarized antenna are: "amplitude" (1) is that of the voltage of the source
+             against the others, "phase" (0) its lead in degrees at every frequency (in a band of
+             up to about 1 to 2.5), and "delay" (0) a time in seconds by which it starts later,
+             which steers the beam of an array at all frequencies at once. What comes back at a
+             port is then its active reflection.
 sources      instead of ports, for scattering and optics:
              {"type": "plane_wave", "axis": "z", "direction": "+", "position": z0,
               "polarization": "x"}
@@ -115,6 +123,14 @@ sources      instead of ports, for scattering and optics:
               of the middle of the band: the cells keep one phase between them at every
               frequency, so the wave is steeper at lower frequencies, and a steep angle needs a
               narrow band (an error names the widest one).
+             {"type": "plane_wave", "axis": "x", "direction": "+", "polarization": "z",
+              "box": "auto"}  the wave that an object in open space scatters: instead of
+              starting at a "position" it fills a box around the objects, and outside the box
+              there is only what they scatter. A far_field monitor then gives the radar
+              cross-section and the scattering and absorption cross-sections. "box": {"center":
+              [x, y, z], "size": [sx, sy, sz]} says where the box lies. The wave runs along its
+              axis ("angle" is not for it), and there is open space ("pml") around the objects;
+              an axis across the wave may be "periodic", for something without an end that way.
              {"type": "dipole", "center": [x, y, z], "polarization": "z"}
 monitors     {"name": "cut", "type": "field", "center": [x, y, z], "size": [sx, 0, sz],
               "frequencies": [f1, f2]}  the field on a plane (one size 0) or in a box, at
@@ -205,6 +221,8 @@ FOIL_WIDTH = 0.05
 FOIL_CELLS = 2
 
 
+#: The power that a plane wave in a box carries through a square metre, in the results of a run.
+WAVE_INTENSITY = 1e12
 FAR_FIELD_FREQUENCIES = 8      # most frequencies of one far_field monitor
 #: The largest angle of a plane wave from its axis, in degrees, at the middle of the band.
 ANGLE_MAX = 80.0
@@ -244,6 +262,17 @@ def _keys(d, path: str, allowed, required=()) -> dict:
     if missing:
         raise SpecError(f"{path} lacks the entries {missing}")
     return d
+
+
+def _box_entry(v, path: str):
+    """The box of a plane wave: "auto", or its center and size."""
+    if v == "auto":
+        return v
+    _keys(v, path, ("center", "size"), ("center", "size"))
+    size = _vec(v["size"], f"{path}.size")
+    if not all(x > 0 for x in size):
+        raise SpecError(f"{path}.size: every size must be greater than 0")
+    return {"center": _vec(v["center"], f"{path}.center"), "size": size}
 
 
 def _num(v, path: str, low=None, above=None) -> float:
@@ -502,6 +531,11 @@ def _periodic_parts(out: dict, phase: dict) -> None:
 
     waves = [(i, s) for i, s in enumerate(out["sources"]) if s["type"] == "plane_wave"]
     for i, s in waves:
+        for a in "xyz" if "box" in s else "":
+            if bnd[a] != ["pml", "pml"] and (a == s["axis"] or bnd[a][0] != "periodic"):
+                raise SpecError(
+                    f'sources[{i}]: a plane wave in a box needs open space around it: "pml" boundaries '
+                    f'along its axis, and "pml" or "periodic" ones across it; boundaries.{a} is {bnd[a]}')
         if "angle" not in s:
             continue
         open_axes = [a for a in across(s["axis"]) if bnd[a][0] != "periodic"]
@@ -605,12 +639,7 @@ def normalize(spec: dict) -> dict:
     pnames = [p["name"] for p in out["ports"]]
     if len(set(pnames)) != len(pnames):
         raise SpecError(f"port names must be unique, got {pnames}")
-    drive = spec.get("drive", pnames[:1])
-    drive = pnames if drive == "all" else ([drive] if isinstance(drive, str) else list(drive))
-    for name in drive:
-        if name not in pnames:
-            raise SpecError(f"drive names the port {name!r}, which is not among {pnames}")
-    out["drive"] = drive
+    out["drive"] = _drive(spec.get("drive", pnames[:1]), out["ports"])
 
     elements = [_element(e, f"elements[{i}]", i)
                 for i, e in enumerate(spec.get("elements", []) or [])]
@@ -625,12 +654,17 @@ def normalize(spec: dict) -> dict:
         kind = _choice(s.get("type") if isinstance(s, dict) else None, f"{path}.type",
                        ("plane_wave", "dipole"))
         if kind == "plane_wave":
-            _keys(s, path, ("type", "axis", "direction", "position", "polarization", "angle",
+            _keys(s, path, ("type", "axis", "direction", "position", "box", "polarization", "angle",
                             "towards"),
-                  ("axis", "position", "polarization"))
+                  ("axis", "polarization"))
+            if ("position" in s) == ("box" in s):
+                raise SpecError(f'{path}: a plane wave takes either "position", the plane that a wave '
+                                'across the whole domain starts from, or "box" ("auto" or {center, '
+                                "size}), which holds the wave around an object that scatters it")
             src = {"type": kind, "axis": _choice(s["axis"], f"{path}.axis", "xyz"),
                    "direction": _choice(s.get("direction", "+"), f"{path}.direction", "+-"),
-                   "position": _num(s["position"], f"{path}.position"),
+                   **({"position": _num(s["position"], f"{path}.position")} if "position" in s else
+                      {"box": _box_entry(s["box"], f"{path}.box")}),
                    "polarization": _choice(s["polarization"], f"{path}.polarization", "xyz")}
             if src["polarization"] == src["axis"]:
                 raise SpecError(f"{path}: the polarization of a plane wave is across its axis")
@@ -641,6 +675,9 @@ def normalize(spec: dict) -> dict:
             if "towards" in s and _choice(s["towards"], f"{path}.towards", "xyz") == src["axis"]:
                 raise SpecError(f"{path}.towards: a plane wave is tilted towards one of the two "
                                 "axes across its own")
+            if angle != 0.0 and "box" in s:
+                raise SpecError(f"{path}: a plane wave in a box runs along its axis. For another angle "
+                                "turn the objects instead of the wave")
             if angle != 0.0:               # a wave head on is written as it always was
                 if "towards" not in s:
                     raise SpecError(f'{path}: a plane wave at an angle needs "towards", the axis '
@@ -651,6 +688,9 @@ def normalize(spec: dict) -> dict:
             src = {"type": kind, "center": _vec(s["center"], f"{path}.center"),
                    "polarization": _choice(s["polarization"], f"{path}.polarization", "xyz")}
         out["sources"].append(src)
+    if any("box" in s for s in out["sources"]) and len(out["sources"]) > 1:
+        raise SpecError("sources: a plane wave in a box has to be the only source, because the "
+                        "cross-sections are those of the objects in this wave alone")
     if out["ports"] and out["sources"]:
         raise SpecError("a simulation is driven either through ports or by sources, not both")
     if not out["ports"] and not out["sources"]:
@@ -796,13 +836,17 @@ class Built:
             sources when the description has any. Ports are not attached yet;
             :func:`openem.rf.solve` does it.
         ports: The :class:`openem.rf.LumpedPort` and :class:`openem.rf.WavePort` objects, in um.
-        drive: Names of the ports to drive, one run each.
+        drive: Names of the ports to drive, one run each, or all in one run with ``feeds``.
+        feeds: Where the ports are driven together, ``{"feeds": ..., "delays": ...}`` as
+            :func:`openem.rf.solve_together` takes them; otherwise empty.
         freqs: Frequencies in Hz.
         scale: Micrometres per unit of length of the description.
         notes: What the builder decided on its own, in plain sentences.
         warnings: What looks wrong although it can be built, in plain sentences.
         far_fields: One record per ``far_field`` monitor: the box whose faces record the field
-            and the conducting walls that are replaced by images (see :func:`far_field_box`).
+            and the conducting walls that are replaced by images (see :func:`far_field_box`). With a
+            plane wave in a box also ``wave``: its ``axis``, ``direction`` and intensity ``w_per_m2``, and
+            ``taken``, the name of the flux monitor around the objects.
     """
 
     spec: dict
@@ -814,6 +858,7 @@ class Built:
     notes: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     far_fields: list = field(default_factory=list)
+    feeds: dict = field(default_factory=dict)
 
 
 def bounds(o: dict) -> tuple[np.ndarray, np.ndarray]:
@@ -1181,6 +1226,65 @@ def _feeds(spec: dict, boxes: list, d_lo, d_hi) -> dict:
         inside = max((sign * b[side][d] for b in boxes if sign * (b[side][d] - end) < 0), default=-math.inf)
         found[d, side] = (sign * (planes if inside <= planes else 0.5 * (inside + sign * end)), ports)
     return found
+
+
+def _incident_box(wave: dict, spec: dict, boxes: list, d_lo, d_hi) -> tuple:
+    """Where the plane wave ``wave`` of a scatterer lies: the corners of its box (infinite along a
+    periodic axis) and those of what the box has to hold.
+
+    ``boxes`` are the corners of the objects. One that reaches through the whole domain on the open axes
+    across the wave, such as the substrate under a particle, is a layer that the wave passes as well:
+    the box cuts it at the sides, and only its faces across the wave have to lie in the box. Around the rest
+    the box keeps a third of the room there is up to the absorber ("auto").
+    """
+    w = "xyz".index(wave["axis"])
+    endless = np.array([spec["boundaries"][a][0] == "periodic" for a in "xyz"])
+    open_across = [d for d in range(3) if d != w and not endless[d]]
+    layers = [all(lo[d] <= d_lo[d] and hi[d] >= d_hi[d] for d in open_across) for lo, hi in boxes]
+    bodies = [b for b, layer in zip(boxes, layers) if not layer] or boxes
+    low, high = np.min([b[0] for b in bodies], axis=0), np.max([b[1] for b in bodies], axis=0)
+    faces = [x for lo, hi in boxes for x in (lo[w], hi[w]) if d_lo[w] < x < d_hi[w]]
+    low[w], high[w] = min([low[w], *faces]), max([high[w], *faces])
+    unit = spec["unit"]
+    for d, a in enumerate("xyz"):
+        if not endless[d] and not d_lo[d] < low[d] <= high[d] < d_hi[d]:
+            raise SpecError(
+                f"sources[0].box: the objects reach from {low[d]:g} to {high[d]:g} {unit} along {a}, and the "
+                f"domain from {d_lo[d]:g} to {d_hi[d]:g}. A plane wave in a box needs air on every side of "
+                "what scatters it; a layer that the wave passes has to go through the whole domain on the "
+                "axes across the wave")
+    if wave["box"] == "auto":
+        box_lo, box_hi = low - (low - d_lo) / 3, high + (d_hi - high) / 3
+    else:
+        c, s = np.array(wave["box"]["center"]), np.array(wave["box"]["size"])
+        box_lo, box_hi = c - s / 2, c + s / 2
+        for d, a in enumerate("xyz"):
+            if not endless[d] and not d_lo[d] < box_lo[d] < low[d] <= high[d] < box_hi[d] < d_hi[d]:
+                raise SpecError(
+                    f"sources[0].box goes from {box_lo[d]:g} to {box_hi[d]:g} {unit} along {a}. It has to "
+                    f"hold the objects, which reach from {low[d]:g} to {high[d]:g}, and to lie in the "
+                    f"domain, from {d_lo[d]:g} to {d_hi[d]:g}, with room on both sides of its faces")
+    box_lo, box_hi = np.where(endless, -np.inf, box_lo), np.where(endless, np.inf, box_hi)
+    return box_lo, box_hi, low, high
+
+
+def _check_incident_box(held: tuple, lines: list, k: float) -> None:
+    """Raise where the grid ``lines`` (um) leave too few cells beside a face of the box of a plane wave: one
+    to keep the objects off it, and three more for the faces that record the far field."""
+    box_lo, box_hi, low, high = (np.asarray(x) * k for x in held)
+    for d, a in enumerate("xyz"):
+        for face, body, end in ((box_lo[d], low[d], lines[d][0]),
+                                (box_hi[d], high[d], lines[d][-1])):
+            if not np.isfinite(face):
+                continue
+            at = lines[d][np.argmin(np.abs(lines[d] - face))]           # where the solver puts the face
+            inside = np.count_nonzero((lines[d] > min(at, body)) & (lines[d] < max(at, body)))
+            outside = np.count_nonzero((lines[d] > min(at, end)) & (lines[d] < max(at, end)))
+            if inside < 1 or outside < 3 or (at - body) * (face - body) <= 0:
+                raise SpecError(
+                    f"sources[0].box: along {a} the grid has {inside} lines between the objects and the "
+                    f"face of the box at {at / k:g}, and {outside} from there to the absorber; it takes 1 "
+                    "and 3. Give the domain more padding, or the mesh more cells per wavelength")
 
 
 def far_field_box(name: str, freqs, spec: dict, parts_lo, parts_hi, d_lo, d_hi, k: float,
@@ -1714,7 +1818,42 @@ def _loose_ends(sim, flat: list, spec: dict, k: float) -> list:
     return out
 
 
-def _check_ports(sim, ports, drive: str, pulse, k: float, unit: str, freqs=None) -> list:
+def _drive(drive, ports: list) -> list | dict:
+    """The entry ``drive`` of a description: the names of the ports to drive one run each, or
+    ``{"together": [...]}`` with the feed of every port that is driven in one run."""
+    names = [p["name"] for p in ports]
+
+    def known(name, path):
+        if name not in names:
+            raise SpecError(f"{path} names the port {name!r}, which is not among {names}")
+        return name
+
+    if not isinstance(drive, dict):
+        drive = names if drive == "all" else ([drive] if isinstance(drive, str) else list(drive))
+        if names and not drive:
+            raise SpecError("drive names no port")
+        return [known(name, "drive") for name in drive]
+    _keys(drive, "drive", ("together",), ("together",))
+    if not isinstance(drive["together"], (list, tuple)):
+        raise SpecError("drive.together must be a list")
+    feeds = []
+    for i, entry in enumerate(drive["together"]):
+        path = f"drive.together[{i}]"
+        entry = {"port": entry} if isinstance(entry, str) else entry
+        _keys(entry, path, ("port", "amplitude", "phase", "delay"), ("port",))
+        feeds.append({"port": known(entry["port"], path),
+                      "amplitude": _num(entry.get("amplitude", 1.0), f"{path}.amplitude", above=0.0),
+                      "phase": _num(entry.get("phase", 0.0), f"{path}.phase"),
+                      "delay": _num(entry.get("delay", 0.0), f"{path}.delay", low=0.0)})
+    fed = [feed["port"] for feed in feeds]
+    if len(fed) < 2 or len(set(fed)) != len(fed):
+        raise SpecError("drive.together lists two ports or more, each of them once")
+    if any(p.get("type") == "wave" for p in ports):
+        raise SpecError("drive.together needs lumped ports: with wave ports drive one port per run")
+    return {"together": feeds}
+
+
+def _check_ports(sim, ports, drive, pulse, k: float, unit: str, freqs=None, feeds=None) -> list:
     """Refuse here what a run would refuse about the ports on this grid, while the description
     can still be changed: a port on an outer face of the domain, or one the grid cannot hold.
     Returns what there is to say about wave ports."""
@@ -1738,7 +1877,7 @@ def _check_ports(sim, ports, drive: str, pulse, k: float, unit: str, freqs=None)
         grid = boundaries.build_grid(sim)
         for p in lumped:
             ports_core.locate(grid, p)
-        rf.attach(sim, ports, drive=drive, source_time=pulse, freqs=freqs)
+        rf.attach(sim, ports, drive=drive, source_time=pulse, freqs=freqs, **(feeds or {}))
         return [_mode_note(sim, p, freqs, p.name) for p in guides]
     except Exception as exc:
         words = " ".join(str(exc).split())[:600]
@@ -1930,10 +2069,14 @@ def build(spec: dict) -> Built:
         center, size = np.array(dom["center"]), np.array(dom["size"])
     else:
         if dom["padding"] == "auto":
-            quarter = 0.25 * C0 / f0 / (k * 1e-6)
-            pad = np.full((3, 2), quarter)
-            notes.append(f"domain: a quarter of a wavelength at the middle of the band "
-                         f"({quarter:.4g} {spec['unit']}) of air on every side of the objects")
+            # around a scatterer there is the box with its wave and another one for the far field
+            held = any("box" in s for s in spec["sources"])
+            pad = np.full((3, 2), (0.5 if held else 0.25) * C0 / f0 / (k * 1e-6))
+            notes.append(f"domain: {'half' if held else 'a quarter of'} a wavelength at the middle of "
+                         f"the band ({pad[0, 0]:.4g} {spec['unit']}) of air on every side of the objects")
+            for d, a in enumerate("xyz"):          # the period of something without an end
+                if held and spec["boundaries"][a][0] == "periodic":
+                    pad[d] = 0.0
         else:
             pad = np.array(dom["padding"], dtype=float)
         # a conducting wall sits on the objects themselves (a ground plane), not at a distance
@@ -1982,8 +2125,16 @@ def build(spec: dict) -> Built:
     if tilted is not None:
         pulse = _tilted_pulse(tilted, f_lo, f_hi, f0, spec, notes)
     sources = []
+    held = None                      # the corners of the box that holds a plane wave, and of what is in it
     for s in spec["sources"]:
-        if s["type"] == "plane_wave":
+        if "box" in s:
+            held = _incident_box(s, spec, others, d_lo, d_hi)
+            frame = em.Box.from_bounds(*(tuple(x * k) for x in held[:2]))
+            first = [a for a in "xyz" if a != s["axis"]][0]
+            sources.append(em.TFSF(center=frame.center, size=frame.size, source_time=pulse,
+                                   injection_axis="xyz".index(s["axis"]), direction=s["direction"],
+                                   pol_angle=0.0 if s["polarization"] == first else np.pi / 2))
+        elif s["type"] == "plane_wave":
             w = "xyz".index(s["axis"])
             pos = center * k
             pos[w] = s["position"] * k
@@ -2059,11 +2210,25 @@ def build(spec: dict) -> Built:
         else:
             mf = freqs if m["type"] in ("flux", "diffraction") else np.array([f0])
         if m["type"] == "far_field":
+            if abs(np.sqrt(complex(background.eps_model(f0))).imag) > 0:
+                raise SpecError(f"monitor {m['name']!r}: there is no far field in a background that "
+                                "absorbs, since what arrives far away depends on the distance")
             feeds = _feeds(spec, others, d_lo, d_hi)
             for (d, side), (at, _) in feeds.items():
                 (parts_lo, parts_hi)[side][d] = at
+            if held is not None:
+                # around the box of the wave; a layer that leaves the domain still does so
+                parts_lo, parts_hi = np.minimum(parts_lo, held[0]), np.maximum(parts_hi, held[1])
             record, faces = far_field_box(m["name"], np.sort(mf), spec, parts_lo, parts_hi,
                                           d_lo, d_hi, k, feeds=feeds)
+            if held is not None:
+                # what the objects take out of the wave goes in through a surface between them and the box
+                wave = spec["sources"][0]
+                record["wave"] = {"axis": wave["axis"], "direction": wave["direction"],
+                                  "w_per_m2": WAVE_INTENSITY, "taken": f"{m['name']}__taken"}
+                frame = em.Box.from_bounds(*(tuple(0.5 * (a + b) * k) for a, b in zip(held[:2], held[2:])))
+                faces = [*faces, em.FluxMonitor(center=frame.center, size=frame.size, freqs=record["freqs"],
+                                                name=record["wave"]["taken"])]
             far_fields.append(record)
             monitors += faces
             continue
@@ -2148,12 +2313,22 @@ def build(spec: dict) -> Built:
                                 edge_correction=msh["edge_correction"], gap_cells=gap_cells)
     except mesh.MeshError as exc:
         raise SpecError(f"mesh: {exc}") from exc
+    if held is not None:
+        _check_incident_box(held, meshing.domain_lines(sim), k)
     warnings += _loose_ends(sim, flat, spec, k)
     if elements:
         sim = sim.updated_copy(lumped_elements=elements)
     warnings += _mesh_advice(spec, [np.asarray(sim.grid.boundaries.to_dict[a]) for a in "xyz"], k,
                              gaps, crowded, sim.bounds)
+    drive, feeds = spec["drive"], {}
+    if isinstance(drive, dict):
+        together = drive["together"]
+        drive = [feed["port"] for feed in together]
+        feeds = {"feeds": {feed["port"]: feed["amplitude"] * cmath.exp(1j * math.radians(feed["phase"]))
+                           for feed in together},
+                 "delays": {feed["port"]: feed["delay"] for feed in together}}
     if ports:
-        notes += _check_ports(sim, ports, spec["drive"][0], pulse, k, spec["unit"], freqs)
-    return Built(spec=given, sim=sim, ports=ports, drive=list(spec["drive"]), freqs=freqs,
+        notes += _check_ports(sim, ports, drive if feeds else drive[0], pulse, k, spec["unit"], freqs,
+                              feeds)
+    return Built(spec=given, sim=sim, ports=ports, drive=drive, feeds=feeds, freqs=freqs,
                  scale=k, notes=notes, warnings=warnings, far_fields=far_fields)

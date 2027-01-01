@@ -79,7 +79,8 @@ def transform(faces: list, freq: float, theta: np.ndarray, phi: np.ndarray,
             ``u`` and ``v`` (coordinates of the samples along the two in-plane axes, in cyclic
             order after the normal), ``bounds`` (``((u_low, u_high), (v_low, v_high))``: the
             extent of the face), and ``e`` and ``h``: the tangential fields as
-            ``{"u": array, "v": array}`` of shape ``(len(u), len(v))``, in V/m and A/m.
+            ``{"u": array, "v": array}`` of shape ``(len(u), len(v))``, in V/m and A/m. ``index`` is
+            the refractive index of the medium around; without it that is a vacuum.
         freq: Frequency in Hz.
         theta, phi: Directions, in radians; the result is on their outer grid.
         origin: The point the phase of the far field refers to.
@@ -90,8 +91,15 @@ def transform(faces: list, freq: float, theta: np.ndarray, phi: np.ndarray,
     """
     th, ph = np.meshgrid(np.asarray(theta, dtype=float), np.asarray(phi, dtype=float),
                          indexing="ij")
-    e_theta, e_phi = far_field(faces, 2.0 * np.pi * freq / C0, ETA0, th.ravel(), ph.ravel(), origin)
+    index = index_around(faces)
+    e_theta, e_phi = far_field(faces, 2.0 * np.pi * freq * index / C0, ETA0 / index, th.ravel(),
+                               ph.ravel(), origin)
     return e_theta.reshape(th.shape), e_phi.reshape(th.shape)
+
+
+def index_around(faces: list) -> float:
+    """The refractive index of the medium around the box with these faces."""
+    return float(faces[0].get("index", 1.0))
 
 
 def far_field(faces: list, k, eta, theta: np.ndarray, phi: np.ndarray, origin=(0.0, 0.0, 0.0)
@@ -320,15 +328,15 @@ class Pattern:
     Attributes:
         theta, phi: The directions, in radians.
         e_theta, e_phi: The far electric field times the distance, in volts.
-        intensity: Radiation intensity in watts per steradian, ``(|E_theta|^2 + |E_phi|^2) /
+        intensity: Radiation intensity in watts per steradian, ``index (|E_theta|^2 + |E_phi|^2) /
             (2 eta0)``.
         radiated_power: Its integral over all directions, in watts.
     """
 
-    def __init__(self, theta, phi, e_theta, e_phi, walls=()) -> None:
+    def __init__(self, theta, phi, e_theta, e_phi, walls=(), index: float = 1.0) -> None:
         self.theta, self.phi = np.asarray(theta), np.asarray(phi)
         self.e_theta, self.e_phi = np.asarray(e_theta), np.asarray(e_phi)
-        self.intensity = (np.abs(self.e_theta) ** 2 + np.abs(self.e_phi) ** 2) / (2.0 * ETA0)
+        self.intensity = index * (np.abs(self.e_theta) ** 2 + np.abs(self.e_phi) ** 2) / (2.0 * ETA0)
         self.radiated_power = float(np.sum(self.intensity * self.solid_angles(walls)))
 
     def solid_angles(self, walls=()) -> np.ndarray:
@@ -443,7 +451,7 @@ def pattern(faces: list, freq: float, origin=(0.0, 0.0, 0.0), walls=(), step_deg
     e_theta, e_phi = transform(faces, freq, theta, phi, origin)
     for axis, side, kind in walls:
         e_theta, e_phi = mirror(e_theta, e_phi, axis, side, kind)
-    return Pattern(theta, phi, e_theta, e_phi, walls)
+    return Pattern(theta, phi, e_theta, e_phi, walls, index_around(faces))
 
 
 def cut_field(faces: list, freq: float, phi: float, origin=(0.0, 0.0, 0.0), walls=(),
@@ -474,7 +482,7 @@ def faces_of(data, record: dict) -> list:
     per frequency, in the form :func:`transform` takes.
 
     Args:
-        data: The ``SimulationData`` of the run.
+        data: The ``SimulationData`` of the run. The box lies in the medium of its simulation.
         record: The record of the monitor in ``Built.far_fields`` (see :mod:`openem.spec`). What lies
             in one of its ``guides`` counts as zero: the closed surface goes around such a guide. A face
             that a guide goes through comes in two halves, since its components lie at their own places
@@ -483,6 +491,7 @@ def faces_of(data, record: dict) -> list:
     um = 1e-6
     low, high = (np.asarray(record[key], dtype=float) * um for key in ("low", "high"))
     names = "xyz"
+    around = [_index_of(data.simulation.medium, f) for f in record["freqs"]]
     loaded = []
     for axis, sign, monitor in record["faces"]:
         fd = data[monitor]
@@ -513,9 +522,18 @@ def faces_of(data, record: dict) -> list:
             "v": np.asarray(first.coords[names[c]].values, dtype=float) * um,
             "bounds": ((low[b], high[b]), (low[c], high[c])),
             "e": (part("E", b), part("E", c)), "h": (part("H", b), part("H", c))})
-    return [[{**face, "e": {"u": face["e"][0][..., n], "v": face["e"][1][..., n]},
+    return [[{**face, "index": around[n], "e": {"u": face["e"][0][..., n], "v": face["e"][1][..., n]},
               "h": {"u": face["h"][0][..., n], "v": face["h"][1][..., n]}} for face in loaded]
             for n in range(len(record["freqs"]))]
+
+
+def _index_of(medium, freq: float) -> float:
+    """The refractive index of a medium that a wave crosses without loss; any other has no far field."""
+    index = complex(np.sqrt(complex(medium.eps_model(freq))))
+    if abs(index.imag) > 1e-9 * index.real:
+        raise NotImplementedError(f"the far field in a medium that absorbs (n = {index:.4g}): what "
+                                  "arrives far away depends on the distance")
+    return index.real
 
 
 def _outside(through: list, u: np.ndarray, v: np.ndarray) -> np.ndarray:
@@ -573,6 +591,40 @@ def summary(pat: Pattern, freq: float, available: float | None = None,
     if available is not None and available > 0:
         out["total_efficiency"] = pat.radiated_power / available
         out["realized_gain_dbi"] = peak["directivity_dbi"] + db(out["total_efficiency"])
+    return out
+
+
+def cross_sections(pat: Pattern, wave: dict, outflow: float | None = None) -> dict:
+    """What an object does with a plane wave that meets it, as areas in square metres.
+
+    Args:
+        pat: The far field of what the object scatters.
+        wave: ``axis`` ("x", "y" or "z") and ``direction`` ("+" or "-") of the wave, and the power
+            ``w_per_m2`` that it carries through a square metre.
+        outflow: The power in watts that the whole field, the wave included, carries out of a closed
+            surface around the object.
+
+    Returns:
+        The scattering cross-section (the power scattered over the intensity of the wave), and the
+        radar cross-section (``4 pi`` times the power scattered per solid angle over the intensity) back
+        to where the wave comes from, straight on, and in its strongest direction, which is given as
+        ``theta`` and ``phi`` in degrees. With ``outflow`` also the absorption and the extinction
+        cross-section.
+    """
+    area = 4.0 * np.pi * pat.intensity / wave["w_per_m2"]
+    d, sign = "xyz".index(wave["axis"]), 1.0 if wave["direction"] == "+" else -1.0
+    theta, phi = np.meshgrid(pat.theta, pat.phi, indexing="ij")
+    along = sign * np.stack([np.sin(theta) * np.cos(phi), np.sin(theta) * np.sin(phi), np.cos(theta)])[d]
+    top = np.unravel_index(int(np.argmax(area)), area.shape)
+    out = {"scattering_m2": pat.radiated_power / wave["w_per_m2"],
+           "radar_back_m2": float(area.flat[np.argmin(along)]),
+           "radar_forward_m2": float(area.flat[np.argmax(along)]),
+           "radar_largest_m2": float(area[top]),
+           "radar_largest_theta_deg": float(np.degrees(pat.theta[top[0]])),
+           "radar_largest_phi_deg": float(np.degrees(pat.phi[top[1]]))}
+    if outflow is not None:
+        out["absorption_m2"] = -float(outflow) / wave["w_per_m2"]
+        out["extinction_m2"] = out["scattering_m2"] + out["absorption_m2"]
     return out
 
 
@@ -644,8 +696,9 @@ def sections(faces: list, guides) -> list:
 
 
 def at_their_places(monitors: list, guides: list) -> list:
-    """The monitors on the faces; those that one of the ``guides`` of a record goes through record every component where the grid
-    has it. On the surface of a conductor the mean with the zero inside would be half the field."""
+    """The monitors on the faces; those that one of the ``guides`` of a record goes through record every
+    component where the grid has it. On the surface of a conductor the mean with the zero inside would
+    be half the field."""
     cut = {g[0] for g in guides}
     return [m.updated_copy(colocate=False) if m.name in cut else m for m in monitors]
 
@@ -685,7 +738,7 @@ def slopes_of_faces(data, record: dict, found: dict, step_deg: float = 3.0) -> d
         pat = pattern(faces, freq, origin, walls, step_deg)
         back = [np.array(found[name][..., n], dtype=np.complex128) if name in found
                 else np.zeros(pat.e_theta.shape, dtype=np.complex128) for name in ("Etheta", "Ephi")]
-        # directivity and radiated power follow from the intensity (|Etheta|^2 + |Ephi|^2) / (2 eta0)
+        # directivity and radiated power follow from the intensity n (|Etheta|^2 + |Ephi|^2) / (2 eta0)
         angle, total = pat.solid_angles(walls), 0.0
         intensity = np.zeros(pat.intensity.shape)
         if "directivity" in found:
@@ -695,8 +748,8 @@ def slopes_of_faces(data, record: dict, found: dict, step_deg: float = 3.0) -> d
         if "radiated_power" in found:
             total += float(np.real(found["radiated_power"][n]))
         intensity += total * angle
-        back[0] += intensity * pat.e_theta / ETA0
-        back[1] += intensity * pat.e_phi / ETA0
+        back[0] += intensity * pat.e_theta * index_around(faces) / ETA0
+        back[1] += intensity * pat.e_phi * index_around(faces) / ETA0
         for axis, side, kind in reversed(walls):
             back = _mirror_back(*back, axis, side, kind)
         spread = _transform_back(faces, freq, theta, phi, origin, back)
@@ -732,14 +785,15 @@ def _mirror_back(e_theta: np.ndarray, e_phi: np.ndarray, axis: int, side: int, k
 def _transform_back(faces: list, freq: float, theta, phi, origin, slopes) -> list:
     """The transpose of :func:`transform`: for each face the slopes of the tangential fields, in
     the names of the global components."""
-    k = 2.0 * np.pi * freq / C0
+    index = index_around(faces)
+    k = 2.0 * np.pi * freq * index / C0
     th, ph = np.meshgrid(theta, phi, indexing="ij")
     st, ct, sp, cp = (x.ravel() for x in (np.sin(th), np.cos(th), np.sin(ph), np.cos(ph)))
     direction = np.stack([st * cp, st * sp, ct])
     along_theta = np.stack([ct * cp, ct * sp, -st])
     along_phi = np.stack([-sp, cp, np.zeros_like(sp)])
     e_theta, e_phi = (np.conj(1j * k / (4.0 * np.pi)) * np.ravel(x) for x in slopes)
-    n_vec = ETA0 * (along_theta * e_theta + along_phi * e_phi)
+    n_vec = ETA0 / index * (along_theta * e_theta + along_phi * e_phi)
     l_vec = along_phi * e_theta - along_theta * e_phi
     out = []
     for face in faces:

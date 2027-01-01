@@ -598,14 +598,19 @@ class Viewer {
         if (Math.abs(src.center[n] - this.pos) <= tol) { g.beginPath(); g.arc(this.X(src.center[a]), this.Y(src.center[b]), 4.5, 0, 2 * Math.PI); g.fill(); }
       } else {
         const d = AX.indexOf(src.axis);
-        across(src.axis, src.position);
+        let start = src.position;
+        if (src.box) {                    // a wave that fills a box only: its outline, the arrow where the wave enters
+          const [lo, hi] = half(src.box.center, src.box.size);
+          start = src.direction === "-" ? hi[d] : lo[d];
+          for (const sh of cutBox(lo, hi, a, b, n, this.pos, tol)) { this.path(g, sh); g.stroke(); }
+        } else across(src.axis, src.position);
         if (d === n) continue;
         // the way the wave travels: an arrow from the middle of its plane, tilted where it arrives at an angle
         const th = (src.angle || 0) * Math.PI / 180, along = (src.direction === "-" ? -1 : 1) * Math.cos(th);
         const tilt = (ax) => (src.towards === AX[ax] ? Math.sin(th) : 0);
         const [du, dv] = d === a ? [along, tilt(b)] : [tilt(a), along];
-        const x0 = d === a ? this.X(src.position) : (this.X(dom[0]) + this.X(dom[1])) / 2;
-        const y0 = d === b ? this.Y(src.position) : (this.Y(dom[2]) + this.Y(dom[3])) / 2;
+        const x0 = d === a ? this.X(start) : (this.X(dom[0]) + this.X(dom[1])) / 2;
+        const y0 = d === b ? this.Y(start) : (this.Y(dom[2]) + this.Y(dom[3])) / 2;
         arrow(x0, y0, du, dv);
       }
     }
@@ -1044,9 +1049,13 @@ let smithCount = 0;
  * project can be laid under it as dashed curves in the same colours (not in the Smith chart).
  */
 let sView = "db", sOther = "";
+/** What a title says about the run a monitor belongs to: the driven port, or that several were. */
+const ofRun = (e) => (e.run ? ` · ${e.run === "together" ? t("c.res.together") : e.run}` : "");
 const otherRuns = new Map();              // results fetched for a comparison, by "project/run"
 function sFigure(res, x, fu) {
-  const colors = ["--s1", "--s2", "--s3", "--s4"], label = (c) => `S(${c.out}, ${c.in})`;
+  const colors = ["--s1", "--s2", "--s3", "--s4"];
+  // of ports that are driven in one run every one has its active reflection
+  const label = (c) => (res.together ? c.in : `S(${c.out}, ${c.in})`);
   const all = res.s.map((c, i) => ({ ...c, color: colors[i % 4], name: label(c) }));
   const back = all.filter((c) => c.out === c.in).map((c) => {
     const mag = c.db.map((v) => 10 ** (v / 20)), rad = c.phase.map((v) => v * Math.PI / 180);
@@ -1099,7 +1108,7 @@ function sFigure(res, x, fu) {
   };
   draw();
   const fig = node("figure", {});
-  const head = node("div", { class: "figure-head" }, node("b", { text: t("c.res.s") }), seg);
+  const head = node("div", { class: "figure-head" }, node("b", { text: t(res.together ? "c.res.active" : "c.res.s") }), seg);
   if (others.length) {
     const pick = node("select", {}, node("option", { value: "", text: t("c.res.compare.none") }),
       ...others.map((r) => node("option", { value: r, text: r })));
@@ -1161,8 +1170,11 @@ function polar(cuts, zero, marks, top) {
   return svg;
 }
 
+/** Metres per unit of length of a description. */
+const METRE = { nm: 1e-9, um: 1e-6, mm: 1e-3, cm: 1e-2, m: 1, mil: 2.54e-5, in: 2.54e-2 };
+
 /** The pattern of one far-field monitor: two polar plots and the numbers of one frequency. */
-function farField(ff) {
+function farField(ff, unit) {
   const fu = freqUnit(Math.max(...ff.summary.map((r) => r.frequency_hz)));
   const pick = node("select", {}, ...ff.summary.map((r, k) => node("option", { value: k, text: `${num(r.frequency_hz / fu.scale, 5)} ${fu.name}` })));
   const body = node("div", {});
@@ -1200,6 +1212,15 @@ function farField(ff) {
       [t("c.res.far.bw"), widths || "-"],
       ...(r.front_to_back_db != null ? [[t("c.res.far.fb"), `${num(r.front_to_back_db, 3)} dB`]] : []),
     ];
+    if (r.cross_sections) {               // a scatterer in a plane wave: areas in place of the numbers of an antenna
+      const c = r.cross_sections, per = METRE[unit] ** 2;
+      const area = (m2) => `${num(m2 / per, 4)} ${unit}²` + (m2 > 0 ? ` (${num(10 * Math.log10(m2), 4)} dBsm)` : "");
+      rows.splice(0, rows.length, [t("c.res.cs.back"), area(c.radar_back_m2)], [t("c.res.cs.forward"), area(c.radar_forward_m2)],
+        [t("c.res.cs.largest", { theta: num(c.radar_largest_theta_deg, 3), phi: num(c.radar_largest_phi_deg, 3) }), area(c.radar_largest_m2)],
+        [t("c.res.cs.scattering"), area(c.scattering_m2)],
+        ...(c.absorption_m2 != null ? [[t("c.res.cs.absorption"), area(c.absorption_m2)], [t("c.res.cs.extinction"), area(c.extinction_m2)]] : []),
+        [t("c.res.far.d"), db(r.directivity_dbi)]);
+    }
     const table = node("div", { class: "tablewrap" }, node("table", {}, node("tbody", {},
       ...rows.map(([a, b]) => node("tr", {}, node("td", { text: a }), node("td", { text: b }))))));
     body.replaceChildren(plots, table);
@@ -1210,7 +1231,7 @@ function farField(ff) {
   pick.addEventListener("change", draw);
   draw();
   const fig = node("figure", {});
-  fig.append(node("b", { text: t("c.res.far", { monitor: ff.monitor }) + (ff.run ? ` · ${ff.run}` : "") }),
+  fig.append(node("b", { text: t("c.res.far", { monitor: ff.monitor }) + ofRun(ff) }),
     node("div", { class: "controls" }, pick), body);
   return fig;
 }
@@ -1250,7 +1271,7 @@ function fieldMap(fd, res) {
   const show = () => map.set(fd, +pick.value, res.objects || [], unit);
   pick.addEventListener("change", show);
   scales(); tell(null); show();
-  const fig = figure(t("c.res.field", { monitor: fd.monitor, axes: fd.axes }) + (fd.run ? ` · ${fd.run}` : ""), node("div", {}, canvas, read));
+  const fig = figure(t("c.res.field", { monitor: fd.monitor, axes: fd.axes }) + ofRun(fd), node("div", {}, canvas, read));
   fig.insertBefore(controls, fig.lastChild);
   return fig;
 }
@@ -1299,15 +1320,15 @@ function renderResults() {
       const pad = 0.15 * (lim[1] - lim[0]);
       const zChart = chart([{ x, y: z.re, color: "--s1", name: t("c.res.re") }, { x, y: z.im, color: "--s2", name: t("c.res.im") }],
         t("c.res.freq", { unit: fu.name }), t("c.res.ohm"), [lim[0] - pad, lim[1] + pad], { x: fu.name, y: "Ω" });
-      plots.append(figure(t("c.res.z", { port: name }), zChart.svg, legend([[t("c.res.re"), "--s1"], [t("c.res.im"), "--s2"]])));
+      plots.append(figure(t(res.together ? "c.res.z.active" : "c.res.z", { port: name }), zChart.svg, legend([[t("c.res.re"), "--s1"], [t("c.res.im"), "--s2"]])));
     }
-    for (const name of res.driven) {
+    for (const name of Object.keys(res.voltage)) {             // one record for each run
       const v = res.voltage[name];
       if (!v.t) { caution(sFig, v); continue; }               // a wave port has no voltage
       const tt = v.t.map((s) => s * 1e9);
       const vChart = chart(v.v.map((row, i) => ({ x: tt, y: row, color: colors[i % 4], name: res.ports[i] ? res.ports[i].name : "" })),
         t("c.res.ns"), t("c.res.volt"), undefined, { x: "ns", y: "V" });
-      const fig = figure(t("c.res.v", { port: name }), vChart.svg, legend(res.ports.map((p, i) => [p.name, colors[i % 4]])));
+      const fig = figure(t(res.together ? "c.res.v.together" : "c.res.v", { port: name }), vChart.svg, legend(res.ports.map((p, i) => [p.name, colors[i % 4]])));
       caution(fig, v);
       plots.append(fig);
     }
@@ -1329,7 +1350,7 @@ function renderResults() {
         node("tbody", {}, ...rows))));
     } else out.append(node("p", { class: "note", text: t("c.res.nodips") }));
   }
-  for (const ff of res.far_fields || []) out.append(farField(ff));
+  for (const ff of res.far_fields || []) out.append(farField(ff, res.unit));
   if (res.incidence) {
     const inc = res.incidence, fu = freqUnit(Math.max(...inc.freq)), last = inc.freq.length - 1;
     const at = (k) => ({ a: num(inc.angle[k], 4), f: num(inc.freq[k] / fu.scale, 5) });
@@ -1343,7 +1364,7 @@ function renderResults() {
     const fu = freqUnit(Math.max(...fl.freq));
     const c = chart([{ x: fl.freq.map((f) => f / fu.scale), y: fl.value, color: "--s1" }], t("c.res.freq", { unit: fu.name }), t("c.res.flux"),
       undefined, { x: fu.name, y: "W" });
-    out.append(figure(`${fl.monitor}${fl.run ? " · " + fl.run : ""}`, c.svg));
+    out.append(figure(fl.monitor + ofRun(fl), c.svg));
   }
   for (const fd of res.fields) out.append(fieldMap(fd, res));
   if (res.files.length) {
@@ -1386,7 +1407,7 @@ function orders(dd) {
       node("td", { text: range(r.angle, 4, "°") }),
       node("td", { text: range(r.power.filter((_, k) => r.angle[k] !== null), 4, "") })))))));
   const lgd = x.length > 1 ? legend(rows.slice(0, 8).map((r, i) => [`(${r.o[0]}, ${r.o[1]})`, colors[i % 4]])) : null;
-  return figure(t("c.res.orders", { monitor: dd.monitor }) + (dd.run ? ` · ${dd.run}` : ""), box, lgd);
+  return figure(t("c.res.orders", { monitor: dd.monitor }) + ofRun(dd), box, lgd);
 }
 
 const isLive = () => !!S.runData && ["queued", "running"].includes(S.runData.status.state);

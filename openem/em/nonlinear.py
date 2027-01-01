@@ -27,6 +27,15 @@ class NonlinearModel(Component):
 
 
 @component
+class SecondOrderSusceptibility(NonlinearModel):
+    """``P = eps0 chi2 E^2``, with ``chi2`` in um/V: what doubles the frequency of a wave. In terms of the
+    coefficient ``d`` it is ``2 d``. The sign of ``chi2`` is that along the positive axes. A crystal that
+    responds along one axis only is an ``AnisotropicMedium`` with this model in one of its three media."""
+
+    chi2: float = entry(finite, 0.0)
+
+
+@component
 class NonlinearSusceptibility(NonlinearModel):
     """``P = eps0 chi3 |E|^2 E``, with ``chi3`` in um^2/V^2."""
 
@@ -66,6 +75,6 @@ class NonlinearSpec(Component):
     """The nonlinear models of a medium. ``num_iters`` is there for compatibility: the solver
     solves the equation of a cell until it holds."""
 
-    models: tuple = entry(several(instance("NonlinearSusceptibility", "KerrNonlinearity",
-                                           "TwoPhotonAbsorption")), ())
+    models: tuple = entry(several(instance("SecondOrderSusceptibility", "NonlinearSusceptibility",
+                                           "KerrNonlinearity", "TwoPhotonAbsorption")), ())
     num_iters: int = entry(integer(1), 5)

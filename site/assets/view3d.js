@@ -456,8 +456,14 @@ export class View3D {
         solid(f0, { color: port, alpha: 1, id, centre: to(src.center) });
         continue;
       }
-      const d = "xyz".indexOf(src.axis), plane = across(d, src.position);
-      lines.loop(plane);
+      const d = "xyz".indexOf(src.axis);
+      let plane;
+      if (src.box) {                      // a wave that fills a box only: its edges, the arrow on the side where it enters
+        const [lo, hi] = [-0.5, 0.5].map((f) => src.box.center.map((x, i) => x + f * src.box.size[i]));
+        boxShape(to(lo), to(hi), new Faces(), lines, tol / this.scale);
+        const a = (d + 1) % 3, b = (d + 2) % 3, start = src.direction === "-" ? hi : lo;
+        plane = [0, 1, 2, 3].map((i) => { const p = [...start]; if (i === 1 || i === 2) p[a] = (start === lo ? hi : lo)[a]; if (i > 1) p[b] = (start === lo ? hi : lo)[b]; return to(p); });
+      } else { plane = across(d, src.position); lines.loop(plane); }
       stroke(l0, { color: port, width: 2.2 });
       const l1 = lines.count, th = (src.angle || 0) * Math.PI / 180, way = axisVec(d, (src.direction === "-" ? -1 : 1) * Math.cos(th));
       if (src.towards) way["xyz".indexOf(src.towards)] = Math.sin(th);

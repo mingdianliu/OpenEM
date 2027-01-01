@@ -381,21 +381,42 @@ def _box_flux(sim: td.Simulation, mon, grid: Grid) -> tuple[list[FluxMonitor], B
     exclude_surfaces (BullseyeCavityPSO, LedLEECalculation): an excluded face gets no monitor and
     does not count towards the total flux; a face monitor itself must not carry this field (Tidy3D
     only allows it on a box monitor, and updated_copy raises on it), so it is cleared explicitly.
+
+    For a simulation of :mod:`openem.em` the box is moved to the nearest lines of the grid and its faces
+    are integrated in place (:mod:`openem.flux`). What the box takes up is a small difference between the
+    power that goes in and the power that comes out, and only so is it zero in a box without losses.
     """
     faces: list[FluxMonitor] = []
     names = []
+    own = is_own(sim)
+    if own:
+        mon = _on_the_lines(mon, grid)
     excl = set(getattr(mon, "exclude_surfaces", None) or ())
     for fm, sign, ax in projection.surface_monitors(mon, sim, name_template=BOX_FACE_NAME):
         axl = "xyz"[ax]              # surface_monitors only ever returns int axes
         if f"{axl}{sign}" in excl:
             continue
         nm = fm.name
-        faces.append(flux_monitor(
+        face = flux_monitor(
             sim, mon.updated_copy(center=fm.center, size=fm.size,
                                   name=nm, normal_dir=sign,
-                                  exclude_surfaces=None), grid))
+                                  exclude_surfaces=None), grid)
+        faces.append(dataclasses.replace(face, in_place=True) if own else face)
         names.append(nm)
     return faces, BoxFluxMonitor(name=mon.name, face_names=tuple(names))
+
+
+def _on_the_lines(mon, grid: Grid):
+    """A box monitor whose faces lie on the nearest lines of the grid; one beyond the grid stays there."""
+    low, high = (np.array(b, dtype=float) for b in mon.bounds)
+    for d, axis in enumerate(grid.axes):
+        for end in (low, high):
+            if not axis.is_flat and axis.edges[0] / UM < end[d] < axis.edges[-1] / UM:
+                end[d] = axis.edges[np.argmin(np.abs(axis.edges - end[d] * UM))] / UM
+        if not low[d] < high[d]:
+            raise ValueError(f"flux monitor {mon.name}: its box is thinner than a cell along {'xyz'[d]}")
+    box = library(mon).Box.from_bounds(tuple(low), tuple(high))
+    return mon.updated_copy(center=box.center, size=box.size)
 
 
 def _box_flux_time(sim: td.Simulation, mon, grid: Grid

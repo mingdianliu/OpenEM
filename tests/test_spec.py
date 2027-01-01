@@ -446,6 +446,31 @@ def _line(width=0.4, min_cells=None, wall=True):
             "mesh": {"min_cells": min_cells or {"substrate": [0, 0, 3]}}}
 
 
+def test_ports_that_are_driven_together():
+    """One run for all of them, with an amplitude, a phase and a delay each."""
+    line = {**_line(), "frequency": {"min": 4, "max": 8, "unit": "GHz"}}
+    line["drive"] = {"together": ["1", {"port": "2", "amplitude": 0.5, "phase": -90}]}
+    out = sp.normalize(line)
+    assert out["drive"] == {"together": [{"port": "1", "amplitude": 1.0, "phase": 0.0, "delay": 0.0},
+                                         {"port": "2", "amplitude": 0.5, "phase": -90.0, "delay": 0.0}]}
+    assert sp.normalize(out) == out
+    built = sp.build(line)
+    assert built.drive == ["1", "2"] and built.feeds["delays"] == {"1": 0.0, "2": 0.0}
+    assert built.feeds["feeds"]["2"] == pytest.approx(-0.5j) and built.feeds["feeds"]["1"] == 1
+    assert sp.build(_line()).feeds == {}
+    for drive, text in (({"together": ["1"]}, "two ports or more"),
+                        ({"together": ["1", "1"]}, "two ports or more"),
+                        ({"together": ["1", "3"]}, "not among"),
+                        ({"together": ["1", {"port": "2", "amplitude": 0}]}, "greater than 0"),
+                        ({"together": ["1", {"port": "2", "delay": -1e-12}]}, "at least 0"),
+                        ({"together": ["1", {"port": "2", "power": 2}]}, "unknown entries"),
+                        ({"in_turn": ["1", "2"]}, "unknown entries"), ([], "names no port")):
+        with pytest.raises(sp.SpecError, match=text):
+            sp.normalize({**line, "drive": drive})
+    with pytest.raises(sp.SpecError, match="so wide a band"):
+        sp.build({**line, "frequency": {"min": 1, "max": 10, "unit": "GHz"}})
+
+
 def test_the_mesh_advice_names_what_to_set():
     """A narrow strip over its ground: with three cells across the board the cells under it are
     two thirds of its width, and the warning gives the setting that mends it."""

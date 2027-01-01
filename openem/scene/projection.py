@@ -492,7 +492,7 @@ def project(sim: td.Simulation, proj_mon, faces: list, datas: list):
     # the client's projector leaves the power out
     return library(sim).DirectivityData(
         monitor=proj_mon, medium=out.medium, projection_surfaces=out.projection_surfaces,
-        flux=_flux_out(library(sim), proj_mon, faces, datas),
+        flux=_flux_out(library(sim), proj_mon, _records(faces, datas)),
         **{name: getattr(out, name) for name in COMPONENTS})
 
 
@@ -525,10 +525,10 @@ def _at(record: dict, n: int, window_size) -> dict:
                          for field in "eh"}}
 
 
-def _flux_out(lib, proj_mon, faces: list, datas: list):
-    """The power that leaves through the faces, W, over the frequencies."""
+def _flux_out(lib, proj_mon, records: list):
+    """The power that leaves through the faces of :func:`_records`, W, over the frequencies."""
     total = 0.0
-    for r in _records(faces, datas):
+    for r in records:
         across = 0.5 * np.real(r["e"]["u"] * np.conj(r["h"]["v"])
                                - r["e"]["v"] * np.conj(r["h"]["u"]))
         weights = [farfield.trapezoid_weights(r[key], *r["bounds"][i])
@@ -562,7 +562,7 @@ def _project_own(sim, mon, faces: list, datas: list):
                 f"its waves travel across that axis; take directions with no part along it")
         for record in records:
             on = "uv"[farfield.CYCLIC[record["axis"]].index(flat)]
-            # one sample, and the field per um
+            # one sample, and the field and the power per um
             record["bounds"] = tuple((-0.5, 0.5) if key == on else b
                                      for key, b in zip("uv", record["bounds"]))
             record[on] = np.zeros(1)
@@ -588,7 +588,7 @@ def _project_own(sim, mon, faces: list, datas: list):
             part[goes, n] = value
     kind = type(mon).__name__.removesuffix("Monitor")
     make = getattr(lib, ("FieldProjectionAngle" if kind == "Directivity" else kind) + "DataArray")
-    extra = {"flux": _flux_out(lib, mon, faces, datas)} if kind == "Directivity" else {}
+    extra = {"flux": _flux_out(lib, mon, records)} if kind == "Directivity" else {}
     return getattr(lib, kind + "Data")(
-        monitor=mon, medium=medium, **extra,
+        monitor=mon, medium=medium, flat=flat is not None, **extra,
         **{name: make(part, coords={**coords, "f": freqs}) for name, part in zip(COMPONENTS, parts)})

@@ -58,7 +58,7 @@ from openem.em.monitor import (ApodizationSpec, AstigmaticGaussianOverlapMonitor
                                FieldTimeMonitor, FluxMonitor, FluxTimeMonitor, ModeMonitor,
                                ModeSolverMonitor, ModeTimeMonitor, PermittivityMonitor)
 from openem.em.nonlinear import (KerrNonlinearity, NonlinearSpec, NonlinearSusceptibility,
-                                 TwoPhotonAbsorption)
+                                 SecondOrderSusceptibility, TwoPhotonAbsorption)
 from openem.em.pulse import (BasebandCustomSourceTime, BasebandGaussianPulse,
                              BasebandRectangularPulse, BasebandStep, BroadbandPulse, ContinuousWave,
                              CustomSourceTime, GaussianPulse)
@@ -118,8 +118,8 @@ __all__ = ["ABCBoundary", "Absorber", "AbsorberParams", "AdmittanceNetwork", "An
            "PMCBoundary", "PMCMedium", "PML", "PMLParams", "Periodic", "PermittivityMonitor",
            "PlaneWave", "PointCloudFieldMonitor", "PointCloudPermittivityMonitor", "PointDipole", "PolarizedAveraging", "PoleResidue", "PolySlab",
            "QuasiUniformGrid", "RLCNetwork", "RotationAroundAxis", "RunTimeSpec", "Scene",
-           "Sellmeier", "Simulation", "SpaceModulation", "SpaceTimeModulation", "SpatialDataArray",
-           "Sphere", "StablePML", "Staircasing", "Structure", "SubpixelSpec", "SurfaceImpedance",
+           "SecondOrderSusceptibility", "Sellmeier", "Simulation", "SpaceModulation", "SpaceTimeModulation",
+           "SpatialDataArray", "Sphere", "StablePML", "Staircasing", "Structure", "SubpixelSpec", "SurfaceImpedance",
            "TFSF", "ThinLensBeam", "ThinLensOverlapMonitor", "TimeDataArray", "TimeDataset", "Transformed", "TriangleMesh",
            "TwoPhotonAbsorption", "UniformCurrentSource", "UniformGrid", "UniformSampling",
            "VolumetricAveraging", "inf", "material_library", "medium_from_nk",

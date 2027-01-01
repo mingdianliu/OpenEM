@@ -545,13 +545,18 @@ def run(sim: "td.Simulation" = None, task_name: str = "openem",
         lambda s, suffix: _openem_run_inner(
             s, task_name=f"{task_name}-{suffix}" if suffix else task_name, verbose=verbose, **kw),
         task_name)
-    if path and not isinstance(data, (list, tuple)):
+    return saved(data, path)
+
+
+def saved(data, path):
+    """``data``, which is also written to the file that the notebook asks for with ``path=``: some read
+    it back later. Only what has a file of its own; a failure to write does not take the result away."""
+    if path and hasattr(data, "to_file") and not isinstance(data, (list, tuple, dict)):
         try:
-            import pathlib as _pl
-            _pl.Path(path).parent.mkdir(parents=True, exist_ok=True)
+            pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
             data.to_file(str(path))
-        except Exception as _e:
-            print(f"[openem] failed to write the archive at path (the return value is unaffected): {_e}")
+        except Exception as exc:
+            print(f"[openem] failed to write the archive at path (the return value is unaffected): {exc}")
     return data
 
 
@@ -1547,6 +1552,12 @@ def failed_data(exc, tag=""):
             os.environ["OPENEM_NB_ALLOW_NONFINITE"] = _prev
 
 
+def _power_of_a_box(sim, src) -> float:
+    """The power in watts of the wave that a TFSF source holds in its box, within the simulation."""
+    low, high = (np.clip(np.asarray(b, dtype=float), *np.asarray(sim.bounds, dtype=float)) for b in src.bounds)
+    return float(np.prod(np.delete(high - low, src.injection_axis)))
+
+
 def _check_divergence(sd) -> None:
     if os.environ.get("OPENEM_NB_ALLOW_NONFINITE"):
         return
@@ -1558,6 +1569,9 @@ def _check_divergence(sd) -> None:
     _srcs = getattr(getattr(sd, "simulation", None), "sources", None) or []
     current_like = any(type(s_).__name__ in ("PointDipole", "UniformCurrentSource", "CustomCurrentSource") for s_ in _srcs)
     limit = np.inf if current_like else DIVERGENCE_ABS_MAX
+    # A wave in a box (TFSF) carries 1 W per um^2, so the power around an antenna some mm wide is
+    # large to begin with: the ceiling of a flux is for 1 W of incident power.
+    incident = max([1.0, *(_power_of_a_box(sd.simulation, s_) for s_ in _srcs if type(s_).__name__ == "TFSF")])
     # A pure mode-source scene injects 1 W, so in a passive structure |amp|^2 of any mode is at most
     # 1, with a factor of 10 margin and N sources relaxing it by N^2. One diverging member had
     # |amp|^2 = 1.5e7, finite and below the 1e6 amplitude ceiling, yet wrote its objective as -69 dB.
@@ -1582,7 +1596,7 @@ def _check_divergence(sd) -> None:
             elif comp == "amps" and v.size and float(np.nanmax(np.abs(v))) ** 2 > amp2_limit:
                 bad.append(f"{d.monitor.name}.amps (|amp|^2 max {float(np.nanmax(np.abs(v))) ** 2:.2e} "
                            f"> {amp2_limit:g}, impossible in a passive structure fed 1 W by a mode source)")
-            elif v.size and np.nanmax(np.abs(v)) > limit:
+            elif v.size and np.nanmax(np.abs(v)) > limit * (incident if comp == "flux" else 1.0):
                 bad.append(f"{d.monitor.name}.{comp} (max {np.nanmax(np.abs(v)):.2e})")
     if bad:
         raise DivergenceError(

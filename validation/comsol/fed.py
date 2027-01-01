@@ -61,17 +61,22 @@ def sierpinski_fractal_monopole_antenna(fine: float = 1.0) -> dict:
 
 
 def biconical_antenna(fine: float = 1.0) -> dict:
-    """"Biconical Antenna": two cones, tip to tip, on a cable that comes from the side between them."""
-    tip = 51 - 51 * np.tan(np.radians(40))
+    """"Biconical Antenna": two hollow cones, tip to tip and open at their wide ends, on a cable that comes
+    from the side between them. Their wall, a surface on the page, is 1 thick here and lies inside."""
+    slope, wall, floor = np.tan(np.radians(40)), 1.0, 3.0
+    tip = 51 - 51 * slope
+    hole = tip + floor * slope - wall / np.cos(np.radians(40))
     turn = np.linspace(0, np.pi / 2, 13)
     bend = np.stack([2.05 * np.sin(turn) - 2.05, 0 * turn, 3.25 - 2.05 * np.cos(turn)], axis=1).tolist()
     objects = []
     for s in (-1, 1):
         objects += [cone(f"cone{s}", (0, 0), (tip, 51), (s * 3.25, s * 54.25)),
+                    cone(f"inside{s}", (0, 0), (hole, hole + (52 - floor) * slope),
+                         (s * (3.25 + floor), s * 55.25), "air"),
                     box(f"cutout{s}", (-10, -2), (-4.5, 4.5), sorted((s * 2, s * 5)), "air")]
-    x, z, wall, gap = (-9.0, -4.0), 1.2, 0.5, 0.5
+    x, z, shell, gap = (-9.0, -4.0), 1.2, 0.5, 0.5
     down = [(u, v, -w) for u, v, w in bend]
-    objects += [rod("jacket", (x[0] - gap - wall, x[1]), (0, 0), (z, z), 2.05 + wall, "x"),
+    objects += [rod("jacket", (x[0] - gap - shell, x[1]), (0, 0), (z, z), 2.05 + shell, "x"),
                 {**rod("filling", (x[0] - gap, x[1]), (0, 0), (z, z), 2.05, "x"), "material": "ptfe"},
                 wire("pin", [(x[0], 0, z), (-3, 0, z), *bend], 0.635),
                 wire("return", [(-7, 0, -z), (-3, 0, -z), *down], 0.635)]
@@ -79,8 +84,8 @@ def biconical_antenna(fine: float = 1.0) -> dict:
             "impedance": 50}
     return antenna("biconical_antenna", [box("middle", (-10, 3), (-3, 3), (-4, 4), "air"), *objects],
                    feed, 1.4, 3.6, 221, [1.9], 52, fine=fine,
-                   max_step={"middle": [0.4, 0.4, 0.4], "filling": [0.5, 0.4, 0.4], "cone1": [2, 2, 2],
-                             "cone-1": [2, 2, 2]})
+                   max_step={"middle": [0.4, 0.4, 0.4], "filling": [0.5, 0.4, 0.4], "cone1": [0.6, 0.6, 0.6],
+                             "cone-1": [0.6, 0.6, 0.6]})
 
 
 def helical_antenna(fine: float = 1.0, conformal: bool = True) -> dict:

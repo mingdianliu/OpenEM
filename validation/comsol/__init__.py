@@ -19,8 +19,8 @@ What differs from the pages is the same everywhere unless a model says otherwise
 from __future__ import annotations
 
 from validation.comsol import (
-    antennas, arrays, axial, beams, boards, cells, circuits, fed, gratings, guides, layers, light, lines,
-    modes, optics, outdoors, revolved, scattering)
+    antennas, arrays, axial, beams, boards, cells, circuits, coupled, designs, fed, gratings, guides,
+    harmonics, layers, light, lines, modes, networks, optics, outdoors, planar, revolved, scattering)
 
 
 def page(name: str) -> str:
@@ -32,7 +32,8 @@ def page(name: str) -> str:
 #: The models by name, the functions that run an example themselves and give numbers of its own, and
 #: what the page of each one reports.
 PARTS = (circuits, antennas, arrays, fed, guides, boards, lines, cells, gratings, scattering, modes,
-         layers, optics, axial, beams, revolved, light, outdoors)
+         layers, optics, axial, beams, revolved, light, outdoors, planar, networks, designs, harmonics,
+         coupled)
 MODELS = {f.__name__: f for part in PARTS for f in getattr(part, "MODELS", ())}
 MEASURES = {f.__name__: f for part in PARTS for f in getattr(part, "MEASURES", ())}
 PUBLISHED = {name: told for part in PARTS for name, told in part.PUBLISHED.items()}
@@ -42,7 +43,11 @@ OPTICS = ("brewster_interface", "graphene_metamaterial_perfect_absorber", "hexag
           "metasurface_beam_deflector", "microstructured_optical_fiber", "plasmonic_wire_grating",
           "slot_waveguide", "spp_otto_kretschmann", *layers.PUBLISHED, *beams.PUBLISHED,
           *(name for name in optics.PUBLISHED if name != "quarter_wave_transformer"),
-          "dielectric_slab_waveguide", "step_index_fiber_bend", "whispering_gallery_mode_resonator",
+          "dielectric_slab_waveguide", "metalens_topology_optimization", "step_index_fiber_bend",
+          "whispering_gallery_mode_resonator",
           *(name for name in light.PUBLISHED
-            if name not in ("cylinder_graphene_cloak", "embedded_scatterer_on_substrate")))
+            if name not in ("cylinder_graphene_cloak", "embedded_scatterer_on_substrate")),
+          *coupled.PUBLISHED, *(name for name in planar.PUBLISHED if name not in planar.RADIO),
+          "photonic_crystal_filter_optimization", "photonic_crystal_demultiplexer_optimization",
+          "second_harmonic_generation_frequency_domain")
 BETWEEN = antennas.BETWEEN

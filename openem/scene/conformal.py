@@ -194,6 +194,9 @@ def _boxes(sim: td.Simulation, parts: list, lines: list, margins, within=None) -
         box = []
         for a in range(3):
             n = lines[a].size - 1
+            if n == 1:                      # flat: nothing changes along this axis
+                box.append((0, 1))
+                continue
             first = int(np.searchsorted(lines[a], low[a] - margins[a], side="left")) - 1
             last = int(np.searchsorted(lines[a], high[a] + margins[a], side="right"))
             low_most, high_most = (0, n) if within is None else within[a]
@@ -221,6 +224,10 @@ class _Window:
     def __init__(self, parts: list, lines: list, margins, box: list):
         self.box = box
         self.coords = [lines[a][lo:hi + 1] for a, (lo, hi) in enumerate(box)]
+        # along an axis of one cell the two nodes are one, whose place is the middle
+        self.flat_axes = [a for a in range(3) if lines[a].size == 2]
+        for a in self.flat_axes:
+            self.coords[a] = np.full(2, lines[a].mean())
         shape = tuple(c.size for c in self.coords)
         self.perfect = np.zeros(shape, dtype=bool)
         other = np.zeros(shape, dtype=bool)
@@ -262,8 +269,9 @@ class _Window:
 
     def cells(self, a: int) -> tuple:
         """The slices of the grid that hold the edges along ``a`` of this window (or, with the
-        number of a normal, the faces across it: see :meth:`faces`)."""
-        return tuple(slice(lo, hi) if d == a else slice(lo, hi + 1)
+        number of a normal, the faces across it: see :meth:`faces`). Along an axis of one cell it is
+        that one."""
+        return tuple(slice(lo, hi) if d == a or d in self.flat_axes else slice(lo, hi + 1)
                      for d, (lo, hi) in enumerate(self.box))
 
     def take(self, a: int, mask: np.ndarray) -> None:
@@ -272,10 +280,18 @@ class _Window:
         conducting: the cut ones by their part, the others as the staircase has them."""
         view = mask[self.cells(a)]
         part = np.where(view, 0.0, 1.0)
+        for d in self.flat_axes:
+            if d != a:
+                part = np.repeat(part, 2, axis=d)
         index, cut = self.cuts[a]
         part[index] = cut
-        view[...] = part == 0.0
+        view[...] = self.once(part) == 0.0
         self.part[a] = part
+
+    def once(self, values: np.ndarray) -> np.ndarray:
+        """``values`` of edges or faces, each of them once: along an axis of one cell the second
+        node is the first."""
+        return _take(values, {d: slice(0, 1) for d in self.flat_axes})
 
     def flat(self, index: tuple, shape: tuple) -> np.ndarray:
         """Flat cell indices of the grid for node indices of the window."""
@@ -299,8 +315,9 @@ class Cut:
     @property
     def n_cut(self) -> int:
         """How many edges are partly in a conductor."""
-        return sum(int(np.count_nonzero((part > 0.0) & (part < 1.0)))
-                   for w in self.windows for _, part in w.cuts)
+        return sum(int(np.count_nonzero((part > 0.0) & (part < 1.0) & np.all(
+            [index[d] == 0 for d in w.flat_axes], axis=0)))
+                   for w in self.windows for index, part in w.cuts)
 
     def take(self, a: int, mask: np.ndarray) -> np.ndarray:
         """The staircase ``mask`` of the E components along ``a`` with the cut edges settled:
@@ -321,7 +338,9 @@ class Cut:
         shape = tuple(v.size - 1 for v in self.lines)
         scale = (C_0 * float(sim.dt)) ** 2
         size = [np.diff(v) * 1e-6 for v in self.lines]                  # of the cells, m
-        dual = [0.5 * (d + np.concatenate([d[:1], d[:-1]])) for d in size]    # at the nodes
+        # at the nodes, with the first once more for an axis of one cell
+        dual = [0.5 * (d + np.concatenate([d[:1], d[:-1]])) for d in size]
+        dual = [np.append(d, d[:1]) for d in dual]
         quarter = BUDGET / 4.0
         edges = {name: [] for name in ("comp", "cell", "part")}
         faces = {name: [] for name in ("comp", "cell", "part")}
@@ -333,7 +352,9 @@ class Cut:
             weight = [w.part[a] / np.asarray(eps[E_KEYS[a]][w.cells(a)], dtype=float)
                       for a in range(3)]
             used = [np.zeros(w.part[a].shape) for a in range(3)]       # by the faces of an edge
-            count = [np.zeros(w.part[a].shape) for a in range(3)]
+            # across an axis of one cell the two faces of an edge are one, whose parts cancel: they count,
+            # one for each of the two nodes that are summed below, and use nothing
+            count = [np.full(w.part[a].shape, float(any(d != a for d in w.flat_axes))) for a in range(3)]
             asking = [np.zeros(w.part[a].shape) for a in range(3)]
             found = []
             for c in range(3):
@@ -357,7 +378,7 @@ class Cut:
                 area = np.where(n_in == 3, left, area)
                 cut = (n_in >= 1) & (n_in <= 3)
                 # Q times the part of the face
-                ga, gb = weight[a], weight[b]
+                ga, gb = weight[a] * (b not in w.flat_axes), weight[b] * (a not in w.flat_axes)
                 stiff = scale * (
                     (_take(ga, {b: LO}) * _along(1.0 / dual[b][lo[b]:hi[b]], b)
                      + _take(ga, {b: HI}) * _along(1.0 / dual[b][lo[b] + 1:hi[b] + 1], b))
@@ -374,29 +395,35 @@ class Cut:
                     ask = np.where(cut, np.where(stiff > 0.0, stiff / area, 0.0), stiff)
                 more = cut & (ask > quarter)
                 share = np.minimum(ask, quarter)
+                times = 0.5 if c in w.flat_axes else 1.0    # the face is here at both nodes
                 for axis, across in ((a, b), (b, a)):
-                    for side in (LO, HI):
-                        _take(used[axis], {across: side})[...] += share
-                        _take(count[axis], {across: side})[...] += 1.0
-                        _take(asking[axis], {across: side})[...] += more
+                    for side in (LO, HI) if across not in w.flat_axes else ():
+                        _take(used[axis], {across: side})[...] += times * share
+                        _take(count[axis], {across: side})[...] += times
+                        _take(asking[axis], {across: side})[...] += times * more
                 found.append((c, a, b, cut, area, stiff))
+            for sums in (used, count, asking):
+                for a in range(3):
+                    for d in w.flat_axes:
+                        if d != a:                  # the faces at both nodes are those of one edge
+                            sums[a][...] = sums[a].sum(axis=d, keepdims=True)
             # what the faces of an edge leave unused, for each of those that ask for more
             spare = []
             for a in range(3):
                 left = BUDGET - used[a] - (4.0 - count[a]) * quarter
                 spare.append(np.where(w.part[a] > 0.0, left / np.maximum(asking[a], 1.0), np.inf))
             for c, a, b, cut, area, stiff in found:
-                room = quarter + np.minimum(
-                    np.minimum(_take(spare[a], {b: LO}), _take(spare[a], {b: HI})),
-                    np.minimum(_take(spare[b], {a: LO}), _take(spare[b], {a: HI})))
+                room = quarter + np.minimum.reduce(
+                    [_take(spare[axis], {across: side}) for axis, across in ((a, b), (b, a))
+                     for side in (LO, HI) if across not in w.flat_axes])
                 part = np.where(cut & (stiff > 0.0), np.maximum(np.maximum(area, LEAST), stiff / room), 1.0)
-                index = np.nonzero(part < 1.0 - 1e-6)
+                index = np.nonzero(w.once(part) < 1.0 - 1e-6)
                 limited += int(np.count_nonzero(part[index] > area[index] + 1e-9))
                 faces["comp"].append(np.full(index[0].size, c, dtype=np.int32))
                 faces["cell"].append(w.flat(index, shape))
                 faces["part"].append(part[index])
             for a in range(3):
-                index = np.nonzero((w.part[a] > 0.0) & (w.part[a] < 1.0))
+                index = np.nonzero((w.once(w.part[a]) > 0.0) & (w.once(w.part[a]) < 1.0))
                 edges["comp"].append(np.full(index[0].size, a, dtype=np.int32))
                 edges["cell"].append(w.flat(index, shape))
                 edges["part"].append(w.part[a][index])

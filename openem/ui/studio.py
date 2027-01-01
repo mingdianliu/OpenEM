@@ -56,6 +56,11 @@ def preview(description: dict) -> dict:
     full = [np.asarray(built.sim.grid.boundaries.to_dict[a]) / k for a in "xyz"]
     rep = meshing.describe(built.sim)
     boxes = {r["name"]: r for r in built.far_fields}
+    sources = [dict(s) for s in d["sources"]]
+    if sources and "box" in sources[0]:            # where the builder put the box, within the domain
+        ends = (np.asarray(b) / k for b in built.sim.bounds)
+        lo, hi = np.clip(np.asarray(built.sim.sources[0].bounds) / k, *ends)
+        sources[0]["box"] = {"center": (0.5 * (lo + hi)).tolist(), "size": (hi - lo).tolist()}
     monitors = []
     for mon in d["monitors"]:
         box = boxes.get(mon["name"])
@@ -70,7 +75,7 @@ def preview(description: dict) -> dict:
         "absorber": {a: [float(x[0] - f[0]), float(f[-1] - x[-1])]
                      for a, x, f in zip("xyz", lines, full)},
         "objects": _objects(d),
-        "ports": d["ports"], "elements": d.get("elements", []), "sources": d["sources"], "monitors": monitors,
+        "ports": d["ports"], "elements": d.get("elements", []), "sources": sources, "monitors": monitors,
         "report": {
             "cells": rep["cells"], "total_cells": rep["total_cells"],
             "total_cells_with_absorber": rep["total_cells_with_absorber"],
@@ -80,7 +85,7 @@ def preview(description: dict) -> dict:
             "smallest_cell": rep["smallest_cell"] / k,
             "time_step": rep["time_step"], "time_steps": rep["time_steps"],
             "frequency": [float(built.freqs.min()), float(built.freqs.max())],
-            "runs": max(1, len(built.drive))},
+            "runs": 1 if built.feeds else max(1, len(built.drive))},
         "notes": built.notes, "warnings": built.warnings}
 
 
@@ -111,10 +116,28 @@ def _thin(a: np.ndarray, axes, limit: int) -> tuple[np.ndarray, int]:
     return a[tuple(index)], step
 
 
+#: The name of the run in which several ports are driven.
+TOGETHER = "together"
+
+
 def _available(ports, name: str, freqs) -> np.ndarray:
-    """The power available from the driven port ``name`` at ``freqs``, in watts."""
-    table = np.broadcast_to(ports.power_available(name), ports.freqs.shape)
-    return np.interp(freqs, ports.freqs, table)
+    """The power available from the source, or the sources, of the run ``name`` at ``freqs``, in watts."""
+    table = ports.power_available() if _together(ports) else ports.power_available(name)
+    return np.interp(freqs, ports.freqs, np.broadcast_to(table, ports.freqs.shape))
+
+
+def _accepted(ports, name: str, freqs) -> np.ndarray:
+    """The power that enters the structure through what the run ``name`` drives at ``freqs``, in watts."""
+    if _together(ports):
+        return np.interp(freqs, ports.freqs, ports.power_accepted())
+    s = ports.s_param(name, name)
+    back = np.interp(freqs, ports.freqs, s.real) + 1j * np.interp(freqs, ports.freqs, s.imag)
+    return _available(ports, name, freqs) * (1.0 - np.abs(back) ** 2)
+
+
+def _by_ports(ports, run_name: str) -> bool:
+    """Whether the run ``run_name`` was driven through ports."""
+    return ports is not None and (_together(ports) or run_name in ports.driven)
 
 
 def _far_fields(built, run_name: str, data, ports, saved: list, arrays: dict) -> None:
@@ -127,12 +150,14 @@ def _far_fields(built, run_name: str, data, ports, saved: list, arrays: dict) ->
         rows = []
         for freq, pat in zip(record["freqs"], patterns):
             available = accepted = None
-            if ports is not None and run_name in ports.driven:
+            if _by_ports(ports, run_name):
                 available = float(_available(ports, run_name, freq))
-                s = ports.s_param(run_name, run_name)
-                refl = np.interp(freq, ports.freqs, s.real) + 1j * np.interp(freq, ports.freqs, s.imag)
-                accepted = available * (1.0 - abs(refl) ** 2)
+                accepted = float(_accepted(ports, run_name, freq))
             rows.append(farfield.summary(pat, freq, available, accepted))
+            if "wave" in record:
+                flow = data[record["wave"]["taken"]].flux
+                rows[-1]["cross_sections"] = farfield.cross_sections(
+                    pat, record["wave"], float(flow.sel(f=freq, method="nearest").values))
         arrays[f"{key}_theta"] = np.degrees(patterns[0].theta)
         arrays[f"{key}_phi"] = np.degrees(patterns[0].phi)
         arrays[f"{key}_d"] = np.stack([p.directivity for p in patterns]).astype(np.float32)
@@ -147,13 +172,14 @@ def _orders(md, key: str, arrays: dict, ports, run_name: str) -> dict:
     angle from the axis of the monitor in degrees (NaN where the order does not travel).
 
     The power is a share of that of the plane wave (``share_of`` "wave"). A run driven through
-    a port has no such wave: there it is divided by the power available from the port ("port").
+    ports has no such wave: there it is divided by the power available from the port, or from all the
+    ports that are driven together ("port").
     """
     f = np.asarray(md.Etheta.f.values, dtype=np.float64)
     power = np.asarray(md.power.values, dtype=np.float64)                 # (orders, orders, f)
     theta = np.degrees(np.asarray(md.angles[0].values, dtype=np.float64))
     of = "wave"
-    if ports is not None and run_name in ports.driven:
+    if _by_ports(ports, run_name):
         power = power / _available(ports, run_name, f)
         of = "port"
     first = np.asarray(md.Etheta.orders_x.values).astype(int)
@@ -268,21 +294,25 @@ def run_built(built, folder, progress=lambda phase, step=None, steps=None: None)
         try:
             if built.ports:
                 def one(sim, task_name, verbose):
-                    phase[0] = f"solving, port {task_name.split('-', 1)[1]} driven"
+                    phase[0] = (f"solving, ports {', '.join(built.drive)} driven together" if built.feeds
+                                else f"solving, port {task_name.split('-', 1)[1]} driven")
                     progress(phase[0])
                     return backend.run(sim, task_name=task_name, verbose=verbose)
 
-                data = rf.solve(built.sim, built.ports, built.freqs, drive=built.drive,
-                                task_name="port", verbose=False, run=one)
+                solve = rf.solve_together if built.feeds else rf.solve
+                data = solve(built.sim, built.ports, built.freqs, drive=built.drive,
+                             task_name="port", verbose=False, run=one, **built.feeds)
                 pulse = 10.0 / (2.0 * np.pi * rf.default_source_time(built.freqs).fwidth)
-                if any(_grew(t, v, pulse) for t, v in data.voltage_time.values()):
+                pulse += max(built.feeds.get("delays", {}).values(), default=0.0)
+                if any(_grew(t, v, pulse) for t, v in (
+                        [data.voltage_time] if built.feeds else data.voltage_time.values())):
                     raise backend.DivergenceError(
                         "a port voltage ends larger than it was while the source was on")
                 data.save(folder / "ports.npz")
-                if (not np.any(np.isnan(data.s))
+                if (not built.feeds and not np.any(np.isnan(data.s))
                         and np.allclose(data.impedances, data.impedances[0])):
                     data.to_touchstone(folder / f"result.s{len(built.ports)}p")
-                sims, ports = data.sim_data, data
+                sims, ports = {TOGETHER: data.sim_data} if built.feeds else data.sim_data, data
             else:
                 progress(phase[0])
                 sims = {"": backend.run(built.sim, task_name="run", verbose=False)}
@@ -330,7 +360,27 @@ def _ports(folder):
     from openem import rf
 
     path = pathlib.Path(folder) / "ports.npz"
-    return rf.PortData.load(path) if path.exists() else None
+    return rf.load(path) if path.exists() else None
+
+
+def _end(data, name: str) -> tuple[float, float | None, bool]:
+    """How the run that drove the port ``name`` ended: the part of the signal that was left, the
+    estimated error of the S-parameters, and whether it stopped because the field had decayed."""
+    if _together(data):
+        return data.tail, _finite(data.truncation), bool(data.decayed)
+    return data.tail[name], _finite(data.truncation.get(name)), bool(data.decayed.get(name, False))
+
+
+def _together(data) -> bool:
+    """Whether the ports of ``data`` were driven in one run."""
+    from openem import rf
+
+    return isinstance(data, rf.ActiveData)
+
+
+def _has_voltage(data, name: str) -> bool:
+    """Whether the driven port ``name`` has a voltage and an impedance: a wave port has neither."""
+    return _together(data) or name in data.v
 
 
 def _finite(x) -> float | None:
@@ -367,24 +417,24 @@ def results(folder) -> dict:
         out["ports"] = [{"name": p.name, "impedance": float(p.impedance),
                          "wave": isinstance(p, rf.WavePort)} for p in data.ports]
         out["driven"] = data.driven
+        out["together"] = _together(data)      # what comes back at a port is then its active reflection
         out["s"], out["z_in"], out["resonances"], out["voltage"] = [], {}, {}, {}
         for inp in data.driven:
-            for outp in data.names:
+            for outp in ([inp] if out["together"] else data.names):
                 s = data.s_param(outp, inp)
                 out["s"].append({"out": outp, "in": inp, "db": np.round(_db(s), 4).tolist(),
                                  "phase": np.round(np.degrees(np.angle(s)), 3).tolist()})
             out["resonances"][inp] = rf.resonances(data.freqs, data.s_param(inp, inp))
-            out["voltage"][inp] = {"tail": data.tail[inp],
-                                   "truncation": _finite(data.truncation.get(inp)),
-                                   "decayed": bool(data.decayed.get(inp, False))}
-            if inp not in data.v:              # a wave port has neither a voltage nor an impedance
+            run = ", ".join(data.driven) if out["together"] else inp
+            out["voltage"][run] = dict(zip(("tail", "truncation", "decayed"), _end(data, inp)))
+            if not _has_voltage(data, inp):    # a wave port has neither a voltage nor an impedance
                 continue
             z = data.z_in(inp)
             out["z_in"][inp] = {"re": np.round(z.real, 4).tolist(),
                                 "im": np.round(z.imag, 4).tolist()}
-            t, v = data.voltage_time[inp]
+            t, v = data.voltage_time if out["together"] else data.voltage_time[inp]
             step = max(1, int(np.ceil(t.size / TIME_MAX)))
-            out["voltage"][inp].update(t=t[::step].tolist(),
+            out["voltage"][run].update(t=t[::step].tolist(),
                                        # with a phase between cells the record is complex:
                                        # its real part is the voltage of the pulse as drawn
                                        v=[np.real(row[::step]).astype(float).tolist()
@@ -715,7 +765,12 @@ def overview(folder) -> dict:
                          "type": "wave" if isinstance(p, rf.WavePort) else "lumped",
                          "driven": p.name in data.driven} for p in data.ports]
         out["driven"] = {}
+        if _together(data):
+            out["driven_together"] = (
+                "the driven ports were fed in one run: a reflection is the active one of a port and an "
+                "impedance the one it sees while the others are fed as well")
         for name in data.driven:
+            tail, error, decayed = _end(data, name)
             s = data.s_param(name, name)
             # the minimum between the samples, like the dips and the transmission below: two
             # runs whose minima lie within one step of the sweep still differ here
@@ -723,19 +778,18 @@ def overview(folder) -> dict:
             entry = {
                 "lowest_reflection": {"frequency_hz": f_low, "s_db": db_low},
                 "dips_of_the_reflection": rf.resonances(data.freqs, s),
-                "signal_left_at_the_end": data.tail[name],
-                "s_error_from_ending_early": _finite(data.truncation.get(name)),
-                "run_ended_by": ("field decay to the shutoff level"
-                                 if data.decayed.get(name, False) else "run time")}
-            if name in data.v:
+                "signal_left_at_the_end": tail,
+                "s_error_from_ending_early": error,
+                "run_ended_by": "field decay to the shutoff level" if decayed else "run time"}
+            if _has_voltage(data, name):
                 z = data.z_in(name)
                 entry["lowest_reflection"]["input_impedance_ohm"] = [
                     float(np.interp(f_low, data.freqs, part)) for part in (z.real, z.imag)]
-            note = rf.truncation_note(data.truncation.get(name, float("nan")),
-                                      bool(data.decayed.get(name, False)))
+            note = rf.truncation_note(float("nan") if error is None else error, decayed)
             if note:
                 entry["warning"] = note
-            others = [p.name for p in data.ports if p.name != name]
+            others = [p.name for p in data.ports
+                      if p.name != name and not (_together(data) and p.name in data.driven)]
             if others:
                 entry["transmission_to"] = {other: _transmission(data.freqs,
                                                                  data.s_param(other, name))
@@ -769,7 +823,7 @@ def _sweep(folder, port: str, other_port: str | None, f_min, f_max):
 
 def _impedance(data, port: str) -> np.ndarray:
     """The input impedance of a driven port; ``ValueError`` in words for a wave port."""
-    if port not in data.v:
+    if not _has_voltage(data, port):
         raise ValueError(f"port {port!r} is a wave port: it feeds a mode of its guide and has no "
                          "voltage, so no impedance; ask for s_db, s_phase_deg or vswr")
     return data.z_in(port)

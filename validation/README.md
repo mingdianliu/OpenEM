@@ -1688,14 +1688,16 @@ the coplanar line, the measured curve and the finite-element curve of the paper 
 the two files of the page's notebook, which are not kept here. The sphere was not repeated in
 openEMS on OpenEM's grid.
 
-## Structures from the public pages of COMSOL
+## Structures from the public pages of COMSOL and HFSS
 
-`comsol/` holds 109 structures that the public application gallery of COMSOL Multiphysics describes:
-filters, couplers and dividers, antennas and arrays, waveguides, boards and lines, gratings,
-frequency-selective screens, bodies in a plane wave, guided modes, thin layers, lenses and bent
-guides. The models are written for OpenEM from the dimensions and materials on those pages; nothing
-of the pages themselves is kept here. What OpenEM gives is set beside the numbers that a page prints
-in its text or that can be read off its plots.
+`comsol/` holds 135 structures that the public application gallery of COMSOL Multiphysics describes:
+filters, couplers and dividers, antennas and arrays, waveguides, boards and lines, circuits of ideal
+lines, gratings, crystals and screens, bodies in a plane wave, guided modes, thin layers, lenses and bent
+guides, modulators and frequency doubling. `hfss.py` holds 24 from the public guides of Ansys HFSS and the
+public examples of PyAEDT: antennas, connectors, waveguide junctions and filters, printed lines, spirals
+and periodic cells. The models are written for OpenEM from the dimensions and materials on those pages;
+nothing of the pages themselves is kept here. What OpenEM gives is set beside the numbers that a page
+prints in its text or that can be read off its plots.
 
 ```bash
 python -m validation.commercial list                       # the cases, each on several meshes
@@ -1703,17 +1705,25 @@ python -m validation.commercial run results filter_name    # those whose label b
 python -m validation.commercial show results               # the tables, from the result files
 ```
 
-`comsol.PUBLISHED` has the numbers of the pages and `comsol.page(name)` the address of each. The curves
-that are read off the plots are not kept here; `show` takes them from a folder of your own.
+`comsol.PUBLISHED` and `hfss.PUBLISHED` have the numbers of the pages, `comsol.page(name)` and
+`hfss.page(name)` the address of each. The curves that are read off the plots are not kept here; `show`
+takes them from a folder of your own.
 
-A hundred of the structures have been held against their pages so far. The results agree for 62 of
-them: frequencies within 0.5 %, gain and scattering within about 0.3 dB, or a mean difference of no more
-than 0.03 along a curve of |S|. For 33 more the curves have the same shape and the difference is larger.
-Part of that comes from the page, whose own mesh is coarse or whose plot can only be read to a percent,
-and part from OpenEM's mesh at round or very thin metal. Four do not agree yet, the color filter, the
-cloak of graphene, the beam that focuses itself and the line beside a stroke of lightning, and one page
-has only pictures. These comparisons are work in progress: no
-result files are kept in `results/`, and a structure being here does not mean that it is confirmed.
+The results agree where frequencies are within 0.5 %, gain and scattering within about 0.3 dB, or the mean
+difference along a curve of |S| is no more than 0.03. Where the curves have the same shape and the
+difference is larger they are called near.
+
+| Pages | Structures | Compared so far | Agree | Near | Open | Pictures only |
+|---|---|---|---|---|---|---|
+| COMSOL Multiphysics | 135 | 129 | 75 | 49 | 3 | 2 |
+| Ansys HFSS, PyAEDT | 24 | 21 | 8 | 10 | 3 | 0 |
+
+Part of a difference comes from the page, whose own mesh may be coarse or whose plot can only be read to a
+percent, and part from OpenEM's mesh at round or very thin metal. Six do not agree yet: the plasmonic
+color filter, the beam that focuses itself, the frequency doubling in the time domain, the dielectric
+resonator antenna, the microstrip low-pass filter and the spiral with eight sides. Two of the HFSS pages
+publish no result to compare with. These comparisons are work in progress: no result files are kept in
+`results/`, and a structure being here does not mean that it is confirmed.
 
 ## References
 

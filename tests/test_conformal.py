@@ -262,6 +262,46 @@ def test_very_small_faces_do_not_grow():
     assert max(np.abs(np.asarray(fields[k])).max() for k in ("Ex", "Ey", "Ez")) < 10.0
 
 
+def test_a_round_pipe_one_cell_deep():
+    """The cross-section of a round pipe, one cell deep: the modes with the electric field along it and with
+    the magnetic field along it, at the zeros of J0 and of J1'. The cut edges are those of one layer of a
+    longer piece."""
+    def pipe(deep, polarization):
+        cell = A / 8
+        f0 = 2.2 * C0 / (2 * np.pi * A * 1e-6)
+        return td.Simulation(
+            size=(2 * A + 6 * cell, 2 * A + 6 * cell, deep * cell), run_time=150 / f0, shutoff=0.0,
+            structures=[td.Structure(geometry=td.Box(size=(td.inf,) * 3), medium=td.PECMedium()),
+                        td.Structure(geometry=td.Cylinder(center=(0.13 * cell, -0.21 * cell, 0), radius=A,
+                                                          length=td.inf, axis=2), medium=td.Medium())],
+            sources=[td.PointDipole(center=(0.31 * A, 0.17 * A, 0), polarization=polarization,
+                                    source_time=td.GaussianPulse(freq0=f0, fwidth=0.35 * f0))],
+            monitors=[td.FieldTimeMonitor(center=(-0.27 * A, 0.33 * A, 0), size=(0, 0, 0), name="probe",
+                                          fields=[polarization], interval=1)],
+            boundary_spec=td.BoundarySpec(x=td.Boundary.pec(), y=td.Boundary.pec(),
+                                          z=td.Boundary.periodic()),
+            grid_spec=td.GridSpec.uniform(dl=cell), subpixel=td.SubpixelSpec(pec=td.PECConformal()),
+            **_mark(True))
+
+    for polarization, zero in (("Ez", 2.404826), ("Ex", 1.841184)):
+        sc = build.from_simulation(pipe(1, polarization))
+        samples = np.asarray(cpu_solver.run(sc, use_shutoff=False, verbose=False).time_samples["probe"])
+        v = np.moveaxis(samples, 1, 0).reshape(samples.shape[1], -1).sum(axis=1)
+        spectrum = np.abs(np.fft.rfft(v * np.hanning(v.size), 16 * v.size))
+        ka = 2 * np.pi * np.fft.rfftfreq(16 * v.size, sc.dt) * A * 1e-6 / C0
+        near = np.flatnonzero(np.abs(ka / zero - 1) < 0.15)
+        assert abs(ka[near[np.argmax(spectrum[near])]] / zero - 1) < 5e-3, polarization
+        assert np.abs(v[v.size // 2:]).max() < 1.5 * np.abs(v[:v.size // 2]).max()
+    rows = []
+    for deep in (1, 4):                 # the faces differ, for the longer piece has a shorter time step
+        sc = build.from_simulation(pipe(deep, "Ez"))
+        i, j, k = np.unravel_index(sc.conformal.edge_cell, sc.grid.shape)
+        here = k == (deep - 1) // 2
+        row = np.stack([sc.conformal.edge_comp, i, j, sc.conformal.edge_part])[:, here]
+        rows.append(row[:, np.lexsort(row[2::-1])])
+    assert rows[0].shape[1] > 20 and np.allclose(*rows, atol=1e-9)
+
+
 # ------------------------------------------------------------ 4. both solvers, and saving
 
 def test_same_answer_as_the_gpu_solver():

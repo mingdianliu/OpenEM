@@ -259,8 +259,14 @@ def _has_tracers(sim) -> bool:
         return False
 
 
+def _run_plain(simulation=None, task_name="plain", path=None, **kw):
+    """``web.run``: the data of :func:`_dispatched`, also written to the file ``path`` when one is given."""
+    from openem.nb.backend import saved
+    return saved(_dispatched(simulation, task_name, **kw), path)
+
+
 @scene_mod.media.cloud_emulation()
-def _run_plain(simulation, task_name="plain", **kw):
+def _dispatched(simulation, task_name, **kw):
     """``web.run`` lands on OpenEM, along one of two routes.
 
     1. **A single Simulation carrying tracers**, i.e. the notebook calls ``web.run(sim)``
@@ -285,8 +291,6 @@ def _run_plain(simulation, task_name="plain", **kw):
     # web.run(simulation=mode_solver). Send it to tidy3d's local mode solver, the same branch as in
     # nb.backend.run. Otherwise it is treated as a source-free Simulation and the scene build dies
     # on "no reference frequency available".
-    if simulation is None:
-        simulation = kw.get("simulation")
     # Dispatch by type name only, no longer by hasattr(.., "data"): ModeSolver.data is a property
     # that triggers a local solve, and when that raised AttributeError internally inside a job,
     # hasattr went False and the whole dispatch stopped working.
@@ -341,7 +345,8 @@ def _job_get_info(self, *a, **kw):
 
 def _job_run(self, path=None, **kw):
     """``web.Job(...).run`` -> a local solve; several notebooks use this entry point."""
-    return _solve(self.simulation, "job:" + str(self.task_name))
+    from openem.nb.backend import saved
+    return saved(_solve(self.simulation, "job:" + str(self.task_name)), path)
 
 
 _BATCH_CACHE = {}

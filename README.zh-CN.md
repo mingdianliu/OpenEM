@@ -122,7 +122,7 @@ chat-completions 接口：
 
 - **集总端口**（`openem.rf`）：跨在两个导体之间的电压源加串联电阻，微带线和贴片天线就是这样馈电的。
   `rf.solve` 给出 S 参数、输入阻抗和驻波比，并能导出 Touchstone 文件；`rf.solve_together` 在一次运行里
-  同时激励多个端口，每个端口可以带自己的延时，阵列天线就是这样馈电的。
+  同时激励多个端口，每个端口可以有自己的幅度、相位和延时，阵列天线和双馈的圆极化天线就是这样馈电的。
 - **波端口**（`openem.rf.WavePort`）：把矩形波导、圆波导、同轴线、微带线或共面线的一个模式直接送进结构，
   S 参数以这个模式为参考，和集总端口可以用在同一个仿真里。波导也可以从仿真区域外面给天线馈电，算远场时
   不计波导内部的场。`PortData.step_reflection` 由 S 参数算出阶跃信号的反射和沿线的阻抗，用来找连接器、
@@ -136,6 +136,10 @@ chat-completions 接口：
   经过调整，让金属片在网格上的等效宽度和画的一样。
 - **远场**（`openem.farfield`）：由包住结构的一个长方体表面上的场，算出方向图、方向性系数、增益和辐射效率，
   有地板时按镜像原理处理。结构放在透明衬底上时，`farfield.over_substrate` 给出向空气和向衬底两侧辐射的场。
+- **散射**：描述里可以写只充满物体周围一个长方体的平面波，长方体外面就只剩散射场；由远场算出各个方向的雷达
+  散射截面，以及散射、吸收和消光截面。背景可以是任何无损耗的介质。
+- **人体组织吸收的功率**（`openem.sar`）：有损耗的物体每单位体积从场里吸收的功率，以及在给定质量（比如 1 g、10 g）的
+  立方体里平均的比吸收率（SAR）。组织表面附近的规则比 IEC/IEEE 62704-1 简单，模块开头写明了差别。
 - **周期结构**：描述里可以写斜入射的平面波、相控阵相邻单元之间的相位差（得到的是单元在扫描状态的阵列里的
   反射），还可以记录每个衍射级次的功率和角度；GPU 和 numpy 两个求解器都支持。
 - **弯曲的理想导体**（`openem.scene.conformal`）：描述的 `mesh` 里写 `"conformal": true`，球、圆柱、斜放的
@@ -156,7 +160,7 @@ chat-completions 接口：
 
 | | |
 |---|---|
-| **介质** | `Medium`（可带 `conductivity`）、所有能归约成 `PoleResidue` 的色散介质（`Lorentz`、`Drude`、`Sellmeier`、`Debye`，以及逐格变化的 `CustomPoleResidue`、`CustomLorentz`、`CustomDrude`、`CustomSellmeier`）、`CustomMedium`、`AnisotropicMedium`（对角）、`FullyAnisotropicMedium`（全张量，阶梯化）、结构上的 `PECMedium`、`LossyMetalMedium`（按理想导体放进网格，表面按频段中点的表面电阻损耗功率；加上 `HammerstadSurfaceRoughness` 或 `HuraySurfaceRoughness` 就算粗糙表面）、没有厚度的薄片（`Medium2D`、`PEC2D`、`Graphene`，折算成一层格子里的等效材料）、`PMCMedium`、时变介质（`modulation_spec`）、非线性介质（`nonlinear_spec`：`NonlinearSusceptibility`、`KerrNonlinearity`、`TwoPhotonAbsorption`，后者包括它产生的自由载流子）。同一个仿真里可以同时有好几种。`em.material_library` 收了光学常数以公式形式发表过的金属、玻璃和晶体 |
+| **介质** | `Medium`（可带 `conductivity`）、所有能归约成 `PoleResidue` 的色散介质（`Lorentz`、`Drude`、`Sellmeier`、`Debye`，以及逐格变化的 `CustomPoleResidue`、`CustomLorentz`、`CustomDrude`、`CustomSellmeier`）、`CustomMedium`、`AnisotropicMedium`（对角）、`FullyAnisotropicMedium`（全张量，阶梯化）、结构上的 `PECMedium`、`LossyMetalMedium`（按理想导体放进网格，表面按频段中点的表面电阻损耗功率；加上 `HammerstadSurfaceRoughness` 或 `HuraySurfaceRoughness` 就算粗糙表面）、没有厚度的薄片（`Medium2D`、`PEC2D`、`Graphene`，折算成一层格子里的等效材料）、`PMCMedium`、时变介质（`modulation_spec`）、非线性介质（`nonlinear_spec`：`NonlinearSusceptibility`、`KerrNonlinearity`、`TwoPhotonAbsorption`，后者包括它产生的自由载流子；`openem.em` 里还有让光倍频的 `SecondOrderSusceptibility`）。同一个仿真里可以同时有好几种。`em.material_library` 收了光学常数以公式形式发表过的金属、玻璃和晶体 |
 | **形状** | `Box`、`Sphere`、`Cylinder` 和 `PolySlab`（侧壁可以倾斜）、`TriangleMesh`、`GeometryGroup`、`GeometryArray`、`ClipOperation`、`Transformed` |
 | **网格** | `UniformGrid`、`CustomGrid`、`CustomGridBoundaries`、`QuasiUniformGrid`、`AutoGrid`，可以加 `override_structures`、`snapping_points` 和 `layer_refinement_specs` |
 | **边界** | `PML` / `StablePML`（CPML）、`Absorber`、`Periodic`、`BlochBoundary`、`PECBoundary`、`PMCBoundary`、镜像对称面（`symmetry`），以及只吸收一种波或一个模式的吸收面：外壁上的 `ABCBoundary` 和 `ModeABCBoundary`、区域内部的 `InternalAbsorber`，还有模式源周围的 `PECFrame` |
@@ -402,7 +406,7 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
 | [`docs/validation.md`](docs/validation.md) | 128 本 notebook 的逐本对照 |
 | [`docs/comparisons/`](docs/comparisons/) | 同一批对照的完整数据：6,003 个配对数字、1,125 张图，一本一页外加一份 JSON |
 | [`docs/performance.md`](docs/performance.md) | 每个例子的耗时（旁边列出 Tidy3D 的），以及完整运行的时间 |
-| [`validation/README.md`](validation/README.md) | 179 个传输线、电路、过孔、天线、金属壁面和整个频段上的损耗的算例对照解析公式、实测和功率守恒，其中 33 个还对照了 openEMS；42 次周期单元的运行（斜入射的平面波、相控阵单元、衍射级次）对照解析公式、一排单元和 openEMS；另有 64 次运行取自 openEMS 教程和 Tidy3D 例子网页上的结构；按 COMSOL 公开页面上的尺寸写的 109 个结构，和页面结果的对比还在进行 |
+| [`validation/README.md`](validation/README.md) | 179 个传输线、电路、过孔、天线、金属壁面和整个频段上的损耗的算例对照解析公式、实测和功率守恒，其中 33 个还对照了 openEMS；42 次周期单元的运行（斜入射的平面波、相控阵单元、衍射级次）对照解析公式、一排单元和 openEMS；另有 64 次运行取自 openEMS 教程和 Tidy3D 例子网页上的结构；按 COMSOL 和 HFSS 公开页面上的尺寸写的 159 个结构，其中 149 个已经和页面结果对过 |
 | [`evaluation/README.md`](evaluation/README.md) | 对话界面里的助手在 30 个任务上、用两个语言模型做的评测 |
 | [`benchmarks/README.md`](benchmarks/README.md) | 和 FDTDX、gprMax、openEMS、Meep 比每秒更新的格数，以及和显卡内存带宽的上限比 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 改求解器代码的规矩：金标准必须保持按位相同 |

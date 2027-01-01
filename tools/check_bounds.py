@@ -25,7 +25,8 @@ its array and keeps that knowledge through offsets and helper functions. An inde
 with the lowest and the highest value seen and goes to a dummy instead of the memory. The launcher
 hands over the lengths, and checks on the way that the number of arguments, their types and their
 layout are those of the kernel, and that no array of a captured graph is released while the graph is
-in use. The numbers of a run without a finding are those of the ordinary kernels.
+in use. The numbers of a run without a finding are those of the ordinary kernels up to rounding: the
+compiler may group the operations of the changed text differently.
 """
 
 from __future__ import annotations
@@ -188,7 +189,7 @@ def checking():
     import cupy as cp
     from openem import device, solver, tilted_gpu  # noqa: F401 (loaded before it is looked through)
 
-    found, made = Findings(), {}
+    found, made, aside = Findings(), {}, cp.cuda.Stream()
 
     class Memory(cp.cuda.MemoryHook):
         name = "check_bounds"
@@ -207,7 +208,7 @@ def checking():
         def __init__(self, options=device.NVRTC_OPTIONS):
             if options not in made:
                 made[options] = load(options)
-            self._fn = made[options]
+            self._fn = dict(made[options])           # a caller may put something in the place of a kernel
 
     def load(options):
         functions = {}
@@ -252,11 +253,13 @@ def checking():
                 if p["table"]:
                     if address not in tables:
                         each = np.dtype(TYPES[p["type"]]).itemsize
-                        inner = [int(v) for v in cp.asnumpy(a).ravel()]
+                        with aside:                          # a graph may be recording on the other stream
+                            inner = [int(v) for v in cp.asnumpy(a).ravel()]
+                            tables[address] = cp.asarray([found._sizes.get(v, 0) // each for v in inner])
+                            aside.synchronize()
                         for v in inner:
                             if v not in found._sizes:
                                 found._say(f"{kernel}: {p['name']} points at something that is no array")
-                        tables[address] = cp.asarray([found._sizes.get(v, 0) // each for v in inner])
                         if capturing:
                             found._captured.update(dict.fromkeys(inner, f"{kernel} ({p['name']})"))
                     given.append(tables[address])

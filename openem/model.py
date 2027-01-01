@@ -844,7 +844,7 @@ class Nonlinearity:
     """Cells of nonlinear media. With ``u = scale * E`` in V/um, the polarization of a cell over
     ``eps0`` has, on top of its linear part,
 
-    - ``chi3 u^3`` (the Kerr effect) and ``(shift_e N^exp_e + shift_h N^exp_h) u`` (the index
+    - ``chi2 u^2``, ``chi3 u^3`` (the Kerr effect) and ``(shift_e N^exp_e + shift_h N^exp_h) u`` (the index
       change by ``N`` free carriers per um^3);
     - the parts that grow at the rates ``tpa u^3`` (two-photon absorption) and ``fca N u``
       (absorption by the carriers), which are currents;
@@ -857,12 +857,13 @@ class Nonlinearity:
     Attributes:
         comp / cell: as in :class:`Dispersion`.
         which: ``(n,)`` row of ``table`` with the parameters of the entry.
-        table: ``(media, 9)``, the columns in the order of :attr:`PARAMETERS`, in the units of um,
+        table: ``(media, 10)``, the columns in the order of :attr:`PARAMETERS`, in the units of um,
             V, s.
         scale: V/um per unit of the field of the solver.
     """
 
-    PARAMETERS = ("chi3", "tpa", "fca", "gen", "tau", "shift_e", "shift_h", "exp_e", "exp_h")
+    PARAMETERS = ("chi3", "tpa", "fca", "gen", "tau", "shift_e", "shift_h", "exp_e", "exp_h",
+                  "chi2")
 
     comp: np.ndarray
     cell: np.ndarray
@@ -880,17 +881,17 @@ class Nonlinearity:
         return bool(np.any(self.table[:, self.PARAMETERS.index("tau")] > 0.0))
 
     def coefficients(self, dt: float) -> np.ndarray:
-        """``(media, 10)`` what the step of a cell needs, in the order ``(a3, b3, fca, keep, add,
-        shift_e, shift_h, exp_e, exp_h, carriers)``: the factors of the new and of the old
+        """``(media, 11)`` what the step of a cell needs, in the order ``(a3, b3, fca, keep, add,
+        shift_e, shift_h, exp_e, exp_h, carriers, chi2)``: the factors of the new and of the old
         ``u^3``, the factor of ``N`` in ``s = sigma dt / (2 eps0)``, and
         ``N <- keep N + add u^4`` over a step."""
-        chi3, tpa, fca, gen, tau, shift_e, shift_h, exp_e, exp_h = self.table.T
+        chi3, tpa, fca, gen, tau, shift_e, shift_h, exp_e, exp_h, chi2 = self.table.T
         have = tau > 0.0
         den = 1.0 / dt + 0.5 / np.where(have, tau, 1.0)
         keep = np.where(have, (2.0 / dt) / den - 1.0, 0.0)
         return np.stack([chi3 + 0.5 * dt * tpa, chi3 - 0.5 * dt * tpa, 0.5 * dt * fca, keep,
                          np.where(have, gen / den, 0.0), shift_e, shift_h, exp_e, exp_h,
-                         have.astype(float)], axis=1)
+                         have.astype(float), chi2], axis=1)
 
     def linear_factor(self, sc: Scene) -> np.ndarray:
         """``(n,)`` the factor of the new field in the linear update, ``eps + g + sigma dt /

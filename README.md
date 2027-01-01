@@ -142,7 +142,8 @@ The pieces behind the page also work on their own from Python:
 - **Lumped ports** (`openem.rf`): a voltage source with a series resistance across the gap between two
   conductors, which is how a microstrip line or a patch antenna is fed. `rf.solve` returns
   S-parameters, input impedance and VSWR and writes Touchstone files; `rf.solve_together` drives
-  several ports in one run, each with a delay of its own, which is how an antenna array is fed.
+  several ports in one run, each with an amplitude, a phase and a delay of its own, which is how an
+  antenna array or a circularly polarized antenna with two feeds is driven.
 - **Wave ports** (`openem.rf.WavePort`): a mode of a rectangular or round waveguide, a coaxial cable, a
   microstrip or a coplanar line, sent into the structure, with the S-parameters relative to that mode.
   They work beside lumped ports in one simulation. A guide may also feed an antenna from outside the domain:
@@ -161,6 +162,12 @@ The pieces behind the page also work on their own from Python:
 - **Far field** (`openem.farfield`): radiation pattern, directivity, gain and radiation efficiency
   from the field on a box around the structure, with image theory for a ground plane. For a structure on
   a transparent substrate, `farfield.over_substrate` gives the field that goes out into either side.
+- **Scattering** in a description: a plane wave that fills a box around an object, which leaves the scattered
+  field alone outside it, and from the far field the radar cross-section in every direction and the
+  scattering, absorption and extinction cross-sections. The background may be any lossless medium.
+- **Power absorbed in tissue** (`openem.sar`): the power per volume that a lossy body takes from the field, and
+  the specific absorption rate averaged over a cube of a given mass, such as 1 g or 10 g. At the surface of
+  a body the rule is simpler than that of IEC/IEEE 62704-1; the module says how.
 - **Periodic structures** in a description: a plane wave that arrives at an angle, a phase between
   the cells of a phased array (the reflection of an element inside the scanned array), and the
   power and angle of every diffraction order, on the GPU and on the numpy solver.
@@ -187,7 +194,7 @@ The pieces behind the page also work on their own from Python:
 
 | | |
 |---|---|
-| **Media** | `Medium` (with `conductivity`), anything that reduces to `PoleResidue` (`Lorentz`, `Drude`, `Sellmeier`, `Debye`, and the spatially varying `CustomPoleResidue`, `CustomLorentz`, `CustomDrude`, `CustomSellmeier`), `CustomMedium`, `AnisotropicMedium` (diagonal), `FullyAnisotropicMedium` (full tensor, staircased), `PECMedium` on structures, `LossyMetalMedium` (a perfect conductor whose surfaces lose power with the surface resistance of the middle of its band; `HammerstadSurfaceRoughness` and `HuraySurfaceRoughness` make them rough), sheets without a thickness (`Medium2D`, `PEC2D`, `Graphene`) through their volumetric equivalent, `PMCMedium`, time-modulated media (`modulation_spec`), and nonlinear ones (`nonlinear_spec`: `NonlinearSusceptibility`, `KerrNonlinearity`, `TwoPhotonAbsorption` with its free carriers). One simulation can hold several of these kinds. `em.material_library` has the metals, glasses and crystals whose optical constants were published as a formula |
+| **Media** | `Medium` (with `conductivity`), anything that reduces to `PoleResidue` (`Lorentz`, `Drude`, `Sellmeier`, `Debye`, and the spatially varying `CustomPoleResidue`, `CustomLorentz`, `CustomDrude`, `CustomSellmeier`), `CustomMedium`, `AnisotropicMedium` (diagonal), `FullyAnisotropicMedium` (full tensor, staircased), `PECMedium` on structures, `LossyMetalMedium` (a perfect conductor whose surfaces lose power with the surface resistance of the middle of its band; `HammerstadSurfaceRoughness` and `HuraySurfaceRoughness` make them rough), sheets without a thickness (`Medium2D`, `PEC2D`, `Graphene`) through their volumetric equivalent, `PMCMedium`, time-modulated media (`modulation_spec`), and nonlinear ones (`nonlinear_spec`: `NonlinearSusceptibility`, `KerrNonlinearity`, `TwoPhotonAbsorption` with its free carriers, and in `openem.em` `SecondOrderSusceptibility`, which doubles the frequency of a wave). One simulation can hold several of these kinds. `em.material_library` has the metals, glasses and crystals whose optical constants were published as a formula |
 | **Shapes** | `Box`, `Sphere`, `Cylinder` and `PolySlab` (with slanted side walls), `TriangleMesh`, `GeometryGroup`, `GeometryArray`, `ClipOperation` and `Transformed` |
 | **Grid** | `UniformGrid`, `CustomGrid`, `CustomGridBoundaries`, `QuasiUniformGrid` and `AutoGrid`, with `override_structures`, `snapping_points` and `layer_refinement_specs` |
 | **Boundaries** | `PML` / `StablePML` (CPML), `Absorber`, `Periodic`, `BlochBoundary`, `PECBoundary`, `PMCBoundary`, mirror `symmetry` planes, and absorbing planes for one wave or one mode: `ABCBoundary` and `ModeABCBoundary` on the outer walls, `InternalAbsorber` inside, and the `PECFrame` around a mode source |
@@ -538,7 +545,7 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 | [`docs/validation.md`](docs/validation.md) | the 128-notebook comparison, one row per notebook |
 | [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 6,003 paired numbers and 1,125 figures, one page and one JSON file per notebook |
 | [`docs/performance.md`](docs/performance.md) | the time of every example beside that of Tidy3D, and the time of complete runs |
-| [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 42 runs of periodic cells (plane waves at an angle, phased-array cells, diffraction orders) against formulas, a row of cells and openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D; models of 109 structures from the public pages of COMSOL, a comparison still in progress |
+| [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 42 runs of periodic cells (plane waves at an angle, phased-array cells, diffraction orders) against formulas, a row of cells and openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D; models of 159 structures from the public pages of COMSOL and HFSS, 149 of them compared with the pages so far |
 | [`evaluation/README.md`](evaluation/README.md) | the assistant of the chat interface measured on 30 tasks with two language models |
 | [`benchmarks/README.md`](benchmarks/README.md) | throughput against FDTDX, gprMax, openEMS and Meep, and against the memory bandwidth of the card |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | the rule for changing solver code: the golden set must stay bit for bit identical |

@@ -2,8 +2,9 @@
 # Copyright (C) 2026 Mingdian Liu
 """Extracting ``nonlinear_spec``: media whose polarization has a part that grows with the field.
 
-The three models, with their parameters in the units of the objects (um, V/um, W, s):
+The models, with their parameters in the units of the objects (um, V/um, W, s):
 
+- ``SecondOrderSusceptibility``: ``P = eps0 chi2 E^2``, which Tidy3D does not have;
 - ``NonlinearSusceptibility``: ``P = eps0 chi3 E^3``;
 - ``KerrNonlinearity``: the same with ``chi3 = 4/3 n0^2 eps0 c0 n2``, so that the index of a wave of
   intensity ``I`` is ``n0 + n2 I``;
@@ -38,7 +39,7 @@ from openem.units import UM
 if TYPE_CHECKING:
     import tidy3d as td
 
-MODELS = ("NonlinearSusceptibility", "KerrNonlinearity", "TwoPhotonAbsorption")
+MODELS = ("SecondOrderSusceptibility", "NonlinearSusceptibility", "KerrNonlinearity", "TwoPhotonAbsorption")
 HBAR = 1.054571817e-34      # J s
 C_UM, EPS_UM = C_0 / UM, EPSILON_0 * UM              # um/s and F/um
 
@@ -94,6 +95,9 @@ def parameters(sim: td.Simulation, medium) -> np.ndarray:
     row = dict.fromkeys(Nonlinearity.PARAMETERS, 0.0)
     row["exp_e"] = row["exp_h"] = 1.0
     for model in models(medium):
+        if name_of(model) == "SecondOrderSusceptibility":
+            row["chi2"] += float(model.chi2)
+            continue
         if name_of(model) == "NonlinearSusceptibility":
             row["chi3"] += float(model.chi3)
             continue
@@ -140,7 +144,8 @@ def build(sim: td.Simulation, grid: Grid, scale: float, pec: dict | None = None,
         return None
     out = Nonlinearity(comp=np.concatenate(comp), cell=np.concatenate(cell),
                        which=np.concatenate(which), table=np.array(rows), scale=float(scale))
-    keep = np.any(out.table[out.which][:, :-2] != 0.0, axis=1)
+    acts = [not name.startswith("exp") for name in Nonlinearity.PARAMETERS]
+    keep = np.any(out.table[out.which][:, acts] != 0.0, axis=1)
     if not keep.any():
         return None
     out = Nonlinearity(comp=out.comp[keep], cell=out.cell[keep], which=out.which[keep],

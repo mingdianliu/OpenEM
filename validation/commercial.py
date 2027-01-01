@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Mingdian Liu
-"""Structures from the public documentation of COMSOL Multiphysics (``validation.comsol``), each on meshes
-from coarse to fine, and what comes out beside what the pages report.
+"""Structures from the public documentation of COMSOL Multiphysics (``validation.comsol``) and Ansys HFSS
+(``validation.hfss``), each on meshes from coarse to fine, and what comes out beside what the pages report.
 
     python -m validation.commercial list                            the cases
     python -m validation.commercial run FOLDER [LABEL-PREFIX ...]   run the cases (needs a GPU)
@@ -20,27 +20,33 @@ import sys
 
 import numpy as np
 
-from validation import comsol, report
+from validation import comsol, hfss, report
+
+MODELS = {**comsol.MODELS, **hfss.MODELS}
+MEASURES = {**comsol.MEASURES, **hfss.MEASURES}
+PUBLISHED = {**comsol.PUBLISHED, **hfss.PUBLISHED}
+SWEEP = {**comsol.SWEEP, **hfss.SWEEP}
 
 #: How fine the meshes of a model are against its usual one.
 FINE = (0.7, 1.0, 1.4, 2.0)
 #: Long runs, such as three cavities that ring for a microsecond.
 COARSER = {name: (0.5, 0.7, 1.0, 1.4) for name in (
     "cascaded_cavity_filter", "spiral_slot_antenna", "sierpinski_fractal_monopole_antenna",
-    "biconical_antenna", "double_ridged_horn_antenna", "rcs_sphere_asymptotic")}
+    "double_ridged_horn_antenna", "rcs_sphere_asymptotic")}
+COARSER.update(hfss.FINE)
 COARSER["frequency_selective_surface_csrr"] = (1.0, 2.0, 3.0, 4.0)
 COARSER["helical_antenna"] = (0.5, 0.7, 1.0)
-COARSER["biconical_frame_antenna"] = (0.7, 1.0, 1.4)
+COARSER["biconical_frame_antenna"] = COARSER["biconical_antenna"] = (0.7, 1.0, 1.4)
 PLAN = [("_".join([name, f"{fine:g}", *(f"{k}{v}" for k, v in more.items())]), "commercial",
          {"which": name, "fine": fine, **more})
-        for name in (*comsol.MODELS, *comsol.MEASURES) for fine in COARSER.get(name, FINE)
-        for more in comsol.SWEEP.get(name, [{}])]
+        for name in (*MODELS, *MEASURES) for fine in COARSER.get(name, FINE)
+        for more in SWEEP.get(name, [{}])]
 #: Below this a difference in decibels is one of a very small number, and no longer compared.
 FLOOR_DB = -25.0
 
 
 def describe(which: str, **options) -> dict:
-    return comsol.MODELS[which](**options)
+    return MODELS[which](**options)
 
 
 def commercial(out, which: str, **options) -> dict:
@@ -48,8 +54,8 @@ def commercial(out, which: str, **options) -> dict:
     field at the frequency of the lowest reflection; or where the power of a plane wave goes."""
     from validation import run as cases
 
-    if which in comsol.MEASURES:
-        return comsol.MEASURES[which](out, **options)
+    if which in MEASURES:
+        return MEASURES[which](out, **options)
     description = describe(which, **options)
     options = {"which": which, **options}
     if any(m["type"] == "far_field" for m in description.get("monitors", ())):
@@ -146,7 +152,7 @@ def _row(label: str, result: dict, folder, curves: dict) -> list:
     low = result.get("s11_db", result.get("lowest_reflection_db"))
     row = [label, f"{result['cells'] / 1e6:.2f}", f"{result['seconds']:.0f}", f"{at / 1e9:.4f}", f"{low:.1f}",
            f"{result['directivity_dbi']:.2f}" if "directivity_dbi" in result else "-"]
-    gains = comsol.PUBLISHED.get(result["which"], {}).get("gain_dbi")
+    gains = PUBLISHED.get(result["which"], {}).get("gain_dbi")
     if gains:
         rows = [(r["frequency_hz"] / 1e9, r.get("realized_gain_dbi")) for r in result["far_field"]]
         row.append(", ".join(f"{g:.2f} at {at:g}" for at, g in rows if g is not None))
@@ -160,7 +166,7 @@ def _values_table(name: str, rows: list) -> None:
     """The numbers of an example, with those of a closed form and of the page under them."""
     kinds = list(dict.fromkeys(k for _, r in rows for k in r["values"]))
     exact = {k: v for _, r in rows for k, v in r["exact"].items()}
-    told = comsol.PUBLISHED.get(name, {}).get("values", {})
+    told = PUBLISHED.get(name, {}).get("values", {})
 
     def line(label, values, *first):
         return [label, *(first or ("", "")), *(f"{values[k]:.5g}" if k in values else "-" for k in kinds)]
@@ -175,26 +181,26 @@ def _values_table(name: str, rows: list) -> None:
 
 def show(folder, curves=None) -> None:
     done = report.results(folder, PLAN)
-    for name in comsol.MEASURES:
+    for name in MEASURES:
         rows = [(label, r) for label, r in done.items() if r["which"] == name]
         if rows:
             _values_table(name, rows)
-    for name in comsol.MODELS:
+    for name in MODELS:
         path = pathlib.Path(curves) / f"{name}.json" if curves else None
         read = json.loads(path.read_text()) if path and path.exists() else {}
         mine = [(label, r) for label, r in done.items() if r["which"] == name]
         if mine and "orders" in mine[0][1]:
             _shares_table(name, mine, folder, read)
-            print("  the page:", json.dumps(comsol.PUBLISHED.get(name, {})))
+            print("  the page:", json.dumps(PUBLISHED.get(name, {})))
             continue
         rows = [_row(label, r, folder, read) for label, r in mine]
         if rows:
             head = ["run", "Mcells", "s", "lowest S11 GHz", "dB", "directivity"]
-            if comsol.PUBLISHED.get(name, {}).get("gain_dbi"):
+            if PUBLISHED.get(name, {}).get("gain_dbi"):
                 head.append("realized gain dBi at GHz")
             report.print_table(f"{name}: for a curve of the page the largest (mean) difference in magnitude "
                                "and the largest in dB", [head + list(read), *rows])
-            print("  the page:", json.dumps(comsol.PUBLISHED.get(name, {})))
+            print("  the page:", json.dumps(PUBLISHED.get(name, {})))
 
 
 def main(argv) -> int:

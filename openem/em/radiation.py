@@ -9,7 +9,7 @@ frequencies.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import KW_ONLY, dataclass, replace
 
 import numpy as np
 import xarray as xr
@@ -29,7 +29,9 @@ def wave(medium, freqs) -> tuple[np.ndarray, np.ndarray]:
 
 @dataclass(frozen=True, eq=False)
 class AbstractFieldProjectionData:
-    """What the projections share. ``medium`` is the one the fields travel in."""
+    """What the projections share. ``medium`` is the one the fields travel in. ``flat`` says that the
+    simulation has no size along one axis. Its waves are cylinders around that axis, whose fields fall as
+    ``1 / sqrt(r)``, and every power is one per um along it."""
 
     monitor: object
     Er: xr.DataArray
@@ -39,6 +41,8 @@ class AbstractFieldProjectionData:
     Htheta: xr.DataArray
     Hphi: xr.DataArray
     medium: object
+    _: KW_ONLY
+    flat: bool = False
 
     @property
     def k(self) -> np.ndarray:
@@ -75,27 +79,39 @@ class AbstractFieldProjectionData:
 
     @property
     def _intensity(self) -> xr.DataArray:
-        """``r^2 (|Etheta|^2 + |Ephi|^2) / (2 eta)``: the power per solid angle far away, W/sr."""
+        """``r^2 (|Etheta|^2 + |Ephi|^2) / (2 eta)``: the power per solid angle far away, W/sr. When
+        ``flat`` it has ``r`` in place of ``r^2``: the power per angle, W/rad for every um."""
         square = np.abs(self.Etheta) ** 2 + np.abs(self.Ephi) ** 2
-        return square * (self.monitor.observation[1][..., None] ** 2 / (2 * self.eta)).real
+        r = self.monitor.observation[1][..., None]
+        return square * ((r if self.flat else r ** 2) / (2 * self.eta)).real
+
+    @property
+    def _all_around(self) -> float:
+        """All directions together: a solid angle, or the angle around the axis when ``flat``."""
+        return 2 * np.pi if self.flat else 4 * np.pi
 
     @property
     def radar_cross_section(self) -> xr.DataArray:
         """``4 pi`` times the power per solid angle: divided by the power per area of the wave that
-        a scatterer is lit with (W/um^2) it is its radar cross section in um^2."""
-        return 4 * np.pi * self._intensity
+        a scatterer is lit with (W/um^2) it is its radar cross section in um^2.
+
+        When ``flat`` it is ``2 pi`` times the power per angle, and divided by the same the scattering
+        width ``2 pi r |Es|^2 / |Ei|^2`` in um, which is the radar cross section per length."""
+        return self._all_around * self._intensity
 
 
 class _AtADistance:
     """The projections whose points all have the same distance."""
 
     def renormalize_fields(self, proj_distance: float):
-        """The same data at another distance (um), for fields that fall as ``1 / r``."""
+        """The same data at another distance (um), for fields that fall as ``1 / r``, or as
+        ``1 / sqrt(r)`` when ``flat``."""
         if not self.monitor.far_field_approx:
             raise NotImplementedError("fields worked out without far_field_approx do not simply "
                                       "scale with the distance: set proj_distance in the monitor")
         old = float(self.Etheta.r.values[0])
-        factor = old / proj_distance * np.exp(1j * self.k * (proj_distance - old))
+        falls = (old / proj_distance) ** (0.5 if self.flat else 1)
+        factor = falls * np.exp(1j * self.k * (proj_distance - old))
         return replace(self, **{name: (getattr(self, name) * factor).assign_coords(
             r=[float(proj_distance)]) for name in COMPONENTS})
 
@@ -107,6 +123,9 @@ class FieldProjectionAngleData(_AtADistance, AbstractFieldProjectionData):
     def flux_from_projected_fields(self) -> xr.DataArray:
         """The power through the sphere, integrated over the angles of the monitor with straight
         lines between them, W."""
+        if self.flat:
+            raise NotImplementedError("the simulation has no size along one axis, so its waves do not go "
+                                      "through a sphere: take a FluxMonitor around the source")
         around = self.power.integrate("phi")
         return (around * np.sin(self.Etheta.theta) * self.Etheta.r ** 2).integrate(
             "theta").isel(r=0, drop=True)
@@ -152,13 +171,13 @@ class DirectivityData(FieldProjectionAngleData):
 
     @property
     def radiation_intensity(self) -> xr.DataArray:
-        """Power per solid angle, W/sr."""
+        """Power per solid angle, W/sr, or per angle and um, W/rad/um, when ``flat``."""
         return self._intensity
 
     @property
     def directivity(self) -> xr.DataArray:
         """Radiation intensity over its mean over all directions."""
-        return 4 * np.pi * self.radiation_intensity / self.flux
+        return self._all_around * self.radiation_intensity / self.flux
 
     def calc_radiation_efficiency(self, power_in: xr.DataArray) -> xr.DataArray:
         """Radiated power over the power ``power_in`` (W, over ``f``) that the antenna is fed."""
@@ -166,7 +185,7 @@ class DirectivityData(FieldProjectionAngleData):
 
     def calc_gain(self, power_in: xr.DataArray) -> xr.DataArray:
         """The directivity times the radiation efficiency."""
-        return 4 * np.pi * self.radiation_intensity / power_in
+        return self._all_around * self.radiation_intensity / power_in
 
     def _split(self, field: str, basis: str, tilt_angle: float | None) -> dict:
         t, p = getattr(self, f"{field}theta"), getattr(self, f"{field}phi")
@@ -218,12 +237,12 @@ class DirectivityData(FieldProjectionAngleData):
     def partial_directivity(self, pol_basis: str = "linear", tilt_angle: float | None = None
                             ) -> xr.Dataset:
         """The directivity in either polarization, ``Dtheta`` and so on."""
-        return self._partial("D", pol_basis, tilt_angle, 4 * np.pi / self.flux)
+        return self._partial("D", pol_basis, tilt_angle, self._all_around / self.flux)
 
     def calc_partial_gain(self, power_in: xr.DataArray, pol_basis: str = "linear",
                           tilt_angle: float | None = None) -> xr.Dataset:
         """The gain in either polarization, ``Gtheta`` and so on."""
-        return self._partial("G", pol_basis, tilt_angle, 4 * np.pi / power_in)
+        return self._partial("G", pol_basis, tilt_angle, self._all_around / power_in)
 
     @property
     def axial_ratio(self) -> xr.DataArray:

@@ -875,7 +875,8 @@ def tfsf_box_edges(src, grid):
     tidy3d allows a TFSF size of ``td.inf`` (tfsf2 in TFSF.ipynb is ``size=(inf, inf, 4)``, with
     periodic/Bloch boundaries): the box then fills the whole computational domain along that
     axis, those two faces do not exist, and there is no TF/SF correction there. Such an axis is
-    recorded as open and its indices are the two ends of the whole axis.
+    recorded as open and its indices are the two ends of the whole axis. So is an axis of one cell,
+    along which nothing changes: whatever the size of the box there, it goes through the cell.
 
     Raises:
         NotImplementedError: The injection axis itself is infinite; there is then no box at all,
@@ -888,11 +889,12 @@ def tfsf_box_edges(src, grid):
     lo_e, hi_e, open_axes = [], [], []
     for q in range(3):
         f_lo, f_hi = np.isfinite(float(lo[q])), np.isfinite(float(hi[q]))
-        if f_lo and f_hi:
+        through = q != a and grid.axes[q].is_flat
+        if f_lo and f_hi and not through:
             lo_e.append(nearest_edge_index(grid.axes[q].edges, float(lo[q]) * UM))
             hi_e.append(nearest_edge_index(grid.axes[q].edges, float(hi[q]) * UM))
             continue
-        if f_lo != f_hi:
+        if f_lo != f_hi and not through:
             raise ValueError(
                 f"the TFSF box is infinite at only one end of the {'xyz'[q]} axis "
                 f"({lo[q]}, {hi[q]})")

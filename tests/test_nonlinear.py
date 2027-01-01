@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Mingdian Liu
-"""Nonlinear media against closed forms: the index of a wave grows with its intensity, a third
-harmonic grows along the way, two-photon absorption takes ``1 / (1 + beta I L)``, and the carriers
+"""Nonlinear media against closed forms: the index of a wave grows with its intensity, a second and a
+third harmonic grow along the way, two-photon absorption takes ``1 / (1 + beta I L)``, and the carriers
 it leaves behind. All with plane waves in a column one cell wide."""
 
 import dataclasses
@@ -95,6 +95,20 @@ def test_a_third_harmonic_grows_along_the_way():
     before, after = _run(_spec(em.NonlinearSusceptibility(chi3=chi3)), harmonic=3, dl=0.01)
     want = 3 * 2 * np.pi * F0 * chi3 * abs(before.top) ** 3 * 3.0 / (8 * N0 * C_UM)
     assert abs(after.top) == pytest.approx(want, rel=0.05)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_a_second_harmonic_grows_along_the_way(sign):
+    """With its phase, which tells the sign of chi2. Little of the first wave is used up. What the average
+    over three periods leaves of the first wave at twice its frequency is taken off: it is there without the
+    nonlinear medium as well."""
+    chi2 = sign * 5e-5
+    data, plain = (openem.run(_column(spec, dl=0.01))
+                   for spec in (_spec(em.SecondOrderSusceptibility(chi2=chi2)), None))
+    first, second, none = (_Wave(d, "after", n) for d, n in ((data, 1), (data, 2), (plain, 2)))
+    want = 1j * 2 * np.pi * F0 * chi2 * first.top ** 2 * 3.0 / (2 * N0 * C_UM)
+    assert 0.02 < abs(want / first.top) < 0.1
+    assert second.envelope[first.crest] - none.envelope[first.crest] == pytest.approx(want, rel=0.02)
 
 
 def test_two_photon_absorption():
@@ -196,6 +210,20 @@ def test_which_cells_are_nonlinear():
     assert entries(em.Medium(nonlinear_spec=_spec(em.NonlinearSusceptibility()))) == 0
 
 
+def test_a_scene_saved_before_the_second_order_is_read(tmp_path):
+    """Files up to version 15 have a table without the last column, which is that of the second order."""
+    from openem import serialize
+
+    scene = from_simulation(_column(_spec(em.NonlinearSusceptibility(chi3=1e-7))))
+    with np.load(serialize.save(scene, tmp_path / "new.npz"), allow_pickle=False) as z:
+        old = dict(z)
+    assert old["nonlinear_table"].shape[1] == len(Nonlinearity.PARAMETERS) == 10
+    old["nonlinear_table"], old["format_version"] = old["nonlinear_table"][:, :9], np.array(15)
+    np.savez(tmp_path / "old.npz", **old)
+    again = serialize.load(tmp_path / "old.npz").nonlinear
+    assert np.array_equal(again.table, scene.nonlinear.table) and not again.table[:, 9].any()
+
+
 def test_coefficients_of_the_carriers():
     """The step of N solves dN/dt = gen u^4 - N / tau to second order: the steady state is exact."""
     row = dict.fromkeys(Nonlinearity.PARAMETERS, 0.0) | {"gen": 3.0, "tau": 2e-12, "chi3": 1.0}
@@ -216,9 +244,9 @@ def test_the_gpu_solver_gives_the_same_fields(complex_fields):
     from openem.device import Kernels
     models = (em.NonlinearSusceptibility(chi3=1e-3),
               em.TwoPhotonAbsorption(beta=1e-2, tau=1e-12, sigma=1e-3, c_e=-1e-4, c_h=-1e-3,
-                                     e_h=0.8))
+                                     e_h=0.8), em.SecondOrderSusceptibility(chi2=-5e-3))
     media = [em.Medium(permittivity=3.0, conductivity=1e-3, nonlinear_spec=_spec(models[0])),
-             em.Lorentz(eps_inf=2.0, coeffs=[(1.0, 5e14, 1e13)], nonlinear_spec=_spec(models[0])),
+             em.Lorentz(eps_inf=2.0, coeffs=[(1.0, 5e14, 1e13)], nonlinear_spec=_spec(models[2])),
              em.Medium(permittivity=2.5, nonlinear_spec=_spec(*models))]
     sim = em.Simulation(
         size=(1.2, 0.8, 0.8), run_time=5e-14, subpixel=False,

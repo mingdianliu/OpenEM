@@ -127,10 +127,15 @@ class TriangleMesh(Geometry):
         p, q = ends
         step = np.zeros(3)
         step[d] = 2 * length
-        middle = np.broadcast_to(p[0], p.shape)
-        # a wall on every piece of the outline; the lids are fans, whose overlaps cancel in the count
-        parts = [(p, q, q + step), (p, q + step, p + step),
-                 (middle + step, p + step, q + step), (middle, q, p)]
+        # a wall on every piece of the outline; the lid is made of the strips between the pieces and one line
+        # beside them, whose overlaps cancel in the count, and is closed by flat triangles along that line
+        side = 1 if d != 1 else 2
+        below, beyond = p.copy(), q.copy()
+        below[:, side] = beyond[:, side] = min(p[:, side].min(), q[:, side].min())
+        corner = np.broadcast_to(below[0], p.shape)
+        lid = [(p, q, beyond), (p, beyond, below), (corner, below, beyond)]
+        parts = [(p, q, q + step), (p, q + step, p + step), *([v + step for v in part] for part in lid),
+                 *(part[::-1] for part in lid)]
         return TriangleMesh.from_triangles(np.concatenate([np.stack(part, axis=1) for part in parts]))
 
     # --- the inside: a ray along z from a point inside leaves the surface more often than it enters
@@ -240,14 +245,15 @@ class TriangleMesh(Geometry):
             count += np.bincount(point[above], weights=leaves[above], minlength=h.size)
         return self._is_in(count).reshape(x.shape)
 
-    def inside_meshgrid(self, x, y, z) -> np.ndarray:
+    def inside_meshgrid(self, x, y, z, once: bool = False) -> np.ndarray:
+        """``inside`` for the points of a grid; with ``once`` what ``encloses`` says of them."""
         x, y, z = (np.asarray(v, dtype=np.float64).ravel() for v in (x, y, z))
         order = np.argsort(z)
         p, q = (v.ravel() for v in np.meshgrid(x, y, indexing="ij"))
         out = np.zeros((p.size, z.size), dtype=bool)
-        for dp, dq in self._shifts():
+        for dp, dq in self._shifts()[:1 if once else None]:
             found = list(self._crossings(p + dp, q + dq))
-            for up in (-self._near, self._near):
+            for up in (0.0,) if once else (-self._near, self._near):
                 # a crossing changes the side of every point of the line that lies below it
                 count = np.zeros(p.size * (z.size + 1))
                 for point, height, leaves in found:

@@ -401,7 +401,7 @@ class Ports:
         source_time: The pulse; by default that of :func:`openem.rf.default_source_time`.
         together: Drive them in one run, as :func:`openem.rf.solve_together` does; the objective
             is then one of an :class:`openem.rf.ActiveData`.
-        delays: ``{port name: seconds}``, for ``together`` only.
+        delays, feeds: ``{port name: seconds}`` and ``{port name: complex}``, for ``together`` only.
     """
 
     ports: tuple
@@ -410,6 +410,7 @@ class Ports:
     source_time: object = None
     together: bool = False
     delays: dict | None = None
+    feeds: dict | None = None
 
     def simulations(self, sim) -> dict:
         """The simulation of every run by the name of its driven port; ``None`` for the only one."""
@@ -423,7 +424,8 @@ class Ports:
         names = ([p.name for p in self.ports] if self.drive is None
                  else [self.drive] if isinstance(self.drive, str) else list(self.drive))
         if self.together:
-            return {None: rf.attach(sim, self.ports, drive=names, source_time=pulse, delays=self.delays)}
+            return {None: rf.attach(sim, self.ports, drive=names, source_time=pulse, delays=self.delays,
+                                    feeds=self.feeds, freqs=self.freqs)}
         return {name: rf.attach(sim, self.ports, drive=name, source_time=pulse) for name in names}
 
     def collect(self, datas: dict):

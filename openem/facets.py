@@ -23,6 +23,9 @@ from openem.raster import Volumes
 #: units of its size) are one plane: an STL file holds its corners with seven digits.
 ONE_PLANE = 1e-4
 
+#: So many points in a row of a table of points are the sample points of one cell.
+CLOUD = 64
+
 #: Pairs of a cell and a triangle that are looked at together
 CHUNK = 2_000_000
 
@@ -53,7 +56,7 @@ class Facets(Sampled):
             return super().relation(lo_b, hi_b)
         shape = tuple(v.size for v in lo)
         mid = [0.5 * (a + b) for a, b in zip(lo, hi)]
-        out = np.where(self._mesh.inside_meshgrid(*mid), 1, -1).astype(np.int8).reshape(-1)
+        out = np.where(self._mesh.inside_meshgrid(*mid, once=True), 1, -1).astype(np.int8).reshape(-1)
         # the cells that a triangle may reach into: those of the box around it that its plane cuts
         first = np.stack([np.searchsorted(hi[d], self._low[:, d]) for d in range(3)], axis=1)
         last = np.stack([np.searchsorted(lo[d], self._high[:, d], side="right") for d in range(3)], axis=1)
@@ -89,42 +92,43 @@ class Facets(Sampled):
                      | (np.abs(apart) > ONE_PLANE * size[cell]))
             many = np.isin(cells, cell[other])
             f[cells[~many]], normal[cells[~many]] = self._one_side(vol.take(cells[~many]), lead[cells[~many]])
-            keep = other | (triangle == lead[cell])
-            f[cells[many]], normal[cells[many]] = self._several(vol.take(cells[many]), cells[many],
-                                                                cell[keep], triangle[keep])
+            f[cells[many]], normal[cells[many]] = raster.sampled_fraction(vol.take(cells[many]), self.inside)
         return f, _squares(normal), np.zeros(vol.n, dtype=bool)
 
-    def _several(self, vol: Volumes, cells: np.ndarray, cell: np.ndarray, triangle: np.ndarray):
-        """The fraction and the normal of volumes in which facets meet, by sample points. ``cell`` and
-        ``triangle`` are the pairs that touch, in the order of the cells.
+    def _has(self, x, y, z, margin) -> np.ndarray:
+        x, y, z = np.broadcast_arrays(x, y, z)
+        if margin or x.ndim != 2 or x.shape[1] < CLOUD:
+            return super()._has(x, y, z, margin)
+        parts = np.array_split(np.stack([x, y, z], axis=-1), len(x) // 2048 + 1)
+        return np.concatenate([self._clouds(part) for part in parts])
 
-        The planes of the facets divide a volume into pieces, and no facet lies within a piece: one point
-        says whether all of it is inside."""
-        f, normal = np.zeros(vol.n), np.zeros((vol.n, 3))
-        first, last = (np.searchsorted(cell, cells, side=side) for side in ("left", "right"))
-        names = np.random.default_rng(0).random(int((last - first).max(initial=0)))
-
-        for block in np.array_split(np.arange(vol.n), vol.n // 2048 + 1):
-            def inside(x, y, z):
-                points = np.stack([x, y, z], axis=-1)
-                piece, far = np.zeros(x.shape), np.full(x.shape, np.inf)
-                for k in range(int((last - first)[block].max())):
-                    row = np.flatnonzero(last[block] - first[block] > k)
-                    t = triangle[first[block[row]] + k]
-                    off = np.einsum("cpd,cd->cp", points[row], self._normals[t]) - self._offsets[t][:, None]
-                    piece[row] += names[k] * (off > 0)
-                    far[row] = np.minimum(far[row], np.abs(off))
-                order = np.lexsort((-far, piece), axis=1)     # first the point farthest from the planes
-                ranked = np.take_along_axis(piece, order, axis=1)
-                new = np.ones(x.shape, dtype=bool)
-                new[:, 1:] = ranked[:, 1:] != ranked[:, :-1]
-                row, place = np.nonzero(new)
-                held = self.inside(*points[row, order[row, place]].T)
-                out = np.zeros(x.shape, dtype=bool)
-                np.put_along_axis(out, order, held[np.cumsum(new).reshape(x.shape) - 1], axis=1)
-                return out
-            f[block], normal[block] = raster.sampled_fraction(vol.take(block), inside, chunk=2048 + 1)
-        return f, normal
+    def _clouds(self, points: np.ndarray) -> np.ndarray:
+        """Which of the points ``(rows, n, 3)`` are inside, where those of a row are the sample points of
+        one cell. The planes of the facets there divide the cell into pieces, and no facet lies within a
+        piece: one point says whether all of it is inside."""
+        shape = points.shape[:2]
+        cell, triangle = self._touching(points.min(axis=1), points.max(axis=1))
+        first, last = (np.searchsorted(cell, np.arange(shape[0]), side=side) for side in ("left", "right"))
+        most = int((last - first).max(initial=0))
+        if most > shape[1]:
+            return super()._has(*np.moveaxis(points, -1, 0), 0.0)
+        names = np.random.default_rng(0).random(most)
+        piece, far = np.zeros(shape), np.full(shape, np.inf)
+        for k in range(most):
+            row = np.flatnonzero(last - first > k)
+            t = triangle[first[row] + k]
+            off = np.einsum("cpd,cd->cp", points[row], self._normals[t]) - self._offsets[t][:, None]
+            piece[row] += names[k] * (off > 0)
+            far[row] = np.minimum(far[row], np.abs(off))
+        order = np.lexsort((-far, piece), axis=1)             # first the point farthest from the planes
+        ranked = np.take_along_axis(piece, order, axis=1)
+        new = np.ones(shape, dtype=bool)
+        new[:, 1:] = ranked[:, 1:] != ranked[:, :-1]
+        row, place = np.nonzero(new)
+        held = super()._has(*points[row, order[row, place]].T, 0.0)
+        out = np.zeros(shape, dtype=bool)
+        np.put_along_axis(out, order, held[np.cumsum(new).reshape(shape) - 1], axis=1)
+        return out
 
     def _one_side(self, vol: Volumes, triangle: np.ndarray):
         """The part of each volume behind the plane of its triangle, and the normal of the plane."""

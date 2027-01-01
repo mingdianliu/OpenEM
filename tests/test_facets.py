@@ -128,14 +128,14 @@ def test_what_two_bodies_in_one_surface_share_is_inside():
 def test_one_point_says_it_for_a_piece_between_the_planes(monkeypatch):
     """Cells in which facets meet have what all their sample points say (1/512 each: one that lies on a
     face, as in the last two, may go either way)."""
-    from openem import raster
+    from openem import facets
     slab = _prism([[-.5, -.5], [.6, -.2], [.1, .4], [-.3, .45]], -.3, .35)
     for body, limit in ((_turned(33.0), 1e-12), (slab, 0.002), (_turned(0.0), 0.002)):
         for axis in range(3):
             lat = Lattice(EDGES, axis)
             quick = mix(lat, [Layer(Facets(body), 1)])
             with monkeypatch.context() as m:
-                m.setattr(Facets, "_several", lambda self, vol, *_: raster.sampled_fraction(vol, self.inside))
+                m.setattr(facets, "CLOUD", 10_000)
                 every = mix(lat, [Layer(Facets(body), 1)])
             assert np.array_equal(quick.cells, every.cells)
             assert np.abs(quick.frac - every.frac).max() < limit
@@ -166,6 +166,18 @@ def test_a_section_without_end_is_that_of_the_body(d, value):
     assert Facets(_turned(0.0)).sliced(d, 0.7) == []
 
 
+def test_the_sample_points_of_cells_give_what_single_points_give():
+    """Shapes that meet in a cell are sampled; a mesh asks one point for each piece of the cell."""
+    rng = np.random.default_rng(6)
+    for body in (_turned(33.0), _prism([[-.5, -.5], [.6, -.2], [.1, .4], [-.3, .45]], -.3, .35)):
+        shape = Facets(body)
+        for spread in (0.03, 0.2, 3.0):                       # a cell, a large one, one around the body
+            points = rng.uniform(-0.6, 0.6, (300, 1, 3)) + spread * rng.uniform(-0.5, 0.5, (300, 200, 3))
+            x, y, z = np.moveaxis(points, -1, 0)
+            assert np.array_equal(shape.inside(x, y, z), body.inside(x, y, z))
+        assert shape.inside(*np.zeros((3, 0, 200))).shape == (0, 200)
+
+
 def test_cells_at_one_flat_face_only():
     lat = Lattice([np.linspace(-0.2, 0.2, 5), np.linspace(-0.2, 0.2, 5), np.linspace(0.3, 0.7, 5)], 0)
     got = mix(lat, [Layer(Facets(_turned(0.0)), 1)])
@@ -176,6 +188,8 @@ def test_cells_at_one_flat_face_only():
 def test_one_ray_finds_the_same_points():
     cube, points = _turned(33.0), np.random.default_rng(0).uniform(-0.9, 0.9, (3, 20000))
     assert np.array_equal(cube.encloses(*points), cube.inside(*points))
+    lines = [np.sort(p[:40]) for p in points]
+    assert np.array_equal(cube.inside_meshgrid(*lines, once=True), cube.inside_meshgrid(*lines))
 
 
 def test_a_mesh_of_tidy3d_is_read_as_ours():

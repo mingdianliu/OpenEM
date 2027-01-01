@@ -50,7 +50,7 @@ openem/
 │   ├── oneway.py          ABCBoundary、ModeABCBoundary、InternalAbsorber：只让一种波或一个模式出去的面，以及源外面的导体框
 │   ├── projection.py      远场投影监视器拆成六个面的近场监视器；变换本身，td.Simulation 交给客户端，openem.em 的用 farfield.py
 │   ├── graded.py          极点随位置变化的色散介质（CustomPoleResidue 这一类）：每格一组自己的极点
-│   ├── nonlinear.py       非线性介质（nonlinear_spec）：三阶极化率、Kerr、双光子吸收和它产生的自由载流子
+│   ├── nonlinear.py       非线性介质（nonlinear_spec）：二阶和三阶极化率、Kerr、双光子吸收和它产生的自由载流子
 │   ├── magnetic.py        理想磁导体（PMCMedium）：里面的 H 保持为零
 │   ├── mirror.py          有对称面时，把只画在上半边的结构补成两边都有
 │   ├── images.py          有对称面时，给只放在一边的源补上另一边的镜像
@@ -123,12 +123,18 @@ openem/
 ├── mesh.py                渐变直角网格生成：界面上的固定线、每段的最大步长、相邻格的尺寸比（只见 numpy）
 ├── raster.py              各种形状在一个平均体积里占多少体积（只见 numpy）
 ├── mixing.py              subpixel 平均：按体积分数和界面法向混合出每格的 ε（只见 numpy）
+├── facets.py              由三角形面围成的物体在一个平均体积里占多少体积、界面朝哪边
 ├── waveguide.py           波导模式：在 Yee 网格的一个截面上解特征值问题，直波导、弯曲波导、斜穿过截面的波导（只用 numpy 和 scipy）
+├── waveports.py           波端口：导波模式怎么送进结构，S 参数怎么从模式振幅得到
+├── network.py             电路网络：传输线、电阻、电感、电容和已知 S 参数的部件连成的电路；能读 Touchstone 文件
+├── resonance.py           从衰减的时域信号里找谐振频率和 Q
+├── transient.py           由端口的 S 参数算出阶跃或脉冲经过结构后的样子
+├── sar.py                 有损耗的物体每单位体积吸收的功率，以及比吸收率（SAR）在 1 g、10 g 上的平均
 ├── gradient.py            em.Simulation 的梯度：再跑一次，电流放在监视器读过的每个采样点上，两份场相乘
 ├── pullback.py            目标函数对监视器数据的导数 → 对网格上每个采样点的导数（各种读数的转置）
 ├── spec.py                用纯数据写的仿真描述：检查、补默认值、建成 Simulation（用 OpenEM 自己的网格）
 ├── wideband.py            在一个频段上拟合弛豫项：虚部不随频率变的介电常数、(jω)^(-1/2)（只见 numpy）
-├── farfield.py            远场：包住结构的长方体表面上的场 → 方向图、方向性系数、辐射功率（只见 numpy）
+├── farfield.py            远场：包住结构的长方体表面上的场 → 方向图、散射截面、方向性系数、辐射功率（只见 numpy）
 ├── cpu_solver.py          只用 numpy 的时间推进，没有 GPU 的机器用（OPENEM_ENGINE=cpu）
 ├── antennas.py            微带线和贴片天线的教科书设计公式，以及由它们生成的完整仿真描述
 ├── cli.py                 命令行入口：openem serve
@@ -161,7 +167,7 @@ openem/
     ├── absorber.cu        绝热吸收体：按层渐变的匹配有损介质
     ├── absorb_batch.cu    吸收层衰减批量版，一次发射覆盖所有 slab
     ├── modulation.cu      时变介质：每步把被调制格子的 ca/cb 换成当步的值
-    ├── nonlinear.cu       非线性介质的格子：线性更新之后解一个三次方程
+    ├── nonlinear.cu       非线性介质的格子：线性更新之后解一个二次或三次方程
     ├── oneway.cu          单向吸收面上的 E
     ├── tilted.cu          固定角度的平面波多出来的那一步：从换过的未知量解出 E 和 H
     ├── surface.cu         真实金属的表面损耗：单个频率的表面电阻，以及整个频段上的表面阻抗（表面旁的 H、铜箔边缘上的 E）

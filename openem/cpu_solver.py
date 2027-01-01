@@ -364,7 +364,7 @@ def _nonlinear(sc: Scene, parts: int = 1) -> SimpleNamespace | None:
 def _solve_nonlinear(t, lin: np.ndarray) -> np.ndarray:
     """What the nonlinear terms add to the linearly updated field ``lin`` (V/um); the equation is
     in kernels/nonlinear.cu."""
-    a3, b3, fca, keep, add, shift_e, shift_h, exp_e, exp_h, _ = t.coef
+    a3, b3, fca, keep, add, shift_e, shift_h, exp_e, exp_h, _, a2 = t.coef
 
     def shift(n):
         return shift_e * n ** exp_e + shift_h * n ** exp_h
@@ -372,11 +372,13 @@ def _solve_nonlinear(t, lin: np.ndarray) -> np.ndarray:
     now = keep * t.carriers + add * t.before ** 4
     s = fca * now
     plus, known = shift(now) + s, b3 * t.before ** 3 + (shift(t.carriers) - s) * t.before
+    known += a2 * t.before ** 2
     t.carriers[:] = now
     d = np.zeros_like(lin)
     for _ in range(5):
         u = lin + d
-        d -= (t.a0 * d + plus * u + a3 * u ** 3 - known) / (t.a0 + plus + 3.0 * a3 * u ** 2)
+        d -= ((t.a0 * d + plus * u + a3 * u ** 3 + a2 * u ** 2 - known)
+              / (t.a0 + plus + 3.0 * a3 * u ** 2 + 2.0 * a2 * u))
     return d
 
 

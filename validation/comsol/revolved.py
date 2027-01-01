@@ -512,7 +512,8 @@ def parabolic_reflector(out, fine: float = 1.0) -> dict:
     cut = _round(data, record, abs(waves[0, 0]) ** 2)
     back = 180 - cut["theta"][::-1]
     return _result(out, "parabolic_reflector", fine, cells, started, {
-        "realized gain, dBi": float(cut["round"][-1]), "first sidelobe, dB": _sidelobe(back, cut["round"][::-1]),
+        "realized gain, dBi": float(cut["round"][-1]),
+        "first sidelobe, dB": _sidelobe(back, cut["round"][::-1]),
         "S11, dB": float(20 * np.log10(abs(waves[1, 0] / waves[0, 0])))}, **cut)
 
 
