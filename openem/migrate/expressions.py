@@ -302,6 +302,9 @@ def _power(a: Value, b: Value) -> Value:
     return Value(number, tuple(d * complex(n).real for d in a.dim) if a.dim != NONE else NONE)
 
 
+#: So many values at most in a range.
+LONGEST = 1_000_000
+
 _TOKEN = re.compile(r"""\s*(?:
     (?P<number>(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)
   | (?P<unit>\[[^\]]*\])
@@ -557,7 +560,12 @@ class Names:
             return text
         if isinstance(text, bool) or isinstance(text, (int, float)):
             return Value(float(text))
-        return _Parser(str(text), self, self.attached).whole()
+        try:
+            return _Parser(str(text), self, self.attached).whole()
+        except OverflowError:
+            raise ExpressionError(f"{str(text)[:80]!r} is too large") from None
+        except RecursionError:
+            raise ExpressionError(f"{str(text)[:80]!r} is nested too deep") from None
 
     def list(self, text) -> list:
         """The values of a list: entries set apart by commas or spaces, and ``range(start, step, end)``."""
@@ -579,6 +587,8 @@ class Names:
             if step.number == 0 or (end.number - start.number) / step.number < -1e-9:
                 raise ExpressionError(f"{part.strip()!r} never reaches its end")
             n = int(math.floor((end.number - start.number) / step.number + 1e-9))
+            if n >= LONGEST:
+                raise ExpressionError(f"{part.strip()!r} has more than {LONGEST} values")
             rows = [Value(start.number + k * step.number, dim) for k in range(n + 1)]
             if m.group(2):
                 factor, d = unit(m.group(2)[1:-1])

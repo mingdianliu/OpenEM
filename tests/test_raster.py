@@ -171,6 +171,31 @@ def test_halfspace_fraction_is_exact():
             assert abs(got[i] - ref) < 6e-3, (axis, i, got[i], ref)
 
 
+def test_a_plane_along_a_diagonal_of_the_base():
+    """A wall at 45 degrees on a grid of squares. Corners of the volume in a row along the plane have
+    the same height above it; the part below it is smooth there as everywhere else."""
+    n = 41
+    c = np.linspace(-1.2, 1.2, n)                      # the plane x + y = c in a cell of unit sides
+    half = np.full((n, 2), 0.5)
+    for axis in range(3):
+        u, v = raster.transverse(axis)
+        vol = raster.Volumes(axis, np.zeros((n, 3)), np.full(n, 0.5), half, half)
+        nrm = np.zeros(3)
+        nrm[u], nrm[v] = 1.0, 1.0
+        # sections are squares of half side r = 0 .. 1/2, which the plane leaves less a corner
+        want = np.where(c > 0, 1 - 0.5 * np.clip(1 - c, 0, 1) ** 3, 0.5 * np.clip(1 + c, 0, 1) ** 3)
+        np.testing.assert_allclose(raster.halfspace_fraction(vol, nrm, c), want, atol=1e-12)
+        nrm[v] = -1.0
+        np.testing.assert_allclose(raster.halfspace_fraction(vol, nrm, c), want, atol=1e-12)
+        # through an end of the edge and two corners of the base, and beside it
+        for tilt in ((1.0, 1.0, 0.0), (1.0, 1.0, 1.0), (1.0, -1.0, 1.0), (2.0, 1.0, 1.0)):
+            nrm = np.zeros(3)
+            nrm[[axis, u, v]] = tilt
+            near = nrm + np.array([1e-7, -2e-7, 3e-7])
+            np.testing.assert_allclose(raster.halfspace_fraction(vol, nrm, c),
+                                       raster.halfspace_fraction(vol, near, c), atol=2e-6)
+
+
 def test_sampled_fraction_and_its_normal():
     rng = np.random.default_rng(7)
     for axis in range(3):

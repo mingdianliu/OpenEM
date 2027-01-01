@@ -8,6 +8,7 @@ physics live in their own modules.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, NamedTuple
@@ -19,7 +20,7 @@ from openem.grid import unravel_cells
 from openem.model import Scene
 from openem.scene import (
     boundaries, conformal, dispersion, gyrotropy, magnetic, media, mirror, modulation, monitors, nonlinear,
-    oneway, permeability, ports, sources, surface, unread, wavespeed, wideband,
+    oneway, permeability, ports, sources, surface, thin, unread, wavespeed, wideband,
 )
 from openem.scene._util import E_KEYS
 from openem.scene.kinds import is_own
@@ -273,6 +274,8 @@ def from_simulation(sim: td.Simulation) -> Scene:
         NotImplementedError: physics that is not supported yet. **Always fail closed**: degrading
             silently would leave later deviations impossible to attribute to anything.
     """
+    if said := thin.say(sim):
+        warnings.warn(said, stacklevel=2)
     sim = mirror.complete(media.conducting_sheets(sim))
     sim, magnetic_cells = magnetic.take_out(sim)
     media.refuse_unsupported(sim)

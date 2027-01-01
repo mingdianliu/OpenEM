@@ -336,11 +336,34 @@ def sampled_fraction(vol: Volumes, inside, n: int = SAMPLES,
     return frac, normal
 
 
+def _tetrahedron_below(height: np.ndarray) -> np.ndarray:
+    """The part of a tetrahedron below a plane, from the heights ``(n, 4)`` of its corners above it.
+
+    With one corner on one side the part there is the product of the three shares that the plane cuts
+    off the edges at that corner. With two on each side it is three tetrahedra, with the cut edges
+    between them. Every share is that of an edge from a corner below to one that is not, so that
+    corners of equal height never meet in a denominator."""
+    h = np.sort(height, axis=1)
+    below = np.sum(h < 0.0, axis=1)
+    out = np.where(below == 4, 1.0, 0.0)
+    for n in (1, 2, 3):
+        m = np.flatnonzero(below == n)
+        low, high = h[m, :n, None], h[m, None, n:]
+        part = low / (low - high)                   # of the edge from corner i below to corner j above
+        if n == 1:
+            out[m] = part[:, 0].prod(axis=1)
+        elif n == 3:
+            out[m] = 1.0 - (1.0 - part[:, :, 0]).prod(axis=1)
+        else:
+            a, b, c, d = part[:, 0, 0], part[:, 0, 1], part[:, 1, 0], part[:, 1, 1]
+            out[m] = c * d + a * d * (1.0 - c) + a * b * (1.0 - d)
+    return out
+
+
 def halfspace_fraction(vol: Volumes, normal, offset) -> np.ndarray:
     """Fraction of each averaging volume in the half space ``normal . (r - center) <= offset``.
 
-    Exact: the bipyramid is four tetrahedra around the edge, and the part of a tetrahedron below
-    a plane is a sum of truncated cubes of the vertex heights (the simplex spline).
+    Exact: the bipyramid is four tetrahedra around the edge, each cut by :func:`_tetrahedron_below`.
 
     Args:
         normal: ``(3,)`` or ``(n, 3)``; need not be normalized.
@@ -362,24 +385,13 @@ def halfspace_fraction(vol: Volumes, normal, offset) -> np.ndarray:
                (vol.plus[:, 0], vol.plus[:, 1]), (-vol.minus[:, 0], vol.plus[:, 1])]
     total = np.zeros(vol.n)
     weight = np.zeros(vol.n)
-    scale = np.maximum.reduce([np.abs(h) for h in apex + base]) + 1e-300
     for k in range(4):
         k2 = (k + 1) % 4
         # the cross product of the two base corners gives the tetrahedron's share of the volume
         w = np.abs(corners[k][0] * corners[k2][1] - corners[k][1] * corners[k2][0])
-        phi = np.stack([apex[0], apex[1], base[k], base[k2]], axis=1) / scale[:, None]
-        # separate equal heights by a relative hair: the formula divides by their differences
-        phi = phi + 1e-9 * np.array([0.0, 1.0, 2.0, 3.0])[None, :]
-        frac = np.zeros(vol.n)
-        for i in range(4):
-            den = np.ones(vol.n)
-            for j in range(4):
-                if j != i:
-                    den = den * (phi[:, j] - phi[:, i])
-            frac += np.maximum(-phi[:, i], 0.0) ** 3 / den
-        total += w * np.clip(frac, 0.0, 1.0)
+        total += w * _tetrahedron_below(np.stack([apex[0], apex[1], base[k], base[k2]], axis=1))
         weight += w
-    # a plane that misses the volume leaves it whole or empty, without the hair's rounding
+    # a plane that misses the volume leaves it whole or empty, without the rounding of the sum
     heights = np.stack(apex + base, axis=1)
     return np.where(heights.max(axis=1) <= 0, 1.0,
                     np.where(heights.min(axis=1) >= 0, 0.0, total / weight))

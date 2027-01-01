@@ -4,11 +4,15 @@
 that the description and the report of the conversion arrive. The project is a small one written here."""
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import pytest
 
 from openem.migrate.files import sort_out
 from openem.ui import importing
 from openem.ui.api import Studio
+from test_migrate_aedt import SOLID, design, project
 from test_migrate_mesh import MODEL, slab, text
 
 MESH = text(*slab(), selections=[("Board of the model", 3, [1])])
@@ -75,3 +79,51 @@ def test_a_project_becomes_the_description_and_its_report_a_message(tmp_path):
 def test_a_conversion_that_takes_too_long_is_stopped():
     with pytest.raises(importing.ImportFailed, match="longer than 0.01 s"):
         importing.convert({"slab.java": MODEL}, {"study": 1}, seconds=0.01)
+
+
+def test_choices_for_an_hfss_project():
+    _, options = importing.received(request(("a.aedt", "x"), design=" filter ",
+                                            materials="FR408=3.7,0.012; foam=1.1\n"))
+    assert options == {"study": 1, "partial": False, "design": "filter", "materials": {
+        "FR408": {"permittivity": 3.7, "loss_tangent": 0.012}, "foam": {"permittivity": 1.1}}}
+    _, options = importing.received(request(("a.aedt", "x"), design="", materials=""))
+    assert options == {"study": 1, "partial": False}
+    for bad in ({"design": 3}, {"materials": ["FR408=3.7"]}, {"materials": "FR408"}, {"materials": "=3.7"},
+                {"materials": "FR408=1,2,3"}, {"materials": "FR408=high"}):
+        with pytest.raises(importing.ImportFailed):
+            importing.received(request(("a.aedt", "x"), **bad))
+
+
+def test_hfss_files_on_the_page(tmp_path):
+    pytest.importorskip("gmsh")
+    from test_migrate_hfss import script                   # that file is left out without Gmsh
+
+    app = Studio(tmp_path / "data", model=lambda messages, tools: {"role": "assistant", "content": ""},
+                 chat_wait=100)
+    number = app.handle("POST", "/api/projects", {})[1]["project"]["id"]
+
+    def send(path, **more):
+        files = request((path.name, path.read_text()), **more)
+        code, out = app.handle("POST", f"/api/projects/{number}/import", files)
+        assert code == 200 and out["pending"] is None and out["chat_error"] is None
+        return out
+
+    # a script is read: what it would do to the computer does not happen
+    out = send(script(tmp_path, f'os.mkdir(r"{tmp_path / "made"}")',
+                      'hfss.modeler.create_box([0, 0, 0], [20, 10, 30], name="room", material="FR408")'),
+               materials="FR408=3.7,0.012")
+    assert not (tmp_path / "made").exists()
+    assert out["description"]["materials"]["fr408"]["permittivity"] == 3.7, out["chat"][-1]["text"]
+
+    two = project(tmp_path, design(SOLID, name="A"), design(SOLID.replace("'body'", "'other'"), name="B"))
+    assert "the designs A, B: say which one" in send(two)["chat"][-1]["text"]
+    assert "`body other`" in send(two, design="B")["chat"][-1]["text"]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux counts the memory of a process")
+def test_a_conversion_holds_no_more_memory_than_it_may():
+    code = ("from openem.ui import importing\nimporting._limit_memory(1 << 30)\n"
+            "try:\n    bytearray(2 << 30)\nexcept MemoryError:\n    print('stopped')")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.stdout.strip() == "stopped", done.stderr
+

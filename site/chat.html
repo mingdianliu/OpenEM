@@ -204,13 +204,19 @@ openem serve</code></pre>
             </div>
           </details>
           <details class="form" id="import-form">
-            <summary data-i18n="c.import.h">Import a project from COMSOL</summary>
-            <p class="note" data-i18n="c.import.p">Save the model in COMSOL as "Model File for Java" and choose that file. Add the exported mesh
-              (Mesh > Export, as text, with its selections) when the geometry has imported bodies or parts of a library; the mesh
-              stands for the finished geometry. What OpenEM cannot take over is listed in the chat.</p>
-            <input type="file" id="import-files" multiple accept=".java,.mphtxt,.step,.stp">
+            <summary data-i18n="c.import.h">Import a project from COMSOL or HFSS</summary>
+            <p class="note" data-i18n="c.import.p">COMSOL: save the model as "Model File for Java" and choose that file. Add the exported mesh (Mesh > Export, as text,
+              with its selections) when the geometry has imported bodies or parts of a library; the mesh stands for the finished
+              geometry. HFSS: choose the PyAEDT script that draws the design (.py), which is read and never run, or the project as
+              HFSS saves it (.aedt; an archive, .aedtz, has to be opened in HFSS and saved as a project first). In a project file,
+              bodies that were united, subtracted or copied are not supported yet. Name the design if the project has several, and
+              give the permittivity and the loss tangent of materials that the file only names. What OpenEM cannot take over is
+              listed in the chat.</p>
+            <input type="file" id="import-files" multiple accept=".java,.mphtxt,.step,.stp,.py,.aedt">
             <div class="fields">
-              <label><span data-i18n="c.import.study">Study</span><input type="number" id="import-study" value="1" step="1" min="1"></label>
+              <label><span data-i18n="c.import.study">Study or setup</span><input type="number" id="import-study" value="1" step="1" min="1"></label>
+              <label><span data-i18n="c.import.design">Design (HFSS)</span><input type="text" id="import-design" maxlength="200"></label>
+              <label><span data-i18n="c.import.materials">Materials (HFSS)</span><input type="text" id="import-materials" placeholder="FR408=3.7,0.012"></label>
               <label><span data-i18n="c.import.lo">Lowest frequency (GHz), if the file has none</span><input type="number" id="import-lo" step="any" min="0"></label>
               <label><span data-i18n="c.import.hi">Highest frequency (GHz)</span><input type="number" id="import-hi" step="any" min="0"></label>
             </div>

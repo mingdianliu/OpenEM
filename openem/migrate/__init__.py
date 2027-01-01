@@ -4,6 +4,8 @@
 
     from openem import migrate
     out = migrate.read("model.java")     # COMSOL: "Save as > Model File for Java"
+    out = migrate.read("design.py")      # HFSS: a PyAEDT script that draws and sets up a design
+    out = migrate.read("project.aedt")   # HFSS: a project; see openem.migrate.aedt for what it may hold
     out.description                      # what openem.spec.build takes
     print(out.report)                    # what became of every feature
 
@@ -43,7 +45,7 @@ class Migrated:
 
 
 def read(path, study: int = 1, partial: bool = False, band=None, numbers=None,
-         shapes=None) -> Migrated:
+         shapes=None, materials=None, design=None) -> Migrated:
     """Read a project. ``study`` counts the solutions that a COMSOL file works out, from 1: what it changes in
     its model after the first belongs to the next. ``band``: ``(low, high)`` or ``(low, high, points)`` in Hz,
     for a project that does not say its frequencies, or to use others. ``numbers``: a list of the faces and
@@ -51,14 +53,44 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None,
     they are found by a rule. ``shapes``: STEP files by the tag of a feature of the geometry, each with
     what that feature leaves, for bodies that the project does not hold (imported ones, parts of a library) or
     that are not drawn here (a sweep, a helix); ``{"geometry": file}`` brings the whole finished geometry, as a
-    STEP file or as the exported mesh (``.mphtxt``)."""
+    STEP file or as the exported mesh (``.mphtxt``).
+
+    Of an HFSS design ``study`` counts the solution setups, and ``materials`` gives the properties of
+    materials that it only names, as ``{"FR408": {"permittivity": 3.7, "loss_tangent": 0.012}}``.
+    ``design`` is the name of the one that is meant where a project has several."""
     path = Path(path)
     kind = path.suffix.lower()
+    if design is not None and kind != ".aedt":
+        raise ValueError("only an HFSS project has designs to choose from")
+    if materials and kind == ".java":
+        raise ValueError("materials are given by hand for HFSS designs, a COMSOL model holds its own")
     if kind == ".java":
         from . import comsol
         return Migrated(*comsol.read(path, study, partial, band, numbers, shapes))
+    if kind == ".aedt":
+        from . import aedt, hfss
+        if numbers is not None or shapes:
+            raise ValueError("lists of numbers and files with shapes are for COMSOL models")
+        report = Report()
+        found = aedt.read(path, report, design)
+        return Migrated(*hfss.convert(found, report, study, partial, band, materials))
+    if kind == ".py":
+        from . import hfss, pyaedt
+        from .script import ScriptError
+        if numbers is not None or shapes:
+            raise ValueError("lists of numbers and files with shapes are for COMSOL models")
+        report = Report()
+        try:
+            design = pyaedt.read(path, report)
+        except ScriptError as e:
+            if report.missing:
+                report.refused("the rest was not read", str(e))
+                raise NotSupported(report) from None
+            raise
+        return Migrated(*hfss.convert(design, report, study, partial, band, materials))
     if kind == ".mph":
         raise ValueError(
             f'{path.name} is a model in COMSOL\'s own format: save it there as a "Model File for Java"'
         )
-    raise ValueError(f"{path.name}: only COMSOL models saved as .java files can be read")
+    raise ValueError(f"{path.name}: only COMSOL models saved as .java files, PyAEDT scripts (.py) and HFSS "
+                     "projects (.aedt) can be read")

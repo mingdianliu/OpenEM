@@ -191,3 +191,13 @@ def test_the_constants_are_those_of_physics():
     assert names("Z0_const").to("ohm") == pytest.approx(376.730313, rel=1e-8)
     assert names("1/sqrt(epsilon0_const*mu0_const)").to("m/s") == pytest.approx(299_792_458, rel=1e-9)
     assert names("2*pi").to("1") == pytest.approx(2 * math.pi)
+
+
+@pytest.mark.parametrize("text, why", (
+    ("2^100000", "too large"), ("(" * 5000 + "1" + ")" * 5000, "nested too deep"),
+    ("-" * 5000 + "1", "nested too deep")))
+def test_an_expression_without_end_is_an_error(text, why):
+    with pytest.raises(ExpressionError, match=why):
+        Names()(text)
+    with pytest.raises(ExpressionError, match="more than"):
+        Names().list("range(0, 1e-9, 1)")

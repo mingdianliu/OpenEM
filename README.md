@@ -169,6 +169,13 @@ The pieces behind the page also work on their own from Python:
   of the faces, so neither Gmsh nor a list of numbers is needed. Flat, round, conical and spherical faces come
   back as what they are; others are as fine as the mesh. The files can also simply follow the project on the
   command line, or be sent together to the page of `openem serve`, which puts the report in its chat.
+- **Import of HFSS designs**: the PyAEDT script that draws a design, `python -m openem.migrate design.py`, becomes
+  a description with its bodies, sheets, lumped and wave ports, boundary conditions, setups and sweeps, for driven
+  and eigenmode solutions. The script is read and never run. Parts from 3D components, imported CAD files or an
+  existing project are not in a script. A project file, `python -m openem.migrate project.aedt`, is read as far as
+  its bodies are drawn in one step, or moved, turned and mirrored after it, and its conditions lie on whole bodies
+  and sheets; united, subtracted and copied bodies are refused. This second reader has not been tried on a file
+  saved by HFSS yet, only on files written for its tests. The page of `openem serve` takes both kinds of files.
 - **Resonances** (`openem.resonance`, or `"resonances": {}` in a description): frequency and quality factor of
   everything that rings in a band (the eigenmodes), in cavities, filters, photonic crystals, periodic cells and
   ring resonators.
@@ -232,7 +239,7 @@ the FDTD solver, which stays the default. Periodic sides and mode monitors are n
 
 | | |
 |---|---|
-| **Media** | `Medium` (with `conductivity`), anything that reduces to `PoleResidue` (`Lorentz`, `Drude`, `Sellmeier`, `Debye`, and the spatially varying `CustomPoleResidue`, `CustomLorentz`, `CustomDrude`, `CustomSellmeier`), `CustomMedium`, `AnisotropicMedium` (diagonal), `FullyAnisotropicMedium` (full tensor, staircased), `PECMedium` on structures, `LossyMetalMedium` (a perfect conductor whose surfaces lose power with the surface resistance of the middle of its band; `HammerstadSurfaceRoughness` and `HuraySurfaceRoughness` make them rough), sheets without a thickness (`Medium2D`, `PEC2D`, `Graphene`) through their volumetric equivalent, `PMCMedium`, time-modulated media (`modulation_spec`), and nonlinear ones (`nonlinear_spec`: `NonlinearSusceptibility`, `KerrNonlinearity`, `TwoPhotonAbsorption` with its free carriers, and in `openem.em` `SecondOrderSusceptibility`, which doubles the frequency of a wave). In `openem.em` a medium can also be magnetic: a `permeability`, one number or one per axis, with a `magnetic_conductivity` for the loss, one that depends on the frequency (`Lorentz`, `Drude`, any `PoleResidue`), or that of a `Ferrite` in a static field. One simulation can hold several of these kinds. `em.material_library` has the metals, glasses and crystals whose optical constants were published as a formula |
+| **Media** | `Medium` (with `conductivity`), anything that reduces to `PoleResidue` (`Lorentz`, `Drude`, `Sellmeier`, `Debye`, and the spatially varying `CustomPoleResidue`, `CustomLorentz`, `CustomDrude`, `CustomSellmeier`), `CustomMedium`, `AnisotropicMedium` (diagonal), `FullyAnisotropicMedium` (full tensor, staircased), `PECMedium` on structures, `LossyMetalMedium` (a perfect conductor whose surfaces lose power with the surface resistance of the middle of its band; `HammerstadSurfaceRoughness` and `HuraySurfaceRoughness` make them rough), sheets without a thickness (`Medium2D`, `PEC2D`, `Graphene`) through their volumetric equivalent, which a description also takes as a resistive film by its `sheet_resistance` in ohm per square, `PMCMedium`, time-modulated media (`modulation_spec`), and nonlinear ones (`nonlinear_spec`: `NonlinearSusceptibility`, `KerrNonlinearity`, `TwoPhotonAbsorption` with its free carriers, and in `openem.em` `SecondOrderSusceptibility`, which doubles the frequency of a wave). In `openem.em` a medium can also be magnetic: a `permeability`, one number or one per axis, with a `magnetic_conductivity` for the loss, one that depends on the frequency (`Lorentz`, `Drude`, any `PoleResidue`), or that of a `Ferrite` in a static field. One simulation can hold several of these kinds. `em.material_library` has the metals, glasses and crystals whose optical constants were published as a formula |
 | **Shapes** | `Box`, `Sphere`, `Cylinder` and `PolySlab` (with slanted side walls), `TriangleMesh`, `GeometryGroup`, `GeometryArray`, `ClipOperation` and `Transformed` |
 | **Grid** | `UniformGrid`, `CustomGrid`, `CustomGridBoundaries`, `QuasiUniformGrid` and `AutoGrid`, with `override_structures`, `snapping_points` and `layer_refinement_specs` |
 | **Boundaries** | `PML` / `StablePML` (CPML), `Absorber`, `Periodic`, `BlochBoundary`, `PECBoundary`, `PMCBoundary`, mirror `symmetry` planes, and absorbing planes for one wave or one mode: `ABCBoundary` and `ModeABCBoundary` on the outer walls, `InternalAbsorber` inside, and the `PECFrame` around a mode source |
@@ -249,11 +256,11 @@ quietly substituting something else.
 
 **Optical examples, with the results of Tidy3D's solver as the reference.**
 
-- **123 notebooks** from the Tidy3D example library, each run end to end and compared number by number
-  and figure by figure with the reference output: **94 agree**, **11 agree within a wider band**, and
+- **125 notebooks** from the Tidy3D example library, each run end to end and compared number by number
+  and figure by figure with the reference output: **95 agree**, **12 agree within a wider band**, and
   **18 differ only in the trajectory** a non-convex optimizer walks (forward results and the first-step
   gradient still line up). The per-notebook table, with the actual numbers, is in
-  [`docs/validation.md`](docs/validation.md); 16 further notebooks are held back and the reasons are
+  [`docs/validation.md`](docs/validation.md); 14 further notebooks are held back and the reasons are
   listed there too.
 - **23 golden simulations** (`tools/golden.py`) compared **bit for bit** against the baseline. Only the
   flux-objective gradient carries a tolerance, for the reason under Limitations.
@@ -589,8 +596,8 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 | [`docs/chat.md`](docs/chat.md) | the chat interface of `openem serve`, the simulation description format, lumped ports, the mesher, OpenEM's own subpixel averaging, running without a GPU and sharing one machine behind a site's sign-in |
 | [`docs/finite_elements.md`](docs/finite_elements.md) | the finite element solver `openem.fem`: when to use it, how, what it supports and how it works |
 | [`docs/architecture.md`](docs/architecture.md) | directory tree, one line per module, and the import boundaries the tests lock down |
-| [`docs/validation.md`](docs/validation.md) | the 123-notebook comparison, one row per notebook |
-| [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 5,984 paired numbers and 1,087 figures, one page and one JSON file per notebook |
+| [`docs/validation.md`](docs/validation.md) | the 125-notebook comparison, one row per notebook |
+| [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 5,997 paired numbers and 1,111 figures, one page and one JSON file per notebook |
 | [`docs/performance.md`](docs/performance.md) | the time of every example beside that of Tidy3D, and the time of complete runs |
 | [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 42 runs of periodic cells (plane waves at an angle, phased-array cells, diffraction orders) against formulas, a row of cells and openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D; models of 198 structures from the public pages of COMSOL and HFSS, 187 of them compared with the pages so far |
 | [`evaluation/README.md`](evaluation/README.md) | the assistant of the chat interface measured on 30 tasks with two language models |

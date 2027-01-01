@@ -30,8 +30,8 @@ OpenEM's own mesh generator.
 
 Lengths are in the unit named by ``unit``. Objects are listed in the order they are placed: where
 two overlap, the later one wins. A box may have no thickness along one axis when it is made of a
-metal: that is a sheet. A sheet on the surface of an object stays metal whichever of the two is
-listed first (:func:`placing_order`).
+metal or of a resistive film: that is a sheet. A sheet on the surface of an object stays there
+whichever of the two is listed first (:func:`placing_order`).
 """
 
 from __future__ import annotations
@@ -88,6 +88,8 @@ objects      a list; where two overlap, the later one wins.
              A box of a metal may have size 0 along one axis: a sheet, the usual way to write a
              ground plane, a patch or a strip. A cylinder of a metal with length 0 is a disk, and
              a polygon of a metal with "range": [z, z] a sheet of any outline.
+             A sheet of a material {"sheet_resistance": 50} (ohm per square) is a resistive film,
+             such as a thin-film resistor: it lets a part of the field through.
 ports        lumped ports: a voltage source with a series resistance between two conductors,
              {"name": "feed", "center": [x, y, z], "size": [sx, sy, sz], "voltage_axis": "z",
               "impedance": 50}
@@ -335,11 +337,17 @@ def _material(v, path: str, known: dict):
                             "it under \"materials\" or give its properties in place of the name")
         return v
     _keys(v, path, ("permittivity", "conductivity", "loss_tangent", "pec", "thickness", "solve_inside",
-                    "permeability", "magnetic_loss_tangent", "ferrite"))
+                    "permeability", "magnetic_loss_tangent", "ferrite",
+                    "sheet_resistance"))
     if v.get("pec"):
         if set(v) - {"pec"}:
             raise SpecError(f"{path}: a perfect conductor takes no other property")
         return {"pec": True}
+    if "sheet_resistance" in v:
+        if set(v) - {"sheet_resistance"}:
+            raise SpecError(f"{path}: a resistive film takes no property but its sheet_resistance, in ohm "
+                            "per square")
+        return {"sheet_resistance": _num(v["sheet_resistance"], f"{path}.sheet_resistance", above=0.0)}
     out = {"permittivity": _num(v.get("permittivity", 1.0), f"{path}.permittivity", low=1.0)}
     if "conductivity" in v and "loss_tangent" in v:
         raise SpecError(f"{path}: give the conductivity (S/m) or the loss tangent, not both")
@@ -502,10 +510,14 @@ def _object(o, path: str, known: dict) -> dict:
     if shape == "box" and sum(s == 0 for s in out["size"]) > 1:
         raise SpecError(f"{path}.size: at most one of the three sizes may be zero")
     flat = sheet_axis(out)
-    if flat is not None and not _metal(out["material"], known):
-        raise SpecError(f"{path}: only a metal can be a sheet without thickness; give "
-                        f"{'xyz'[flat]} a size, or use the material \"pec\"")
     props = known[out["material"]] if isinstance(out["material"], str) else out["material"]
+    film = "sheet_resistance" in props
+    if flat is not None and not film and not _metal(out["material"], known):
+        raise SpecError(f"{path}: only a metal can be a sheet without thickness, or a film with a "
+                        f"sheet_resistance; give {'xyz'[flat]} a size, or use the material \"pec\"")
+    if film and flat is None:
+        raise SpecError(f"{path}: a material with a sheet_resistance is a film: give the object no thickness "
+                        "along one axis")
     if flat is not None and props.get("solve_inside"):
         raise SpecError(f"{path}: a sheet without thickness has no inside; give {'xyz'[flat]} a size, or "
                         "a material with \"thickness\" in place of \"solve_inside\"")
@@ -675,6 +687,8 @@ def normalize(spec: dict) -> dict:
         known[name] = _material(props, f"materials.{name}", known)
     out["materials"] = {k: v for k, v in known.items() if k not in BUILTIN_MATERIALS}
     out["background"] = _material(spec.get("background", "air"), "background", known)
+    if "sheet_resistance" in properties(out["background"], out):
+        raise SpecError("the background cannot be a resistive film")
     if _metal(out["background"], known):
         raise SpecError("the background cannot be a metal. For a hollow in metal, list a block "
                         "of the metal as an object and the hollow after it; for a box with "
@@ -998,8 +1012,8 @@ def _on_surface(spec: dict) -> dict:
         lo, hi = bounds(sheet)
         for j in range(i + 1, len(objects)):
             other = objects[j]
-            if is_metal(other["material"], spec):
-                continue                                   # metal on metal: nothing is lost
+            if is_metal(other["material"], spec) or sheet_axis(other) is not None:
+                continue                                   # sheet on sheet: nothing is lost
             o_lo, o_hi = bounds(other)
             tol = 1e-9 * max(np.abs([lo, hi, o_lo, o_hi]).max(), 1e-30)
             meet = all(min(hi[d], o_hi[d]) - max(lo[d], o_lo[d]) > tol
@@ -1055,6 +1069,8 @@ def material_label(mat) -> str:
         return mat
     if mat.get("pec"):
         return "pec"
+    if "sheet_resistance" in mat:
+        return f"film of {mat['sheet_resistance']:g} ohm per square"
     extra = "".join(f", {k.replace('_', ' ')} {mat[k]:g}"
                     for k in ("loss_tangent", "conductivity", "thickness", "permeability",
                               "magnetic_loss_tangent") if mat.get(k))
@@ -1076,6 +1092,9 @@ def _medium(mat, spec: dict, band: tuple[float, float]):
     p = properties(mat, spec)
     if p.get("pec"):
         return em.PECMedium()
+    if "sheet_resistance" in p:
+        film = em.Medium(conductivity=1 / p["sheet_resistance"])               # of the surface, in S
+        return em.Medium2D(ss=film, tt=film)
     if is_metal(mat, spec) and not solved_inside(mat, spec):
         foil = {"thickness": p["thickness"] * LENGTH[spec["unit"]]} if "thickness" in p else {}
         return em.LossyMetalMedium(conductivity=p["conductivity"] * 1e-6,       # S/m -> S/um
@@ -2080,6 +2099,24 @@ def _struck(sim, ports: list, spec: dict, k: float, band: tuple, notes: list):
     return sim
 
 
+def _unresolved(sim, names: list, unit: str, k: float) -> list:
+    """A warning for every object that is thinner than the cells across it; ``names`` are those of the
+    structures of ``sim``."""
+    from openem.scene import thin
+
+    out = []
+    for t in thin.layers(sim):
+        name, axis, thick = names[t.index], "xyz"[t.axis], f"{t.thickness / k:.4g}"
+        cells = [int(a == t.axis) for a in range(3)]
+        out.append(
+            f"{name}: it is {thick} {unit} thick along {axis}, in cells of {t.cell / k:.4g} {unit}. "
+            "The grid does not hold a layer that is thinner than its cell with its own strength: "
+            f"{thin.effect(sim)}. Give it a cell of its own with \"mesh\": {{\"min_cells\": {{\"{name}\": "
+            f"{cells}}}}}, which takes a shorter time step; a resistive film can be a sheet of a material "
+            "with \"sheet_resistance\"")
+    return out
+
+
 def build(spec: dict) -> Built:
     """The simulation a description stands for, on OpenEM's own grid.
 
@@ -2538,6 +2575,7 @@ def build(spec: dict) -> Built:
     if held is not None:
         _check_incident_box(held, meshing.domain_lines(sim), k)
     warnings += _loose_ends(sim, flat, spec, k)
+    warnings += _unresolved(sim, [called(i) for i in order], spec["unit"], k)
     if elements:
         sim = sim.updated_copy(lumped_elements=elements)
     warnings += _mesh_advice(spec, [np.asarray(sim.grid.boundaries.to_dict[a]) for a in "xyz"], k,

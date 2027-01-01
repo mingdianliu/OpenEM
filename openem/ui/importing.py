@@ -15,10 +15,13 @@ import sys
 import tempfile
 from pathlib import Path
 
+from openem.migrate.hfss_design import given
+
 __all__ = ["MAX_BYTES", "SECONDS", "ImportFailed", "convert", "received"]
 
 MAX_BYTES = 48 << 20       # of a request with the files of a project
 SECONDS = 300.0            # longest a conversion may take
+MEMORY = 4 << 30           # bytes that a conversion may hold, on Linux; on a small machine half of what it has
 
 
 class ImportFailed(ValueError):
@@ -47,6 +50,14 @@ def received(body: dict) -> tuple[dict, dict]:
         band = [float(v) for v in body.get("band_ghz") or []]
     except (TypeError, ValueError):
         raise ImportFailed("the study is a whole number, and the band is two or three numbers") from None
+    design, rows = body.get("design") or "", body.get("materials") or ""
+    if not isinstance(design, str) or not isinstance(rows, str):
+        raise ImportFailed("the design is a name, and the materials are a text such as FR408=3.7,0.012")
+    try:
+        materials = given(row for row in rows.replace("\n", ";").split(";") if row.strip())
+    except ValueError as e:
+        raise ImportFailed(str(e)) from None
+    options.update({k: v for k, v in (("design", design.strip()), ("materials", materials)) if v})
     if options["study"] < 1 or len(band) not in (0, 2, 3) or any(not v > 0 for v in band) or band[1:2] < band[:1]:
         raise ImportFailed("the study counts from 1, and the band is the lowest and the highest frequency in GHz "
                            "and, if wanted, how many")
@@ -77,7 +88,20 @@ def convert(files: dict, options: dict, seconds: float = SECONDS) -> dict:
         return json.loads(answer.read_text(encoding="utf-8"))
 
 
+def _limit_memory(most: int = MEMORY) -> int:
+    """Let this process hold no more than ``most`` bytes of its own, or half of the memory of the computer where
+    that is less; gives the number of bytes. A file of a few lines can ask for more than the computer has, and the
+    system may then end the server instead. macOS and Windows do not count."""
+    if not sys.platform.startswith("linux"):
+        return most
+    import resource
+    size = min(most, os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2)
+    resource.setrlimit(resource.RLIMIT_DATA, (size, resource.getrlimit(resource.RLIMIT_DATA)[1]))
+    return size
+
+
 def _main(folder: str, answer: str, options: str) -> None:
+    size = _limit_memory()
     from openem import migrate
     from openem.migrate.files import sort_out
 
@@ -91,6 +115,10 @@ def _main(folder: str, answer: str, options: str) -> None:
                    "The rest comes in with \"Leave out what is not supported\"")
     except (ValueError, NotImplementedError, ImportError, OSError) as e:
         out["error"] = str(e).replace(folder + os.sep, "")
+    except MemoryError:
+        out["error"] = f"the file asks for more than a conversion may use, {size / (1 << 30):.1f} GiB of memory"
+    except RecursionError:
+        out["error"] = "something in the file is nested too deeply"
     Path(answer).write_text(json.dumps(out), encoding="utf-8")
 
 

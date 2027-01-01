@@ -886,6 +886,7 @@ $("import-go").addEventListener("click", async () => {
   try {
     const before = S.state.chat.length;
     const body = { study: +$("import-study").value || 1, partial: $("import-partial").checked, band_ghz: lo && hi ? [lo, hi] : [],
+                   design: $("import-design").value, materials: $("import-materials").value,
                    files: await Promise.all(files.map(async (f) => ({ name: f.name, text: await f.text() }))) };
     const state = await api("POST", `api/projects/${project}/import`, body);
     if (S.project === project) {

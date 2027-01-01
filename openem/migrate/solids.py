@@ -27,8 +27,8 @@ def _gmsh():
     try:
         import gmsh
     except (ImportError, OSError) as e:
-        raise ImportError("finding the faces and domains of a project takes Gmsh (pip install gmsh) or, without it, "
-                          f"the mesh that COMSOL exports as text, .mphtxt ({e})") from None
+        raise ImportError("finding the faces and domains of a project takes Gmsh (pip install gmsh); for a COMSOL "
+                          f"model its mesh, exported as text (.mphtxt), does instead ({e})") from None
     return gmsh
 
 
@@ -605,12 +605,14 @@ class Solids:
 
     def _box(self, d, row, shape) -> tuple:
         """The corners of the box around an edge, a face or a domain. The kernel's own box of a face made of
-        splines holds the whole surface that the face was cut from, so such a face is measured."""
+        splines holds the whole surface that the face was cut from, and that of a torus is 8 % too wide, so
+        such faces are measured."""
         m, s = self.gmsh.model, self.scale
         around = [shape.of(d[0] - 1)[i] for i in row.get("edges", row.get("faces", ()))]
         if d[0] == 1 and row["form"] == "Line":
             at = np.array(row["points"])
-        elif d[0] == 1 or not around or d[0] == 2 and not m.getType(*d).startswith(("BSpline", "Bezier")):
+        elif d[0] == 1 or not around or (
+                d[0] == 2 and not m.getType(*d).startswith(("BSpline", "Bezier", "Tor"))):
             at = np.array(m.getBoundingBox(*d)).reshape(2, 3) / s
         else:
             at = np.array([p for r in around for p in (r["low"], r["high"])])

@@ -141,6 +141,11 @@ chat-completions 接口：
   `--geometry mesh.mphtxt` 读入：文件里带着 COMSOL 自己的面编号，不用装 Gmsh，也不用另外给编号表。平面、圆柱面、
   圆锥面和球面会还原成原来的形状，其他曲面和网格一样细。这些文件也可以直接跟在工程文件后面写在命令行里，
   或者在 `openem serve` 的页面上一起选中导入，转换报告会显示在对话里。
+- **导入 HFSS 设计**：可以从绘制设计的 PyAEDT 脚本转过来：`python -m openem.migrate design.py`，支持几何体、薄片、集总端口、
+  波端口、边界条件、求解设置和扫频，驱动求解和本征模求解都可以。脚本只读取，不运行。3D 组件、导入的 CAD 文件和已有工程里的
+  内容不在脚本里，所以转不了。工程文件也能读：`python -m openem.migrate project.aedt`，但只支持一步画成的几何体（画完再平移、
+  旋转、镜像也可以），边界条件和端口要加在整个物体或整张薄片上；做过合并、相减、复制的几何体会报错。这部分还没有用 HFSS
+  自己保存的文件试过，只用测试里自己写的文件验证过。这两种文件也可以在 `openem serve` 的页面上导入。
 - **谐振**（`openem.resonance`，或者在描述里写 `"resonances": {}`）：给出一个频段里所有谐振（本征模）的频率和
   Q 值，谐振腔、滤波器、光子晶体、周期单元和微环都可以用。
 - **网格生成**（`openem.mesh`、`openem.scene.meshing`）：每个界面上都有一条网格线，每种材料里按每波长多少格
@@ -191,7 +196,7 @@ found = fem.modes(sim, near=9.7e9, count=3)                     # 谐振频率�
 
 | | |
 |---|---|
-| **介质** | `Medium`（可带 `conductivity`）、所有能归约成 `PoleResidue` 的色散介质（`Lorentz`、`Drude`、`Sellmeier`、`Debye`，以及逐格变化的 `CustomPoleResidue`、`CustomLorentz`、`CustomDrude`、`CustomSellmeier`）、`CustomMedium`、`AnisotropicMedium`（对角）、`FullyAnisotropicMedium`（全张量，阶梯化）、结构上的 `PECMedium`、`LossyMetalMedium`（按理想导体放进网格，表面按频段中点的表面电阻损耗功率；加上 `HammerstadSurfaceRoughness` 或 `HuraySurfaceRoughness` 就算粗糙表面）、没有厚度的薄片（`Medium2D`、`PEC2D`、`Graphene`，折算成一层格子里的等效材料）、`PMCMedium`、时变介质（`modulation_spec`）、非线性介质（`nonlinear_spec`：`NonlinearSusceptibility`、`KerrNonlinearity`、`TwoPhotonAbsorption`，后者包括它产生的自由载流子；`openem.em` 里还有让光倍频的 `SecondOrderSusceptibility`）。`openem.em` 里的介质还可以有磁性：相对磁导率 `permeability`（一个数，或者每个轴一个数），用 `magnetic_conductivity` 表示磁损耗；磁导率也可以随频率变（`Lorentz`、`Drude`、任意 `PoleResidue`），或者是静磁场里的铁氧体 `Ferrite`。同一个仿真里可以同时有好几种。`em.material_library` 收了光学常数以公式形式发表过的金属、玻璃和晶体 |
+| **介质** | `Medium`（可带 `conductivity`）、所有能归约成 `PoleResidue` 的色散介质（`Lorentz`、`Drude`、`Sellmeier`、`Debye`，以及逐格变化的 `CustomPoleResidue`、`CustomLorentz`、`CustomDrude`、`CustomSellmeier`）、`CustomMedium`、`AnisotropicMedium`（对角）、`FullyAnisotropicMedium`（全张量，阶梯化）、结构上的 `PECMedium`、`LossyMetalMedium`（按理想导体放进网格，表面按频段中点的表面电阻损耗功率；加上 `HammerstadSurfaceRoughness` 或 `HuraySurfaceRoughness` 就算粗糙表面）、没有厚度的薄片（`Medium2D`、`PEC2D`、`Graphene`，折算成一层格子里的等效材料；仿真描述里写材料的 `sheet_resistance`，单位是欧姆每方，就是一层电阻膜）、`PMCMedium`、时变介质（`modulation_spec`）、非线性介质（`nonlinear_spec`：`NonlinearSusceptibility`、`KerrNonlinearity`、`TwoPhotonAbsorption`，后者包括它产生的自由载流子；`openem.em` 里还有让光倍频的 `SecondOrderSusceptibility`）。`openem.em` 里的介质还可以有磁性：相对磁导率 `permeability`（一个数，或者每个轴一个数），用 `magnetic_conductivity` 表示磁损耗；磁导率也可以随频率变（`Lorentz`、`Drude`、任意 `PoleResidue`），或者是静磁场里的铁氧体 `Ferrite`。同一个仿真里可以同时有好几种。`em.material_library` 收了光学常数以公式形式发表过的金属、玻璃和晶体 |
 | **形状** | `Box`、`Sphere`、`Cylinder` 和 `PolySlab`（侧壁可以倾斜）、`TriangleMesh`、`GeometryGroup`、`GeometryArray`、`ClipOperation`、`Transformed` |
 | **网格** | `UniformGrid`、`CustomGrid`、`CustomGridBoundaries`、`QuasiUniformGrid`、`AutoGrid`，可以加 `override_structures`、`snapping_points` 和 `layer_refinement_specs` |
 | **边界** | `PML` / `StablePML`（CPML）、`Absorber`、`Periodic`、`BlochBoundary`、`PECBoundary`、`PMCBoundary`、镜像对称面（`symmetry`），以及只吸收一种波或一个模式的吸收面：外壁上的 `ABCBoundary` 和 `ModeABCBoundary`、区域内部的 `InternalAbsorber`，还有模式源周围的 `PECFrame` |
@@ -207,9 +212,9 @@ found = fem.modes(sim, near=9.7e9, count=3)                     # 谐振频率�
 
 **光学例子，以 Tidy3D 求解器的结果为参考。**
 
-- **123 本** Tidy3D 官方 example library 的 notebook，整本跑完、逐个数字逐张图与参考输出对照：
-  **94 本一致**、**11 本基本一致**、**18 本只有轨迹差异**（非凸优化两侧走到不同设计，但正向结果和首步
-  梯度对得上）。逐本的表和具体数字在 [`docs/validation.md`](docs/validation.md)，另有 16 本暂未发布，
+- **125 本** Tidy3D 官方 example library 的 notebook，整本跑完、逐个数字逐张图与参考输出对照：
+  **95 本一致**、**12 本基本一致**、**18 本只有轨迹差异**（非凸优化两侧走到不同设计，但正向结果和首步
+  梯度对得上）。逐本的表和具体数字在 [`docs/validation.md`](docs/validation.md)，另有 14 本暂未发布，
   原因也在那页。
 - **23 个金标准仿真**（`tools/golden.py`）与基线**按位比对**。只有通量目标的梯度带容差，理由见下面的限制。
 - 测试套件逐块覆盖求解器（`pytest tests`）；没有 GPU 的机器上 CUDA 相关的用例自动跳过。
@@ -440,8 +445,8 @@ OpenEM 自己生成，全部跑完在一张显卡上约二十五分钟。
 | [`docs/chat.md`](docs/chat.md) | `openem serve` 的对话界面、仿真描述的格式、集总端口、网格生成、OpenEM 自己的 subpixel 平均、没有显卡时怎么跑、几个人怎么共用一台机器 |
 | [`docs/finite_elements.md`](docs/finite_elements.md) | 有限元求解器 `openem.fem`：什么时候用、怎么用、支持什么、怎么算的 |
 | [`docs/architecture.md`](docs/architecture.md) | 目录树、每个模块一行职责，以及测试锁住的两条 import 边界 |
-| [`docs/validation.md`](docs/validation.md) | 123 本 notebook 的逐本对照 |
-| [`docs/comparisons/`](docs/comparisons/) | 同一批对照的完整数据：5,984 个配对数字、1,087 张图，一本一页外加一份 JSON |
+| [`docs/validation.md`](docs/validation.md) | 125 本 notebook 的逐本对照 |
+| [`docs/comparisons/`](docs/comparisons/) | 同一批对照的完整数据：5,997 个配对数字、1,111 张图，一本一页外加一份 JSON |
 | [`docs/performance.md`](docs/performance.md) | 每个例子的耗时（旁边列出 Tidy3D 的），以及完整运行的时间 |
 | [`validation/README.md`](validation/README.md) | 179 个传输线、电路、过孔、天线、金属壁面和整个频段上的损耗的算例对照解析公式、实测和功率守恒，其中 33 个还对照了 openEMS；42 次周期单元的运行（斜入射的平面波、相控阵单元、衍射级次）对照解析公式、一排单元和 openEMS；另有 64 次运行取自 openEMS 教程和 Tidy3D 例子网页上的结构；按 COMSOL 和 HFSS 公开页面上的尺寸写的 198 个结构，其中 187 个已经和页面结果对过 |
 | [`evaluation/README.md`](evaluation/README.md) | 对话界面里的助手在 30 个任务上、用两个语言模型做的评测 |

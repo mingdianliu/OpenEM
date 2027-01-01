@@ -11,6 +11,7 @@ import sys
 
 from . import NotSupported, read
 from .files import sort_out
+from .hfss_design import given
 
 
 def main(argv=None) -> int:
@@ -18,9 +19,11 @@ def main(argv=None) -> int:
         "python -m openem.migrate",
         description="Turn a project of another program into an OpenEM description.",
     )
-    p.add_argument("files", nargs="+", metavar="file", help="a COMSOL model saved as \"Model File for Java\", and "
-                   "what goes with it: its exported mesh (.mphtxt) or STEP files, where imp1.step holds what the "
-                   "feature imp1 leaves and a name that the project does not have is the finished geometry")
+    p.add_argument("files", nargs="+", metavar="file", help="a COMSOL model saved as \"Model File for "
+                   "Java\", a PyAEDT script or an HFSS project (.aedt). What goes with a COMSOL model follows "
+                   "it: its exported mesh (.mphtxt) or STEP files, where imp1.step holds what the feature imp1 "
+                   "leaves and a name that the project does not have is the finished geometry")
+    p.add_argument("--design", help="the design that is meant, where an HFSS project has several")
     p.add_argument("-o", "--out", help="where the description goes; without it only the report is printed")
     p.add_argument("--study", type=int, default=1, help="the solution whose model is meant, counted from 1")
     p.add_argument("--partial", action="store_true", help="leave out what is not supported")
@@ -40,6 +43,8 @@ def main(argv=None) -> int:
     p.add_argument("--shape", action="append", default=[], metavar="FEATURE=FILE", help="what one feature of the "
                    "geometry leaves, as a STEP file: for an imported body, a part of a library, or a feature that "
                    "is not supported; may be given more than once")
+    p.add_argument("--material", action="append", default=[], metavar="NAME=PERMITTIVITY[,LOSS_TANGENT]",
+                   help="a material that an HFSS design only names; may be given more than once")
     a = p.parse_args(argv)
     if a.band and len(a.band) not in (2, 3):
         p.error("--band takes two or three numbers")
@@ -51,7 +56,8 @@ def main(argv=None) -> int:
         named["geometry"] = a.geometry
     try:
         project, shapes = sort_out(a.files)
-        out = read(project, a.study, a.partial, band, a.numbers, {**shapes, **named})
+        out = read(project, a.study, a.partial, band, a.numbers, {**shapes, **named}, given(a.material),
+                   a.design)
     except NotSupported as e:
         print(e.report)
         print(f"error: {e}", file=sys.stderr)

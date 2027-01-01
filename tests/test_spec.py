@@ -927,6 +927,26 @@ def test_a_lossy_sheet_on_the_upper_wall_is_reported():
     assert said(sp.build(line(1.6, 1.6, wall="pml"))) == []
 
 
+def test_a_resistive_film_is_a_sheet_with_a_surface_conductivity():
+    """It is placed by the rule of the metal sheets, and another sheet does not move it."""
+    film = {"name": "film", "shape": "box", "center": [0, 0, 0.8], "size": [4, 2, 0], "material": "nichrome"}
+    d = {"unit": "mm", "frequency": {"min": 2, "max": 4, "points": 3},
+         "materials": {"nichrome": {"sheet_resistance": 50}, "board": {"permittivity": 4.4}},
+         "objects": [film, {**film, "name": "other", "material": {"sheet_resistance": 100}},
+                     {"shape": "box", "center": [0, 0, 0.4], "size": [9, 9, 0.8], "material": "board"}],
+         "resonances": {}}
+    assert sp.placing_order(sp.normalize(d)) == [2, 0, 1]
+    sheets = [s.medium for s in sp.build(d).sim.structures][1:]
+    assert [(m.ss.conductivity, m.tt.conductivity) for m in sheets] == [(0.02, 0.02), (0.01, 0.01)]
+    for change, says in (({"size": [4, 2, 0.1]}, "give the object no thickness"),
+                         ({"material": {"sheet_resistance": 50, "conductivity": 1}}, "takes no property but"),
+                         ({"material": {"sheet_resistance": 0}}, "sheet_resistance")):
+        with pytest.raises(sp.SpecError, match=says):
+            sp.normalize({**d, "objects": [{**film, **change}]})
+    with pytest.raises(sp.SpecError, match="background cannot be a resistive film"):
+        sp.normalize({**d, "background": "nichrome"})
+
+
 def test_a_sheet_on_the_surface_of_an_object_stays_metal():
     """A board described from the bottom up: the ground sheet is listed before the substrate
     whose lower face it lies on. Placed as listed, the substrate would replace it."""
