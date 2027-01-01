@@ -61,6 +61,9 @@ def preview(description: dict) -> dict:
         ends = (np.asarray(b) / k for b in built.sim.bounds)
         lo, hi = np.clip(np.asarray(built.sim.sources[0].bounds) / k, *ends)
         sources[0]["box"] = {"center": (0.5 * (lo + hi)).tolist(), "size": (hi - lo).tolist()}
+    if "resonances" in d:                          # the dipoles that strike the structure
+        sources = [{"type": "dipole", "center": (np.asarray(s.center) / k).tolist(),
+                    "polarization": s.polarization[-1]} for s in built.sim.sources]
     monitors = []
     for mon in d["monitors"]:
         box = boxes.get(mon["name"])
@@ -196,9 +199,27 @@ def _orders(md, key: str, arrays: dict, ports, run_name: str) -> dict:
     return {"share_of": of}
 
 
+def _rings(built, data, saved: list, arrays: dict) -> None:
+    """What rang: frequency, quality factor, strength against the strongest, and how sure the fit is."""
+    from openem import resonance
+
+    band = float(built.freqs.min()), float(built.freqs.max())
+    found = resonance.heard(data, band, built.spec["resonances"]["weakest"])
+    strength = np.abs(found.amplitude).max(axis=0) if len(found) else np.zeros(0)
+    key = f"{len(saved):03d}"
+    for name, v in (("f", found.freq), ("q", found.q), ("error", found.error),
+                    ("strength", strength / strength.max(initial=1e-300))):
+        arrays[f"{key}_{name}"] = np.asarray(v, dtype=np.float64)
+    record = next(m for m in data.simulation.monitors if str(m.name).startswith(resonance.RING))
+    saved.append({"key": key, "run": "", "monitor": "resonances", "type": "resonances",
+                  "seconds": float(data.simulation.run_time - record.start)})
+
+
 def _monitor_data(built, sims: dict, folder: pathlib.Path, ports=None) -> list[dict]:
     """Save what the monitors of the description recorded; returns one entry per saved array."""
     saved, arrays = [], {}
+    if built.spec.get("resonances"):
+        _rings(built, sims[""], saved, arrays)
     for run_name, data in sims.items():
         _far_fields(built, run_name, data, ports, saved, arrays)
         for mon in built.spec["monitors"]:
@@ -453,6 +474,8 @@ def results(folder) -> dict:
                         "power": np.round(z[f"{k}_power"], 6).tolist(),
                         "angle": [[_finite(a) if _finite(a) is None else round(float(a), 6)
                                    for a in row] for row in z[f"{k}_angle"]]})
+                elif e["type"] == "resonances":
+                    out["rings"] = _listed(z, e)
                 elif e["type"] == "far_field":
                     grid = z[f"{k}_theta"], z[f"{k}_phi"], z[f"{k}_d"]
                     out["far_fields"].append({**e, "cuts": _cuts(*grid), "sphere": _sphere(*grid)})
@@ -464,6 +487,19 @@ def results(folder) -> dict:
     if out["fields"]:
         _outlines(out)
     return out
+
+
+#: A frequency that moves by more than this share of itself when a shorter piece of the record is fitted is
+#: marked as not sure.
+SURE = 1e-4
+
+
+def _listed(z, entry: dict) -> list[dict]:
+    """The resonances of a run, one entry each. ``q`` is ``None`` where the record shows no loss."""
+    k = entry["key"]
+    return [{"frequency_hz": float(f), "quality_factor": _finite(q), "strength": float(s),
+             "sure": bool(e < SURE)}
+            for f, q, s, e in zip(*(z[f"{k}_{name}"] for name in ("f", "q", "strength", "error")))]
 
 
 def _outlines(out: dict) -> None:
@@ -797,8 +833,14 @@ def overview(folder) -> dict:
             out["driven"][name] = entry
     listing = folder / "monitors.json"
     if listing.exists():
+        entries = json.loads(listing.read_text())
+        rang = next((e for e in entries if e["type"] == "resonances"), None)
+        if rang is not None:
+            with np.load(folder / "monitors.npz", allow_pickle=False) as z:
+                out["resonances"] = _listed(z, rang)
+            out["seconds_listened"] = rang["seconds"]
         out["monitors"] = [{k: e[k] for k in ("monitor", "type", "run", "summary", "ground")
-                            if k in e} for e in json.loads(listing.read_text())]
+                            if k in e} for e in entries if e is not rang]
     return out
 
 

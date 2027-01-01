@@ -37,9 +37,10 @@ def rod(name, x, y, z, radius, axis) -> dict:
             "length": float(ends[w, 1] - ends[w, 0]), "center": ends.mean(axis=1).tolist(), "material": "pec"}
 
 
-def port(name, center, size, axis="z", impedance=50) -> dict:
+def port(name, center, size, axis="z", impedance=50, turn=0) -> dict:
+    """A lumped port, turned by ``turn`` degrees about the axis of its voltage."""
     return {"name": name, "center": [float(c) for c in center], "size": [float(s) for s in size],
-            "voltage_axis": axis, "impedance": impedance}
+            "voltage_axis": axis, "impedance": impedance, **({"turn": float(turn)} if turn else {})}
 
 
 def wave(name, center, size, direction) -> dict:

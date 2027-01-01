@@ -498,6 +498,13 @@ class Solids:
         bend = np.degrees(np.arccos(np.clip((fine[1:] * fine[:-1]).sum(axis=1), -1, 1))).sum()
         return at(max(3, math.ceil(bend / 2 - 1e-6) + 1)).tolist()
 
+    def holds(self, shape: Shape, face: int, point, near: float) -> bool:
+        """Whether a point lies on a face, no farther from it than ``near``."""
+        m, tag = self.gmsh.model, shape.faces[face]["tag"]
+        p = np.asarray(point, float) * self.scale
+        found, uv = m.getClosestPoint(2, tag, p.tolist())
+        return bool(np.linalg.norm(np.array(found) - p) <= near * self.scale and m.isInside(2, tag, uv, True))
+
     def apart(self, shape: Shape, faces, others) -> float:
         """The shortest way from some faces to others."""
         return min((self.occ.getDistance(2, shape.faces[a]["tag"], 2, shape.faces[b]["tag"])[0] / self.scale

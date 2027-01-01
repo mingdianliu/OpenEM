@@ -141,8 +141,7 @@ def lumped_element_filter(fine: float = 1.0) -> dict:
 def rat_race_coupler(fine: float = 1.0) -> dict:
     """"Rat-Race Coupler": a ring of one and a half wavelengths at 3 GHz with four lines, in a round
     metal box of 27.5 mm radius and 7.62 mm height with a post in its middle; the box stands in a
-    block of metal here. The two lines that run at 60 degrees to the grid have their port in a block
-    that lies under the strip with all of its width, 1.1 mm before the end of the line."""
+    block of metal here. Two of the lines run at 60 degrees to the grid, and so do their ports."""
     h, w, ring, reach = BOARD, 3.2, 14.7, 25.0
     corners = [np.array([[c, -s], [s, c]]) @ [side * 2 * w, reach]
                for c, s in ((np.cos(t), np.sin(t)) for t in np.pi / 3 * np.arange(6)) for side in (1, -1)]
@@ -160,9 +159,7 @@ def rat_race_coupler(fine: float = 1.0) -> dict:
         c, s = np.cos(np.radians(turn)), np.sin(np.radians(turn))
         arm = [(-w / 2, ring), (w / 2, ring), (w / 2, reach), (-w / 2, reach)]
         objects.append(sheet(f"line{name}", [(u * c - v * s, u * s + v * c) for u, v in arm], h))
-        straight = turn in (0, 180)
-        at = reach if straight else reach - 1.1
-        ports.append(port(name, (-at * s, at * c, h / 2), (w, 0, h) if straight else (0.8, 2.4, h)))
+        ports.append(port(name, (-reach * s, reach * c, h / 2), (w, 0, h), turn=turn % 180))
     ports.sort(key=lambda p: p["name"])
     return circuit("rat_race_coupler", objects, ports, 1, 5, 401, [(-30, 30), (-30, 30), (0, 9)],
                     fine=fine, drive="1", min_cells={"substrate": (0, 0, 4)}) | {"mesh": {

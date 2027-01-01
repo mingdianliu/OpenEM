@@ -823,3 +823,15 @@ def test_a_slanted_metal_takes_the_cells_whose_component_it_holds():
         assert m.cells.size == 0
         x, y, z = np.meshgrid(*lat.coord, indexing="ij")
         np.testing.assert_array_equal(m.top == 1, shape.inside(x, y, z))
+
+
+def test_a_cell_does_not_depend_on_the_others():
+    """Cells with other bodies in them are worked out together: a part of the grid gives the same values."""
+    rng = np.random.default_rng(5)
+    layers = [Layer(Sphere(c, 0.2) if k % 3 else Box(c - 0.15, c + 0.17), 1 + k // 40)
+              for k, c in enumerate(rng.uniform(-0.8, 0.8, (80, 3)))]
+    lines = np.linspace(-1, 1, 25)
+    for axis in range(3):
+        whole = mix(Lattice([lines] * 3, axis), layers).epsilon([1.0, 2.0, 5.0])
+        part = mix(Lattice([lines[6:]] * 3, axis), layers).epsilon([1.0, 2.0, 5.0])
+        assert np.abs(whole[8:-1, 8:-1, 8:-1] - part[2:-1, 2:-1, 2:-1]).max() < 1e-12

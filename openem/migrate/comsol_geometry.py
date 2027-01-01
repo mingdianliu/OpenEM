@@ -313,7 +313,9 @@ class _Sequence:
                                 "form a union")
         s, all_ = self.s, [(n, d) for n, body in self.objects.items() for d in body]
         if not all_:
-            raise GeometryError("the geometry is empty")
+            other = self.node.called("insertFile")
+            raise GeometryError(f"it comes from another model, {other[0]!r}, which is not in this file"
+                                if other else "the geometry is empty")
         body, owners = [d for _, d in all_], {}
         if len(body) > 1:
             out, maps = s.occ.fragment(body[:1], body[1:])
@@ -640,6 +642,8 @@ class _Sequence:
                 raise GeometryError(f"an extrusion with a {k} of its own is not supported")
         ends = self.lengths(f.get("distance", [1]))
         sign = -1.0 if f.get("reverse", False) else 1.0
+        if max(ends) < 0:                                    # down from the plane
+            sign, ends = -sign, [-v for v in ends]
         normal = self.frames.get(f.get("workplane") or names[0].split("(")[0], (None, None, (0, 0, 1)))[2]
         z = sign * np.asarray(normal, float) / np.linalg.norm(normal)
         outs = []
@@ -647,7 +651,7 @@ class _Sequence:
             body = self.objects[name] if f.get("inputhandling") == "keep" else self.objects.pop(name)
             steps, at, made = sorted(ends), 0.0, []
             if steps[0] < 0:
-                raise GeometryError("an extrusion over a negative distance is not supported")
+                raise GeometryError("an extrusion to both sides of its plane is not supported")
             for end in steps:
                 part = self.s.moved(self.s.copied(body), at * z)
                 made += self.s.extruded(part, (end - at) * z)

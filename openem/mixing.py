@@ -1006,6 +1006,26 @@ def _united_boxes(vol: Volumes, lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndar
     return np.clip(total, 0.0, 1.0), _squares(shift)
 
 
+def _alike(table: np.ndarray) -> list[np.ndarray]:
+    """The numbers of the rows of ``table`` in groups of equal rows."""
+    if not len(table):
+        return []
+    which, count = np.unique(table, axis=0, return_inverse=True, return_counts=True)[1:]
+    return np.split(np.argsort(np.reshape(which, -1), kind="stable"), np.cumsum(count)[:-1])
+
+
+def _hits(layers: list[Layer], stack: np.ndarray, x, y, z) -> list[np.ndarray]:
+    """For each column of ``stack`` ``(cells, k)``, which hold numbers of layers: whether the points
+    ``(cells, n)`` are in the shape of that layer. A shape is asked once for all of its cells."""
+    out = []
+    for column in stack.T:
+        hit = np.empty(x.shape, dtype=bool)
+        for at in _alike(column[:, None]):
+            hit[at] = layers[column[at[0]]].shape.inside(x[at], y[at], z[at])
+        out.append(hit)
+    return out
+
+
 def _joined(lat: Lattice, layers: list[Layer], cells, stack, medium_of, f, q, flat):
     """Shapes of one medium that follow each other in a cell count as one body.
 
@@ -1016,33 +1036,36 @@ def _joined(lat: Lattice, layers: list[Layer], cells, stack, medium_of, f, q, fl
     the others.
     """
     medium = medium_of[stack]
-    rows = np.flatnonzero((medium[:, 1:] == medium[:, :-1]).any(axis=1))
+    same = medium[:, 1:] == medium[:, :-1]
+    rows = np.flatnonzero(same.any(axis=1))
     if not rows.size:
         return f, q
     f_new, q_new = f.copy(), q.copy()
-    combos, which = np.unique(stack[rows], axis=0, return_inverse=True)
-    which = np.asarray(which).reshape(-1)
-    for c, combo in enumerate(combos):
-        r = rows[which == c]
-        vol = lat.volumes(*np.unravel_index(cells[r], lat.shape))
-        ends = np.flatnonzero(np.diff(medium_of[combo])) + 1
-        for run in np.split(np.arange(combo.size), ends):
+    for r in _alike(same[rows]):
+        r = rows[r]
+        for run in np.split(np.arange(stack.shape[1]), np.flatnonzero(~same[r[0]]) + 1):
             if run.size < 2:
                 continue
-            shapes = [layers[s].shape for s in combo[run]]
+            vol = lat.volumes(*np.unravel_index(cells[r], lat.shape))
+            pieces = stack[np.ix_(r, run)]
             total, square = np.zeros(vol.n), np.zeros((vol.n, 3))
-            boxes = flat[r][:, run].all(axis=1) & (run.size <= MAX_BOXES)
-            if boxes.any():
-                sub = vol.take(boxes)
-                lo, hi = (np.stack(b) for b in zip(*(s.flat_box for s in shapes)))
-                total[boxes], square[boxes] = _united_boxes(sub, lo, hi)
+            boxes = flat[np.ix_(r, run)].all(axis=1) & (run.size <= MAX_BOXES)
+            at = np.flatnonzero(boxes)
+            for few in _alike(pieces[at]):
+                few = at[few]
+                sub = vol.take(few)
+                lo, hi = (np.stack(b) for b in zip(*(layers[s].shape.flat_box for s in pieces[few[0]])))
+                total[few], square[few] = _united_boxes(sub, lo, hi)
                 whole, across, _ = Box(lo.min(axis=0), hi.max(axis=0)).measure(sub)
-                one = np.abs(whole - total[boxes]) < TOL                  # pieces that make up a box
-                square[boxes] = np.where(one[:, None], across, square[boxes])
-            if not boxes.all():
-                total[~boxes], normal = raster.sampled_fraction(
-                    vol.take(~boxes), lambda x, y, z: np.any([s.inside(x, y, z) for s in shapes], axis=0))
-                square[~boxes] = _squares(normal)
+                one = np.abs(whole - total[few]) < TOL                    # pieces that make up a box
+                square[few] = np.where(one[:, None], across, square[few])
+            at = np.flatnonzero(~boxes)
+            for few in np.split(at, np.arange(BLOCK // 16, at.size, BLOCK // 16)):
+                if few.size:
+                    total[few], normal = raster.sampled_fraction(
+                        vol.take(few), lambda x, y, z: np.any(_hits(layers, pieces[few], x, y, z), axis=0),
+                        chunk=few.size)
+                    square[few] = _squares(normal)
             filled = (total < TOL) | (total > 1 - TOL)
             f_new[np.ix_(r, run)] = 0.0
             f_new[r, run[0]] = np.where(filled, 0.0, total)
@@ -1053,8 +1076,8 @@ def _joined(lat: Lattice, layers: list[Layer], cells, stack, medium_of, f, q, fl
 
 #: How a medium is averaged at its surface (the ``ways`` of :func:`mix`): with the harmonic mean
 #: across the surface and the arithmetic one along it; not at all; with the arithmetic mean only,
-#: for the components along the surface (at least 60 degrees from its normal) or for all of them. Where media of
-#: several kinds meet in a cell, the one that asks for less averaging decides.
+#: for the components along the surface (at least 60 degrees from its normal) or for all of them.
+#: Where media of several kinds meet in a cell, the one that asks for less averaging decides.
 POLARIZED, STAIRCASED, ALONG, VOLUMETRIC = 0, 1, 2, 3
 
 
@@ -1284,38 +1307,32 @@ def _mix_zone(lat: Lattice, layers: list[Layer], n_media: int):
         if rest.any():
             rows_s, ent_s = sel[rest], ent[rest]
             sampled += rows_s.size
-            combos, which = np.unique(layer_of[ent_s], axis=0, return_inverse=True)
-            which = np.asarray(which).reshape(-1)
-            for c, combo in enumerate(combos):
-                here = np.flatnonzero(which == c)
-                for b0 in range(0, here.size, BLOCK // 16):
-                    blk = here[b0:b0 + BLOCK // 16]
-                    r = rows_s[blk]
-                    vol = lat.volumes(*(i[rest][blk] for i in idx))
-                    pts, wts = raster.sample_points(vol)
-                    hit = [layers[s].shape.inside(pts[..., 0], pts[..., 1], pts[..., 2])
-                           for s in combo]
-                    exact_f = frac_of[ent_s[blk]]                 # (cells, k), each one alone
-                    # the top-most shape is covered by nothing: its fraction is exact, and the
-                    # sampled shares of what is under it are scaled to the rest
-                    on_top = np.full(wts.shape, -1)
-                    for j in range(k):
-                        on_top[hit[j]] = j
-                    seen = [np.sum(wts * (on_top == j), axis=1) for j in range(k)]
-                    under = 1.0 - seen[-1]
-                    scale = np.where(under > 0, (1.0 - exact_f[:, -1])
-                                     / np.where(under > 0, under, 1.0), 0.0)
-                    seen = [x * scale for x in seen[:-1]] + [exact_f[:, -1]]
-                    if k == 2:
-                        # both fractions are known exactly; only their overlap is sampled (not
-                        # where a third shape was left out: there it is no better, and the fraction
-                        # stays what it is with that shape)
-                        both = np.sum(wts * (hit[0] & hit[1]), axis=1)
-                        seen[0] = np.where(thinned[r], seen[0],
-                                           np.clip(exact_f[:, 0] - both, 0.0, 1.0))
-                    for j in range(k):
-                        np.add.at(frac, (r, medium_of[combo[j]]), seen[j])
-                    np.add.at(frac, (r, base[r]), np.clip(1.0 - sum(seen), 0.0, 1.0))
+            for b0 in range(0, rows_s.size, BLOCK // 16):
+                blk = slice(b0, b0 + BLOCK // 16)
+                r, stack = rows_s[blk], layer_of[ent_s[blk]]
+                vol = lat.volumes(*(i[rest][blk] for i in idx))
+                pts, wts = raster.sample_points(vol)
+                hit = _hits(layers, stack, pts[..., 0], pts[..., 1], pts[..., 2])
+                exact_f = frac_of[ent_s[blk]]                     # (cells, k), each one alone
+                # the top-most shape is covered by nothing: its fraction is exact, and the
+                # sampled shares of what is under it are scaled to the rest
+                on_top = np.full(wts.shape, -1)
+                for j in range(k):
+                    on_top[hit[j]] = j
+                seen = [np.sum(wts * (on_top == j), axis=1) for j in range(k)]
+                under = 1.0 - seen[-1]
+                scale = np.where(under > 0, (1.0 - exact_f[:, -1])
+                                 / np.where(under > 0, under, 1.0), 0.0)
+                seen = [x * scale for x in seen[:-1]] + [exact_f[:, -1]]
+                if k == 2:
+                    # both fractions are known exactly; only their overlap is sampled (not
+                    # where a third shape was left out: there it is no better, and the fraction
+                    # stays what it is with that shape)
+                    both = np.sum(wts * (hit[0] & hit[1]), axis=1)
+                    seen[0] = np.where(thinned[r], seen[0], np.clip(exact_f[:, 0] - both, 0.0, 1.0))
+                for j in range(k):
+                    np.add.at(frac, (r, medium_of[stack[:, j]]), seen[j])
+                np.add.at(frac, (r, base[r]), np.clip(1.0 - sum(seen), 0.0, 1.0))
     frac /= frac.sum(axis=1, keepdims=True)
     # a cell whose shapes all hold the medium underneath is not mixed, but keeping it is harmless
     return top, cells.astype(np.int64), frac, dirs, sampled

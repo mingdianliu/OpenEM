@@ -335,7 +335,8 @@ class State:
     def _source(model, rows, tag) -> Node | None:
         if tag in rows:
             return rows[tag]
-        for part in model.all("component").values():        # copied from another feature: "emw/lport1"
+        # copied from another feature, "emw/lport1", or from another study, "std1/eig"
+        for part in (*model.all("component").values(), model):
             words = str(tag).split("/")
             for kind in part.lists.values():
                 if words[0] in kind and len(words) > 1 and words[-1] in kind[words[0]].all("feature"):

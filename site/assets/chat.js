@@ -1360,6 +1360,7 @@ function renderResults() {
       : t("c.res.incidence.one", { axis: inc.axis, towards: inc.towards, a0: lo.a, f0: lo.f, unit: fu.name }) }));
   }
   for (const dd of res.diffraction || []) out.append(orders(dd));
+  if (res.rings) out.append(rings(res.rings));
   for (const fl of res.flux) {
     const fu = freqUnit(Math.max(...fl.freq));
     const c = chart([{ x: fl.freq.map((f) => f / fu.scale), y: fl.value, color: "--s1" }], t("c.res.freq", { unit: fu.name }), t("c.res.flux"),
@@ -1408,6 +1409,20 @@ function orders(dd) {
       node("td", { text: range(r.power.filter((_, k) => r.angle[k] !== null), 4, "") })))))));
   const lgd = x.length > 1 ? legend(rows.slice(0, 8).map((r, i) => [`(${r.o[0]}, ${r.o[1]})`, colors[i % 4]])) : null;
   return figure(t("c.res.orders", { monitor: dd.monitor }) + ofRun(dd), box, lgd);
+}
+
+/** What rang in the structure: a table of the resonances. */
+function rings(list) {
+  if (!list.length) return figure(t("c.res.rings"), node("p", { class: "note", text: t("c.res.rings.none") }));
+  const fu = freqUnit(Math.max(...list.map((r) => r.frequency_hz)));
+  const heads = [t("c.res.freq", { unit: fu.name }), t("c.res.rings.q"), t("c.res.rings.strength")];
+  return figure(t("c.res.rings"), node("div", { class: "tablewrap" }, node("table", {},
+    node("thead", {}, node("tr", {}, ...heads.map((text) => node("th", { text })))),
+    node("tbody", {}, ...list.map((r) => node("tr", {},
+      node("td", { text: num(r.frequency_hz / fu.scale, 6) + (r.sure ? "" : " ?") }),
+      node("td", { text: r.quality_factor === null ? t("c.res.rings.lossless") : num(r.quality_factor, 4) }),
+      node("td", { text: num(r.strength, 2) })))))),
+  list.every((r) => r.sure) ? null : node("p", { class: "note", text: t("c.res.rings.unsure") }));
 }
 
 const isLive = () => !!S.runData && ["queued", "running"].includes(S.runData.status.state);

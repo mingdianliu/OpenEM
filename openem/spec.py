@@ -134,6 +134,16 @@ sources      instead of ports, for scattering and optics:
               axis ("angle" is not for it), and there is open space ("pml") around the objects;
               an axis across the wave may be "periodic", for something without an end that way.
              {"type": "dipole", "center": [x, y, z], "polarization": "z"}
+resonances   {} asks for the frequencies and quality factors of everything that rings in the band, in a
+             cavity, a resonator, a filter or a periodic cell (the eigenmodes). It takes no sources
+             and no "drive". Ports are allowed: none is driven, each loads the structure with its
+             impedance (the quality factor is then the loaded one). The structure is struck by a
+             short pulse at six places without symmetry and its ringing is analysed. {"at":
+             [[x, y, z], ...]} gives the places (a resonance without a field there is not found),
+             "weakest": 1e-4 leaves out what rings weaker than this share of the strongest. Keep the
+             band around what is asked for, and set run.time longer to tell two close ones apart or
+             to measure a high quality factor. Only field monitors go with it: one at the frequency
+             of a resonance, in a run with a source, shows its field.
 monitors     {"name": "cut", "type": "field", "center": [x, y, z], "size": [sx, 0, sz],
               "frequencies": [f1, f2]}  the field on a plane (one size 0) or in a box, at
               frequencies of the band in its unit (default: the middle of the band)
@@ -522,6 +532,24 @@ def _sides(v, path: str) -> list:
     return pair
 
 
+def _resonances(v, out: dict) -> dict:
+    _keys(v, "resonances", ("at", "weakest"))
+    if out["sources"]:
+        raise SpecError("resonances are looked for without sources: what rings by itself")
+    band = out.get("frequency") or out.get("wavelength")
+    if not band["max"] > band["min"]:
+        raise SpecError("resonances are looked for in a band: give a lowest and a highest frequency")
+    at = v.get("at", "auto")
+    if at != "auto":
+        if not isinstance(at, (list, tuple)) or not 1 <= len(at) <= 32:
+            raise SpecError("resonances.at must list 1 to 32 places [x, y, z]")
+        at = [_vec(p, f"resonances.at[{i}]") for i, p in enumerate(at)]
+    weakest = _num(v.get("weakest", 1e-4), "resonances.weakest", above=0.0)
+    if weakest >= 1:
+        raise SpecError("resonances.weakest is a share of the strongest resonance, below 1")
+    return {"at": at, "weakest": weakest}
+
+
 def _periodic_parts(out: dict, phase: dict) -> None:
     """Check what only periodic boundaries can carry (a plane wave at an angle, a phase between
     cells, diffraction orders) against the boundaries of the half-made description ``out``, and
@@ -585,8 +613,8 @@ def normalize(spec: dict) -> dict:
     """
     _keys(spec, "the description",
           ("title", "unit", "frequency", "wavelength", "loss", "background", "materials",
-           "objects", "elements", "ports", "drive", "sources", "monitors", "domain", "boundaries", "mesh",
-           "run"),
+           "objects", "elements", "ports", "drive", "sources", "resonances", "monitors", "domain",
+           "boundaries", "mesh", "run"),
           ("objects",))
     out: dict = {"title": str(spec.get("title", "simulation"))[:200],
                  "unit": _choice(spec.get("unit", "mm"), "unit", LENGTH)}
@@ -643,7 +671,13 @@ def normalize(spec: dict) -> dict:
     pnames = [p["name"] for p in out["ports"]]
     if len(set(pnames)) != len(pnames):
         raise SpecError(f"port names must be unique, got {pnames}")
-    out["drive"] = _drive(spec.get("drive", pnames[:1]), out["ports"])
+    if spec.get("resonances") is not None:
+        if spec.get("drive"):
+            raise SpecError("resonances are looked for with no port driven: leave out \"drive\". The ports "
+                            "load the structure")
+        out["drive"] = []
+    else:
+        out["drive"] = _drive(spec.get("drive", pnames[:1]), out["ports"])
 
     elements = [_element(e, f"elements[{i}]", i)
                 for i, e in enumerate(spec.get("elements", []) or [])]
@@ -697,9 +731,11 @@ def normalize(spec: dict) -> dict:
                         "cross-sections are those of the objects in this wave alone")
     if out["ports"] and out["sources"]:
         raise SpecError("a simulation is driven either through ports or by sources, not both")
-    if not out["ports"] and not out["sources"]:
+    if spec.get("resonances") is not None:
+        out["resonances"] = _resonances(spec["resonances"], out)
+    elif not out["ports"] and not out["sources"]:
         raise SpecError("nothing drives the simulation: add a port (a feed between two "
-                        "conductors) or a source (plane_wave or dipole)")
+                        "conductors), a source (plane_wave or dipole), or ask for the \"resonances\"")
 
     out["monitors"] = []
     for i, m in enumerate(spec.get("monitors", []) or []):
@@ -732,6 +768,9 @@ def normalize(spec: dict) -> dict:
             mon["frequencies"] = [_num(f, f"{path}.frequencies[{k}]", above=0.0)
                                   for k, f in enumerate(fr)]
         out["monitors"].append(mon)
+        if "resonances" in out and kind != "field":
+            raise SpecError(f"{path}: with \"resonances\" only field monitors make sense: nothing but the "
+                            "ringing of the structure is recorded")
     mnames = [m["name"] for m in out["monitors"]]
     if len(set(mnames)) != len(mnames):
         raise SpecError(f"monitor names must be unique, got {mnames}")
@@ -813,6 +852,8 @@ def normalize(spec: dict) -> dict:
     time = run.get("time", "auto")
     out["run"] = {"time": time if time == "auto" else _num(time, "run.time", above=0.0),
                   "shutoff": _num(run.get("shutoff", SHUTOFF), "run.shutoff", low=0.0)}
+    if "resonances" in out:                                  # the record is used to its end
+        out["run"]["shutoff"] = 0.0
     return out
 
 
@@ -1895,6 +1936,29 @@ def _check_ports(sim, ports, drive, pulse, k: float, unit: str, freqs=None, feed
         raise SpecError(words if words.startswith("port ") else f"ports: {words}") from None
 
 
+def _struck(sim, ports: list, spec: dict, k: float, band: tuple, notes: list):
+    """The simulation with the dipoles and the records for what rings in it, and with its ports as loads."""
+    from openem import resonance, rf
+
+    lumped = [p for p in ports if not isinstance(p, rf.WavePort)]
+    if lumped:
+        _check_ports(sim, lumped, None, None, k, spec["unit"])
+        sim = rf.attach(sim, lumped)
+    at, time = spec["resonances"]["at"], spec["run"]["time"]
+    try:
+        at = resonance.places(sim) if at == "auto" else np.array(at) * k
+    except ValueError as exc:
+        raise SpecError(f"resonances: {exc}") from exc
+    sim = resonance.ring(sim, band, at, None if time == "auto" else time)
+    told = ", ".join(str([float(f"{x:.4g}") for x in p]) for p in at / k)
+    notes.append(f"resonances: a dipole and a record of the field at each of {told}; the field rings for "
+                 f"{(sim.run_time - sim.monitors[-1].start) * 1e9:.4g} ns after the pulse")
+    if ports:
+        notes.append(f"resonances: {', '.join(p.name for p in ports)} load the structure and are not "
+                     "driven, so the quality factors are the loaded ones")
+    return sim
+
+
 def build(spec: dict) -> Built:
     """The simulation a description stands for, on OpenEM's own grid.
 
@@ -2267,8 +2331,9 @@ def build(spec: dict) -> Built:
             time += max(0.0, _duration(pulse.fwidth) - _duration(0.1 * f0))
         if port_ends:
             time += _duration(pulse.fwidth)
-        notes.append(f"run time: up to {time * 1e9:.4g} ns; the run stops earlier once the "
-                     f"field has decayed to {spec['run']['shutoff']:g} of its peak")
+        if "resonances" not in spec:
+            notes.append(f"run time: up to {time * 1e9:.4g} ns; the run stops earlier once the "
+                         f"field has decayed to {spec['run']['shutoff']:g} of its peak")
     # Metal is a staircase unless the mesh asks for the conformal treatment of perfect
     # conductors (openem/scene/conformal.py), which takes 30 % off the time step as Tidy3D's
     # does. Without it that would only add time steps.
@@ -2343,6 +2408,9 @@ def build(spec: dict) -> Built:
         feeds = {"feeds": {feed["port"]: feed["amplitude"] * cmath.exp(1j * math.radians(feed["phase"]))
                            for feed in together},
                  "delays": {feed["port"]: feed["delay"] for feed in together}}
+    if "resonances" in spec:
+        sim = _struck(sim, ports, spec, k, (f_lo, f_hi), notes)
+        ports = []                                           # part of the simulation from here on
     if ports:
         notes += _check_ports(sim, ports, drive if feeds else drive[0], pulse, k, spec["unit"], freqs,
                               feeds)

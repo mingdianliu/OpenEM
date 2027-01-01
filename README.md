@@ -158,11 +158,13 @@ The pieces behind the page also work on their own from Python:
 - **Models of other programs** (`openem.migrate`): `python -m openem.migrate model.java -o model.json` turns a
   COMSOL model saved as "Model File for Java" into a description: bodies, materials, walls, ports and
   frequencies, with a report on what became of every feature. A feature that it cannot take over is an
-  error, not a silent omission. So far it reads three-dimensional models with ports and a sweep over
-  frequencies, 32 of the 181 public RF and wave optics models as a whole; finding faces needs
-  `pip install gmsh`.
-- **Resonances** (`openem.resonance`): frequency and quality factor of the modes that still ring after the
-  pulse, in cavities, photonic crystals and ring resonators.
+  error, not a silent omission. So far it reads three-dimensional models: with ports, periodic cells lit by a
+  plane wave, a plane wave that falls on a body, and studies for eigenfrequencies. That is 41 of the 181
+  public RF and wave optics models as a whole (three of them, which step through time, need `--band`); finding
+  faces needs `pip install gmsh`.
+- **Resonances** (`openem.resonance`, or `"resonances": {}` in a description): frequency and quality factor of
+  everything that rings in a band (the eigenmodes), in cavities, filters, photonic crystals, periodic cells and
+  ring resonators.
 - **A mesher** (`openem.mesh`, `openem.scene.meshing`): grid lines on every interface, a given number of
   cells per wavelength in each material, a least number of cells across thin layers, neighbouring
   cells that differ by at most a factor of 1.4, and grid lines placed around the edges of thin

@@ -14,6 +14,8 @@ import pytest
 
 from openem import migrate, spec
 from openem.migrate.comsol import ComsolError
+from openem.nb import backend
+from openem.ui import studio
 from test_migrate import wrap
 
 pytest.importorskip("gmsh")
@@ -491,3 +493,236 @@ def test_an_absorbing_layer_ends_the_domain_where_it_begins(tmp_path):
     spec.build(d)
     assert d["boundaries"] == {a: ["pml", "pml"] for a in "xyz"}
     assert d["domain"]["size"] == [40, 40, 40]
+
+
+# -- resonances ------------------------------------------------------------------------------------
+
+def eigen(tag="std1", **settings) -> list:
+    return ['model.study().create("%s");' % tag, f'model.study("{tag}").create("eig", "Eigenfrequency");',
+            *(f'model.study("{tag}").feature("eig").set("{k}", {java(v)});' for k, v in settings.items())]
+
+
+def cavity(size, *more) -> tuple:
+    """A box of air with walls of copper."""
+    return (start(), block("blk1", (0, 0, 0), size), material("air", "all()", relpermittivity="1"),
+            [f'{C}.material().create("copper", "Common");',
+             f'{C}.material("copper").selection().geom("geom1", 2);',
+             f'{C}.material("copper").selection().all();',
+             f'{C}.material("copper").propertyGroup("def").set("electricconductivity", "5.8e7[S/m]");'],
+            condition("imp1", "Impedance", "all()"), *more)
+
+
+def test_the_eigenfrequency_and_the_quality_factor_of_a_cavity(tmp_path, monkeypatch):
+    """Against the closed form of the TM110 mode of a box with walls of copper."""
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path / "work")
+    a, b, h = 30.0, 23.0, 17.0
+    out = read(tmp_path, *cavity((a, b, h), eigen(shift="8[GHz]", neigsactive=True, neigs=1)),
+               band=(7.5e9, 9e9))
+    d = out.description
+    assert d["resonances"] == {} and "drive" not in d and "left out" in str(out.report)
+    walls = [o for o in d["objects"] if o["name"].startswith("wall")]
+    assert len(walls) == 6 and {o["material"] for o in walls} == {"copper"}
+    studio.run(d, tmp_path)
+    found, = studio.results(tmp_path)["rings"]
+    f = 299.792458 / 2 * np.hypot(1 / a, 1 / b) * 1e9
+    assert found["frequency_hz"] == pytest.approx(f, rel=2e-3)
+    # energy eps E^2 a b h / 8; the loss Rs / 2 times the squared magnetic field on the six walls
+    rs = np.sqrt(np.pi * f * 4e-7 * np.pi / 5.8e7)
+    kx, ky, k = np.pi / a, np.pi / b, 2 * np.pi * f / 299_792_458e3
+    hx, hy = ky / k / 376.730313, kx / k / 376.730313
+    lost = rs / 2 * (2 * hx**2 * a * h / 2 + 2 * hy**2 * b * h / 2 + 2 * (hx**2 + hy**2) * a * b / 4) * 1e-6
+    q = 2 * np.pi * f * 8.8541878128e-12 * a * b * h * 1e-9 / 8 / lost
+    assert found["quality_factor"] == pytest.approx(q, rel=0.03)
+
+
+def test_a_link_without_a_target_is_the_first_material_of_the_model(tmp_path):
+    shared = ['model.material().create("mat1", "Common");', 'model.material("mat1").label("Teflon");',
+              'model.material("mat1").propertyGroup("def").set("relpermittivity", new String[]{"2.1"});',
+              'model.material().create("mat2", "Common");', f'{C}.material().create("matlnk1", "Link");']
+    parts = cavity((30, 23, 17), eigen(shift="6[GHz]"))
+    d = read(tmp_path, *parts[:2], shared, *parts[3:]).description
+    assert d["background"] != "air" and d["materials"][d["background"]]["permittivity"] == 2.1
+
+
+def test_a_study_solves_for_the_component_whose_physics_is_on(tmp_path):
+    """The steps of its study are copied from the first one."""
+    first = cavity((30, 23, 17), eigen(shift="8[GHz]"), ['model.sol("sol1").runAll();'])
+    second = [line.replace('"comp1"', '"comp2"').replace('"geom1"', '"geom2"').replace('"emw"', '"emw2"')
+              for part in cavity((40, 23, 17)) for line in part]
+    copied = ['model.study().create("std2");', 'model.study("std2").feature().copy("eig", "std1/eig");',
+              'model.study("std2").feature("eig").setSolveFor("/physics/emw", false);']
+    one, two = (read(tmp_path, *first, second, copied, ['model.sol("sol2").runAll();'], study=n).description
+                for n in (1, 2))
+    assert one["resonances"] == two["resonances"] == {}
+    assert two["domain"]["size"][0] - one["domain"]["size"][0] == pytest.approx(10)
+
+
+def test_the_band_of_a_study_for_eigenfrequencies(tmp_path):
+    def band(**settings):
+        return read(tmp_path, *cavity((30, 23, 17), eigen(**settings))).description["frequency"]
+
+    around, above = band(shift="8[GHz]"), band(shift="8[GHz]", eigwhich="lr")
+    assert around["min"] * around["max"] == pytest.approx(64) and around["max"] == pytest.approx(8 * 2**0.5)
+    assert (above["min"], above["max"]) == (7.6, 12)
+    assert band(eigmethod="region", eigsr="7[GHz]", eiglr="9[GHz]") == {
+        "min": 7, "max": 9, "points": 101, "unit": "GHz"}
+    with pytest.raises(ComsolError, match="give the band"):
+        band(neigs=3)
+
+
+def test_ports_load_what_rings(tmp_path):
+    out = read(tmp_path, *line()[:-1], eigen(shift="3[GHz]"))
+    assert len(out.description["ports"]) == 2 and "drive" not in out.description
+    spec.build(out.description)
+    assert "loaded" in str(out.report)
+
+
+@pytest.mark.parametrize("kind", ["Frequencymodal", "FrequencyAdaptive"])
+def test_the_quick_sweeps_are_sweeps(tmp_path, kind):
+    """With their eigenfrequencies as a step in between, or without."""
+    sweep = [f'model.study("std1").create("fast", "{kind}");',
+             'model.study("std1").feature("fast").set("plist", "range(1[GHz],0.5[GHz],3[GHz])");']
+    for first in (eigen(shift="1[GHz]"), ['model.study().create("std1");']):
+        d = read(tmp_path, *line()[:-1], first, sweep).description
+        assert d["frequency"] == {"min": 1, "max": 3, "points": 5, "unit": "GHz"}
+        assert d["drive"] == ["port 1"] and "resonances" not in d
+
+
+def cell(*more, size=(4, 4), low="5[GHz]", air=6, glass=6) -> tuple:
+    """Air on glass (index 1.5) in a box of this size at one frequency, around z = 0."""
+    a, b = size
+    return (start(), block("blk1", (0, 0, -glass), (a, b, 0)), block("blk2", (0, 0, 0), (a, b, air)),
+            [f'{G}.run();'], within("below", (0, 0, -glass), (a, b, 0), 3),
+            material("air", "all()", relpermittivity="1"),
+            material("glass", 'named("below")', relpermittivity="2.25"), *more, study("30[GHz]"),
+            ['model.sol("sol1").runAll();'])
+
+
+def shares(d, tmp_path, monkeypatch) -> dict:
+    """Run a description with a plane wave: monitor -> share of the power in all orders."""
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path / "work")
+    studio.run(d, tmp_path)
+    return {m["monitor"]: float(np.sum(m["power"])) for m in studio.results(tmp_path)["diffraction"]}
+
+
+def fresnel(angle, kind, n=1.5) -> float:
+    """The share that glass returns."""
+    c = np.cos(np.radians(angle))
+    t = np.sqrt(1 - (np.sin(np.radians(angle)) / n) ** 2)
+    return ((c - n * t) / (c + n * t) if kind == "TE" else (n * c - t) / (n * c + t)) ** 2
+
+
+@pytest.mark.parametrize("kind, towards, field", [("TE", "0", "y"), ("TM", "0", "x"), ("TM", "90[deg]", "y")])
+def test_a_periodic_structure_is_a_cell_lit_by_a_plane_wave(tmp_path, monkeypatch, kind, towards, field):
+    lit = made(E, "ps1", "PeriodicStructure", alpha1_inc="40[deg]", alpha2_inc=towards, LinearPol=kind)
+    lit[0] = lit[0].replace('");', '", 3);')
+    d = read(tmp_path, *cell(lit)).description
+    assert d["boundaries"] == {"x": ["periodic"] * 2, "y": ["periodic"] * 2, "z": ["pml"] * 2}
+    wave = d["sources"][0]
+    assert (wave["axis"], wave["direction"], wave["polarization"], wave["angle"], wave["towards"]) == (
+        "z", "-", field, 40, "xy"[towards != "0"])
+    got = shares(d, tmp_path, monkeypatch)
+    assert got["reflected"] == pytest.approx(fresnel(40, kind), abs=2e-3)
+    assert got["transmitted"] == pytest.approx(1 - fresnel(40, kind), abs=4e-3)
+
+
+def test_a_frequency_goes_into_a_table_in_the_unit_of_its_column(tmp_path):
+    """The index of a material over the wavelength in micrometres, 10 mm at 30 GHz."""
+    N = f'{C}.material("glass").propertyGroup("RefractiveIndex")'
+    table = 'new String[][]{{"9000", "1.4"}, {"10000", "1.5"}, {"11000", "1.7"}}'
+    index = (f'{C}.material("glass").propertyGroup().create("RefractiveIndex", "RefractiveIndex");',
+             f'{N}.func().create("int1", "Interpolation");', f'{N}.func("int1").set("funcname", "nr");',
+             f'{N}.func("int1").set("table", {table});',
+             f'{N}.func("int1").set("argunit", new String[]{{"um"}});', f'{N}.set("n", "nr(c_const/freq)");',
+             f'{E}.feature("wee1").set("DisplacementFieldModel", "RefractiveIndex");')
+    d = read(tmp_path, *cell(list(index), condition("sctr1", "Scattering", "all()"))).description
+    assert d["materials"]["glass"]["permittivity"] == pytest.approx(
+        np.interp(299792.458 / 30, (9000, 10000, 11000), (1.4, 1.5, 1.7)) ** 2)
+
+
+def test_a_wave_equation_with_its_own_permittivity(tmp_path):
+    own = made(E, "wee2", "WaveEquationElectric", DisplacementFieldModel="LossTangentDF",
+               epsilonPrimDF_mat="userdef", epsilonPrimDF="2+emw.freq/30[GHz]", tanDelta_mat="userdef",
+               tanDelta="0.01")
+    own[0] = own[0].replace('");', '", 3);')
+    d = read(tmp_path, *cell(own + [f'{E}.feature("wee2").selection().named("below");'],
+                             condition("sctr1", "Scattering", "all()"))).description
+    assert d["materials"]["glass"] == {"permittivity": pytest.approx(3), "loss_tangent": pytest.approx(0.01)}
+
+
+def outside(*field) -> list:
+    return [f'{E}.prop("BackgroundField").set("SolveFor", "scatteredField");',
+            f'{E}.prop("BackgroundField").set("Eb", {java(field)});']
+
+
+def test_a_wave_from_outside_falls_on_a_body(tmp_path):
+    model = (start(), block("blk1", (-20, -20, -20), (20, 20, 20)), block("blk2", (-4, -4, -4), (4, 4, 4)),
+             [f'{G}.run();'], within("body", (-4, -4, -4), (4, 4, 4), 3),
+             material("air", "all()", relpermittivity="1"),
+             material("glass", 'named("body")', relpermittivity="2.25"),
+             condition("sctr1", "Scattering", "all()"), study("5[GHz]"))
+    d = read(tmp_path, *model[:-1], outside("0", "0", "3*exp(j*emw.k0*x)"), model[-1]).description
+    assert d["sources"] == [{"type": "plane_wave", "axis": "x", "direction": "-", "polarization": "z",
+                             "box": "auto"}]
+    spec.build(d)
+    for other in (("0", "0", "exp(-j*emw.k0*x/2)"), ("0", "0", "exp(-j*emw.k0*(x+y)/sqrt(2))"),
+                  ("0", "1", "exp(-j*emw.k0*x)"), ("0", "0", "cos(emw.k0*x)")):
+        with pytest.raises(migrate.NotSupported, match="from outside"):
+            read(tmp_path, *model[:-1], outside(*other), model[-1])
+
+
+@pytest.mark.parametrize("turn", [0, 30, -20, 120])
+def test_a_line_that_runs_across_the_axes_has_turned_ports(tmp_path, turn):
+    """A strip over the floor of a closed box, turned about z, with a port from either end to the floor."""
+    c, s = np.cos(np.radians(turn)), np.sin(np.radians(turn))
+
+    def around(tag, low, high):
+        corners = np.array([(c * x - s * y, s * x + c * y, z) for x in (low[0], high[0])
+                            for y in (low[1], high[1]) for z in (low[2], high[2])])
+        return within(tag, corners.min(axis=0), corners.max(axis=0))
+
+    turned = made(G, "rot1", "Rotate", rot=str(turn))
+    turned.insert(1, f'{G}.feature("rot1").selection("input").set("wp1", "wp2", "wp3");')
+    d = read(tmp_path, start(), block("blk1", (-15, -15, 0), (15, 15, 8)),
+             plate("wp1", "xy", 1, (-10, -1), (20, 2)), plate("wp2", "yz", -10, (-1, 0), (2, 1)),
+             plate("wp3", "yz", 10, (-1, 0), (2, 1)), turned,
+             [f'{G}.run();'], around("strip", (-10, -1, 1), (10, 1, 1)),
+             around("end1", (-10, -1, 0), (-10, 1, 1)), around("end2", (10, -1, 0), (10, 1, 1)),
+             material("air", "all()", relpermittivity="1"),
+             condition("pec2", "PerfectElectricConductor", 'named("strip")'),
+             condition("lport1", "LumpedPort", 'named("end1")', PortExcitation="on"),
+             condition("lport2", "LumpedPort", 'named("end2")'), study()).description
+    for p, side in zip(d["ports"], (-1, 1)):
+        assert p["voltage_axis"] == "z" and p["center"] == pytest.approx([side * 10 * c, side * 10 * s, 0.5])
+        # the width runs along (-s, c); before the turn it lies along x or y
+        wide = 0 if p["size"][0] > 0 else 1
+        assert sorted(p["size"]) == pytest.approx([0, 1, 2])
+        t = np.radians(p.get("turn", 0))
+        along = np.array([(np.cos(t), np.sin(t)), (-np.sin(t), np.cos(t))][wide])
+        assert abs(along @ (-s, c)) == pytest.approx(1) and abs(t) <= np.pi / 4
+    spec.build(d)
+
+
+def test_the_index_by_the_formula_of_sellmeier(tmp_path):
+    """Fused silica at 1.55 um, where its index is 1.4440."""
+    S = f'{C}.material("glass").propertyGroup("DispersionModelSellmeierStandard")'
+    numbers = ("0.6961663", "0.4079426", "0.8974794", "0.004679148", "0.013512063", "97.934002538")
+    parts = [x for x in cell([
+        f'{C}.material("glass").propertyGroup().create("DispersionModelSellmeierStandard", '
+        '"DispersionModelSellmeierStandard", "Sellmeier");', f'{S}.set("ODsma", {java(numbers)});',
+        f'{C}.material("glass").propertyGroup("def").set("relpermittivity", new String[]{{}});'],
+        condition("sctr1", "Scattering", "all()"))]
+    parts[-2] = study("c_const/1.55[um]")
+    d = read(tmp_path, *parts).description
+    assert d["materials"]["glass"]["permittivity"] == pytest.approx(1.4440 ** 2, abs=1e-4)
+
+
+def test_an_extrusion_downwards(tmp_path):
+    down = (plate("wp9", "xy", 2, (-1, -1), (2, 3)), made(G, "ext1", "Extrude", distance=["-1.5"]),
+            [f'{G}.run();'], within("body", (-1, -1, 0.5), (1, 2, 2), 3))
+    glass = material("glass", 'named("body")', relpermittivity="2.25")
+    d = read(tmp_path, *open_model(*down), glass).description
+    box, = [o for o in d["objects"] if o["material"] == "glass"]
+    assert box["size"] == pytest.approx([2, 3, 1.5]) and box["center"] == pytest.approx([0, 0.5, 1.25])

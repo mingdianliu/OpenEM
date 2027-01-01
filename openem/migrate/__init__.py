@@ -11,6 +11,9 @@ or ``python -m openem.migrate model.java -o model.json``. The file is data: it i
 is dropped in silence. A feature that OpenEM cannot take over is an error, which names all of them, unless
 ``partial=True`` asks for a description without them.
 
+A study over frequencies becomes a run that is driven through the ports, and a study for eigenfrequencies one
+that asks for the resonances, which the ports only load.
+
 Finding faces and domains takes Gmsh (``pip install gmsh``)."""
 
 from __future__ import annotations
