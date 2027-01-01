@@ -46,7 +46,7 @@ def response(freqs, s, times, signal) -> np.ndarray:
     weight = np.abs(turn) + 1e-300
     delay = -float(np.average(np.angle(turn) / np.diff(f), weights=weight)) / (2.0 * np.pi)
     still = s * np.exp(2j * np.pi * f * delay)
-    low = f[0] == 0
+    low = int(f[0] == 0)
     both = np.concatenate([-f[::-1], f[low:]])
     curve = CubicSpline(both, np.concatenate([np.conj(still[::-1]), still[low:]]))
 
