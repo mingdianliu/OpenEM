@@ -6,6 +6,7 @@ jobs:
   cpu:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false            # one that fails does not hide what the others find
       matrix:
         python: ["3.10", "3.12"]
         # Tidy3D is optional: with it the comparisons against its objects run as well.

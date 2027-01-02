@@ -371,7 +371,9 @@ def test_a_run_that_was_too_short_says_so(tmp_path, monkeypatch):
     assert len(record) == 1 and cut.left == json.loads((tmp_path / "1.2e-09/setup.json").read_text())["left"]
     once, twice = (backend.run(sim.updated_copy(run_time=t), task_name="whole", verbose=False)
                    for t in (sim.run_time, 1.7 * sim.run_time))
-    assert once.left is None and np.array_equal(once["behind"].flux.values, twice["behind"].flux.values)
+    # the same steps; single precision may round them differently where the arrays lie elsewhere in memory
+    assert once.left is None
+    np.testing.assert_allclose(once["behind"].flux.values, twice["behind"].flux.values, rtol=1e-5)
     # of a source without an end, and of what is recorded in time, there is nothing to say
     wave, = sim.sources
     steady = wave.updated_copy(source_time=em.ContinuousWave(freq0=10e9, fwidth=2e9))
