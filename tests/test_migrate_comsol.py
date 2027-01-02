@@ -939,6 +939,26 @@ def test_what_a_study_switches_off(tmp_path):
         model(other)
 
 
+def test_a_permittivity_for_each_axis(tmp_path):
+    """On the diagonal of a tensor; what stands beside it, or along axes that are turned, is refused."""
+    def made(values, *more) -> dict:
+        given = [f'{C}.material("mat1").propertyGroup("def").set("relpermittivity", {java(values)});']
+        return read(tmp_path, *cavity((30, 23, 17), eigen(shift="6[GHz]"))[:2],
+                    block("blk2", (0, 0, 0), (10, 23, 17)), material("air", "all()", relpermittivity="1"),
+                    within("part", (0, 0, 0), (10, 23, 17), 3),
+                    material("mat1", 'named("part")', relpermittivity="2"), given, *more,
+                    eigen(shift="6[GHz]")).description
+
+    assert made(["2.1", "0", "0", "0", "2.5", "0", "0", "0", "3"])["materials"]["mat1"] == {
+        "permittivity": [2.1, 2.5, 3.0]}
+    assert made(["2.1", "2.5", "3"])["materials"]["mat1"]["permittivity"] == [2.1, 2.5, 3.0]
+    assert made(["2.1", "2.1", "2.1"])["materials"]["mat1"]["permittivity"] == 2.1
+    with pytest.raises(migrate.NotSupported, match="depends on the direction"):
+        made(["2.1", "0.2", "0", "0.2", "2.5", "0", "0", "0", "3"])
+    with pytest.raises(migrate.NotSupported, match="those of the coordinate system sys2"):
+        made(["2.1", "2.5", "3"], [f'{E}.feature("wee1").set("coordinateSystem", "sys2");'])
+
+
 def test_a_copy_of_the_first_wave_equation_takes_its_place(tmp_path):
     own = [f'{E}.feature("wee1").set("epsilonr_mat", "userdef");',
            f'{E}.feature("wee1").set("epsilonr", "2");']
@@ -1044,15 +1064,15 @@ def fresnel(angle, kind, n=1.5) -> float:
 
 @pytest.mark.parametrize("kind, towards, field", [
     ("TE", "0", "y"), ("TM", "0", "x"), ("TM", "90[deg]", "y"), ("TE", "30[deg]", "s"),
-    ("TM", "200[deg]", "p")])
+    ("TM", "200[deg]", "p"), ("TM", "pi/2", "y")])
 def test_a_periodic_structure_is_a_cell_lit_by_a_plane_wave(tmp_path, monkeypatch, kind, towards, field):
-    lit = made(E, "ps1", "PeriodicStructure", alpha1_inc="40[deg]", alpha2_inc=towards, LinearPol=kind)
+    lit = made(E, "ps1", "PeriodicStructure", alpha1_inc="2*pi/9", alpha2_inc=towards, LinearPol=kind)
     lit[0] = lit[0].replace('");', '", 3);')
     d = read(tmp_path, *cell(lit)).description
     assert d["boundaries"] == {"x": ["periodic"] * 2, "y": ["periodic"] * 2, "z": ["pml"] * 2}
     wave = d["sources"][0]
     assert (wave["axis"], wave["direction"], wave["polarization"], wave["angle"], wave["towards"]) == (
-        "z", "-", field, 40, {"0": "x", "90[deg]": "y", "30[deg]": 30, "200[deg]": 200}[towards])
+        "z", "-", field, 40, {"0": "x", "90[deg]": "y", "30[deg]": 30, "200[deg]": 200, "pi/2": "y"}[towards])
     got = shares(d, tmp_path, monkeypatch)
     assert got["reflected"] == pytest.approx(fresnel(40, kind), abs=2e-3)
     assert got["transmitted"] == pytest.approx(1 - fresnel(40, kind), abs=4e-3)

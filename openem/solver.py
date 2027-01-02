@@ -43,7 +43,6 @@ import cupy as cp
 import numpy as np
 
 from openem import cpml, shutoff as shutoff_mod
-from openem import flux as flux_mod
 from openem import knobs, plane_time
 from openem.coeffs import _cacb_lut, _pml_axis_arrays
 from openem.device import Kernels, grid_1d, grid_2d, grid_3d
@@ -158,11 +157,12 @@ def _shutoff_setup(P, policy, mons, vols, eps_dev) -> SimpleNamespace:
     sc, verbose = P.sc, P.verbose
     return SimpleNamespace(
         sc=sc,
-        pol=policy or shutoff_mod.default_policy(sc.shutoff, interval=SHUTOFF_INTERVAL),
+        pol=policy or shutoff_mod.default_policy(sc.shutoff, interval=SHUTOFF_INTERVAL,
+                                                 begin=shutoff_mod.begin_of_records(sc)),
         plan=P, held=None,
         source_end=shutoff_mod.source_end_step(sc),
         time_mon_guard=_time_mon_guard(sc),
-        vols=vols, eps_dev=eps_dev, mons=mons, nz=P.nz, nzp=P.nzp,
+        vols=vols, eps_dev=eps_dev, mons=mons if shutoff_mod.only_fluxes(sc) else (), nz=P.nz, nzp=P.nzp,
         n_total=P.n_total, verbose=verbose, trace=[],
     )
 
@@ -204,33 +204,24 @@ def _shutoff_check(S: SimpleNamespace, step: int, e, h) -> bool:
     ``S.vols`` holds the matching dual volume elements. The three criteria: (1) the
     volume-weighted instantaneous Σ|E|² over the whole domain, in Tidy3D's convention; (2) the
     total energy including H (whose envelope does not oscillate at 2ω); (3) convergence of the
-    observable itself, by turning the current phasors into a flux (when ``S.mons`` is empty this
-    one is an empty array, which is what the Bloch path does).
+    observable itself, by turning the current phasors into what the flux monitors will give. ``S.mons``
+    is empty, and the third left out, on the Bloch path and where the run records anything but fluxes.
     """
     pol, mons = S.pol, S.mons
     m_e2, m_u, m_h = _energies(S, e, h)
     if knobs.env("SHUTOFF_DEBUG"):
         _shutoff_debug(step, pol, S.sc, e, sum(_sum2(v, a) for v, a in zip(S.vols, e)), S.nz, S.nzp)
-    # **axis must be passed**: every buffer is allocated in the shape of its own normal
-    # ((n1, n2) are the two transverse axes), and the default axis=2 would multiply the
-    # (ny, nz) data of an x normal by an (nx, ny) area element. The box-face monitors of
-    # PlasmonicYagiUda blew up right here, and only with use_shutoff=True, so a diagnostic
-    # script with early termination switched off could not reproduce it. The convergence
-    # criterion does not need transverse: it only asks whether this number is still changing,
-    # and the integral over the whole face converges just as well.
     # The complex value is assembled on the GPU (re + 1j·im is exactly complex(re, im), bitwise
     # identical) so there is only one D2H. The D2H lands in a preallocated **pinned** buffer;
     # a non-pinned one has to go through a staging buffer, measured at only 1.55 GB/s. Not a
     # single byte changes ⇒ bitwise safe.
-    fl = (np.concatenate([
-        flux_mod.plane_flux(_d2h_pinned(m["re"] + 1j * m["im"], m), S.sc.grid,
-                            axis=m["axis"])
-        for m in mons]) if mons else np.zeros(0))
+    fl, largest = (shutoff_mod.fluxes(S.sc, {m["name"]: _d2h_pinned(m["re"] + 1j * m["im"], m) for m in mons})
+                   if mons else ([], 0.0))
     # **The peak has to be tracked starting from step 0**, so the check runs as usual; only the
     # decision to stop is held back until source injection is over. Skipping the whole check
     # would miss the ramp-up part of the peak and inflate the ratio (measured on
     # test_all_pml_scene_actually_absorbs: 6e-3 turned into 1.4e-2).
-    stop = (pol.check(step, m_e2, m_u, fl, m_h) and step > S.source_end
+    stop = (pol.check(step, m_e2, m_u, fl, m_h, largest) and step > S.source_end
             and step >= S.time_mon_guard)
     stop = pol.ran_away(m_u, S.source_end) or stop
     S.trace.append((step,

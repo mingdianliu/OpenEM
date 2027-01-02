@@ -1,39 +1,39 @@
 {
  "notebook": "AnisotropicMetamaterialBroadbandPBS",
  "category": "Example Library",
- "verdict": "agree",
+ "verdict": "close",
  "reference_source": "reference rerun",
  "cells": {
   "reference": 20,
   "openem": 20,
-  "mismatched": 1
+  "mismatched": 2
  },
  "summary": {
   "n_numbers_total": 2,
   "n_numbers_compared": 2,
-  "max_rel_diff": 0.0006789893946636986,
+  "max_rel_diff": 0.004492661248915565,
   "n_over_5pct": 0,
   "n_over_20pct": 0,
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 8,
   "n_figures_openem": 8,
-  "max_pixel_diff": 0.11214132851295477
+  "max_pixel_diff": 0.01940687927048217
  },
  "numbers": [
   {
    "cell": 7,
    "label": "The coupling length for the TM mode is 6.95 μm.",
    "reference": 6.95,
-   "openem": 6.95,
-   "rel_diff": 0.0,
+   "openem": 6.94,
+   "rel_diff": 0.0014388489208632786,
    "near_zero": false
   },
   {
    "cell": 7,
    "label": "The coupling length for the TE mode is 11296.20 μm.",
    "reference": 11296.2,
-   "openem": 11303.87,
-   "rel_diff": 0.0006789893946636986,
+   "openem": 11245.45,
+   "rel_diff": 0.004492661248915565,
    "near_zero": false
   }
  ],
@@ -41,42 +41,42 @@
   {
    "cell": 4,
    "index": 0,
-   "pixel_diff": 0.042916781356087716
+   "pixel_diff": 0.0
   },
   {
    "cell": 6,
    "index": 0,
-   "pixel_diff": 0.08467663812143993
+   "pixel_diff": 0.01940687927048217
   },
   {
    "cell": 10,
    "index": 0,
-   "pixel_diff": 0.073264336161329
+   "pixel_diff": 0.0
   },
   {
    "cell": 15,
    "index": 0,
-   "pixel_diff": 0.10930520060670282
+   "pixel_diff": 0.00454507677283966
   },
   {
    "cell": 15,
    "index": 1,
-   "pixel_diff": 0.11214132851295477
+   "pixel_diff": 0.0039477238255521616
   },
   {
    "cell": 17,
    "index": 0,
-   "pixel_diff": 0.06642217509131614
+   "pixel_diff": 0.0037410156710262757
   },
   {
    "cell": 18,
    "index": 0,
-   "pixel_diff": 0.0876501667699755
+   "pixel_diff": 0.007503173057055994
   },
   {
    "cell": 19,
    "index": 0,
-   "pixel_diff": 0.08222434758846837
+   "pixel_diff": 0.011640934553900806
   }
  ]
 }

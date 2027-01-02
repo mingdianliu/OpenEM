@@ -258,8 +258,8 @@ def mri_implant_heating(out, fine: float = 1.0, capacitance: float = 29.5) -> di
         return sigma * np.sum(np.abs(e) ** 2) / (2 * rho)
 
     return _result(out, "mri_implant_heating", fine, built, time.time() - started, {
-        "SAR at the reference point, W/kg": rate(0, -188.25),
-        "SAR at the place of the rod, W/kg": rate(0, 188.25)}, {}, None)
+        "SAR at the reference point, W/kg": rate(0, 188.25),
+        "SAR at the place of the rod, W/kg": rate(0, -188.25)}, {}, None)
 
 
 SWEEP = {"mri_coil": [{"capacitance": c} for c in (26.0, 27.0, 28.0, 28.5, 29.0, 30.0)],

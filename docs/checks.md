@@ -6,11 +6,11 @@
 
 **Optical examples, with the results of Tidy3D's solver as the reference.**
 
-- **124 notebooks** from the Tidy3D example library, each run end to end and compared number by number
-  and figure by figure with the reference output: **83 agree**, **19 agree within a wider band**, and
-  **22 differ only in the trajectory** a non-convex optimizer walks (forward results and the first-step
+- **128 notebooks** from the Tidy3D example library, each run end to end and compared number by number
+  and figure by figure with the reference output: **81 agree**, **23 agree within a wider band**, and
+  **24 differ only in the trajectory** a non-convex optimizer walks (forward results and the first-step
   gradient still line up). The per-notebook table, with the actual numbers, is in
-  [`docs/validation.md`](validation.md); 15 further notebooks are held back and the reasons are
+  [`docs/validation.md`](validation.md); 12 further notebooks are held back and the reasons are
   listed there too.
 - **23 golden simulations** (`tools/golden.py`) compared **bit for bit** against the baseline. Only the
   flux-objective gradient carries a tolerance, for the reason under Limitations.
@@ -26,14 +26,19 @@
 **Lines, circuits and antennas, against closed forms, a measurement and a second solver.**
 [`validation/`](../validation/README.md) holds 179 simulations of microwave structures, written in the
 description format of the chat interface and meshed by OpenEM itself. All of them together take
-about twenty-one minutes on one GPU.
+about two and a half hours on one GPU, nearly all of it for the losses of lines, which are followed to
+their last step.
 
-- **Microstrip lines.** The characteristic impedance of a 50 Ω line is 0.92 % from the closed form
-  with four cells across the strip and 0.26 % with 24 (13.3 % and 2.5 % without the mesh rule for the
-  edges of conducting sheets). The effective permittivity is within 1.0 % on three boards, and the
+- **Microstrip lines.** The characteristic impedance of a 50 Ω line is 0.94 % from the closed form
+  with four cells across the strip and 0.25 % with 24 (13.2 % and 2.5 % without the mesh rule for the
+  edges of conducting sheets). The effective permittivity is within 1.3 % on three boards, and the
   attenuation of a lossy line within 6 %.
-- **Coupled lines.** The odd-mode impedance is 1.40 % from a static solution of the cross section
-  with six cells across the strip (15.1 % without the mesh rule for the gap between the strips).
+- **Coupled lines.** The odd-mode impedance is 1.39 % from a static solution of the cross section
+  with six cells across the strip (15.2 % without the mesh rule for the gap between the strips).
+- **Strips of a resistive film.** A row of strips 0.3 of a wavelength wide, under a wave that meets
+  them head on, passes the share of power of an exact solution within 0.012 for 10 to 1000 Ω per
+  square, and within 0.042 where the film is inductive, with seven cells across a strip
+  (0.105 and 0.26 without the mesh rule for the edges of films).
 - **A coplanar line.** With gaps of 0.1 to 0.4 mm between the strip and the two sheets beside it,
   the impedance of a coplanar line over a ground plane is within 1.3 % of a static solution of
   its cross section on 8 to 24 cells across the strip, and its effective permittivity within
@@ -44,11 +49,11 @@ about twenty-one minutes on one GPU.
   0.002 % of the static field on the grid lines of the run: what is left is the mesh, not the
   solver.
 - **Circuits and antennas.** The line-fed patch of Sheen et al. resonates at 7.592 GHz; the
-  measurement in the paper is 7.5 GHz. A strip dipole and a monopole have a directivity of 2.150 and
-  5.159 dBi, against 2.102 and 5.112 dBi from thin-wire theory, and a radiation efficiency of 0.998.
+  measurement in the paper is 7.5 GHz. A strip dipole and a monopole have a directivity of 2.138 and
+  5.148 dBi, against 2.102 and 5.112 dBi from thin-wire theory, and a radiation efficiency of 0.998.
 - **A line through a via.** A 50 Ω line changes sides of its ground plane through a via, from 1 to
   20 GHz. From cells of 0.2 mm around the via to cells of 0.025 mm the S-parameters move by 0.021.
-  The power the ports do not get back leaves through a closed box around the model within 0.44 %
+  The power the ports do not get back leaves through a closed box around the model within 0.47 %
   of the available power, once the power is counted that the resistive sheets of the two ports
   take beyond their voltage (0.8 % at 10 GHz, 2.3 % at 20 GHz). A round via, which the grid draws
   in steps, settles as fast, and is within 0.012 of a square post of 0.85 times its diameter.
@@ -88,7 +93,7 @@ about twenty-one minutes on one GPU.
 - **Structures that repeat.** Forty-two more runs are cells with periodic sides: a plane wave
   at 27° to 82°, a phase between the cells of an array, and the diffraction orders. What a slab
   reflects and passes at an angle is within 0.0049 of the formula of a layer with 20 cells per
-  wavelength and within 0.0014 with 40. A grating of strips as wide as its gaps does to the two
+  wavelength and within 0.0012 with 40. A grating of strips as wide as its gaps does to the two
   polarizations what Babinet's principle says, within 0.0024 with 40 cells per wavelength. The
   reflection of a cell with a phase between the cells is the one that a row of six cells with
   plain periodic sides gives, within 5 × 10⁻⁸, and a monopole between neighbours in antiphase is

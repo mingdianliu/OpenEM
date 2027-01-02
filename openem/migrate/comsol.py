@@ -342,7 +342,10 @@ class _Model:
         low, high = self.low, self.high
         out = {"title": self.model.label or self.component.label or "from COMSOL", "unit": self.unit,
                "frequency": {**self.band, "unit": "GHz"}, "materials": self.materials}
-        if self.background != "air":
+        if self._by_axis(self.background):
+            self.report.refused(f"material {self.background}", "its permittivity depends on the direction, "
+                                "and the medium around everything takes one for all directions")
+        elif self.background != "air":
             out["background"] = self.background
         out["objects"] = self.objects
         if self.ports and self.cross is None:
@@ -791,8 +794,28 @@ class _Model:
         return {i: out.get(i, first) for i in every}
 
     def _properties(self, source: Node, freq: float, equation: Node | None = None) -> dict:
-        """Permittivity, loss and conductivity of a material at a frequency. ``equation`` is the feature that
-        says by what the material is described, and holds the values that are not those of the material."""
+        """What :meth:`_medium_along` gives for a material, with a permittivity for each axis if they
+        differ."""
+        each = [self._medium_along(d, source, freq, equation) for d in range(3)]
+        eps = [p.pop("permittivity") for p in each]
+        if len(set(eps)) == 1 and each[0] == each[1] == each[2]:
+            return {"permittivity": eps[0], **each[0]}
+        system = str(equation.get("coordinateSystem", "") if equation else "")
+        if system not in ("", "GlobalSystem"):
+            raise ExpressionError("a permittivity that depends on the direction, whose axes are those of the "
+                                  f"coordinate system {system}")
+        if self.turned and eps[0] != eps[1]:                 # along the radius, and around the axis
+            raise ExpressionError("a permittivity that is another one around the axis than along the radius")
+        alike = each[0] == each[1] == each[2] and set(each[0]) <= {"loss_tangent", "conductivity"}
+        if not alike or min(eps) < 1:
+            raise ExpressionError("it depends on the direction, which goes for a permittivity from 1 only, "
+                                  "with a loss that is the same for all of them")
+        return {"permittivity": eps, **each[0]}
+
+    def _medium_along(self, axis: int, source: Node, freq: float, equation: Node | None) -> dict:
+        """Permittivity, loss and conductivity of a material at a frequency along an axis. ``equation`` is the
+        feature that says by what the material is described, and holds the values that are not those of the
+        material."""
         kind = str(equation.get("DisplacementFieldModel", "")) if equation else ""
         needed = kind or ("RefractiveIndex" if self.physics.type in WAVES[1:] else "RelativePermittivity")
         if needed not in ("RelativePermittivity", "RefractiveIndex", "LossTangentDF", "LossTangent",
@@ -811,7 +834,7 @@ class _Model:
             v, of = get(group, key), source
             if equation and equation.get(f"{own}_mat") == "userdef":
                 v, of = equation.get(own, "1" if own in ("epsilonr", "mur", "n") else "0"), equation
-            return None if v is None or v == [] else self._same(names, v, f"{key} of {of.name}")
+            return None if v is None or v == [] else self._same(names, v, f"{key} of {of.name}", axis)
 
         eps, mu = one("def", "relpermittivity", "epsilonr"), one("def", "relpermeability", "mur")
         sigma = one("def", "electricconductivity", "sigma")
@@ -870,8 +893,8 @@ class _Model:
         return {**out, "conductivity": _round(conductivity)} if conductivity else out
 
     @staticmethod
-    def _same(names, v, what) -> Value:
-        """The one number of a tensor that is the same in all directions."""
+    def _same(names, v, what, axis: int | None = None) -> Value:
+        """The one number of a tensor that is the same in all directions, or its number along an axis."""
         rows = [names(t) for t in _list(v)]
         if len(rows) == 1:
             return rows[0]
@@ -880,9 +903,9 @@ class _Model:
         places = {3: (0, 1, 2), 6: (0, 2, 5), 9: (0, 4, 8)}[len(rows)]
         on = [rows[i].number for i in places]
         off = [r.number for i, r in enumerate(rows) if i not in places]
-        if any(off) or max(abs(x - on[0]) for x in on) > 1e-9 * max(abs(on[0]), 1e-30):
+        if any(off) or axis is None and max(abs(x - on[0]) for x in on) > 1e-9 * max(abs(on[0]), 1e-30):
             raise ExpressionError(f"{what} depends on the direction")
-        return rows[0]
+        return rows[places[axis or 0]]
 
     def _material(self, n: Node, source: Node, equation: Node | None, domains) -> str:
         """Put a material into the description and give its name."""
@@ -902,9 +925,13 @@ class _Model:
         if name == "air" or self.materials.get(name, p) != p:
             name = f"{name} ({n.tag})"
         self.materials[name] = p
-        said = ", ".join(f"{k.replace('_', ' ')} {v:g}" for k, v in p.items())
-        if any(abs(e.get(k, 0) - v) > 1e-6 * abs(v) for e in ends for k, v in p.items()):
-            away = "those of free charges away from it" if p["permittivity"] < 1 else "for the whole band"
+        said = ", ".join(f"{k.replace('_', ' ')} " + (
+            f"{', '.join(f'{x:g}' for x in v)} along x, y, z" if isinstance(v, list) else f"{v:g}"
+        ) for k, v in p.items())
+        if any(np.any(abs(np.subtract(e.get(k, 0), v)) > 1e-6 * np.abs(v))
+               for e in ends for k, v in p.items()):
+            away = "those of free charges away from it" if min(_list(p["permittivity"])) < 1 else (
+                "for the whole band")
             self.report.changed(what, f"{said}: its values at the middle of the band, {away}; {told}")
         else:
             self.report.converted(what, f"{said}; {told}")
@@ -1327,8 +1354,8 @@ class _Model:
         (``up``) or above it. A port gives the polarization of the wave that it sends back, which turns the
         other way than the one that falls in."""
         kind = f.get("Polarization", "LinearPol" if f.type == "PeriodicStructure" else "UserDefined")
-        tilt = self.names(f.get("alpha1_inc", "0")).to("deg").real
-        around = self.names(f.get("alpha2_inc", "0")).to("deg").real % 360
+        tilt = self._degrees(f, "alpha1_inc")
+        around = self._degrees(f, "alpha2_inc") % 360
         turns = round(around / 90)
         plane, names = turns % 2, "xy"
         if abs(around - 90 * turns) > 1e-6:                  # the plane of incidence holds neither x nor y
@@ -1363,13 +1390,17 @@ class _Model:
             out |= {"angle": tilt, "towards": "xy"[plane] if names == "xy" else _round(around)}
         return out
 
+    def _degrees(self, f: Node, key: str) -> float:
+        """An angle of a feature, whose plain numbers are in radians."""
+        return math.degrees(self.names(f.get(key, "0")).to("rad"))
+
     def _incidence_in_a_plane(self, f: Node, side: int) -> dict:
         """The same in a plane model, whose ports lie across y. The angle counts as
         ``n x k = k sin(angle) z``, with the normal n that points out of the model."""
         kind = self._property("components", "components", "")
         if kind not in ("inplane", "outofplane"):
             raise _Refused("a plane wave on a plane model whose field has three components")
-        tilt = _round(self.names(f.get("alpha_inc", "0")).to("deg").real * (-1 if side else 1))
+        tilt = _round(self._degrees(f, "alpha_inc") * (-1 if side else 1))
         out = {"polarization": "x" if kind == "inplane" else "z"}
         return {**out, "angle": tilt, "towards": "x"} if tilt else out
 
@@ -1468,7 +1499,7 @@ class _Model:
             out = 1 if abs(low[axis] - self.high[axis]) < abs(low[axis] - self.low[axis]) else -1
             more.update({f"{tag}.n{a}": str(out if d == axis else 0) for d, a in enumerate("xyz")})
         media = {self.kind[j] for j in beside}
-        if len(media) == 1:
+        if len(media) == 1 and not self._by_axis(*media):
             eps = self.materials.get(media.pop(), {}).get("permittivity", 1.0)
             more[f"{tag}.k"] = f"{2 * math.pi * self.middle / C0 * math.sqrt(max(eps, 1e-12))!r}[1/m]"
         return self.at(self.middle, **more)
@@ -1737,8 +1768,7 @@ class _Model:
     def _plane_wave(self, field) -> dict:
         """Direction and polarization of a field that is given by a formula in x, y and z."""
         m = self.names.within("1")(f"1[{self.unit}]").to("m")
-        k = 2 * math.pi * self.middle / C0 * cmath.sqrt(
-            self.materials.get(self.background, {}).get("permittivity", 1.0)).real
+        k = 2 * math.pi * self.middle / C0 * cmath.sqrt(self._densest(self.background)).real
         step = 0.3 / k                                       # far less than half a wave, in metres
 
         def at(*r) -> np.ndarray:
@@ -1876,7 +1906,7 @@ class _Model:
         for i, name in kind.items():
             if not self._metal(name) and i in self.solved:
                 volume[name] = volume.get(name, 0.0) + shape.domains[i]["measure"]
-        self.background = max(volume, key=volume.get)
+        self.background = max(volume, key=lambda name: (not self._by_axis(name), volume[name]))
         self._light()
         self._from_outside()
         self._from_a_side()
@@ -2526,7 +2556,8 @@ class _Model:
             out["boundaries"].update(built.side_asks)
             at = [a + "-+"[i] for a, pair in built.side_asks.items() for i in (0, 1) if pair[i] == "slow_absorber"]
             self.report.remark(f"the sides {', '.join(at)} are a \"slow_absorber\": a film of metal thinner than "
-                               f"{films.THIN:g} skin depths leaves there, and a wave along it can grow in any other")
+                               f"{films.THIN:g} skin depths or a crystal leaves there, and its waves can "
+                               "grow in any other")
         if self.narrow:
             n = built.sim.grid.num_cells
             more = f", {first / 1e6:.2g} before the warnings on its mesh were followed" * (math.prod(n) != first)
@@ -2704,11 +2735,19 @@ class _Model:
         """That in free space at a frequency, by default the shortest one, in the unit of the drawing."""
         return C0 / ((ghz or self.band["max"]) * 1e9) / self.names.within("1")(f"1[{self.unit}]").to("m")
 
+    def _by_axis(self, name: str) -> bool:
+        """Whether a material has a permittivity for each axis."""
+        return isinstance(self.materials.get(name, {}).get("permittivity"), list)
+
+    def _densest(self, name: str) -> float:
+        """The permittivity of a material, the largest one where it has one for each axis."""
+        return max(_list(self.materials.get(name, {}).get("permittivity", 1.0)))
+
     def _first_mesh(self) -> None:
         """Cells across what is thin against the wavelength."""
         cell = self._wavelength() / CELLS_PER_WAVELENGTH
         for o in self.objects:
-            eps = self.materials.get(o["material"], {}).get("permittivity", 1.0)
+            eps = self._densest(o["material"])
             if self._metal(o["material"]) and o["shape"] == "mesh" and o["name"] not in self.finer:
                 step = bodies.depth(o)                       # half the radius of a wire, half of a plate
                 if 2 * step < cell:                          # the grid has no line of its own inside it
@@ -2800,7 +2839,7 @@ class _Model:
         for other in self.objects:                           # the cells of the densest medium at the sheet
             lo, hi = bounds(other)
             if np.all(lo <= high + self.near) and np.all(hi >= low - self.near):
-                eps = self.materials.get(other["material"], {}).get("permittivity", 1.0)
+                eps = self._densest(other["material"])
                 cell = min(cell, self._wavelength() / CELLS_PER_WAVELENGTH / math.sqrt(max(eps, 1.0)))
         plane = [d for d in range(3) if d != "xyz".index(o["axis"])]
         for d, width in zip(plane, (bodies.shortest(o["vertices"], i) for i in (0, 1))):
@@ -2820,7 +2859,7 @@ class _Model:
         u, v = (size[d] / 2 for d in range(3) if d != axis)
         outline = o["vertices"] if o["shape"] == "polygon" else [(-u, -v), (u, -v), (u, v), (-u, v)]
         step = bodies.narrowest(outline, self.near) / CELLS_ACROSS
-        cell /= math.sqrt(self.materials.get(self.background, {}).get("permittivity", 1.0))
+        cell /= math.sqrt(self._densest(self.background))
         if step < cell:
             self.finer[o["name"]] = [_round(step if d in plane else cell, 3) for d in range(3)]
             self.narrow += (o["name"],)

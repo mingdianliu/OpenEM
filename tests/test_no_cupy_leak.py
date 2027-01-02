@@ -36,3 +36,20 @@ def test_numpy_only_modules_do_not_import_cupy():
     )
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert r.returncode == 0, f"stdout={r.stdout}\nstderr={r.stderr}"
+
+
+def test_a_description_is_built_without_the_solver():
+    """The builder needs no module of the solver, which takes time to load."""
+    code = (
+        "import sys\n"
+        "from openem import spec\n"
+        "spec.build({'unit': 'mm', 'frequency': {'min': 9, 'max': 11, 'points': 3, 'unit': 'GHz'},\n"
+        "            'objects': [{'name': 'crystal', 'shape': 'box', 'center': [0, 0, 0],\n"
+        "                         'size': [90, 90, 5], 'material': {'permittivity': [2, 3, 4]}}],\n"
+        "            'sources': [{'type': 'plane_wave', 'axis': 'z', 'position': -10,\n"
+        "                         'polarization': 'x'}],\n"
+        "            'domain': {'center': [0, 0, 0], 'size': [20, 20, 40]}})\n"
+        "assert 'openem.nb.backend' not in sys.modules\n"
+    )
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0, f"stdout={r.stdout}\nstderr={r.stderr}"

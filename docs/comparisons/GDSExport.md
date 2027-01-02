@@ -12,7 +12,7 @@
 | Largest relative difference | - |
 | Over 5% / over 20% | 0 / 0 |
 | Figures | 3 on the reference side, 3 on ours |
-| Largest pixel difference | 4.73% |
+| Largest pixel difference | 0 |
 
 This notebook builds and exports a geometry; no simulation runs in it.
 
@@ -20,10 +20,10 @@ Machine-readable form of everything below: [`data/GDSExport.json`](data/GDSExpor
 
 ## Figures
 
-Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. This is a screening number, not a physical error: an autoscaled colour bar, antialiasing, or a shifted tick label all register. The figures were also looked at side by side; a second check of the curves and fields as data is under way.
+Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. This is a screening number, not a physical error: an autoscaled colour bar, antialiasing, or a shifted tick label all register. The figures were also looked at side by side.
 
 | Cell | Figure | Pixel difference |
 |---:|---:|---:|
-| 2 | 0 | 4.56% |
-| 4 | 0 | 4.73% |
-| 10 | 0 | 4.61% |
+| 2 | 0 | 0 |
+| 4 | 0 | 0 |
+| 10 | 0 | 0 |

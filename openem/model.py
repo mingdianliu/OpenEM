@@ -1348,7 +1348,8 @@ class Conformal:
         edge_comp: ``(n_edge,)`` component, 0/1/2 -> Ex/Ey/Ez.
         edge_cell: ``(n_edge,)`` flat cell index ``(i*ny + j)*nz + k``; a pair (comp, cell)
             appears once, and none of them is a cell of the PEC masks.
-        edge_part: ``(n_edge,)`` the part of the edge outside the conductor, between 0 and 1.
+        edge_part: ``(n_edge,)`` the part of the edge outside the conductor, between 0 and 1. Beside an
+            edge of a conductor it may be above 1, as ``face_part`` may (:mod:`openem.scene.corners`).
         face_comp: ``(n_face,)`` component, 0/1/2 -> Hx/Hy/Hz.
         face_cell: ``(n_face,)`` flat cell index; a pair (comp, cell) appears once.
         face_part: ``(n_face,)`` the part of the face outside the conductor, between 0 and 1,
@@ -1373,8 +1374,8 @@ class Conformal:
                 raise ValueError(f"the {what} arrays of a Conformal table differ in length")
             if what == "face":
                 part = part[~np.isinf(part)]
-            if part.size and not (np.all(part > 0.0) and np.all(part < 1.0)):
-                raise ValueError(f"{what}_part must lie between 0 and 1")
+            if part.size and not np.all(part > 0.0):
+                raise ValueError(f"{what}_part must be above 0")
 
     @property
     def n_edge(self) -> int:

@@ -14,16 +14,16 @@
   43
  ],
  "time_steps": 485945,
- "seconds": 8.72,
- "z0_ohm": 77.32451465981454,
+ "seconds": 10.83,
+ "z0_ohm": 77.31304585671313,
  "z0_closed_form_ohm": 78.33606836923913,
- "z0_relative_error": -0.012913000747709291,
- "eeff_low": 6.112781442902836,
+ "z0_relative_error": -0.013059405888280695,
+ "eeff_low": 6.115067168488622,
  "eeff_closed_form": 6.141645187859658,
- "eeff_relative_error": -0.004699676401671238,
- "eeff_dispersion_max_error": 0.007868004814549745,
- "z0_imag_max_ohm": 0.02254443010994781,
- "fit_misfit_max": 0.00012163259837056434,
- "reflected_over_forward_max": 0.2234313501401979,
- "s11_max_db": -7.716490328777881
+ "eeff_relative_error": -0.0043275081119263925,
+ "eeff_dispersion_max_error": 0.006580557022541456,
+ "z0_imag_max_ohm": 0.005676805461446946,
+ "fit_misfit_max": 0.00012083080492874873,
+ "reflected_over_forward_max": 0.22351547122413676,
+ "s11_max_db": -7.705580049092466
 }

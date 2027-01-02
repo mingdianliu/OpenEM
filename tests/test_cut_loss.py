@@ -319,7 +319,10 @@ def test_same_answer_as_the_gpu_solver(band):
     sc = build.from_simulation(_cylinder(12, band=band)[0])
     how = {"num_steps": 600, "use_shutoff": False, "verbose": False, "return_fields": True}
     gpu, cpu = solver.run(sc, kernels=Kernels(), **how), cpu_solver.run(sc, **how)
-    for name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"):
-        a, b = np.asarray(gpu.fields[name]), np.asarray(cpu.fields[name])
-        assert np.linalg.norm(a) > 0, name
-        assert np.linalg.norm(a - b) < 1e-4 * np.linalg.norm(a), name
+    # Ex, Ey and Hz of this mode are next to nothing, so a difference is set beside the whole field
+    for field in "EH":
+        one, other = ([np.asarray(run.fields[field + axis]) for axis in "xyz"] for run in (gpu, cpu))
+        size = max(np.linalg.norm(a) for a in one)
+        assert size > 0
+        for axis, a, b in zip("xyz", one, other):
+            assert np.linalg.norm(a - b) < 1e-5 * size, field + axis

@@ -17,7 +17,7 @@
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 12,
   "n_figures_openem": 12,
-  "max_pixel_diff": 0.06733687339966661
+  "max_pixel_diff": 0.08115859840868862
  },
  "numbers": [
   {
@@ -40,8 +40,8 @@
    "cell": 12,
    "label": "E0:\t\t\t1.00918 [V/µm]",
    "reference": 1.00918,
-   "openem": 1.00616,
-   "rel_diff": 0.0029925285875661654,
+   "openem": 1.00613,
+   "rel_diff": 0.003022255692740638,
    "near_zero": false
   }
  ],
@@ -49,62 +49,62 @@
   {
    "cell": 4,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.03411066454808861
   },
   {
    "cell": 7,
    "index": 0,
-   "pixel_diff": 0.0003958753950940621
+   "pixel_diff": 0.03964796259602583
   },
   {
    "cell": 8,
    "index": 0,
-   "pixel_diff": 0.0038544508259385373
+   "pixel_diff": 0.03768204826794609
   },
   {
    "cell": 15,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.06130068245684464
   },
   {
    "cell": 19,
    "index": 0,
-   "pixel_diff": 0.02171796783036198
+   "pixel_diff": 0.057940377416897816
   },
   {
    "cell": 20,
    "index": 0,
-   "pixel_diff": 0.06733687339966661
+   "pixel_diff": 0.08115859840868862
   },
   {
    "cell": 21,
    "index": 0,
-   "pixel_diff": 0.06192248327902589
+   "pixel_diff": 0.07815297547590465
   },
   {
    "cell": 25,
    "index": 0,
-   "pixel_diff": 0.03856799862802264
+   "pixel_diff": 0.05538158120391014
   },
   {
    "cell": 27,
    "index": 0,
-   "pixel_diff": 0.00017765144785930004
+   "pixel_diff": 0.03865937757392723
   },
   {
    "cell": 30,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.042401215805471126
   },
   {
    "cell": 33,
    "index": 0,
-   "pixel_diff": 0.0181188699600868
+   "pixel_diff": 0.04152121388634788
   },
   {
    "cell": 36,
    "index": 0,
-   "pixel_diff": 0.014013954082447233
+   "pixel_diff": 0.03382348245361944
   }
  ]
 }

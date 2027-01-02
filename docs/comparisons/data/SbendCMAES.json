@@ -6,18 +6,18 @@
  "cells": {
   "reference": 18,
   "openem": 18,
-  "mismatched": 0
+  "mismatched": 2
  },
  "summary": {
   "n_numbers_total": 24,
-  "n_numbers_compared": 18,
-  "max_rel_diff": 0.012195121951219523,
+  "n_numbers_compared": 23,
+  "max_rel_diff": 0.025000000000000022,
   "n_over_5pct": 0,
   "n_over_20pct": 0,
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 5,
   "n_figures_openem": 5,
-  "max_pixel_diff": 0.08689729067809582
+  "max_pixel_diff": 0.062054186438083574
  },
  "numbers": [
   {
@@ -32,8 +32,8 @@
    "cell": 10,
    "label": "Generation 0: Best function value = 0.271",
    "reference": 0.271,
-   "openem": 0.271,
-   "rel_diff": 0.0,
+   "openem": 0.272,
+   "rel_diff": 0.0036900369003690066,
    "near_zero": false
   },
   {
@@ -48,8 +48,8 @@
    "cell": 10,
    "label": "Generation 1: Best function value = 0.265",
    "reference": 0.265,
-   "openem": 0.265,
-   "rel_diff": 0.0,
+   "openem": 0.267,
+   "rel_diff": 0.007547169811320761,
    "near_zero": false
   },
   {
@@ -64,8 +64,8 @@
    "cell": 10,
    "label": "Generation 2: Best function value = 0.229",
    "reference": 0.229,
-   "openem": 0.229,
-   "rel_diff": 0.0,
+   "openem": 0.231,
+   "rel_diff": 0.00873362445414848,
    "near_zero": false
   },
   {
@@ -96,8 +96,8 @@
    "cell": 10,
    "label": "Generation 4: Best function value = 0.173",
    "reference": 0.173,
-   "openem": 0.174,
-   "rel_diff": 0.005780346820809254,
+   "openem": 0.175,
+   "rel_diff": 0.011560693641618509,
    "near_zero": false
   },
   {
@@ -145,8 +145,8 @@
    "label": "Generation 7: Best function value = 0.064",
    "reference": 0.064,
    "openem": 0.065,
-   "rel_diff": 0.014285714285714297,
-   "near_zero": true
+   "rel_diff": 0.015625000000000014,
+   "near_zero": false
   },
   {
    "cell": 10,
@@ -161,8 +161,8 @@
    "label": "Generation 8: Best function value = 0.064",
    "reference": 0.064,
    "openem": 0.065,
-   "rel_diff": 0.012500000000000011,
-   "near_zero": true
+   "rel_diff": 0.015625000000000014,
+   "near_zero": false
   },
   {
    "cell": 10,
@@ -176,9 +176,9 @@
    "cell": 10,
    "label": "Generation 9: Best function value = 0.061",
    "reference": 0.061,
-   "openem": 0.061,
-   "rel_diff": 0.0,
-   "near_zero": true
+   "openem": 0.062,
+   "rel_diff": 0.016393442622950834,
+   "near_zero": false
   },
   {
    "cell": 10,
@@ -194,7 +194,7 @@
    "reference": 0.044,
    "openem": 0.044,
    "rel_diff": 0.0,
-   "near_zero": true
+   "near_zero": false
   },
   {
    "cell": 10,
@@ -209,35 +209,35 @@
    "label": "Generation 11: Best function value = 0.040",
    "reference": 0.04,
    "openem": 0.041,
-   "rel_diff": 0.0090909090909091,
-   "near_zero": true
+   "rel_diff": 0.025000000000000022,
+   "near_zero": false
   }
  ],
  "figures": [
   {
    "cell": 4,
    "index": 0,
-   "pixel_diff": 0.024988413242256365
+   "pixel_diff": 0.0
   },
   {
    "cell": 5,
    "index": 0,
-   "pixel_diff": 0.08689729067809582
+   "pixel_diff": 0.062054186438083574
   },
   {
    "cell": 11,
    "index": 0,
-   "pixel_diff": 0.033179012345679014
+   "pixel_diff": 0.010404610339506173
   },
   {
    "cell": 14,
    "index": 0,
-   "pixel_diff": 0.02591995702390545
+   "pixel_diff": 0.004680760297672655
   },
   {
    "cell": 15,
    "index": 0,
-   "pixel_diff": 0.04436388129482151
+   "pixel_diff": 0.0009152502080114109
   }
  ]
 }

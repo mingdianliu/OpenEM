@@ -6,18 +6,18 @@
  "cells": {
   "reference": 17,
   "openem": 17,
-  "mismatched": 2
+  "mismatched": 3
  },
  "summary": {
   "n_numbers_total": 155,
-  "n_numbers_compared": 54,
-  "max_rel_diff": 12.64516129032258,
-  "n_over_5pct": 5,
-  "n_over_20pct": 4,
-  "n_near_zero_over_5pct": 4,
+  "n_numbers_compared": 55,
+  "max_rel_diff": 5.161290322580645,
+  "n_over_5pct": 6,
+  "n_over_20pct": 5,
+  "n_near_zero_over_5pct": 5,
   "n_figures_reference": 4,
   "n_figures_openem": 4,
-  "max_pixel_diff": 0.3484297961177986
+  "max_pixel_diff": 0.47569848531959313
  },
  "numbers": [
   {
@@ -40,9 +40,9 @@
    "cell": 14,
    "label": "Starting DBS. Parameters: 435, Initial objective: 0.3477",
    "reference": 0.3477,
-   "openem": 0.35,
-   "rel_diff": 0.0005287356321839008,
-   "near_zero": true
+   "openem": 0.3364,
+   "rel_diff": 0.03249928098935873,
+   "near_zero": false
   },
   {
    "cell": 14,
@@ -80,8 +80,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 319: 1->0 | Highest objective value: 0.4293",
    "reference": 0.4293,
-   "openem": 0.4308,
-   "rel_diff": 0.00047021943573667755,
+   "openem": 0.4154,
+   "rel_diff": 0.004357366771159882,
    "near_zero": true
   },
   {
@@ -120,8 +120,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 373: 0->1 | Highest objective value: 0.4333",
    "reference": 0.4333,
-   "openem": 0.4353,
-   "rel_diff": 0.0005361930294906171,
+   "openem": 0.4199,
+   "rel_diff": 0.0035924932975871376,
    "near_zero": true
   },
   {
@@ -160,8 +160,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 189: 0->1 | Highest objective value: 0.4983",
    "reference": 0.4983,
-   "openem": 0.5003,
-   "rel_diff": 0.0010582010582010296,
+   "openem": 0.4856,
+   "rel_diff": 0.0067195767195767425,
    "near_zero": true
   },
   {
@@ -200,8 +200,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 212: 1->0 | Highest objective value: 0.5031",
    "reference": 0.5031,
-   "openem": 0.5048,
-   "rel_diff": 0.0008018867924528465,
+   "openem": 0.4928,
+   "rel_diff": 0.0048584905660377245,
    "near_zero": true
   },
   {
@@ -240,8 +240,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 232: 1->0 | Highest objective value: 0.5213",
    "reference": 0.5213,
-   "openem": 0.5223,
-   "rel_diff": 0.0004310344827586211,
+   "openem": 0.511,
+   "rel_diff": 0.004439655172413783,
    "near_zero": true
   },
   {
@@ -280,8 +280,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 185: 0->1 | Highest objective value: 0.6802",
    "reference": 0.6802,
-   "openem": 0.6811,
-   "rel_diff": 0.0004864864864864929,
+   "openem": 0.6667,
+   "rel_diff": 0.007297297297297334,
    "near_zero": true
   },
   {
@@ -320,8 +320,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 75: 0->1 | Highest objective value: 0.6975",
    "reference": 0.6975,
-   "openem": 0.698,
-   "rel_diff": 0.0006666666666665932,
+   "openem": 0.6852,
+   "rel_diff": 0.01639999999999997,
    "near_zero": true
   },
   {
@@ -360,8 +360,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 114: 1->0 | Highest objective value: 0.7368",
    "reference": 0.7368,
-   "openem": 0.7372,
-   "rel_diff": 0.00035087719298241746,
+   "openem": 0.7254,
+   "rel_diff": 0.009999999999999969,
    "near_zero": true
   },
   {
@@ -400,8 +400,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 36: 0->1 | Highest objective value: 0.8089",
    "reference": 0.8089,
-   "openem": 0.8104,
-   "rel_diff": 0.001854370132278473,
+   "openem": 0.8014,
+   "rel_diff": 0.009271850661391953,
    "near_zero": false
   },
   {
@@ -440,8 +440,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 276: 1->0 | Highest objective value: 0.8198",
    "reference": 0.8198,
-   "openem": 0.8213,
-   "rel_diff": 0.0005434782608695857,
+   "openem": 0.8136,
+   "rel_diff": 0.002246376811594197,
    "near_zero": true
   },
   {
@@ -480,8 +480,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 9: 1->0 | Highest objective value: 0.8335",
    "reference": 0.8335,
-   "openem": 0.8347,
-   "rel_diff": 0.001439712057588457,
+   "openem": 0.8261,
+   "rel_diff": 0.008878224355129062,
    "near_zero": false
   },
   {
@@ -520,8 +520,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 242: 0->1 | Highest objective value: 0.8394",
    "reference": 0.8394,
-   "openem": 0.8407,
-   "rel_diff": 0.0005371900826446148,
+   "openem": 0.8329,
+   "rel_diff": 0.002685950413223166,
    "near_zero": true
   },
   {
@@ -560,8 +560,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 287: 1->0 | Highest objective value: 0.8430",
    "reference": 0.843,
-   "openem": 0.8438,
-   "rel_diff": 0.0002787456445993111,
+   "openem": 0.8364,
+   "rel_diff": 0.0022996515679442296,
    "near_zero": true
   },
   {
@@ -600,8 +600,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 275: 0->1 | Highest objective value: 0.8520",
    "reference": 0.852,
-   "openem": 0.8526,
-   "rel_diff": 0.00021818181818183453,
+   "openem": 0.8451,
+   "rel_diff": 0.0025090909090909152,
    "near_zero": true
   },
   {
@@ -640,8 +640,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 155: 1->0 | Highest objective value: 0.8946",
    "reference": 0.8946,
-   "openem": 0.8949,
-   "rel_diff": 0.0001935483870968245,
+   "openem": 0.8882,
+   "rel_diff": 0.004129032258064491,
    "near_zero": true
   },
   {
@@ -680,8 +680,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 171: 1->0 | Highest objective value: 0.8975",
    "reference": 0.8975,
-   "openem": 0.8979,
-   "rel_diff": 0.00023391812865500994,
+   "openem": 0.8906,
+   "rel_diff": 0.004035087719298256,
    "near_zero": true
   },
   {
@@ -720,8 +720,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 234: 1->0 | Highest objective value: 0.9143",
    "reference": 0.9143,
-   "openem": 0.9146,
-   "rel_diff": 0.00012820512820511408,
+   "openem": 0.909,
+   "rel_diff": 0.002264957264957253,
    "near_zero": true
   },
   {
@@ -760,8 +760,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 48: 1->0 | Highest objective value: 0.9218",
    "reference": 0.9218,
-   "openem": 0.9219,
-   "rel_diff": 0.00010848340203959646,
+   "openem": 0.9153,
+   "rel_diff": 0.007051421132566664,
    "near_zero": false
   },
   {
@@ -800,8 +800,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 41: 0->1 | Highest objective value: 0.9434",
    "reference": 0.9434,
-   "openem": 0.9438,
-   "rel_diff": 0.0004239983040067373,
+   "openem": 0.9367,
+   "rel_diff": 0.007101971592113673,
    "near_zero": false
   },
   {
@@ -840,8 +840,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 175: 0->1 | Highest objective value: 0.9505",
    "reference": 0.9505,
-   "openem": 0.951,
-   "rel_diff": 0.00028571428571425424,
+   "openem": 0.9449,
+   "rel_diff": 0.0032000000000000283,
    "near_zero": true
   },
   {
@@ -880,8 +880,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 400: 0->1 | Highest objective value: 0.9567",
    "reference": 0.9567,
-   "openem": 0.9573,
-   "rel_diff": 0.00015000000000001124,
+   "openem": 0.9523,
+   "rel_diff": 0.0010999999999999899,
    "near_zero": true
   },
   {
@@ -920,8 +920,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 363: 1->0 | Highest objective value: 0.9583",
    "reference": 0.9583,
-   "openem": 0.959,
-   "rel_diff": 0.00019283746556471705,
+   "openem": 0.9541,
+   "rel_diff": 0.0011570247933884552,
    "near_zero": true
   },
   {
@@ -960,8 +960,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 95: 0->1 | Highest objective value: 0.9671",
    "reference": 0.9671,
-   "openem": 0.9675,
-   "rel_diff": 0.000413607693103161,
+   "openem": 0.9636,
+   "rel_diff": 0.0036190673146519986,
    "near_zero": false
   },
   {
@@ -1000,8 +1000,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 390: 1->0 | Highest objective value: 0.9692",
    "reference": 0.9692,
-   "openem": 0.9694,
-   "rel_diff": 5.12820512820741e-05,
+   "openem": 0.9657,
+   "rel_diff": 0.000897435897435884,
    "near_zero": true
   },
   {
@@ -1040,8 +1040,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 415: 1->0 | Highest objective value: 0.9720",
    "reference": 0.972,
-   "openem": 0.9694,
-   "rel_diff": 0.00062650602409637,
+   "openem": 0.9659,
+   "rel_diff": 0.0014698795180722877,
    "near_zero": true
   },
   {
@@ -1080,8 +1080,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 388: 1->0 | Highest objective value: 0.9731",
    "reference": 0.9731,
-   "openem": 0.9721,
-   "rel_diff": 0.0002577319587628868,
+   "openem": 0.9687,
+   "rel_diff": 0.0011340206185566906,
    "near_zero": true
   },
   {
@@ -1120,8 +1120,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 107: 0->1 | Highest objective value: 0.9819",
    "reference": 0.9819,
-   "openem": 0.9734,
-   "rel_diff": 0.007943925233644815,
+   "openem": 0.97,
+   "rel_diff": 0.011121495327102823,
    "near_zero": true
   },
   {
@@ -1160,8 +1160,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 102: 1->0 | Highest objective value: 0.9842",
    "reference": 0.9842,
-   "openem": 0.9801,
-   "rel_diff": 0.004019607843137247,
+   "openem": 0.9777,
+   "rel_diff": 0.0063725490196077945,
    "near_zero": true
   },
   {
@@ -1200,8 +1200,8 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 423: 1->0 | Highest objective value: 0.9868",
    "reference": 0.9868,
-   "openem": 0.9833,
-   "rel_diff": 0.0008274231678487135,
+   "openem": 0.9814,
+   "rel_diff": 0.0012765957446808417,
    "near_zero": true
   },
   {
@@ -1216,40 +1216,40 @@
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 31: 1->0 | Highest objective value: 0.9961",
    "reference": 31.0,
-   "openem": 423.0,
-   "rel_diff": 12.64516129032258,
+   "openem": 191.0,
+   "rel_diff": 5.161290322580645,
    "near_zero": false
   },
   {
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 31: 1->0 | Highest objective value: 0.9961",
    "reference": 1.0,
-   "openem": 1.0,
-   "rel_diff": 0.0,
+   "openem": 0.0,
+   "rel_diff": 1.0,
    "near_zero": false
   },
   {
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 31: 1->0 | Highest objective value: 0.9961",
    "reference": 0.0,
-   "openem": 0.0,
-   "rel_diff": 0.0,
+   "openem": 1.0,
+   "rel_diff": 3.2258064516129035,
    "near_zero": true
   },
   {
    "cell": 14,
    "label": "[Pass 1] Improved! Idx 31: 1->0 | Highest objective value: 0.9961",
    "reference": 0.9961,
-   "openem": 0.9868,
-   "rel_diff": 0.009336412006826599,
+   "openem": 0.9954,
+   "rel_diff": 0.000702740688685909,
    "near_zero": false
   },
   {
    "cell": 14,
    "label": "Termination condition reached (objective=0.9961 ≥ 0.99). Stopping optimization.",
    "reference": 0.9961,
-   "openem": 0.9903,
-   "rel_diff": 0.005822708563397277,
+   "openem": 0.9954,
+   "rel_diff": 0.000702740688685909,
    "near_zero": false
   },
   {
@@ -1265,22 +1265,22 @@
   {
    "cell": 5,
    "index": 0,
-   "pixel_diff": 0.06233356211393274
+   "pixel_diff": 0.058911004346831386
   },
   {
    "cell": 6,
    "index": 0,
-   "pixel_diff": 0.2404572880279454
+   "pixel_diff": 0.21691239849385294
   },
   {
    "cell": 9,
    "index": 0,
-   "pixel_diff": 0.3484297961177986
+   "pixel_diff": 0.47569848531959313
   },
   {
    "cell": 15,
    "index": 0,
-   "pixel_diff": 0.06265481105112734
+   "pixel_diff": 0.003692782289162092
   }
  ]
 }

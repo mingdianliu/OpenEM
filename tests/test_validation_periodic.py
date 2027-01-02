@@ -194,9 +194,7 @@ def test_the_tables_of_the_page_come_from_the_stored_results():
     empty = {label: r for label, r in wave.items() if label.startswith("wave_empty")}
     assert len(empty) == 9 and all(r["orders"] == ["0,0"] for r in wave.values())
     assert max(r["reflected_off"] for r in empty.values()) < 4e-7
-    # at 80 degrees what still travels at the end of the run counts: ended at 1e-8 it is 2e-5
-    assert max(r["passed_off"] for label, r in empty.items() if label != "wave_empty_z_80p") < 4e-5
-    assert empty["wave_empty_z_80p"]["passed_off"] < 2.4e-4
+    assert max(r["passed_off"] for r in empty.values()) < 2.1e-5
     steep = {"wave_empty_z_75s": 3.4e-4, "wave_empty_z_80p": 2.1e-3}
     for label, r in empty.items():
         assert r["orders_off_flux"] < steep.get(label, 2e-5)
@@ -209,7 +207,7 @@ def test_the_tables_of_the_page_come_from_the_stored_results():
     assert 4.8e-3 < off("slab", 20) < 4.9e-3 and off("slab", 40) < 1.4e-3
     assert off("lossy", 20) < 3.1e-3 and off("lossy", 40) < 8.1e-4
     assert off("wall", 20) < 1.62e-2 and off("wall", 40) < 4.5e-3
-    assert max(r["balance_off"] for label, r in wave.items() if "slab" in label) < 3.0e-4
+    assert max(r["balance_off"] for label, r in wave.items() if "slab" in label) < 6e-5
 
     coarse, fine = ([float(v) for v in row[2:]] for row in tables["Strips"][1:])
     assert max(coarse[:2]) < 3.8e-3 and max(fine[:2]) < 2.4e-3          # Babinet's principle
@@ -228,7 +226,7 @@ def test_the_tables_of_the_page_come_from_the_stored_results():
 
     column, wide = tables["Antiphase and the walls it leaves"][1:]
     assert float(column[3]) < 5e-9 and column[6] == "0.0021"
-    assert column[4] == "1.0008 to 1.0010" and wide[4] == "0.9295 to 0.9601"
+    assert column[4] == "1.0007 to 1.0010" and wide[4] == "0.9295 to 0.9602"
     check = json.loads((STORED / "crosscheck" / "walls_walls.json").read_text())
     assert check["cells"]["openem"] == check["cells"]["openems"] == done["walls_walls"]["cells"]
     assert check["s"]["S11"]["max_difference"] < 0.0022

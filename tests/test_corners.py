@@ -55,6 +55,24 @@ def _error(sim, f0: float) -> float:
 
 
 @pytest.mark.parametrize("lossy", (False, True), ids=("perfect", "lossy"))
+@pytest.mark.parametrize("past", (0.0, 0.3, 0.6))
+def test_a_square_tube_along_the_grid(past, lossy):
+    """The mode TE11 of a tube whose four inner corners lie on nodes (``past`` 0) or that part of a cell past
+    them: what is open of a cell there is a rectangle. As a triangle it came 0.9, 0.3 and 0.5 % off."""
+    n, f0 = 20, C0 / (math.sqrt(2.0) * SIDE * 1e-6)
+    cell = SIDE / (n + past)
+    at = 0.5 * (1.0 + past) * cell if past else 0.0             # the two low walls are on grid lines
+    dipole, probe = ((x * SIDE, y * SIDE, 0.0) for x, y in ((-0.3, -0.28), (0.33, 0.31)))
+    hole = em.Box(center=(at, at, 0.0), size=(SIDE, SIDE, 10 * SIDE))
+    sim = _hollow(hole, f0, cell, SIDE, dipole, probe, lossy)
+    if not past:                                            # a pipe in the metal, for a surface that is cut
+        out = 0.5 * SIDE + 1.5 * cell
+        pipe = em.Cylinder(center=(out, out, 0.0), radius=0.9 * cell, length=10 * SIDE, axis=2)
+        sim = sim.updated_copy(structures=(*sim.structures, em.Structure(geometry=pipe, medium=em.Medium())))
+    assert _error(sim, f0) < 2e-3
+
+
+@pytest.mark.parametrize("lossy", (False, True), ids=("perfect", "lossy"))
 @pytest.mark.parametrize("n, degrees", ((22, 45.0), (24, 45.0), (22, 20.0)))
 def test_a_square_tube_turned_on_the_grid(n, degrees, lossy):
     """The mode TE11, whose H runs along the corners and is largest there, with the middle of the tube in

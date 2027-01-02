@@ -53,7 +53,7 @@ RESULTS_DIR = pathlib.Path(_r) if _r else None
 CACHE_DIR = pathlib.Path(os.environ.get("OPENEM_CACHE_DIR", ".openem_cache"))
 
 from openem import colocate as colocate_mod
-from openem import knobs, normalize, ports, serialize, shutoff, waveports
+from openem import films, knobs, normalize, ports, serialize, shutoff, waveports
 from openem import flux as flux_mod
 from openem import grid as grid_mod
 from openem.grid import YEE_ON_EDGE
@@ -1434,11 +1434,6 @@ GROWTH_LASTS = 0.1
 MODE_AMP2_MAX = 10.0
 
 
-#: The permittivities of a crystal have to differ by this share for it to be named: lithium niobate, with
-#: 4 %, was quiet for a million steps, and 6 / 4 / 5 was not.
-UNEVEN = 0.1
-
-
 def _can_grow_in(medium, freq: float) -> str | None:
     """What a medium is called that can carry a wave whose energy runs against its crests."""
     if name_of(medium) == "FullyAnisotropicMedium":
@@ -1449,7 +1444,7 @@ def _can_grow_in(medium, freq: float) -> str | None:
         eps = np.array([np.min(np.real(part.eps_model(freq))) for part in parts] or [1.0])
     if (eps < 0).any():
         return "a metal"
-    return "an anisotropic medium" if eps.max() > (1 + UNEVEN) * eps.min() else None
+    return "an anisotropic medium" if eps.max() > (1 + films.UNEVEN) * eps.min() else None
 
 
 def _in_a_layer(sim) -> list[str]:

@@ -1,23 +1,23 @@
 {
  "notebook": "Autograd1Intro",
  "category": "Inverse Design",
- "verdict": "agree",
+ "verdict": "close",
  "reference_source": "official archived output",
  "cells": {
   "reference": 17,
   "openem": 17,
-  "mismatched": 1
+  "mismatched": 2
  },
  "summary": {
   "n_numbers_total": 7,
   "n_numbers_compared": 7,
-  "max_rel_diff": 0.029292359878692716,
-  "n_over_5pct": 0,
+  "max_rel_diff": 0.059754971356541155,
+  "n_over_5pct": 1,
   "n_over_20pct": 0,
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 4,
   "n_figures_openem": 4,
-  "max_pixel_diff": 0.039835515273581736
+  "max_pixel_diff": 0.0
  },
  "numbers": [
   {
@@ -64,16 +64,16 @@
    "cell": 16,
    "label": "power = 0.552",
    "reference": 0.552,
-   "openem": 0.547,
-   "rel_diff": 0.009057971014492761,
+   "openem": 0.546,
+   "rel_diff": 0.010869565217391313,
    "near_zero": false
   },
   {
    "cell": 16,
    "label": "d_power/d_eps = -0.16138196406328512",
    "reference": -0.16138196406328512,
-   "openem": -0.1566547054940131,
-   "rel_diff": 0.029292359878692716,
+   "openem": -0.15173858942322116,
+   "rel_diff": 0.059754971356541155,
    "near_zero": false
   }
  ],
@@ -81,22 +81,22 @@
   {
    "cell": 2,
    "index": 0,
-   "pixel_diff": 0.02183614119534697
+   "pixel_diff": 0.0
   },
   {
    "cell": 3,
    "index": 0,
-   "pixel_diff": 0.030673385479342157
+   "pixel_diff": 0.0
   },
   {
    "cell": 4,
    "index": 0,
-   "pixel_diff": 0.030581461425324242
+   "pixel_diff": 0.0
   },
   {
    "cell": 9,
    "index": 0,
-   "pixel_diff": 0.039835515273581736
+   "pixel_diff": 0.0
   }
  ]
 }

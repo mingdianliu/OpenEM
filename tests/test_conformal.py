@@ -25,7 +25,7 @@ td = pytest.importorskip("tidy3d")
 from openem import cpu_solver, rf, serialize  # noqa: E402
 from openem import spec as sp  # noqa: E402
 from openem.ports import ATTRS_KEY, CONFORMAL  # noqa: E402
-from openem.scene import build, conformal  # noqa: E402
+from openem.scene import build, conformal, corners  # noqa: E402
 
 C0 = 299792458.0
 A = 1000.0                                  # radius, um
@@ -130,6 +130,12 @@ def test_a_description_asks_for_it():
     assert np.isclose(sim.dt / plain.dt, 0.7)
     with pytest.raises(sp.SpecError, match="conformal"):
         sp.build(description(conformal="yes"))
+    edges = sp.build(description(conformal=True, corners=True)).sim
+    assert corners.wanted(edges) and not corners.wanted(sim) and edges.dt == sim.dt
+    for wrong, what in (({"conformal": True, "corners": 1}, "mesh.corners must be"),
+                        ({"corners": True}, "needs mesh.conformal")):
+        with pytest.raises(sp.SpecError, match=what):
+            sp.build(description(**wrong))
 
 
 # ------------------------------------------------------------ 2. the tables measure the sphere

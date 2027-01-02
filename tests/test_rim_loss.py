@@ -679,6 +679,13 @@ def test_a_foil_drawn_with_its_thickness():
     layer = said(line({"conductivity": 5.8e7}, min_cells=one))
     assert len(layer) == 1 and "loses a third to nearly a half too little" in layer[0]
     assert "by 8 % with 6 cells across the strip and 2 % with 24" in layer[0]
+    assert '"corners": true' in layer[0] and "no wider than it is thick" in layer[0]
+    # with the field at its edges accounted for, only cells that are too wide for it are worth a word
+    edges = {"conformal": True, "corners": True}
+    wide = said(line({"conductivity": 5.8e7}, min_cells=one, **edges))
+    assert len(wide) == 1 and "wants them no wider" in wide[0] and "50 ohm" not in wide[0]
+    assert not said(line({"conductivity": 5.8e7}, foil=0.1, min_cells=one,
+                         max_step={"strip": [0.1, 0.1, 0.1], "ground": [0.1, 0.1, 0.1]}, **edges))
     assert "shorten the time step of the whole run" in layer[0]
     assert layer[0].endswith('and give the material "thickness": 0.035.')
     # a metal that has its thickness already is not asked for it again

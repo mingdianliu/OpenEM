@@ -1433,4 +1433,20 @@ TASKS += [
     },
 ]
 
+#: Where the reference runs end: the level they ended at when the stored values were made. Written
+#: out, so that another default of the format does not change them.
+END = 1e-6
+
+
+def _ended(reference):
+    def made(**kwargs):
+        d = reference(**kwargs)
+        return {**d, "run": {"shutoff": END, **d.get("run", {})}}
+
+    return made
+
+
+for _task in TASKS:
+    _task["reference"] = _ended(_task["reference"])
+
 BY_ID = {t["id"]: t for t in TASKS}

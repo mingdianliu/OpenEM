@@ -6,7 +6,7 @@
  "cells": {
   "reference": 38,
   "openem": 38,
-  "mismatched": 0
+  "mismatched": 7
  },
  "summary": {
   "n_numbers_total": 0,
@@ -17,99 +17,99 @@
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 18,
   "n_figures_openem": 18,
-  "max_pixel_diff": 0.1801975469445349
+  "max_pixel_diff": 0.08513187886681862
  },
  "numbers": [],
  "figures": [
   {
    "cell": 4,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.08302127868691336
   },
   {
    "cell": 9,
    "index": 0,
-   "pixel_diff": 0.0016264355959012447
+   "pixel_diff": 0.07356440409875524
   },
   {
    "cell": 12,
    "index": 0,
-   "pixel_diff": 0.0016333127020149922
+   "pixel_diff": 0.0735575269926415
   },
   {
    "cell": 16,
    "index": 0,
-   "pixel_diff": 0.001664259679526855
+   "pixel_diff": 0.07356784265181211
   },
   {
    "cell": 20,
    "index": 0,
-   "pixel_diff": 0.009618880998936572
+   "pixel_diff": 0.03175877328393537
   },
   {
    "cell": 20,
    "index": 1,
-   "pixel_diff": 0.0020278877603718366
+   "pixel_diff": 0.06429333792391118
   },
   {
    "cell": 21,
    "index": 0,
-   "pixel_diff": 0.1801975469445349
+   "pixel_diff": 0.08513187886681862
   },
   {
    "cell": 21,
    "index": 1,
-   "pixel_diff": 0.013250304936765744
+   "pixel_diff": 0.06424857161199204
   },
   {
    "cell": 22,
    "index": 0,
-   "pixel_diff": 0.002389794374527199
+   "pixel_diff": 0.07600233821607867
   },
   {
    "cell": 23,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.07471845348940322
   },
   {
    "cell": 29,
    "index": 0,
-   "pixel_diff": 0.07801881461798078
+   "pixel_diff": 0.06278920602922985
   },
   {
    "cell": 29,
    "index": 1,
-   "pixel_diff": 0.0821917808219178
+   "pixel_diff": 0.07723232693453062
   },
   {
    "cell": 29,
    "index": 2,
-   "pixel_diff": 0.05719979841480735
+   "pixel_diff": 0.06472869992822346
   },
   {
    "cell": 30,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.08302127868691336
   },
   {
    "cell": 32,
    "index": 0,
-   "pixel_diff": 0.07801881461798078
+   "pixel_diff": 0.06278920602922985
   },
   {
    "cell": 32,
    "index": 1,
-   "pixel_diff": 0.08132893511094821
+   "pixel_diff": 0.08276828392968953
   },
   {
    "cell": 34,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.062451583504215084
   },
   {
    "cell": 36,
    "index": 0,
-   "pixel_diff": 0.0016652757757378044
+   "pixel_diff": 0.04144981412639405
   }
  ]
 }

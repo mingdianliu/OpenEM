@@ -59,6 +59,14 @@ AT_EDGES = 2.0
 OPEN = math.radians(210)
 #: Elements per full turn of a round surface
 PER_TURN = 12
+#: Points in each shape of a body at which the finished mesh is looked up, and how far they stay from its
+#: surface, in the unit of the mesh: ten times the tolerance of the kernel
+PROBES, AWAY = 100, 1e-6
+#: A curved triangle whose corners and middles of sides lie on a round face leaves it by no more than the
+#: first of these times s^3 / l^2, and by the second on average; s is how far the middles are off their
+#: chords, l the lowest height of the triangle. The worst of 20 000 triangles on a rod, 1.0 and 0.5, and on a
+#: ball, 4.3 and 2.1, with sides up to the radius
+OFF_ROUND = 4.3, 2.1
 #: How fast the elements grow away from an edge: length per length
 GROWTH = 0.8
 #: The matched layers: their thickness in wavelengths, and the least number of elements through them by
@@ -75,6 +83,8 @@ THREADS = 8
 _GMSH = threading.RLock()
 #: The largest extent of the domain in the unit of the mesh, and the size of what is rounded away
 EXTENT, ROUNDING = 10.0, 1e-9
+#: A cone that runs past its tip by less than this part of its largest radius ends there
+TIP = 1e-5
 #: Gmsh's numbers of the two kinds of elements, (tetrahedra, triangles), by their order
 KINDS = {1: (4, 2), 2: (11, 9)}
 
@@ -347,6 +357,7 @@ class Draw:
             return [(2, self.occ.addDisk(*centre, r, r, zAxis=unit))]
         if c.sidewall_angle:
             ends = [self.frame.length(r) for r in (c.radius_bottom, c.radius_top)]
+            ends = [0.0 if abs(r) < TIP * max(ends) else r for r in ends]
             if min(ends) < 0:
                 raise NotImplementedError("a Cylinder whose slanted wall ends in a tip inside its length: "
                                           "make it shorter, so that it ends at the tip")
@@ -472,6 +483,7 @@ class _Pieces:
     faces: dict                   # face: as in Mesh.faces
     sheets: set                   # faces of metals without a thickness
     of: dict                      # name of a structure: {(dimension, number)}
+    who: dict                     # (dimension, number): what the body is called that the piece belongs to
     sharp: list | None = None     # what _sharp_edges found
 
 
@@ -537,6 +549,7 @@ def _cut(gmsh, sim, frame: Frame, ports) -> _Pieces:
                     of.setdefault(structures[what].name, set()).add((d, n))
     media = [s.medium for s in structures]
     kinds = [kind(m) for m in media]
+    calls = [_called(sim, s) for s in structures]
 
     neighbours, buried = {}, set()
     for d, v in model.getEntities(3):
@@ -545,6 +558,9 @@ def _cut(gmsh, sim, frame: Frame, ports) -> _Pieces:
             buried |= embedded
             for f in set(model.getAdjacencies(3, v)[1]) | embedded:
                 neighbours.setdefault(int(f), []).append(v)
+
+    owners = {(3, v): holds[v] for _, v in domain if v in holds} | {
+        (2, f): sheet[f] for f in neighbours if f in sheet}
 
     volumes, faces, sheets = {}, {}, set()
     for d, v in domain:
@@ -606,7 +622,7 @@ def _cut(gmsh, sim, frame: Frame, ports) -> _Pieces:
     occ.remove([e for e in occ.getEntities(2) if e[1] not in neighbours or e[1] not in faces
                 and not any(v in volumes for v in neighbours[e[1]])], recursive=True)
     occ.synchronize()
-    return _Pieces(volumes, faces, sheets, of)
+    return _Pieces(volumes, faces, sheets, of, {piece: calls[i] for piece, i in owners.items()})
 
 
 def _curves(model, face: int) -> set:
@@ -1091,7 +1107,8 @@ def make(sim, freqs, *, ports=(), order: int = 2, per_wavelength: float | None =
     with _drawn(sim, freqs, ports, shell) as (gmsh, frame, pieces):
         _set_sizes(gmsh, frame, pieces, freqs, per_wavelength or PER_WAVELENGTH[order], THROUGH[order],
                    density, sizes, edges, frame.length(finest), max_elements)
-        curved = any(gmsh.model.getType(2, f) != "Plane" for _, f in gmsh.model.getEntities(2))
+        curved = any(gmsh.model.getType(d, n) not in ("Plane", "Line") for d in (1, 2)
+                     for _, n in gmsh.model.getEntities(d))
         gmsh.option.setNumber("Mesh.ElementOrder", 2 if curved else 1)
         repeats = any("periodic" in row for row in frame.sides)
         gmsh.option.setNumber("Mesh.HighOrderOptimize", 1 if curved and not repeats else 0)
@@ -1102,7 +1119,9 @@ def make(sim, freqs, *, ports=(), order: int = 2, per_wavelength: float | None =
             gmsh.model.mesh.optimize("HighOrderElastic")
             gmsh.model.mesh.optimize("HighOrder")
         # with elements of first order the field is constant along an edge, and no longer so if that is bent
-        return _collect(gmsh, frame, pieces, 2 if curved else 1, order > 1)
+        mesh = _collect(gmsh, frame, pieces, 2 if curved else 1, order > 1)
+    _look_for(sim, mesh)
+    return mesh
 
 
 def index_of(medium, freq: float) -> float:
@@ -1285,6 +1304,220 @@ def _folded(model) -> int:
     return int(np.sum(np.array(model.mesh.getElementQualities(tags, "minSJ")) <= 0))
 
 
+def _shapes(geometry) -> list:
+    """The shapes that a body is put together from."""
+    if isinstance(geometry, GeometryArray):
+        geometry = geometry._geometry_group
+    if isinstance(geometry, GeometryGroup):
+        return [one for part in geometry.geometries for one in _shapes(part)]
+    if isinstance(geometry, ClipOperation) and geometry.operation == "union":
+        return _shapes(geometry.geometry_a) + _shapes(geometry.geometry_b)
+    if isinstance(geometry, Transformed):
+        return [geometry.updated_copy(geometry=one) for one in _shapes(geometry.geometry)]
+    return [geometry]
+
+
+def _called(sim, structure) -> str:
+    return repr(structure.name) if structure.name else (
+        f"the body structures[{sim.structures.index(structure)}]")
+
+
+def _probes(body, low, high, away: float) -> tuple[np.ndarray, int]:
+    """Points (um) all over the part of a shape between two corners, and the dimension of the shape."""
+    matrix, own = np.eye(4), body
+    while isinstance(own, Transformed):
+        matrix, own = matrix @ own.transform, own.geometry
+    start, end = np.array(own.bounds)
+    if own is body:
+        start, end = np.maximum(start, low), np.minimum(end, high)
+    if np.any(start > end):
+        return np.empty((0, 3)), 3
+    wide = end - start > away / 1000
+    for count in (1 << 9, 1 << 13, 1 << 17):
+        # even all over a box: multiples of powers of the root of x^4 = x + 1, without their whole part
+        parts = np.arange(1, count + 1)[:, None] * 1.2207440846 ** -np.arange(1.0, 4) % 1
+        at = start + (end - start) * parts
+        held = own.inside(*at.T)
+        for step in away * np.vstack([np.eye(3)[wide], -np.eye(3)[wide]]):
+            held &= own.inside(*(at + step).T)
+        found = at[held] @ matrix[:3, :3].T + matrix[:3, 3]
+        found = found[np.all((found >= low) & (found <= high), axis=1)]
+        if len(found) >= PROBES:
+            break
+    return found[:PROBES], int(wide.sum())
+
+
+def _holding(nodes: np.ndarray, elements: np.ndarray, points: np.ndarray) -> tuple:
+    """``(points, elements, firm)``: the pairs in which an element, ``(n, 10)`` nodes of a tetrahedron or
+    ``(n, 6)`` of a triangle, holds a point, or misses it by no more than its curved sides may be off
+    (:func:`_complete`); firm are those with the point inside by more than that."""
+    from scipy.spatial import cKDTree
+
+    d = 2 if elements.shape[1] == 6 else 3
+    corners = nodes[elements[:, :d + 1]]
+    middle = corners.mean(axis=1)
+    reach = 1.1 * np.linalg.norm(corners - middle[:, None], axis=2).max(axis=1)
+    tree = cKDTree(points)
+    near = np.flatnonzero(tree.query_ball_point(middle, reach, return_length=True, workers=-1))
+    lists = tree.query_ball_point(middle[near], reach[near], workers=-1)
+    which = np.repeat(near, [len(found) for found in lists])
+    if not len(which):
+        return np.empty(0, int), np.empty(0, int), np.empty(0, bool)
+    of = np.concatenate([np.array(found, dtype=int) for found in lists if found])
+    order = [0, 1, 2, 3, 5, 4] if d == 2 else [0, 1, 2, 3, 4, 6, 5, 7, 9, 8]
+    p = nodes[elements[which][:, order]]
+    a, b = EDGES[np.all(EDGES <= d, axis=1)].T
+    chord = np.linalg.norm(p[:, b] - p[:, a], axis=2)
+    along = np.einsum("ijk,ijk->ij", p[:, d + 1:] - p[:, a], p[:, b] - p[:, a]) / chord ** 2
+    bow = np.linalg.norm(p[:, d + 1:] - p[:, a] - along[..., None] * (p[:, b] - p[:, a]), axis=2)
+    # a curved side stays between its ends and the point twice as far off the chord as its middle
+    hull = np.concatenate([p[:, :d + 1], 2 * p[:, d + 1:] - (p[:, a] + p[:, b]) / 2], axis=1)
+    room, at = 1e-6 + bow.max(axis=1, keepdims=True), points[of]
+    near = np.all((at > hull.min(axis=1) - room) & (at < hull.max(axis=1) + room), axis=1)
+    of, which, p, bow, chord = (x[near] for x in (of, which, p, bow, chord))
+    bent = np.any(bow > 1e-9 * chord, axis=1)
+    p[~bent, d + 1:] = (p[~bent][:, a] + p[~bent][:, b]) / 2       # a middle may have moved along its edge
+    at, turn = np.full((len(p), d), 1 / (d + 1)), np.empty((len(p), 3, d))
+    some = np.arange(len(p))
+    for _ in range(8):                    # Newton's steps, one of which does where nothing is bent
+        values, slopes = shape(at[some])
+        turn[some] = np.linalg.pinv(np.einsum("enx,end->edx", p[some], slopes))
+        miss = points[of[some]] - np.einsum("enx,en->ex", p[some], values)
+        at[some] = np.clip(at[some] + np.einsum("exd,ex->ed", turn[some], miss), -1.0, 2.0)
+        some = some[bent[some]]
+    miss = np.linalg.norm(points[of] - np.einsum("enx,en->ex", p, shape(at)[0]), axis=1)
+    lowest = 1 / np.linalg.norm(turn, axis=1).max(axis=1)                        # of the heights
+    off = 1e-6 + OFF_ROUND[0] * bow.max(axis=1) ** 3 / lowest ** 2
+    deep = np.minimum(at.min(axis=1), 1 - at.sum(axis=1)) * lowest
+    held = (deep > -off) & (miss < off)
+    return of[held], which[held], deep[held] > off[held]
+
+
+def _look_for(sim, mesh: Mesh) -> None:
+    """Raise an error if a shape is not in the mesh where it was drawn: points all over it must not lie in
+    elements of another medium, those of a metal in none, and those of a sheet must lie on a wall.
+
+    The boolean operations of the kernel can go wrong without a word. A body that they take for one outside
+    the domain is left out, and the field would be solved as if it were not there."""
+    structures, away = sim.scene.sorted_structures, AWAY * mesh.unit
+    low, high = (np.asarray(c) * mesh.unit + mesh.centre for c in (mesh.low, mesh.high))
+    found = []
+    for i, structure in enumerate(structures):
+        for one in _shapes(structure.geometry):
+            points, d = _probes(one, low, high, away)
+            if len(points) and (d == 3 or kind(structure.medium) != "solid"):
+                found.append((i, type(one).__name__, d, points))
+    if not found:
+        return
+    points = np.concatenate([p for *_, p in found])
+    part = np.repeat(np.arange(len(found)), [len(p) for *_, p in found])
+    body, flat = np.array([i for i, *_ in found])[part], np.array([d < 3 for _, _, d, _ in found])[part]
+    for j, later in enumerate(structures):                   # what a later body covers is no longer there
+        near = np.flatnonzero((body < j) & np.all((points > np.array(later.geometry.bounds[0]) - away) & (
+            points < np.array(later.geometry.bounds[1]) + away), axis=1))
+        if len(near):
+            inside = np.array([later.geometry.inside(*(points[near] + step).T)
+                               for step in away * np.vstack([np.zeros(3), np.eye(3), -np.eye(3)])])
+            covered = np.where(flat[near], inside.all(axis=0), inside.any(axis=0))    # a sheet may lie on it
+            body[near[covered]] = -1
+    at = (points - mesh.centre) / mesh.unit
+    media = [medium for medium, _ in mesh.volumes]
+    lost = np.zeros(len(points), dtype=bool)
+    solid = np.flatnonzero((body >= 0) & ~flat)
+    if len(solid):
+        of, which, firm = _holding(mesh.nodes, mesh.cells, at[solid])
+        same = np.array([[kind(s.medium) == "solid" and m == s.medium for m in media] for s in structures])
+        right = same[body[solid[of]], mesh.bodies[which]]
+        lost[solid[of[firm & ~right]]] = True
+        lost[solid[of[right]]] = False
+    sheet = np.flatnonzero((body >= 0) & flat)
+    if len(sheet):
+        of, _, firm = _holding(mesh.nodes, mesh.cells, at[sheet])
+        lost[sheet[of[firm]]] = True
+        walls = mesh.triangles[np.isin(mesh.sides, [n for n, k in enumerate(mesh.faces) if conducts(k)
+                                                    or k == "pmc" or k[0] == "film"])]
+        if len(walls):
+            lost[sheet[_holding(mesh.nodes, walls, at[sheet])[0]]] = False
+    for n in np.unique(part[lost]):
+        i, what, *_ = found[n]
+        share = 100 * np.mean(lost[part == n])
+        raise ValueError(
+            f"{_called(sim, structures[i])} is not in the mesh as it was drawn: Gmsh lost {share:.0f} % of "
+            f"a {what} of it when it cut the bodies with each other. Draw it with other shapes: a "
+            "conical hollow, for one, with a small flat face in place of its tip")
+
+
+def _extents(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
+    """The volume of each tetrahedron, or the area of each triangle, with its curved sides."""
+    d = 2 if elements.shape[1] in (3, 6) else 3
+    p = nodes[elements[:, :d + 1]]
+    sides = p[:, 1:] - p[:, :1]
+    out = np.linalg.norm(np.cross(sides[:, 0], sides[:, 1]), axis=1) / 2 if d == 2 else np.einsum(
+        "ex,ex->e", np.cross(sides[:, 0], sides[:, 1]), sides[:, 2]) / 6
+    if elements.shape[1] > d + 1:
+        a, b = EDGES[np.all(EDGES <= d, axis=1)].T
+        middles = nodes[elements[:, [3, 5, 4] if d == 2 else [4, 6, 5, 7, 9, 8]]]
+        bent = np.flatnonzero(np.any(np.abs(middles - (p[:, a] + p[:, b]) / 2) > 1e-12, axis=(1, 2)))
+        p, total = np.concatenate([p[bent], middles[bent]], axis=1), 0.0
+        at, weights = rule(d, 3)
+        for w, slope in zip(weights, shape(at)[1]):
+            sides = np.einsum("enx,nd->edx", p, slope)
+            total = total + w * (np.linalg.norm(np.cross(sides[:, 0], sides[:, 1]), axis=1) if d == 2
+                                 else np.linalg.det(sides))
+        out[bent] = total
+    return np.abs(out)
+
+
+def _complete(model, frame: Frame, pieces: _Pieces, order: int) -> None:
+    """Raise an error if the elements do not fill the volume of each medium, and the area of each wall, sheet
+    and port, that the kernel has for its pieces.
+
+    How much may be missing follows from the elements at round faces. The middles of their edges lie on the
+    face, a distance s off the chord of length h between the corners. A curved edge is a parabola through the
+    three points, which leaves a circle by s^3 / h^2 at most: times h, that is what an area may be off by. For
+    a triangle between three of them see :data:`OFF_ROUND`: times its area, that is what a volume may be."""
+    which_tet, which_tri = KINDS[order]
+    mesh, rounding = model.mesh, 1e-5
+    tags, xyz, _ = mesh.getNodes()
+    nodes = np.zeros((int(tags.max()) + 1, 3))
+    nodes[tags.astype(np.int64)] = xyz.reshape(-1, 3)
+    faces = {}
+
+    def face(f) -> tuple:
+        """Area of the elements on a face, what of it may be missing, and of the volume next to it."""
+        if f not in faces:
+            each = mesh.getElementsByType(which_tri, f)[1].astype(np.int64).reshape(-1, 3 * order)
+            area, edge, volume = _extents(nodes, each), 0.0, 0.0
+            if order == 2:
+                p = nodes[each]
+                a, b, middle = p[:, [0, 1, 2]], p[:, [1, 2, 0]], p[:, 3:]
+                chord = np.linalg.norm(b - a, axis=2)
+                bow, low = np.linalg.norm(middle - (a + b) / 2, axis=2), 2 * area / chord.max(axis=1)
+                edge = (bow ** 3 / chord).sum()
+                volume = OFF_ROUND[1] * (bow.max(axis=1) ** 3 / low ** 2 * area).sum()
+            faces[f] = area.sum(), edge, volume
+        return faces[f]
+
+    for d, parts in ((3, pieces.volumes), (2, pieces.faces)):
+        groups = {}
+        for n, key in parts.items():
+            groups.setdefault(key, []).append(n)
+        for key, group in groups.items():
+            drawn = sum(model.occ.getMass(d, n) for n in group)
+            if d == 3:
+                made = sum(_extents(nodes, mesh.getElementsByType(which_tet, n)[1].astype(np.int64).reshape(
+                    -1, 4 if order == 1 else 10)).sum() for n in group)
+                may = sum(face(int(f))[2] for n in group for f in model.getAdjacencies(3, n)[1])
+            else:
+                made, may = (sum(face(f)[i] for f in group) for i in (0, 1))
+            if abs(made - drawn) > may + rounding * drawn:
+                names = sorted({pieces.who.get((d, n), "the background") for n in group})
+                raise RuntimeError(
+                    f"the elements of {', '.join(names[:5])} do not fill what was drawn: "
+                    f"{made * frame.unit ** d:.6g} of {drawn * frame.unit ** d:.6g} um^{d}. Raise the "
+                    "density, or draw the bodies with other shapes")
+
+
 def _collect(gmsh, frame: Frame, pieces: _Pieces, order: int, drawn: bool) -> Mesh:
     """Take the elements from Gmsh, open the sheets with an impedance and, if ``drawn``, move the nodes next
     to the sharp edges of metals (:func:`drawn_to`)."""
@@ -1310,6 +1543,7 @@ def _collect(gmsh, frame: Frame, pieces: _Pieces, order: int, drawn: bool) -> Me
         if bad:
             raise RuntimeError(f"{bad} curved elements are folded over: raise the density, or give sizes for "
                                "the thin parts next to round surfaces")
+    _complete(model, frame, pieces, order)
     if len(split):
         sheet = np.arange(len(triangles)) >= len(plain)
         nodes, cells, triangles, source = open_along(nodes, cells, triangles, sheet)

@@ -10,14 +10,14 @@
  },
  "summary": {
   "n_numbers_total": 15,
-  "n_numbers_compared": 8,
-  "max_rel_diff": 0.00043606235691703914,
-  "n_over_5pct": 0,
-  "n_over_20pct": 0,
+  "n_numbers_compared": 15,
+  "max_rel_diff": 10.043478260869566,
+  "n_over_5pct": 1,
+  "n_over_20pct": 1,
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 3,
   "n_figures_openem": 3,
-  "max_pixel_diff": 0.0018258454247033
+  "max_pixel_diff": 0.0488057546504024
  },
  "numbers": [
   {
@@ -40,49 +40,49 @@
    "cell": 10,
    "label": "3.297092e+14  1.091220e+10  94922.365484  144631.787403 -2.015378  0.000069",
    "reference": 329709200000000.0,
-   "openem": 329709500000000.0,
-   "rel_diff": 9.098927175826456e-07,
+   "openem": 329690600000000.0,
+   "rel_diff": 5.641334849012402e-05,
    "near_zero": false
   },
   {
    "cell": 10,
    "label": "3.297092e+14  1.091220e+10  94922.365484  144631.787403 -2.015378  0.000069",
    "reference": 10912200000.0,
-   "openem": 10917490000.0,
-   "rel_diff": 1.6044441586707316e-06,
-   "near_zero": true
+   "openem": 10770590000.0,
+   "rel_diff": 0.012977218159491212,
+   "near_zero": false
   },
   {
    "cell": 10,
    "label": "3.297092e+14  1.091220e+10  94922.365484  144631.787403 -2.015378  0.000069",
    "reference": 94922.365484,
-   "openem": 94876.480281,
-   "rel_diff": 1.391687068483318e-11,
-   "near_zero": true
+   "openem": 96165.02018,
+   "rel_diff": 0.013091274007593846,
+   "near_zero": false
   },
   {
    "cell": 10,
    "label": "3.297092e+14  1.091220e+10  94922.365484  144631.787403 -2.015378  0.000069",
    "reference": 144631.787403,
-   "openem": 144632.771939,
-   "rel_diff": 2.9860737886706606e-13,
-   "near_zero": true
+   "openem": 144334.478093,
+   "rel_diff": 0.0020556290932889037,
+   "near_zero": false
   },
   {
    "cell": 10,
    "label": "3.297092e+14  1.091220e+10  94922.365484  144631.787403 -2.015378  0.000069",
    "reference": -2.015378,
-   "openem": -2.015934,
-   "rel_diff": 1.6863345032531725e-16,
-   "near_zero": true
+   "openem": -1.976349,
+   "rel_diff": 0.019365597917611586,
+   "near_zero": false
   },
   {
    "cell": 10,
    "label": "3.297092e+14  1.091220e+10  94922.365484  144631.787403 -2.015378  0.000069",
    "reference": 6.9e-05,
-   "openem": 7.8e-05,
-   "rel_diff": 2.7296781527479373e-18,
-   "near_zero": true
+   "openem": 0.000762,
+   "rel_diff": 10.043478260869566,
+   "near_zero": false
   },
   {
    "cell": 11,
@@ -90,7 +90,7 @@
    "reference": 0.014,
    "openem": 0.014,
    "rel_diff": 0.0,
-   "near_zero": true
+   "near_zero": false
   },
   {
    "cell": 11,
@@ -104,9 +104,9 @@
    "cell": 11,
    "label": "V_eff = 1.431e-20 m^3",
    "reference": 1.431e-20,
-   "openem": 1.431e-20,
-   "rel_diff": 0.0,
-   "near_zero": true
+   "openem": 1.433e-20,
+   "rel_diff": 0.0013976240391333512,
+   "near_zero": false
   },
   {
    "cell": 11,
@@ -136,8 +136,8 @@
    "cell": 12,
    "label": "F_p = 9173",
    "reference": 9173.0,
-   "openem": 9169.0,
-   "rel_diff": 0.00043606235691703914,
+   "openem": 9276.0,
+   "rel_diff": 0.011228605690613758,
    "near_zero": false
   }
  ],
@@ -145,17 +145,17 @@
   {
    "cell": 7,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.03916995369576402
   },
   {
    "cell": 9,
    "index": 0,
-   "pixel_diff": 0.0018258454247033
+   "pixel_diff": 0.0488057546504024
   },
   {
    "cell": 13,
    "index": 0,
-   "pixel_diff": 0.00017465626161278336
+   "pixel_diff": 0.035057599405425494
   }
  ]
 }

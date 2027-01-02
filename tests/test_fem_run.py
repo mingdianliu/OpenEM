@@ -301,6 +301,106 @@ def test_shapes_keep_their_volume(shape, volume):
     assert sum(volumes.values()) == pytest.approx(64, rel=1e-6)
 
 
+def test_a_body_that_the_kernel_loses_is_named():
+    """A dimple as deep as the body: Gmsh takes the body for one outside the domain where planes of symmetry
+    run through the tip. With a small flat face in place of the tip it is there."""
+    _gmsh()
+
+    def foot(medium, tip):
+        slope = math.atan(0.5 - tip)
+        return em.Structure(name="foot", medium=medium, geometry=em.ClipOperation(
+            operation="difference", geometry_a=em.Cylinder(radius=1, length=1, axis=2),
+            geometry_b=em.Cylinder(radius=(0.5 + tip) / 2, length=1, axis=2, sidewall_angle=slope)))
+
+    for medium in (BOARD, em.PEC):
+        with pytest.raises(ValueError, match="'foot' is not in the mesh .* lost 100 % of a ClipOperation"):
+            _solid([foot(medium, 0)], symmetry=(1, -1, 0))
+    tip = 0.05
+    m = _solid([foot(BOARD, tip)], symmetry=(1, -1, 0))[0]
+    made = mesh._extents(m.nodes, m.cells)[m.bodies == list(m.volumes).index((BOARD, False))].sum()
+    # twelve curved sides to a turn of the radius r leave it by 1.5e-4 r, and the volume by twice that part
+    exact = math.pi * (1 - (0.5 ** 2 + 0.5 * tip + tip ** 2) / 3) / 4
+    assert made * m.unit ** 3 == pytest.approx(exact, rel=6e-4)
+
+
+def test_every_shape_is_looked_for():
+    """Without one of the shapes, a part of a body, a round one, one of metal or a sheet, it is named."""
+    _gmsh()
+    posts = [em.Box(size=(0.3, 0.3, 1), center=(x, 0, 0)) for x in (-1, 0, 1)]
+    sheet, ball = em.Box(size=(2, 1, 0)), em.Sphere(radius=0.4, center=(0, 1.3, 0))
+    wire = em.Cylinder(radius=0.02, length=2, axis=0, center=(0, -1.3, 0)).rotated(0.2, 2)
+    bodies = {"post": (em.GeometryGroup(geometries=posts), BOARD), "ball": (ball, BOARD),
+              "strip": (sheet.translated(0, 0, 1), em.PEC),
+              "turned": (sheet.rotated(0.3, 0).translated(0, 0, -1.2), em.PEC),
+              "pin": (ball.updated_copy(center=(1.5, 1.5, 0), radius=0.1), em.PEC), "wire": (wire, COPPER)}
+    bodies = [em.Structure(geometry=shape, medium=medium, name=name)
+              for name, (shape, medium) in bodies.items()]
+    whole = _sim((4, 4, 4), bodies, boundary_spec=PEC_WALLS)
+    for density in (0.5, 1.0):
+        mesh.make(whole, em.C_0 / 3, density=density)
+    for n, body in enumerate(bodies):
+        fewer = ([body.updated_copy(geometry=em.GeometryGroup(geometries=posts[:2]))] if n == 0 else [])
+        made = mesh.make(whole.updated_copy(structures=bodies[:n] + fewer + bodies[n + 1:]), em.C_0 / 3)
+        with pytest.raises(ValueError, match=f"'{body.name}' is not in the mesh .*: Gmsh lost 100 %"):
+            mesh._look_for(whole, made)
+
+
+def test_a_body_hidden_by_another_is_not_missed():
+    """What later bodies cover, one or two together, all of it or a part, is not in the mesh, and rightly so;
+    a sheet on the face of a later body is."""
+    _gmsh()
+    ball, strip = em.Sphere(radius=0.4), em.Box(size=(0.6, 0.6, 0))
+    left, right = (em.Box(size=(1, 2, 1), center=(x, 0, 0)) for x in (-0.5, 0.5))
+    for medium in (em.Medium(permittivity=9), COPPER, em.PEC):
+        for hidden in (ball, strip, strip.rotated(0.3, 0), *(ball.translated(*to, 0) for to in (
+                (0.9, 0), (0, 0.9)))):
+            first = em.Structure(geometry=hidden, medium=medium, name="first")
+            for cover in (BOARD, em.PEC):
+                over = [em.Structure(geometry=half, medium=cover) for half in (left, right)]
+                _solid([first, *over])
+    on_it = em.Structure(geometry=strip.translated(0, 0, 0.5), medium=em.PEC)
+    walls = _solid([on_it, *(em.Structure(geometry=half, medium=BOARD) for half in (left, right))])[2]
+    assert walls["pec"] == pytest.approx(0.36, rel=1e-6)
+
+
+def test_elements_fill_what_was_drawn(monkeypatch):
+    """Balls in few elements pass, for a curved one leaves a ball by no more than the limit says; with one
+    element less the body is named."""
+    _gmsh()
+    ball = em.Structure(geometry=em.Sphere(radius=1), medium=BOARD, name="ball")
+    for density in (0.4, 1.0):
+        _solid([ball], density=density)
+    generate = mesh._generate
+
+    def without_one(gmsh):
+        generate(gmsh)
+        inside = next(n for _, n in gmsh.model.getEntities(3) if gmsh.model.isInside(3, n, [0.1, 0.1, 0.1]))
+        gmsh.model.mesh.removeElements(3, inside, gmsh.model.mesh.getElements(3, inside)[1][0][:1])
+    monkeypatch.setattr(mesh, "_generate", without_one)
+    with pytest.raises(RuntimeError, match="the elements of 'ball' do not fill what was drawn"):
+        _solid([ball])
+
+
+def test_a_cone_ends_at_its_tip():
+    """A cone that is a millionth longer, as where one body runs a little into the next, is the same cone. The
+    corners lie on its wall: between n of them on a turn flat sides miss (2 pi / n)^2 / 6 of the volume."""
+    _gmsh()
+    short = (2 * math.pi / mesh.PER_TURN) ** 2 / 6
+    for length in (1.0, 1 + 1e-6):
+        cone = em.Cylinder(radius=0.5, length=length, axis=2, sidewall_angle=math.pi / 4)
+        try:
+            _, volumes, _ = _solid([em.Structure(geometry=cone, medium=BOARD)])
+        except RuntimeError as err:
+            # Gmsh makes another mesh with another number of threads, and in some of them curved elements at the
+            # tip stay folded over; such a mesh is refused (docs/finite_elements.md)
+            if "folded over" not in str(err):
+                raise
+            pytest.skip(str(err))
+        assert math.pi / 3 * (1 - 1.1 * short) < volumes[BOARD, False] < math.pi / 3
+    with pytest.raises(NotImplementedError, match="ends in a tip"):
+        _solid([em.Structure(geometry=cone.updated_copy(length=1.1), medium=BOARD)])
+
+
 def test_the_later_structure_holds_and_metals_are_left_out():
     _gmsh()
     box = em.Box(size=(2, 2, 2))
@@ -654,6 +754,47 @@ def test_a_slab_in_a_guide_between_wave_ports():
         assert np.allclose(got.sim_data["in"]["power"].flux, np.abs(through) ** 2, atol=1e-3)
     with pytest.raises(ValueError, match="does not propagate"):
         fem.run(sim, ports, [5e9], order=1)
+
+
+def test_a_mode_source_is_a_wave_port():
+    """A wave of 1 W in a guide with a step in its height, from a source with an absorber and a plate behind
+    it: what mode monitors in front and behind it read, and the same from a wave port."""
+    _gmsh()
+    a, b, f = 22860.0, 10160.0, [9e9, 11e9]
+    step = em.Structure(geometry=em.Box(center=(0, b / 2, 50e3), size=(em.inf, b, 100e3)), medium=em.PEC)
+    plate = em.Structure(geometry=em.Box(center=(0, 0, -16e3), size=(em.inf, em.inf, 2e3)), medium=em.PEC)
+    plane, spec = {"size": (em.inf, em.inf, 0)}, em.ModeSpec(num_modes=1)
+    source = em.ModeSource(center=(0, 0, -10e3), direction="+", mode_spec=spec, **plane,
+                           source_time=em.GaussianPulse(freq0=1e10, fwidth=2e9))
+    behind = em.InternalAbsorber(center=(0, 0, -14e3), direction="-", **plane, boundary_spec=em.ABCBoundary())
+    monitors = [em.ModeMonitor(center=(0, 0, z), freqs=f, mode_spec=spec, name=name, **plane)
+                for name, z in (("ahead", -6e3), ("here", -10e3), ("behind", -12e3))]
+    sides = em.BoundarySpec(x=em.Boundary.pec(), y=em.Boundary.pec(), z=em.Boundary.pml())
+    sim = _sim((a, b, 40e3), [step, plate], boundary_spec=sides)
+    sent = sim.updated_copy(sources=[source], internal_absorbers=[behind], monitors=[
+        *monitors, em.FluxMonitor(size=(em.inf, em.inf, 0), center=(0, 0, 5e3), freqs=f, name="power")])
+    got = fem.run(sent, order=3, density=1.5)
+    port = fem.run(sim, [WavePort("in", (0, 0, -10e3), (a, b, 0))], f, order=3, density=1.5)
+    along = np.sqrt((2 * np.pi * np.array(f) / em.C_0) ** 2 - (np.pi / a) ** 2)
+    back, ends = np.conj(port.s[:, 0, 0]), {}
+    assert np.abs(back).min() > 0.1
+    for name, far, sends in (("ahead", 4e3, 1), ("here", 0, 1), ("behind", -2e3, 0)):
+        for way, exact in (("+", sends * np.exp(1j * along * far)), ("-", back * np.exp(-1j * along * far))):
+            ends[name, way] = got[name].amps.sel(direction=way).values[:, 0]
+            assert ends[name, way] == pytest.approx(exact, abs=1e-4)
+    assert got["here"].n_complex.values[:, 0] == pytest.approx(along * em.C_0 / 2 / np.pi / f, rel=1e-4)
+    # without TM11, which has the index of TE11, the port would take up 4e-3 of the fields beside the step
+    assert got["power"].flux.values == pytest.approx(1 - np.abs(back) ** 2, abs=5e-4)
+    assert got.simulation == sent
+    for change, said in (
+            (dict(monitors=[monitors[0].updated_copy(center=(0, 0, 4e3))]), "the guide changes"),
+            (dict(monitors=[monitors[0].updated_copy(size=(a / 2, b, 0))]), "the guide of the mode source"),
+            (dict(internal_absorbers=[behind.updated_copy(center=(0, 0, -6e3))]), "behind a ModeSource only"),
+            (dict(sources=[source, source]), "the only source"),
+            (dict(sources=[source.updated_copy(mode_spec=em.ModeSpec(num_modes=2, filter_pol="te"))]),
+             "without other settings")):
+        with pytest.raises(NotImplementedError, match=said):
+            fem.run(sent.updated_copy(**change))
 
 
 def test_a_coaxial_line_from_a_wave_port_to_a_ring_port():
@@ -1038,6 +1179,35 @@ def test_a_film_whose_charges_are_slow_to_follow(solver, tmp_path, monkeypatch):
     missed = 2 * _missed(3, mesh.PER_WAVELENGTH[3])[1] ** 2 if solver == "fem" else 3e-3
     assert found["through"] == pytest.approx(np.abs(2 * z / (2 * z + em.ETA_0)) ** 2, abs=missed)
     assert found["back"] == pytest.approx(np.abs(em.ETA_0 / (2 * z + em.ETA_0)) ** 2, abs=missed)
+
+
+def test_a_strip_dipole_by_both_solvers(tmp_path, monkeypatch):
+    """A dipole of strips 2 mm wide, 141 mm long, on the grid as it comes: it resonates within 0.7 % of finite
+    elements and has the same resistance there. With cells of 7 mm beside the strips it was 1.7 % low."""
+    _gmsh()
+    pytest.importorskip("cupy")
+    from openem import rf, spec
+    from openem.nb import backend
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path)
+    gap, arm = 2.0, 69.45
+    d = {"unit": "mm", "frequency": {"min": 0.9, "max": 1.1, "points": 41, "unit": "GHz"},
+         "objects": [{"name": name, "shape": "box", "center": [0, 0, s * (arm + gap) / 2], "size": [2, 0, arm],
+                      "material": "pec"} for name, s in (("upper", 1), ("lower", -1))],
+         "ports": [{"name": "feed", "center": [0, 0, 0], "size": [2, 0, gap], "voltage_axis": "z",
+                    "impedance": 73}],
+         "domain": {"padding": 90}}
+    found = []
+    for solver in ("fdtd", "fem"):
+        b = spec.build({**d, "solver": solver,
+                        "mesh": {} if solver == "fem" else {"cells_per_wavelength": 30}})
+        run = fem.run(b.sim, b.ports, b.freqs, edges=4.0) if solver == "fem" else rf.solve(
+            b.sim, b.ports, b.freqs, verbose=False)
+        z, f = run.z_in("feed"), np.asarray(b.freqs)
+        assert np.all(np.diff(z.imag) > 0)
+        zero = np.interp(0.0, z.imag, f)
+        found.append((zero, np.interp(zero, f, z.real)))
+    (f_grid, r_grid), (f_fem, r_fem) = found
+    assert f_grid == pytest.approx(f_fem, rel=7e-3) and r_grid == pytest.approx(r_fem, rel=0.01)
 
 
 @pytest.mark.parametrize("across", [True, False], ids=["across", "along"])

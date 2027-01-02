@@ -48,7 +48,7 @@ def test_defaults_are_filled_in():
     assert out["mesh"] == {"cells_per_wavelength": 20.0, "min_cells": {"substrate": [0, 0, 3]},
                            "grading": 1.4, "max_cells": 50_000_000, "edge_correction": True,
                            "gap_cells": "auto", "conformal": False}
-    assert out["run"] == {"time": "auto", "shutoff": 1e-6}
+    assert out["run"] == {"time": "auto", "shutoff": 1e-8}
     assert out["domain"] == {"padding": [[6.0, 6.0], [6.0, 6.0], [0.0, 10.0]]}
     assert out["ports"][0]["impedance"] == 50.0
     # a description that went through once comes out the same the second time
@@ -594,41 +594,97 @@ def test_the_mesh_advice_leaves_a_probe_alone():
     assert len(near) == 1 and near[0].startswith("mesh: 'probe' is 1 mm wide")
 
 
-def test_the_mesh_advice_names_the_cells_beside_a_strip_in_open_space():
-    """A strip dipole in cells three times as thick as it is wide: one sentence for its two arms, which
-    stand in one plane, and the setting it names leaves nothing to say and the other two axes alone."""
+def _strip_dipole(gap=2.0, **mesh_entries):
     arm = 69.45
-    d = {"unit": "mm", "frequency": {"min": 0.8, "max": 1.2, "unit": "GHz"},
-         "objects": [{"name": name, "shape": "box", "center": [0, 0, s * (arm / 2 + 1)], "size": [2, 0, arm],
-                      "material": "pec"} for name, s in (("upper", 1), ("lower", -1))],
-         "ports": [{"name": "feed", "center": [0, 0, 0], "size": [2, 0, 2], "voltage_axis": "z",
-                    "impedance": 50}],
-         "domain": {"padding": 80}, "mesh": {"cells_per_wavelength": 30, "min_cells": {
-             "upper": [2, 0, 0], "lower": [2, 0, 0]}}}
-    before = sp.build(d)
-    told = [w for w in before.warnings if "along y" in w]
-    assert len(told) == 1 and told[0].startswith("mesh: 'upper' is 2 mm wide, stands far from any conductor")
-    assert told[0].endswith('Set mesh.max_step to {"upper": [2.0, 1.0, 69.5]}.')
-    d["mesh"]["max_step"] = {"upper": [2.0, 1.0, 69.5]}
-    after = sp.build(d)
-    assert not [w for w in after.warnings if "along y" in w]
-    old, new = before.sim.grid.boundaries, after.sim.grid.boundaries
-    assert np.array_equal(old.x, new.x) and len(new.y) > len(old.y)
+    return {"unit": "mm", "frequency": {"min": 0.8, "max": 1.2, "unit": "GHz"},
+            "objects": [{"name": name, "shape": "box", "center": [0, 0, s * (arm + gap) / 2],
+                         "size": [2, 0, arm], "material": "pec"} for name, s in (("upper", 1), ("lower", -1))],
+            "ports": [{"name": "feed", "center": [0, 0, 0], "size": [2, 0, gap], "voltage_axis": "z",
+                       "impedance": 50}],
+            "domain": {"padding": 80}, "mesh": {"cells_per_wavelength": 30, "min_cells": {
+                "upper": [2, 0, 0], "lower": [2, 0, 0]}, **mesh_entries}}
+
+
+def _grid(built) -> list:
+    return [np.asarray(built.sim.grid.boundaries.to_dict[a]) for a in "xyz"]
+
+
+def _beside(built) -> np.ndarray:
+    """The cells on the two sides of the plane y = 0, in mm."""
+    y = _grid(built)[1]
+    i = int(np.argmin(np.abs(y)))
+    return np.diff(y[i - 1:i + 2]) / 1e3
+
+
+def _as_it_was(monkeypatch, d):
+    """The description on the grid without finer cells beside strips that stand alone."""
+    with monkeypatch.context() as m:
+        m.setattr(sp, "_finer_beside", lambda *_args: ([], []))
+        return sp.build(d)
+
+
+def test_a_strip_in_open_space_gets_cells_of_half_its_width_beside_it(monkeypatch):
+    """A strip dipole in cells three times as thick as it is wide: one note for its two arms, which stand in
+    one plane, and a grid that leaves nothing to say and the cells along the two other axes alone."""
+    d = _strip_dipole()
+    old, new = _as_it_was(monkeypatch, d), sp.build(d)
+    assert _beside(old).min() > 3 * 2.0 and _beside(new).max() <= 1.0 + 1e-9
+    assert not [w for w in new.warnings if "along y" in w] and not new.mesh_asks
+    told = [n for n in new.notes if "stands far from any conductor" in n]
+    assert len(told) == 1
+    assert told[0].startswith("mesh: the cells on both sides of 'upper' are 1 mm thick along y")
+    assert np.array_equal(_grid(old)[0], _grid(new)[0]) and len(_grid(new)[1]) > len(_grid(old)[1])
     # the gap is laid out for the cells beside it: each arm ends where its edge acts in them
-    z = np.asarray(new.z)
+    z = _grid(new)[2]
     cell = z[np.searchsorted(z, 1.0)]                            # two cells, with a line in the middle
     beside = mesh.edge_reach(cell, 1000.0)
     assert cell - beside == pytest.approx(1000.0) and beside < mesh.INSET_MAX * cell
-    # a gap between the arms that needs cells thinner than half the width: still one sentence, with those cells
-    del d["mesh"]["max_step"]
-    for o, s in zip(d["objects"], (1, -1)):
-        o["center"][2] = s * (arm / 2 + 0.1)
-    d["ports"][0]["size"] = [2, 0, 0.2]
-    told = [w for w in sp.build(d).warnings if "along y" in w]
+    # a gap between the arms that needs cells thinner than half the width gets them
+    d = _strip_dipole(gap=0.2)
+    new = sp.build(d)
+    assert _beside(new).max() < 0.283 and not [w for w in new.warnings if "along y" in w]
+    assert [n for n in new.notes if "are 0.282 mm thick along y, as the gap in its plane needs" in n]
+
+
+def test_the_cells_beside_a_strip_never_grow_on_a_finer_mesh():
+    """Also where the mesh by itself has cells of about the width there, so that a study of the convergence
+    sees only its own refinement."""
+    beside = [_beside(sp.build(_strip_dipole(cells_per_wavelength=n))).max() for n in (20, 60, 120, 200, 320)]
+    assert max(beside) <= 1.0 + 1e-9 and all(b <= a + 1e-9 for a, b in zip(beside, beside[1:]))
+
+
+def test_the_cells_beside_a_strip_stay_what_the_description_asks_for(monkeypatch):
+    """Cells of its own for one strip of the plane: the grid stays as it was, and the advice speaks."""
+    own = {"upper": [2.0, 5.0, 69.5]}
+    d = _strip_dipole(max_step=own)
+    old, new = _as_it_was(monkeypatch, d), sp.build(d)
+    assert all(np.array_equal(a, b) for a, b in zip(_grid(old), _grid(new), strict=True))
+    assert not [n for n in new.notes if "stands far from any conductor" in n]
+    told = [w for w in new.warnings if "along y" in w]
+    assert len(told) == 1 and told[0].startswith("mesh: 'upper' is 2 mm wide, stands far from any conductor")
+    assert told[0].endswith('Set mesh.max_step to {"upper": [2.0, 1.0, 69.5]}.')
+    after = sp.build(_strip_dipole(max_step=new.mesh_asks["max_step"]))
+    assert _beside(after).max() <= 1.0 + 1e-9 and not [w for w in after.warnings if "along y" in w]
+    # with a gap that needs thinner ones, the advice names these
+    told = [w for w in sp.build(_strip_dipole(gap=0.2, max_step=own)).warnings if "along y" in w]
     assert len(told) == 1 and told[0].endswith('Set mesh.max_step to {"upper": [2.0, 0.282, 69.5]}.')
-    d["mesh"]["max_step"] = {"upper": [2.0, 0.282, 69.5]}
-    assert not [w for w in sp.build(d).warnings if "along y" in w]
-    # a wide sheet, and a strip whose long sides are the ends of the domain, have no such edges
+
+
+def test_the_cells_beside_a_strip_stay_within_the_limit_of_the_grid(monkeypatch):
+    """Where the finer grid has more cells than the description allows, the run keeps the grid that it had,
+    and the advice says why."""
+    old = _as_it_was(monkeypatch, _strip_dipole())
+    layers = sum(old.sim.boundary_spec.x.minus.num_layers for _ in range(2))
+    inside = int(np.prod([n - layers for n in old.sim.grid.num_cells]))      # the limit counts these
+    new = sp.build(_strip_dipole(max_cells=inside + 100))
+    assert all(np.array_equal(a, b) for a, b in zip(_grid(old), _grid(new), strict=True))
+    told = [w for w in new.warnings if "stands far from any conductor" in w]
+    assert len(told) == 1 and "Cells of half its width could not be made (the grid would have" in told[0]
+
+
+def test_only_a_narrow_strip_far_from_any_conductor_gets_finer_cells_beside_it(monkeypatch):
+    """Not a wide sheet, nor a strip whose long sides are the ends of the domain, which have no such edges,
+    nor a strip over a ground plane."""
     for size, periodic in (((60, 0, 60), False), ((60, 0, 2), True)):
         sheet = {"unit": "mm", "frequency": {"min": 0.8, "max": 1.2, "unit": "GHz"},
                  "objects": [{"name": "sheet", "shape": "box", "center": [0, 0, 0], "size": size,
@@ -639,7 +695,71 @@ def test_the_mesh_advice_names_the_cells_beside_a_strip_in_open_space():
                  "boundaries": {"z": "periodic" if periodic else "pml"}}
         if periodic:
             sheet["ports"][0]["size"] = [0, 30, 2]
-        assert not [w for w in sp.build(sheet).warnings if "far from any conductor" in w]
+        old, new = _as_it_was(monkeypatch, sheet), sp.build(sheet)
+        assert all(np.array_equal(a, b) for a, b in zip(_grid(old), _grid(new), strict=True))
+        assert not [t for t in new.notes + new.warnings if "far from any conductor" in t]
+    d = _strip_dipole()
+    d["objects"].append({"name": "ground", "shape": "box", "center": [0, 7, 0], "size": [80, 0, 200],
+                         "material": "pec"})                     # 3.5 widths away, 4 is far
+    old, new = _as_it_was(monkeypatch, d), sp.build(d)
+    assert all(np.array_equal(a, b) for a, b in zip(_grid(old), _grid(new), strict=True))
+    assert _beside(new).max() > 1.5 * 2.0
+    assert not [t for t in new.notes + new.warnings if "far from any conductor" in t]
+
+
+def _over(ground: dict, **entries):
+    """The strip dipole with a piece of metal 3 mm below it, 1.5 times the width of the strip."""
+    d = _strip_dipole(**entries)
+    d["objects"].append({"name": "ground", "material": "pec", **ground})
+    return d
+
+
+@pytest.mark.parametrize("ground", (
+    {"shape": "box", "center": [0, -3, 0], "size": [80, 0, 200]},
+    {"shape": "box", "center": [0, -8, 0], "size": [80, 10, 200]},
+    {"shape": "cylinder", "center": [0, -8, 0], "radius": 90, "length": 10, "axis": "y"},
+    {"shape": "polygon", "vertices": [[-40, -90], [40, -90], [30, 90], [-30, 90]], "range": [-13, -3],
+     "axis": "y"},
+), ids=("sheet", "block", "disc", "polygon"))
+def test_a_strip_close_to_a_thick_ground_is_a_line_and_not_a_wire(monkeypatch, ground):
+    """The face of a metal with a thickness is a ground as good as a sheet: the sentence on the cells between
+    the two comes, the one on a strip in open space does not, and no cells are made finer for it."""
+    d = _over(ground)
+    old, new = _as_it_was(monkeypatch, d), sp.build(d)
+    assert all(np.array_equal(a, b) for a, b in zip(_grid(old), _grid(new), strict=True))
+    told = [w for w in new.warnings if "the conductor it faces are 3 mm thick along y, 1.5 of its width" in w]
+    assert [w.split("'")[1] for w in told] == ["upper", "lower"]
+    assert not [t for t in new.notes + new.warnings if "far from any conductor" in t]
+
+
+@pytest.mark.parametrize("ground", (
+    {"shape": "box", "center": [0, -8, 0], "size": [1, 10, 200]},
+    {"shape": "box", "center": [0, -14, 0], "size": [80, 10, 200]},
+    {"shape": "cylinder", "center": [0, -8, 0], "radius": 5, "length": 200, "axis": "z"},
+    {"shape": "polygon", "vertices": [[-40, -90], [40, -90], [40, 90], [-40, 90]], "range": [-13, -3],
+     "axis": "y", "holes": [[[-20, -80], [20, -80], [20, 80], [-20, 80]]]},
+), ids=("narrower than the strip", "4.5 widths away", "a rod that lies", "a frame around it"))
+def test_a_strip_over_another_piece_of_metal_still_stands_alone(ground):
+    new = sp.build(_over(ground))
+    assert [n for n in new.notes if "stands far from any conductor" in n] and _beside(new).max() <= 1.0 + 1e-9
+    assert not [w for w in new.warnings if "the conductor it faces" in w]
+
+
+@pytest.mark.parametrize("gap, thick, alone", ((1, 0, False), (7, 0, False), (7, 4, False), (9, 0, True)))
+def test_a_strip_between_its_grounds_does_not_stand_alone(monkeypatch, gap, thick, alone):
+    """The strip of a coplanar line has no conductor above or below it, but one on either side: up to four
+    widths away it keeps its grid, and nothing calls it far from any conductor."""
+    beside = _strip_dipole()
+    beside["objects"] += [{"name": name, "shape": "box", "center": [side * (gap + 21), 0, 0],
+                           "size": [40, thick, 200], "material": "pec"}
+                          for name, side in (("left", -1), ("right", 1))]
+    walls = {**_strip_dipole(), "boundaries": {"x": "pec"},
+             "domain": {"center": [0, 0, 0], "size": [2 * gap + 2, 160, 300]}}
+    for d in (beside, walls):
+        old, new = _as_it_was(monkeypatch, d), sp.build(d)
+        told = [t for t in new.notes + new.warnings if "far from any conductor" in t]
+        same = all(np.array_equal(a, b) for a, b in zip(_grid(old), _grid(new), strict=True))
+        assert (bool(told), same) == (alone, not alone)
 
 
 def test_the_mesh_advice_wants_a_ground_under_the_whole_strip():
@@ -1059,7 +1179,7 @@ def test_a_resistive_film_is_a_sheet_with_a_surface_conductivity():
          "materials": {"nichrome": {"sheet_resistance": 50}, "board": {"permittivity": 4.4}},
          "objects": [film, {**film, "name": "other", "material": {"sheet_resistance": 100}},
                      {"shape": "box", "center": [0, 0, 0.4], "size": [9, 9, 0.8], "material": "board"}],
-         "resonances": {}}
+         "mesh": {"edge_correction": False}, "resonances": {}}
     assert sp.placing_order(sp.normalize(d)) == [2, 0, 1]
     sheets = [s.medium for s in sp.build(d).sim.structures][1:]
     assert [(m.ss.conductivity, m.tt.conductivity) for m in sheets] == [(0.02, 0.02), (0.01, 0.01)]

@@ -1021,11 +1021,11 @@ def truncation_note(error: float, decayed: bool, sure: float = float("nan"),
                     where: tuple = ()) -> str | None:
     """What to tell the user when a run ended before the structure had rung down, or None.
 
-    ``error`` is :attr:`PortData.truncation`. A run that ends at a ``shutoff`` of 1e-6 (the
+    ``error`` is :attr:`PortData.truncation`. A run that ends at a ``shutoff`` of 1e-8 (the
     default of a description, :data:`openem.spec.SHUTOFF`) has let the ringing fall to about a
-    thousandth of its amplitude. How good the S-parameters are then depends on the structure: to one or
-    two thousandths for a patch antenna, while the power that leaves a low-pass filter without loss sums to
-    1.0055, and to 1.0005 at a shutoff of 1e-8. At Tidy3D's default of 1e-5 it is several thousandths.
+    ten-thousandth of its amplitude. How good the S-parameters are then depends on the structure: to a
+    ten-thousandth for a patch antenna, while the power that leaves a low-pass filter without loss sums to
+    1.0004, and to 1.003 at a shutoff of 1e-6. At Tidy3D's default of 1e-5 they are off by .003 to .01.
     Nothing is said below :data:`TRUNCATION_NOTE`. Which setting to change depends on what ended the run.
     ``sure`` is :attr:`PortData.sure`, the frequency below which the pulse is too weak, ``lower`` the band
     below it (:func:`lower_band`), and ``lasted`` how long the run was, in seconds. ``where`` is

@@ -13,7 +13,15 @@ face crosses, with the volume shares ``v_m`` of the media and the unit normal ``
     eps = A (1 - n n^T) + H n n^T,     A = sum v_m eps_m,     1/H = sum v_m / eps_m.
 
 Flat faces (the top of a guide, the substrate at the foot of a slanted wall) cut the cell into such parts,
-which are then put together as layers: across a face the normal D and the tangential E go on unchanged.
+which are then put together as layers: across a face the normal D and the tangential E go on unchanged. With
+faces across several axes, the axis whose face shows over the largest part of the cell comes last: at the foot
+of a wall on a substrate the two sides of the wall are joined first, and then the substrate.
+
+Cells that flat faces alone cut are worked out in the same way, without couplings: a wall along the grid, and
+the foot of an upright wall, where three media meet. Where the faces do not lie on grid lines,
+:mod:`openem.mixing` is off by the first order in the cell size: its volumes move a wall back and forth by up
+to 0.1 cells, and it takes one average over all three media with one direction for both faces. The layers over
+the plain cell are not.
 
 **The update.** With ``k = eps^-1`` taken at every edge, the field is ``E = K D``. ``K_pp`` is the diagonal
 element at edge ``p``. A component of D in another direction lies on the four edges around it, and the
@@ -67,7 +75,7 @@ class Rows:
 # ---------------------------------------------------------------------------------------------
 
 def inverse_rows(lat: Lattice, layers: list, eps) -> Rows:
-    """:class:`Rows` of the component of ``lat`` in the cells that a slanted surface cuts.
+    """:class:`Rows` of the component of ``lat`` in the cells that hold more than one medium.
 
     Args:
         layers: the shapes, the later covering the earlier (:class:`openem.mixing.Layer`).
@@ -75,7 +83,7 @@ def inverse_rows(lat: Lattice, layers: list, eps) -> Rows:
             that has no part in this: a cell that holds any of it is left out.
     """
     eps = np.asarray(eps, dtype=np.float64)
-    cells = _curved(lat, layers, np.isfinite(eps))
+    cells = np.union1d(_curved(lat, layers, np.isfinite(eps)), _crossed(lat, layers))
     at = np.stack(np.unravel_index(cells, lat.shape), axis=1)
     tensor = np.tile(np.eye(3), (cells.size, 2, 2, 2, 1, 1))  # of the lower and the upper half along
     width = np.zeros((cells.size, 3, 2))                      # each axis, where a cell is held in two
@@ -124,6 +132,45 @@ def _curved(lat: Lattice, layers: list, simple: np.ndarray) -> np.ndarray:
     return np.flatnonzero(out)
 
 
+def _crossed(lat: Lattice, layers: list) -> np.ndarray:
+    """The cells, as flat indices, that flat faces of the shapes cross."""
+    out = np.zeros(lat.shape, dtype=bool)
+    for zone in lat.zones():
+        here = out[tuple(slice(i, i + n) for i, n in zip(zone.start, zone.lat.shape))]
+        for one in zone.layers(layers):
+            win = zone.lat.window(one.shape.lo, one.shape.hi)
+            if one.shape.flat_box is None or any(w.stop <= w.start for w in win):
+                continue
+            for d in range(3):
+                lo, hi = (side[win[d]] for side in zone.lat.span(d))
+                for face in (one.shape.flat_box[0][d], one.shape.flat_box[1][d]):
+                    here[win][(slice(None),) * d + (np.flatnonzero((lo < face) & (face < hi)),)] = True
+    return np.flatnonzero(out)
+
+
+def _joined(value: np.ndarray, width: list) -> np.ndarray:
+    """``(n, kx, ky, kz, 3, 3)`` tensors of the parts of ``n`` cells, ``width[d]`` ``(n, k_d)`` thick, as one
+    for each cell. The axis whose faces show over the largest part of the cell is put together last."""
+    shown = np.zeros((len(value), 3))
+    scale = np.abs(value).max(axis=(1, 2, 3, 4, 5))[:, None, None, None]
+    for d in range(3):
+        step = np.abs(np.diff(value, axis=d + 1)).max(axis=(-2, -1)) > 1e-9 * scale
+        for a in range(3):                                    # the share of the cell beside every face
+            if a != d:
+                share = width[a] / width[a].sum(axis=1, keepdims=True)
+                step = step * share.reshape([len(value)] + [-1 if b == a else 1 for b in range(3)])
+        shown[:, d] = step.sum(axis=(1, 2, 3))
+    order = np.argsort(np.round(shown, 9), axis=1, kind="stable")
+    out = np.empty((len(value), 3, 3))
+    for axes in np.unique(order, axis=0):
+        same = np.flatnonzero(np.all(order == axes, axis=1))
+        part = np.transpose(value[same], (0, *(1 + axes), 4, 5))
+        for d in axes:
+            part = _layered(part, width[d][same], d)
+        out[same] = part
+    return out
+
+
 def _layered(tensor: np.ndarray, width: np.ndarray, d: int) -> np.ndarray:
     """``(n, k, ..., 3, 3)`` tensors of layers across the axis ``d``, ``(n, k)`` thick, as one: E along
     the layers and D across them are the same in all."""
@@ -146,12 +193,14 @@ def _layered(tensor: np.ndarray, width: np.ndarray, d: int) -> np.ndarray:
 
 
 def _tensors(lat: Lattice, layers: list, at: np.ndarray, eps) -> tuple[np.ndarray, np.ndarray]:
-    """``(n, 3, 3)`` the tensors of the cells ``at`` ``(n, 3)`` of one zone, and whether a slanted surface
-    cuts them (the tensors of the others are not worked out)."""
+    """``(n, 3, 3)`` the tensors of the cells ``at`` ``(n, 3)`` of one zone, and whether they hold more than
+    one medium. A cell that more flat faces cross than are kept apart here, and no slanted surface, is left to
+    :mod:`openem.mixing`, which has any number of parallel layers right."""
     lo, hi = (np.stack(b, axis=1) for b in zip(*(
         (low[at[:, d]], high[at[:, d]]) for d, (low, high) in ((d, lat.span(d)) for d in range(3)))))
     cell, layer = _meeting(lat, layers, at)
-    faces = [_faces(layers, cell, layer, lo, hi, d) for d in range(3)]
+    faces, more = zip(*(_faces(layers, cell, layer, lo, hi, d) for d in range(3)))
+    more = np.any(more, axis=0)
     count = np.stack([np.sum(np.isfinite(f), axis=1) for f in faces], axis=1)
     first = np.searchsorted(cell, np.arange(len(at) + 1))
     out, cut = np.tile(np.eye(3), (len(at), 1, 1)), np.zeros(len(at), dtype=bool)
@@ -173,12 +222,11 @@ def _tensors(lat: Lattice, layers: list, at: np.ndarray, eps) -> tuple[np.ndarra
                                                                                                n_of)
             k = len(grid)
             part = (own[:, None] * k + np.arange(k)).reshape(-1)
-            value, some = _parts(layers, part, np.repeat(layer[entry], k), low, high, lat.axis, eps)
-            some = some.reshape(block.size, k).any(axis=1)
-            value = value.reshape(block.size, *parts, 3, 3)[some]
-            for d in range(3):
-                value = _layered(value, np.diff(line[d][some], axis=1), d)
-            out[block[some]], cut[block[some]] = value, True
+            value, slanted, mixed = _parts(layers, part, np.repeat(layer[entry], k), low, high, lat.axis, eps)
+            each = value[:, 0, 0].reshape(block.size, k)
+            several = mixed.reshape(block.size, k).any(axis=1) | (np.ptp(each, axis=1) > 1e-9 * each[:, 0])
+            out[block] = _joined(value.reshape(block.size, *parts, 3, 3), [np.diff(x, axis=1) for x in line])
+            cut[block] = slanted.reshape(block.size, k).any(axis=1) | (several & ~more[block])
     return out, cut
 
 
@@ -197,9 +245,9 @@ def _meeting(lat: Lattice, layers: list, at: np.ndarray) -> tuple[np.ndarray, np
     return cell[order], layer[order]
 
 
-def _faces(layers: list, cell, layer, lo, hi, d: int) -> np.ndarray:
+def _faces(layers: list, cell, layer, lo, hi, d: int) -> tuple[np.ndarray, np.ndarray]:
     """``(n, MAX_FACES)``: where flat faces across the axis ``d`` cross the cells, in increasing order,
-    filled up with inf."""
+    filled up with inf; and whether there are more of them."""
     none = np.full((len(layers), 2), np.nan)
     for s, one in enumerate(layers):
         if one.shape.flat_box is not None:
@@ -217,12 +265,13 @@ def _faces(layers: list, cell, layer, lo, hi, d: int) -> np.ndarray:
     out = np.full((len(lo), MAX_FACES), np.inf)
     keep = rank < MAX_FACES
     out[at[keep], rank[keep]] = where[keep]
-    return out
+    return out, np.bincount(at, minlength=len(lo)) > MAX_FACES
 
 
-def _parts(layers: list, part, layer, lo, hi, axis: int, eps) -> tuple[np.ndarray, np.ndarray]:
-    """The tensors of boxes ``[lo, hi]`` that no flat face crosses, and whether a slanted surface does.
-    ``part`` and ``layer`` are the pairs of a box and a layer that may meet."""
+def _parts(layers: list, part, layer, lo, hi, axis: int, eps) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The tensors of boxes ``[lo, hi]`` that no flat face crosses, whether a slanted surface does, and
+    whether they hold more than one medium. ``part`` and ``layer`` are the pairs of a box and a layer that
+    may meet."""
     u, v = transverse(axis)
     size = 0.5 * (hi - lo)
     vol = Volumes(axis, 0.5 * (lo + hi), size[:, axis], size[:, [u, v]], size[:, [u, v]], cell=True)
@@ -266,8 +315,9 @@ def _parts(layers: list, part, layer, lo, hi, axis: int, eps) -> tuple[np.ndarra
                     mean[p], inverse[p], square[p] = _several(vol.take(p), layers, s[e], f[e], dyads[e],
                                                               base[p], medium, eps)
     off = np.abs(square[:, [0, 0, 1], [1, 2, 2]]).max(axis=1)
-    slanted = (off > 1e-6) & (np.abs(mean * inverse - 1.0) > 1e-9)
-    return mean[:, None, None] * np.eye(3) + (1.0 / inverse - mean)[:, None, None] * square, slanted
+    mixed = np.abs(mean * inverse - 1.0) > 1e-9
+    return mean[:, None, None] * np.eye(3) + (1.0 / inverse - mean)[:, None, None] * square, (
+        mixed & (off > 1e-6)), mixed
 
 
 def _several(vol: Volumes, layers: list, stack, f, dyads, base, medium, eps):

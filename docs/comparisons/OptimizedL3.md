@@ -8,9 +8,9 @@
 | Verdict | **close** |
 | Reference output | reference rerun |
 | Cells | 14 on the reference side, 14 on ours, 1 that did not line up |
-| Numbers compared | 1 of 6 paired; the other 5 are near-zero, see below |
-| Largest relative difference | 0.01% |
-| Over 5% / over 20% | 0 / 0 |
+| Numbers compared | all 6 |
+| Largest relative difference | 8800.00% |
+| Over 5% / over 20% | 4 / 1 |
 | Figures | 5 on the reference side, 5 on ours |
 | Largest pixel difference | 51.48% |
 
@@ -20,16 +20,16 @@ Machine-readable form of everything below: [`data/OptimizedL3.json`](data/Optimi
 
 ## Numbers
 
-One row per number the two sides printed in the same place. `near-zero` marks a value at least 100 times smaller than the largest number on its own printed line; those are excluded from the counts above, because a relative difference on them is not meaningful.
+One row per number the two sides printed in the same place. `near-zero` marks a value at least 100 times smaller than the largest one of its own array (in a table: a million times smaller than the largest one of its column); those are excluded from the counts above, because a relative difference on them is not meaningful.
 
 | Cell | Printed line | Reference | OpenEM | Rel. diff | |
 |---:|---|---:|---:|---:|---|
 | 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 191774200000000 | 191793600000000 | 0.01% |  |
-| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 679540500 | 637378100 | 0.00% | near-zero |
-| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 886594 | 945337 | 0.00% | near-zero |
-| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 12321 | 12326.3 | 0.00% | near-zero |
-| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | -0.578757 | -0.61763 | 0.00% | near-zero |
-| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 1.4e-05 | 0.001246 | 0.00% | near-zero |
+| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 679540500 | 637378100 | 6.20% |  |
+| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 886594 | 945337 | 6.63% |  |
+| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 12321 | 12326.3 | 0.04% |  |
+| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | -0.578757 | -0.61763 | 6.72% |  |
+| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 1.4e-05 | 0.001246 | 8800.00% |  |
 
 ## Figures
 

@@ -1,7 +1,7 @@
 {
  "notebook": "MoS2Waveguide",
  "category": "Example Library",
- "verdict": "agree",
+ "verdict": "close",
  "reference_source": "reference rerun",
  "cells": {
   "reference": 14,
@@ -17,39 +17,39 @@
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 6,
   "n_figures_openem": 6,
-  "max_pixel_diff": 0.012218935483247298
+  "max_pixel_diff": 0.06234750497844286
  },
  "numbers": [],
  "figures": [
   {
    "cell": 1,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.04935832489023979
   },
   {
    "cell": 7,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.043644039175954066
   },
   {
    "cell": 9,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.019734563874594317
   },
   {
    "cell": 10,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.034202688937100025
   },
   {
    "cell": 11,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.05962461807071148
   },
   {
    "cell": 13,
    "index": 0,
-   "pixel_diff": 0.012218935483247298
+   "pixel_diff": 0.06234750497844286
   }
  ]
 }

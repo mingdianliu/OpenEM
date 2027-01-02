@@ -6,18 +6,18 @@
  "cells": {
   "reference": 18,
   "openem": 18,
-  "mismatched": 0
+  "mismatched": 3
  },
  "summary": {
   "n_numbers_total": 25,
   "n_numbers_compared": 25,
-  "max_rel_diff": 0.001201923076923078,
+  "max_rel_diff": 0.006896551724137937,
   "n_over_5pct": 0,
   "n_over_20pct": 0,
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 5,
   "n_figures_openem": 5,
-  "max_pixel_diff": 0.17735721069054403
+  "max_pixel_diff": 0.14377289377289376
  },
  "numbers": [
   {
@@ -48,8 +48,8 @@
    "cell": 11,
    "label": "A best objective of 0.859 found after 2 evaluation(s).",
    "reference": 0.859,
-   "openem": 0.859,
-   "rel_diff": 0.0,
+   "openem": 0.86,
+   "rel_diff": 0.0011641443538998846,
    "near_zero": false
   },
   {
@@ -64,8 +64,8 @@
    "cell": 11,
    "label": "A best objective of 0.863 found after 6 evaluation(s).",
    "reference": 0.863,
-   "openem": 0.863,
-   "rel_diff": 0.0,
+   "openem": 0.867,
+   "rel_diff": 0.0046349942062572464,
    "near_zero": false
   },
   {
@@ -80,8 +80,8 @@
    "cell": 11,
    "label": "A best objective of 0.870 found after 7 evaluation(s).",
    "reference": 0.87,
-   "openem": 0.87,
-   "rel_diff": 0.0,
+   "openem": 0.876,
+   "rel_diff": 0.006896551724137937,
    "near_zero": false
   },
   {
@@ -96,8 +96,8 @@
    "cell": 11,
    "label": "A best objective of 0.871 found after 8 evaluation(s).",
    "reference": 0.871,
-   "openem": 0.871,
-   "rel_diff": 0.0,
+   "openem": 0.877,
+   "rel_diff": 0.006888633754305402,
    "near_zero": false
   },
   {
@@ -112,8 +112,8 @@
    "cell": 11,
    "label": "A best objective of 0.882 found after 9 evaluation(s).",
    "reference": 0.882,
-   "openem": 0.882,
-   "rel_diff": 0.0,
+   "openem": 0.888,
+   "rel_diff": 0.00680272108843538,
    "near_zero": false
   },
   {
@@ -128,8 +128,8 @@
    "cell": 11,
    "label": "A best objective of 0.899 found after 10 evaluation(s).",
    "reference": 0.899,
-   "openem": 0.899,
-   "rel_diff": 0.0,
+   "openem": 0.903,
+   "rel_diff": 0.004449388209121249,
    "near_zero": false
   },
   {
@@ -144,7 +144,7 @@
    "cell": 11,
    "label": "A best objective of 0.916 found after 11 evaluation(s).",
    "reference": 0.916,
-   "openem": 0.915,
+   "openem": 0.917,
    "rel_diff": 0.00109170305676856,
    "near_zero": false
   },
@@ -160,8 +160,8 @@
    "cell": 11,
    "label": "A best objective of 0.918 found after 13 evaluation(s).",
    "reference": 0.918,
-   "openem": 0.917,
-   "rel_diff": 0.0010893246187363844,
+   "openem": 0.92,
+   "rel_diff": 0.002178649237472769,
    "near_zero": false
   },
   {
@@ -176,7 +176,7 @@
    "cell": 11,
    "label": "A best objective of 0.922 found after 18 evaluation(s).",
    "reference": 0.922,
-   "openem": 0.921,
+   "openem": 0.923,
    "rel_diff": 0.0010845986984815627,
    "near_zero": false
   },
@@ -192,8 +192,8 @@
    "cell": 11,
    "label": "A best objective of 0.924 found after 24 evaluation(s).",
    "reference": 0.924,
-   "openem": 0.924,
-   "rel_diff": 0.0,
+   "openem": 0.925,
+   "rel_diff": 0.0010822510822510831,
    "near_zero": false
   },
   {
@@ -208,8 +208,8 @@
    "cell": 11,
    "label": "A best objective of 0.927 found after 26 evaluation(s).",
    "reference": 0.927,
-   "openem": 0.927,
-   "rel_diff": 0.0,
+   "openem": 0.93,
+   "rel_diff": 0.0032362459546925594,
    "near_zero": false
   },
   {
@@ -225,27 +225,27 @@
   {
    "cell": 5,
    "index": 0,
-   "pixel_diff": 0.17735721069054403
+   "pixel_diff": 0.14377289377289376
   },
   {
    "cell": 12,
    "index": 0,
-   "pixel_diff": 0.03817836934156379
+   "pixel_diff": 0.013687950102880658
   },
   {
    "cell": 14,
    "index": 0,
-   "pixel_diff": 0.04036386062288005
+   "pixel_diff": 0.0005755987254599651
   },
   {
    "cell": 15,
    "index": 0,
-   "pixel_diff": 0.04011001419538005
+   "pixel_diff": 0.010711059491547296
   },
   {
    "cell": 16,
    "index": 0,
-   "pixel_diff": 0.059930667413684434
+   "pixel_diff": 0.0009454443588486588
   }
  ]
 }

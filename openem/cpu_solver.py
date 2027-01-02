@@ -63,7 +63,6 @@ import numpy as np
 
 from openem import apodization as apod_mod
 from openem import cpml, knobs, oneway, plane_time, tfsf1d, tfsf_column, tfsf_oblique
-from openem import flux as flux_mod
 from openem import shutoff as shutoff_mod
 from openem.flux import cells_beside
 from openem.fronts import Front
@@ -1049,7 +1048,9 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
         sc, None if nonlinear is None else nonlinear.carriers[0])
     wide = np.complex128 if cplx else np.float64
 
-    pol = policy or shutoff_mod.default_policy(sc.shutoff, interval=SHUTOFF_INTERVAL)
+    pol = policy or shutoff_mod.default_policy(sc.shutoff, interval=SHUTOFF_INTERVAL,
+                                               begin=shutoff_mod.begin_of_records(sc))
+    settles = bool(planes) and not cplx and shutoff_mod.only_fluxes(sc)
     source_end = shutoff_mod.source_end_step(sc)
     guard = _time_mon_guard(sc)
     vols = [np.asarray(v, dtype=np.float64).astype(F32) for v in sc.grid.yee_dual_volumes()]
@@ -1259,13 +1260,11 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
     def check(step: int) -> bool:
         """The three early-termination criteria on the state after ``step`` steps."""
         m_e2, m_u, m_h = energies()
-        if planes and not cplx:            # as solver._run_bloch: complex runs go without it
-            fl = np.concatenate([
-                flux_mod.plane_flux(m.dft.phasors().reshape(4, -1, *m.shape), sc.grid, axis=m.axis)
-                for m in planes])
-        else:
-            fl = np.zeros(0)
-        stop = pol.check(step, m_e2, m_u, fl, m_h) and step > source_end and step >= guard
+        fl, largest = [], 0.0
+        if settles:                        # as solver._run_bloch: complex runs go without it
+            fl, largest = shutoff_mod.fluxes(
+                sc, {m.name: m.dft.phasors().reshape(4, -1, *m.shape) for m in planes})
+        stop = pol.check(step, m_e2, m_u, fl, m_h, largest) and step > source_end and step >= guard
         stop = pol.ran_away(m_u, source_end) or stop
         trace.append((step, pol.field_decay.ratio if pol.field_decay else float("nan")))
         if verbose and len(trace) % 25 == 0:

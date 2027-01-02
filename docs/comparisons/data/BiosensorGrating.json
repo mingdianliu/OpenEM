@@ -1,7 +1,7 @@
 {
  "notebook": "BiosensorGrating",
  "category": "Example Library",
- "verdict": "agree",
+ "verdict": "close",
  "reference_source": "reference rerun",
  "cells": {
   "reference": 8,
@@ -17,24 +17,24 @@
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 3,
   "n_figures_openem": 3,
-  "max_pixel_diff": 0.0068625991536056825
+  "max_pixel_diff": 0.08588455890970005
  },
  "numbers": [],
  "figures": [
   {
    "cell": 4,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.05448414291449217
   },
   {
    "cell": 6,
    "index": 0,
-   "pixel_diff": 0.0068625991536056825
+   "pixel_diff": 0.07901665142589796
   },
   {
    "cell": 7,
    "index": 0,
-   "pixel_diff": 0.00504270617188631
+   "pixel_diff": 0.08588455890970005
   }
  ]
 }

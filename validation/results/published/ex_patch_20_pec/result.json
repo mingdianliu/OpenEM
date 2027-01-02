@@ -8,46 +8,46 @@
  },
  "cells": 1072500,
  "time_steps": 179312,
- "seconds": 10.63,
+ "seconds": 14.41,
  "warnings": [],
- "resonance_hz": 35198634457.794075,
- "s11_db": -35.43380754130897,
+ "resonance_hz": 35198508380.39008,
+ "s11_db": -34.986016520554024,
  "band_below_10db_hz": [
   34900000000.0,
   35500000000.0
  ],
  "far_field_hz": 35300000000.0,
- "s11_at_far_field_db": -19.322672221146544,
+ "s11_at_far_field_db": -19.25815952584124,
  "impedance_ohm": [
-  67.28278284788195,
-  -7.1367236365374485
+  67.40402493640293,
+  -7.155951710886598
  ],
- "directivity_dbi": 7.103591113574714,
- "radiation_efficiency": 0.9655916893397083,
- "gain_dbi": 6.951526305745213,
- "realized_gain_dbi": 6.900467869474429,
- "beamwidth_xz_deg": 84.58080149895483,
- "beamwidth_yz_deg": 86.23498104070487,
+ "directivity_dbi": 7.103165516806627,
+ "radiation_efficiency": 0.9667752223564651,
+ "gain_dbi": 6.956420629531437,
+ "realized_gain_dbi": 6.904593502130043,
+ "beamwidth_xz_deg": 84.58423910103798,
+ "beamwidth_yz_deg": 86.24610229740989,
  "far_field": [
   {
    "frequency_hz": 35300000000.0,
-   "directivity_dbi": 7.103591113574714,
+   "directivity_dbi": 7.103165516806627,
    "peak_theta_deg": 6.0,
    "peak_phi_deg": 267.0,
-   "radiated_power_w": 0.0021301474255013423,
-   "front_to_back_db": 17.33338676896815,
+   "radiated_power_w": 0.002132380903404334,
+   "front_to_back_db": 17.332053973762008,
    "beamwidth_deg": {
-    "xz": 84.58080149895483,
-    "yz": 86.23498104070487,
-    "xy": 328.0335675301003
+    "xz": 84.58423910103798,
+    "yz": 86.24610229740989,
+    "xy": 328.0235701480059
    },
-   "radiation_efficiency": 0.9655916893397083,
-   "gain_dbi": 6.951526305745213,
-   "total_efficiency": 0.9543060466246014,
-   "realized_gain_dbi": 6.900467869474429
+   "radiation_efficiency": 0.9667752223564651,
+   "gain_dbi": 6.956420629531437,
+   "total_efficiency": 0.9553066447251417,
+   "realized_gain_dbi": 6.904593502130043
   }
  ],
- "gain_up": 4.879676706556087,
+ "gain_up": 4.885209676593212,
  "published": {
   "far_field_hz": 35300000000.0,
   "rf_solver": {

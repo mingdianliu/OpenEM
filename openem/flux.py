@@ -378,7 +378,7 @@ def flux_quadrature() -> str:
     return "colocated" if knobs.env("FLUX_COLOCATED") == "1" else "yee"   # default on (2026-09-06)
 
 
-def monitor_flux(data: np.ndarray, grid: Grid, mon) -> np.ndarray:
+def monitor_flux(data: np.ndarray, grid: Grid, mon, quiet: bool = False) -> np.ndarray:
     """Flux over the transverse range and normal axis that
     :class:`~openem.model.FluxMonitor` declares for itself.
 
@@ -389,6 +389,8 @@ def monitor_flux(data: np.ndarray, grid: Grid, mon) -> np.ndarray:
     **Use this, not** :func:`plane_flux`, **when comparing against the reference outputs**: the
     latter integrates the whole plane by default, so a monitor that does not span the full
     transverse extent would also count the power of a neighbouring waveguide.
+
+    ``quiet`` leaves out the note on a plane that falls back to ``yee``.
     """
     # ``plane_flux`` computes ``Re(E_t1 H_t2*) - Re(E_t2 H_t1*)`` with (t1,t2) in **ascending**
     # order.
@@ -410,8 +412,9 @@ def monitor_flux(data: np.ndarray, grid: Grid, mon) -> np.ndarray:
             # face against the wall, a periodic or symmetry axis): fall back to the in-place Yee
             # convention. Such faces are a small minority and are usually auxiliary faces outside
             # R/T anyway (the box faces of BullseyeCavityPSO, 2026-09-07).
-            print(f"[openem] monitor {mon.name} cannot use the colocated convention "
-                  f"({str(_e)[:70]}...), falling back to the in-place Yee integration")
+            if not quiet:
+                print(f"[openem] monitor {mon.name} cannot use the colocated convention "
+                      f"({str(_e)[:70]}...), falling back to the in-place Yee integration")
     sign = -1.0 if mon.axis == 1 else 1.0
     return sign * _in_place(data, *monitor_areas(grid, mon))
 

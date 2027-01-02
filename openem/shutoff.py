@@ -6,8 +6,9 @@
                              stopping step
 - :class:`EnergyDecay`       total energy including H; its envelope does not oscillate at 2ω,
                              and the decay constant tau is fitted from it
-- :class:`PhasorConvergence` extrapolates "how much is still going to change" from tau and
-                             stops once that is below the target tolerance
+- :class:`PhasorConvergence` extrapolates "how much is still going to change" in every flux from
+                             tau and stops once that is below the target tolerance; only where
+                             fluxes are all that the run is for (:func:`only_fluxes`)
 
 In a scene with inductors or capacitors as lumped elements the first two also count what the poles
 of the media hold (:func:`pole_weights`), and the first one weights ``|E|^2`` with the permittivity:
@@ -19,6 +20,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+
+from openem.flux import monitor_flux
 
 
 @dataclass
@@ -125,6 +128,10 @@ class PhasorConvergence:
     the peak. What moves has as much magnetic as electric energy; the field of the charges that a
     source leaves behind stays for ever, and has one of the two only.
 
+    Every flux is measured against its own largest value over the frequencies, so that a weak one is
+    as settled as a strong one. One that is nothing but rounding would never be: below ``floor`` of the
+    largest flux through a plane it does not count.
+
     Attributes:
         tol: threshold on the remaining relative change; defaults to our target tolerance 1e-3.
         patience: how many times in a row it has to hold, to stop a false trigger at an
@@ -134,10 +141,11 @@ class PhasorConvergence:
 
     tol: float = 1e-3
     patience: int = 3
+    floor: float = 1e-6
     #: Length of the check window (steps); the extrapolation uses it to turn "change per window"
     #: into "total remaining change"
     window_steps: int = 400
-    _prev: np.ndarray | None = None
+    _prev: list | None = None
     streak: int = 0
     #: The extrapolated **remaining** relative change; this is what the test looks at
     rel: float = float("inf")
@@ -145,19 +153,20 @@ class PhasorConvergence:
     per_window: float = float("inf")
     history: list[tuple[int, float]] = field(default_factory=list)
 
-    def update(self, step: int, flux: np.ndarray, decay_tau: float | None = None,
-               left: float = 0.0) -> bool:
-        """``decay_tau`` comes from :class:`EnergyDecay.tau`; given one, the test extrapolates,
-        otherwise it falls back to the per-window change. ``left`` is the energy that still moves over
-        the peak of the energy."""
-        cur = np.asarray(flux, dtype=np.float64)
+    def update(self, step: int, flux, decay_tau: float | None = None,
+               left: float = 0.0, largest: float = 0.0) -> bool:
+        """``flux`` is a list of fluxes, each an array over its frequencies, or a single one. ``decay_tau``
+        comes from :class:`EnergyDecay.tau`; given one, the test extrapolates, otherwise it falls back to
+        the per-window change. ``left`` is the energy that still moves over the peak of the energy, and
+        ``largest`` the largest flux through a plane, where that is not one of ``flux``."""
+        cur = [np.asarray(v, dtype=np.float64) for v in (flux if isinstance(flux, list) else [flux])]
         if self._prev is None:
             self._prev = cur
             return False
-        scale = float(np.max(np.abs(cur)))
-        per_window = (
-            float(np.max(np.abs(cur - self._prev)) / scale) if scale > 0 else float("inf")
-        )
+        sizes = [float(np.max(np.abs(v))) for v in cur]
+        least = self.floor * max(largest, *sizes)
+        per_window = max(float(np.max(np.abs(a - b))) / max(size, least) for a, b, size in
+                         zip(cur, self._prev, sizes)) if least > 0 else float("inf")
         self._prev = cur
         self.per_window = per_window
         # Extrapolation: remaining contribution ~ change per window * (tau / window length).
@@ -180,6 +189,9 @@ GROWTH = 1e3
 #: the shutoff asks for.
 SWING = 3.0
 
+#: What is left of the energy when the fields, which have single precision, hold nothing but rounding.
+ROUNDING = 1e-13
+
 
 @dataclass
 class Policy:
@@ -194,9 +206,14 @@ class Policy:
     energy_decay: EnergyDecay | None = None
     phasor: PhasorConvergence | None = None
     interval: int = 400
+    #: The step at which the last monitor begins to record. What it gets is what has not decayed by then: the
+    #: run goes on that far, and the decay counts from there.
+    begin: int = 0
     reason: str = ""
     #: The energy that still moves over the peak of the energy, at every check
     moving: list[float] = field(default_factory=list)
+    #: The energy over its peak when the last monitor began to record
+    start: float = 1.0
     #: The largest energy while the sources were on, once they are off
     fed: float | None = None
 
@@ -208,17 +225,24 @@ class Policy:
             self.energy_decay.look(step, energy)
 
     def check(
-        self, step: int, e2_weighted: float, energy: float, flux: np.ndarray, magnetic: float | None = None
+        self, step: int, e2_weighted: float, energy: float, flux, magnetic: float | None = None,
+        largest: float = 0.0
     ) -> bool:
         """Return whether the run should stop. ``reason`` records which test fired.
 
         ``magnetic`` is the part of ``energy`` in the magnetic field. Without it all the energy counts
         as moving.
 
-        With an empty ``flux`` array the phasor test is skipped: a scene that only has
-        FieldMonitors (the PointDipole group, for instance) has no flux to watch and relies on
-        the field and energy tests.
+        ``flux`` and ``largest`` are those of :meth:`PhasorConvergence.update`. Without any the test is
+        skipped: a scene that has other monitors relies on the field and energy tests.
         """
+        if 0 < self.begin <= step:
+            self.begin = 0
+            if self.energy_decay is not None and self.energy_decay.peak > 0:
+                self.start = max(energy / max(energy, self.energy_decay.peak), ROUNDING)
+            for test in (self.field_decay, self.energy_decay):
+                if test is not None and test.threshold > 0:
+                    test.threshold = max(test.threshold * self.start, ROUNDING)
         fired = []
         gone = self.field_decay is not None and self.field_decay.update(step, e2_weighted)
         if self.energy_decay is not None and self.energy_decay.update(step, energy):
@@ -231,13 +255,13 @@ class Policy:
             if magnetic is not None and self.energy_decay.peak > 0:
                 left = 2.0 * min(magnetic, energy - magnetic) / self.energy_decay.peak
             self.moving.append(left)
-        if (self.phasor is not None and np.size(flux) > 0
-                and self.phasor.update(step, flux, decay_tau=tau, left=left)):
+        if (self.phasor is not None and len(flux) > 0
+                and self.phasor.update(step, flux, decay_tau=tau, left=left / self.start, largest=largest)):
             fired.append(
                 f"phasor_converged(remaining≈{self.phasor.rel:.2e}<{self.phasor.tol:g}"
                 f" x{self.phasor.patience})"
             )
-        if fired:
+        if fired and not self.begin:
             self.reason = " + ".join(fired)
             return True
         return False
@@ -294,19 +318,53 @@ class Policy:
         return "; ".join(parts)
 
 
-def default_policy(tidy3d_shutoff: float, interval: int = 400) -> Policy:
+def default_policy(tidy3d_shutoff: float, interval: int = 400, begin: int = 0) -> Policy:
     """Production default: all three on, the thresholds taken from Tidy3D's shutoff and the
-    phasor tolerance set to 1e-3.
+    phasor tolerance set to 1e-3. Who asks for a shutoff below that of a simulation that names none wants
+    more than that, and the tolerance goes down with the field that is left, the root of the energy.
 
     A shutoff of 0 asks for the whole run time, as it does in Tidy3D. The first two tests can
     then never fire (they still record the decay), and the third is left out."""
     return Policy(
         field_decay=FieldDecay(threshold=tidy3d_shutoff),
         energy_decay=EnergyDecay(threshold=tidy3d_shutoff),
-        phasor=(PhasorConvergence(tol=1e-3, patience=3, window_steps=interval)
-                if tidy3d_shutoff > 0 else None),
-        interval=interval,
+        phasor=(PhasorConvergence(tol=1e-3 * min(1.0, (tidy3d_shutoff / LEFT) ** 0.5), patience=3,
+                                  window_steps=interval) if tidy3d_shutoff > 0 else None),
+        interval=interval, begin=begin,
     )
+
+
+def only_fluxes(sc) -> bool:
+    """Whether fluxes at frequencies are all that a run records. How far anything else has settled they
+    do not tell: a field, the amplitude of a mode or a signal in time then goes by the decay alone."""
+    return bool(sc.flux_monitors) and not any((
+        sc.field_monitors, sc.field_time_monitors, sc.flux_time_monitors, sc.mode_time_monitors,
+        sc.carrier_time_monitors))
+
+
+def begin_of_records(sc) -> int:
+    """The step at which the last monitor at frequencies begins to record, 0 where none waits."""
+    starts = [m.apodization[0] for m in (*sc.flux_monitors, *sc.field_monitors) if m.apodization is not None]
+    return max([int(np.ceil(t / sc.dt)) for t in starts if t is not None] + [0])
+
+
+def fluxes(sc, planes: dict) -> tuple[list[np.ndarray], float]:
+    """What the flux monitors give, each ``(nf,)``, and the largest flux through a plane. ``planes`` holds the
+    phasors of the fields on every :class:`openem.model.FluxMonitor` by its name.
+
+    The sides of a box count as the one number that they are for the user, which is often the small
+    difference of large ones. Each frequency is divided by the power of the source there; a factor that is
+    the same for all of them does not matter here."""
+    of_box = {face: box.name for box in sc.box_flux_monitors for face in box.face_names}
+    out: dict = {}
+    largest = 0.0
+    for m in sc.flux_monitors:
+        through = np.asarray(monitor_flux(planes[m.name], sc.grid, m, quiet=True), dtype=np.float64)
+        value = m.normal_dir * through / np.maximum(np.abs(m.source_spectrum) ** 2, 1e-300)
+        largest = max(largest, float(np.max(np.abs(value))))
+        name = of_box.get(m.name, m.name)
+        out[name] = out.get(name, 0.0) + value
+    return list(out.values()), largest
 
 
 def pole_weights(am1: np.ndarray, b: np.ndarray, volume: np.ndarray, steps: int) -> np.ndarray:

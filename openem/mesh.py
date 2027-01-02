@@ -389,6 +389,8 @@ class Region:
             The two faces of the region along ``axis`` are the edges of the sheets, and each is
             held by a cell ``cell`` long that begins ``inset`` inside its sheet, in place of
             what the one-third rule would make of the cells around.
+        yields: Its free edges give way to those of other regions. Where two are too close for the
+            one-third rule, only this one goes without it.
         hides: What this region does to the ones before it in the list, along every axis on which
             it has a finite ``step`` and as far as it reaches there: ``""`` nothing, the smaller
             step counts; ``"covered"`` its step takes the place of that of the regions it covers
@@ -405,6 +407,7 @@ class Region:
     conductor: bool = False
     edge: object = False
     edge_cell: tuple | None = None
+    yields: bool = False
     hides: str = ""
     name: str = ""
 
@@ -428,7 +431,7 @@ def _step_at(pos: float, intervals: list, max_step: float) -> float:
 
 def _edge_lines(edges: list, intervals: list, lines: list, lo: float, hi: float, max_step: float,
                 min_step: float, held: list = (),
-                crowded: list | None = None) -> tuple[list, list, list]:
+                crowded: list | None = None, yields: set = frozenset()) -> tuple[list, list, list]:
     """Apply the one-third rule to the free edges of thin conductors on one axis.
 
     For an edge at ``e`` with the conductor on one side and a local step ``d`` (the largest cell
@@ -459,6 +462,8 @@ def _edge_lines(edges: list, intervals: list, lines: list, lo: float, hi: float,
             ``(position, side, step, given)`` of the edge followed by the same four of the other
             one: the step is the length of the cell the edge was to get, and ``given`` says
             whether that cell came with ``held``.
+        yields: Those of the ``edges`` that give way to the others: of two that are too close only this
+            one keeps its line, and nothing is said of it (:attr:`Region.yields`).
 
     Returns:
         ``(fixed, intervals, cells)``: the positions that carry a grid line, the intervals with
@@ -466,8 +471,9 @@ def _edge_lines(edges: list, intervals: list, lines: list, lo: float, hi: float,
         the edge cells that were made, as ``(lo, hi)`` pairs.
     """
     tol = max(min_step, 1e-9 * (hi - lo))
-    cand, asked = [], []
+    cand, asked, weak = [], [], []
     for e, side in sorted(set(edges)):
+        weak.append((e, side) in yields)
         given = [(cell, inset) for pos, cell, inset in held if abs(pos - e) <= tol]
         if given:
             d, inset = min(given)
@@ -501,15 +507,19 @@ def _edge_lines(edges: list, intervals: list, lines: list, lo: float, hi: float,
             bad = a < lo - tol or b > hi + tol or any(crowds(a, b, p) for p in firm)
             for m in lost:
                 if not bad and crowds(a, b, cand[m][0]):
-                    bad, other[n] = True, m
+                    bad = True
+                    if weak[m] == weak[n]:
+                        other[n] = m
             for m, (_, a2, b2) in enumerate(cand):
                 if bad:
                     break
                 if m == n or not good[m] or (abs(a2 - a) <= tol and abs(b2 - b) <= tol):
                     continue
+                if weak[m] and not weak[n]:
+                    continue                                 # that one goes, if the two are too close
                 bad = (a2 < b - tol and b2 > a + tol) or crowds(a, b, a2) or crowds(a, b, b2) \
                     or crowds(a2, b2, a) or crowds(a2, b2, b)
-                if bad:
+                if bad and weak[m] == weak[n]:
                     other[n] = m
             if bad:
                 drop.append(n)
@@ -562,7 +572,7 @@ def _axis_spec(d: int, lo: float, hi: float, regions: list, max_step: float, gra
     symmetric about that position: what lies below is folded onto it. ``crowded`` receives the
     edges that keep their line because of another edge (see :func:`_edge_lines`), each with the
     names of the regions that end there."""
-    intervals, lines, edges, held, owners = [], [], [], [], {}
+    intervals, lines, edges, held, owners, strong = [], [], [], [], {}, set()
     for number, r in enumerate(regions):
         if r.edge_cell is not None and r.edge_cell[0] == d:
             for pos in (r.lo[d], r.hi[d]):
@@ -588,6 +598,7 @@ def _axis_spec(d: int, lo: float, hi: float, regions: list, max_step: float, gra
                 if edge[k] and b > a and not cut:
                     edges.append((pos, side))
                     owners.setdefault((pos, side), []).append(r.name)
+                    strong |= set() if r.yields else {(pos, side)}
                 else:
                     lines.append((pos, firm))
             if b > a:
@@ -596,7 +607,7 @@ def _axis_spec(d: int, lo: float, hi: float, regions: list, max_step: float, gra
                 intervals += [(p, q, step) for step in asked for p, q in _visible(a, b, hidden)]
     found = None if crowded is None else []
     fixed, intervals, cells = _edge_lines(edges, intervals, lines, lo, hi, max_step, min_step,
-                                          held, found)
+                                          held, found, set(edges) - strong)
     for e, side, step, given, e2, side2, step2, given2 in found or []:
         crowded.append({"at": (e, e2), "sides": (side, side2), "steps": (step, step2),
                         "held": (given, given2),

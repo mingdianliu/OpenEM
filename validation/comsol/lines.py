@@ -61,19 +61,22 @@ def cpw_numeric_tem_port(fine: float = 1.0) -> dict:
 def microstrip_line_tem_via(fine: float = 1.0) -> dict:
     """"Modeling of Microstrip Lines with Vias": two lines beside each other on a thin board in a metal box.
     Each ends in a pad; a via grounds the pad of the second line, and the port "2" stands in the place of the
-    via of the first one."""
+    via of the first one. What is reflected is small, and the inductance of that port and the capacitance of
+    its pad make most of it: they take cells in the pads that are fine along the lines as well."""
     h, w, y = THIN, 1.13, 0.8
     first = [box("line1", (0, 7.5), (y - w / 2, y + w / 2), (h, h)), sheet("pad1", circle(0.8, (7.5, y)), h)]
     second = [box("line2", (2.5, 10), (-y - w / 2, -y + w / 2), (h, h)),
               sheet("pad2", circle(0.8, (2.5, -y)), h),
               rod("via", (2.5, 2.5), (-y, -y), (0, h), 0.4, "z")]
-    return _open(
+    out = _open(
         "microstrip_line_tem_via", [box("substrate", (0, 10), (-4, 4), (0, h), "board"), *first, *second],
         [wave("1", (0, 0, 2.54), (0, 8, 5.08), "+"), port("2", (7.5, y, h / 2), (0.56, 0.56, h)),
          wave("3", (10, 0, 2.54), (0, 8, 5.08), "-")],
         1, 5, 41, [(0, 10), (-4, 4), (0, 10 * h)], ("pml", "pec", "pec"), fine=fine, drive="1",
         run={"time": 3e-8},
         min_cells={"substrate": (0, 60, 6), "line1": (0, 10, 0), "line2": (0, 10, 0), "via": (8, 8, 0)})
+    out["mesh"]["max_step"] = {pad: [0.1 / fine, 0.1 / fine, h] for pad in ("pad1", "pad2")}
+    return out
 
 
 def polarized_circular_ports(out, fine: float = 1.0) -> dict:

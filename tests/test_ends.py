@@ -198,3 +198,18 @@ def test_a_description_names_what_ends_there():
                for w in said)
     d["domain"] = {"center": [room / 2, 0, 7], "size": [80 + room, 46, 14]}
     assert not spec.build(d).warnings
+
+
+@pytest.mark.parametrize("end, strips", [(9, 2), (8, 2), (7.9, 2), (5.25, 4)])
+def test_a_film_that_runs_on_through_a_layer_has_no_edge_there(end, strips):
+    """It is as strong in the layer as elsewhere, and what is said of its edges in the log has its name."""
+    film = em.Medium2D(ss=em.Medium(conductivity=0.01), tt=em.Medium(conductivity=0.01))
+    sim = simulation(body("film", (-end, -3.25, 0), (end, 3.25, 0), film),
+                     body("above", (-2, -2, 3), (2, 2, 5)))
+    found = spec._edges_of_films(sim)
+    assert [s.name for s in found.structures] == ["film"] * (1 + strips) + ["above"]
+    assert ends.say(found) == ends.say(sim) and ends.say(sim).count("film:") == (2 if end >= 8 else 0)
+    sigma = np.asarray(scene(found).sigma_ey)                # of the current along the edge in question
+    y, z = (int(np.argmin(abs(np.asarray(sim.grid.boundaries.to_dict[a])))) for a in "yz")
+    row = sigma[1:-2, y, z]
+    assert row[12] > 0 and row[[0, -1]] == pytest.approx(row[12] * (end >= 8), rel=1e-6)

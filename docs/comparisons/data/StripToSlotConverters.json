@@ -17,69 +17,69 @@
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 12,
   "n_figures_openem": 12,
-  "max_pixel_diff": 0.00507145624871789
+  "max_pixel_diff": 0.09285239045718087
  },
  "numbers": [],
  "figures": [
   {
    "cell": 4,
    "index": 0,
-   "pixel_diff": 0.001301989150090416
+   "pixel_diff": 0.037517672201216504
   },
   {
    "cell": 5,
    "index": 0,
-   "pixel_diff": 0.0036643946770529047
+   "pixel_diff": 0.03422265498214865
   },
   {
    "cell": 7,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.08348111658456486
   },
   {
    "cell": 9,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.05218927822701407
   },
   {
    "cell": 11,
    "index": 0,
-   "pixel_diff": 0.004193923369726255
+   "pixel_diff": 0.03478980998184153
   },
   {
    "cell": 12,
    "index": 0,
-   "pixel_diff": 0.0007120253164556962
+   "pixel_diff": 0.032659216772151896
   },
   {
    "cell": 14,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.05664126984126984
   },
   {
    "cell": 16,
    "index": 0,
-   "pixel_diff": 0.0037798494138384276
+   "pixel_diff": 0.03438713255684969
   },
   {
    "cell": 17,
    "index": 0,
-   "pixel_diff": 0.000636207805907173
+   "pixel_diff": 0.03960970464135021
   },
   {
    "cell": 19,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.09285239045718087
   },
   {
    "cell": 21,
    "index": 0,
-   "pixel_diff": 0.00507145624871789
+   "pixel_diff": 0.0346112643311376
   },
   {
    "cell": 22,
    "index": 0,
-   "pixel_diff": 0.0002966772151898734
+   "pixel_diff": 0.0341376582278481
   }
  ]
 }

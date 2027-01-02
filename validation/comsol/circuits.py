@@ -197,7 +197,10 @@ def cylindrical_cavity_filter_evanescent(fine: float = 1.0, conformal: bool = Tr
 
 def notch_filter_srr(fine: float = 1.0) -> dict:
     """"Notch Filter Using a Split Ring Resonator": a square ring with a slit, 0.1 mm beside a
-    microstrip line. The board goes on under the absorber where the page bounds it."""
+    microstrip line. The board goes on under the absorber where the page bounds it.
+
+    The lowest transmission lies at 2.423, 2.412, 2.395 and 2.361 GHz with ``fine`` 2, 1.4, 1 and 0.7, and at
+    2.40 GHz on the page: it settles about 1 % above the page."""
     h, line = BOARD, (16.4, 19.6)
     ring = [(0.5, 16.3), (13, 16.3), (16, 13.3), (16, -12.7), (13, -15.7), (-13, -15.7), (-16, -12.7),
             (-16, 13.3), (-13, 16.3), (-0.5, 16.3), (-0.5, 13.3), (-13, 13.3), (-13, -12.7), (13, -12.7),

@@ -75,10 +75,6 @@ def test_every_reference_builds_on_a_mesh_that_needs_no_advice():
     for task in tk.TASKS:
         built = sp.build(task["reference"]())
         advice = [w for w in built.warnings if w.startswith("mesh:")]
-        if task["id"] in ("dipole", "monopole"):
-            # the stored runs were judged by this grid, whose cells are 3.5 times as thick as the strip is wide
-            assert len(advice) == 1 and "stands far from any conductor" in advice[0]
-            continue
         assert not advice, task["id"]
 
 

@@ -288,10 +288,26 @@ SAMPLES = 512
 #: dimension the golden ratio, the root of ``g^2 = g + 1``, does the same.
 GOLDEN_3D = 1.2207440846057596
 
+#: The lattice of 32 points ``(k + 1/2) LATTICE / 32`` in the unit cube (modulo 1): along each axis they are
+#: spread evenly. Of all such lattices with a 1 in front it gives the shares on one side of a plane, a
+#: cylinder and a ball with the least error, .6 % of the volume, once it is turned and mirrored as in
+#: `sample_points`.
+LATTICE = (1, 19, 25)
+
 
 def sample_points(vol: Volumes, n: int = SAMPLES) -> tuple[np.ndarray, np.ndarray]:
-    """Sample points that integrate over each averaging volume: ``n`` points of a low-discrepancy
-    sequence, spread evenly over the volume.
+    """Sample points that integrate over each averaging volume: ``n`` points, a multiple of
+    :data:`SAMPLES`, spread evenly over the volume.
+
+    They are points in one sixteenth of it and their images in the others, mirrored along each axis
+    and with the two transverse axes exchanged. So two cells that are images of each other get the same
+    share of a shape that is its own image, and a symmetric device on a symmetric grid stays exactly
+    symmetric: it does not excite a mode that its symmetry forbids, or split a pair that it holds together.
+
+    The price: the eight images across the axis lie at the same place along it, as they must, so ``n`` points
+    have ``n / 8`` places there, 64 and not 512. Several flat layers inside one cell, one behind the other
+    along the axis, get their shares to 1.3 % in the mean of many such cells, 6 % in the worst. A stack of
+    boxes is not sampled and stays exact.
 
     Returns:
         ``(points, weights)``: ``(n_volumes, n, 3)`` positions and ``(n_volumes, n)`` weights that
@@ -299,8 +315,15 @@ def sample_points(vol: Volumes, n: int = SAMPLES) -> tuple[np.ndarray, np.ndarra
     """
     a = vol.axis
     u, v = transverse(a)
-    g = GOLDEN_3D
-    t = (0.5 + np.outer(np.arange(n), [1.0 / g, 1.0 / g ** 2, 1.0 / g ** 3])) % 1.0
+    if n % SAMPLES:
+        raise ValueError(f"{n} sample points: their number has to be a multiple of {SAMPLES}")
+    m = SAMPLES // 16
+    moved = np.arange(n // SAMPLES)[:, None, None] * GOLDEN_3D ** -np.arange(1.0, 4.0)  # one lattice or more
+    t = 0.5 * ((np.outer(np.arange(m) + 0.5, LATTICE) / m + moved) % 1.0).reshape(-1, 3)
+    t = np.concatenate([t, t[:, [0, 2, 1]]])
+    t = np.concatenate([t, t + [0.5, 0.0, 0.0]])              # t[:, 0] runs through both sides
+    for d in (1, 2):
+        t = np.concatenate([t, np.where(np.arange(3) == d, 1.0 - t, t)])
     side = np.where(t[:, 0] < 0.5, -1.0, 1.0)
     s = 2.0 * (t[:, 0] % 0.5)
     size = np.ones_like(s) if vol.cell else s ** (1.0 / 3.0)  # the volume up to s grows as s^3
@@ -324,7 +347,7 @@ def sampled_fraction(vol: Volumes, inside, n: int = SAMPLES,
                      chunk: int = 4000) -> tuple[np.ndarray, np.ndarray]:
     """Fraction of each averaging volume inside an arbitrary shape, by sampling.
 
-    The fallback for shapes with no dedicated routine: about one per cent of the volume in
+    The fallback for shapes with no dedicated routine: about .6 per cent of the volume in
     accuracy, against rounding error for the dedicated ones.
 
     Args:

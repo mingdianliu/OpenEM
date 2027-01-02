@@ -17,44 +17,44 @@
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 7,
   "n_figures_openem": 7,
-  "max_pixel_diff": 0.006840967335320094
+  "max_pixel_diff": 0.08224967246865057
  },
  "numbers": [],
  "figures": [
   {
    "cell": 7,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.02811550151975684
   },
   {
    "cell": 8,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.08224967246865057
   },
   {
    "cell": 11,
    "index": 0,
-   "pixel_diff": 0.0051881161670548365
+   "pixel_diff": 0.024212600068451412
   },
   {
    "cell": 12,
    "index": 0,
-   "pixel_diff": 0.0027563898127477334
+   "pixel_diff": 0.04124561483438881
   },
   {
    "cell": 13,
    "index": 0,
-   "pixel_diff": 0.0
+   "pixel_diff": 0.05779375496384233
   },
   {
    "cell": 15,
    "index": 0,
-   "pixel_diff": 0.006840967335320094
+   "pixel_diff": 0.02571101817301512
   },
   {
    "cell": 16,
    "index": 0,
-   "pixel_diff": 0.002880630008289583
+   "pixel_diff": 0.07468568665377176
   }
  ]
 }

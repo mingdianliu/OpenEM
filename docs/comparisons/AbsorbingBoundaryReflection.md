@@ -12,18 +12,18 @@
 | Largest relative difference | - |
 | Over 5% / over 20% | 0 / 0 |
 | Figures | 5 on the reference side, 5 on ours |
-| Largest pixel difference | 7.52% |
+| Largest pixel difference | 10.70% |
 
 Machine-readable form of everything below: [`data/AbsorbingBoundaryReflection.json`](data/AbsorbingBoundaryReflection.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
 ## Figures
 
-Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. This is a screening number, not a physical error: an autoscaled colour bar, antialiasing, or a shifted tick label all register. The figures were also looked at side by side; a second check of the curves and fields as data is under way.
+Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. This is a screening number, not a physical error: an autoscaled colour bar, antialiasing, or a shifted tick label all register. The figures were also looked at side by side.
 
 | Cell | Figure | Pixel difference |
 |---:|---:|---:|
-| 7 | 0 | 0 |
-| 9 | 0 | 7.52% |
-| 10 | 0 | 1.98% |
-| 12 | 0 | 3.38% |
-| 14 | 0 | 2.47% |
+| 7 | 0 | 3.03% |
+| 9 | 0 | 10.70% |
+| 10 | 0 | 5.33% |
+| 12 | 0 | 7.00% |
+| 14 | 0 | 7.17% |

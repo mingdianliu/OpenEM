@@ -137,7 +137,8 @@ def test_default_policy_has_all_three():
     assert pol.energy_decay is not None
     assert pol.phasor is not None
     assert pol.interval == 400
-    assert pol.phasor.tol == 1e-3        # target tolerance
+    assert pol.phasor.tol == pytest.approx(1e-3 * 0.1 ** 0.5)
+    assert shutoff.default_policy(1e-5).phasor.tol == shutoff.default_policy(1e-3).phasor.tol == 1e-3
     assert pol.phasor.window_steps == 400
 
 
@@ -175,6 +176,19 @@ def test_how_much_of_the_energy_was_left():
         for i in range(1, 9):
             pol.check(400 * i, 1.0, 1.0, np.array([float(i)]), magnetic(i))
         assert pol.left(1600) == pytest.approx(left) and np.isnan(pol.left(1599))
+
+
+def test_every_flux_is_measured_against_its_own_size():
+    """A weak reading that still moves keeps the run going beside a strong one that is settled; one that
+    is a millionth of the largest flux through a plane is rounding, and does not."""
+    for weak, settled in ((1e-3, False), (1e-8, True)):
+        test = shutoff.PhasorConvergence(tol=1e-3, patience=2)
+        fired = [test.update(i, [np.array([1.0, 0.5]), weak * np.array([1.0 + 0.01 * i])]) for i in range(6)]
+        assert fired[-1] == settled
+    # the two sides of a box that cancel: their sum is what counts, but the floor is that of the sides
+    test = shutoff.PhasorConvergence(tol=1e-3, patience=2)
+    fired = [test.update(i, [np.array([1e-10 * i])], largest=1.0) for i in range(6)]
+    assert fired == [False] * 2 + [True] * 4
 
 
 def _cavity(em, shutoff_at, pairs, *more):
@@ -220,6 +234,58 @@ def test_the_field_of_a_resonance_has_not_decayed_when_it_is_nothing_for_a_momen
     left = [1.0, 0.1, 1e-6, 1e-2, 1e-6, 1e-6, 1e-6, 1e-6]
     ended = [pol.check(400 * i, e2, 0.5 + e2, np.zeros(0)) for i, e2 in enumerate(left)]
     assert ended == [False] * 7 + [True]
+
+
+def test_the_fluxes_are_those_that_the_user_gets(em_cpu):
+    """A plane against its axis, and a box around a dipole whose sides count as one; but for a constant, which
+    does not matter to how far they have settled."""
+    import openem
+    from openem import cpu_solver
+    from openem.scene import build
+
+    sim = em_cpu.Simulation(
+        size=(1.2, 1.2, 1.2), run_time=3e-14, grid_spec=em_cpu.GridSpec.uniform(dl=0.05), shutoff=0,
+        boundary_spec=em_cpu.BoundarySpec.all_sides(em_cpu.PML(num_layers=8)),
+        sources=[em_cpu.PointDipole(center=(0, 0, 0.05), polarization="Ez",
+                                    source_time=em_cpu.GaussianPulse(freq0=3e14, fwidth=6e13))],
+        monitors=[em_cpu.FluxMonitor(name="plane", center=(0, 0.4, 0), size=(0.8, 0, 0.6), normal_dir="-",
+                                     freqs=[2.8e14, 3.1e14]),
+                  em_cpu.FluxMonitor(name="box", center=(0, 0, 0), size=(0.7, 0.7, 0.7), freqs=[3e14])])
+    sc = build.from_simulation(sim)
+    res = cpu_solver.run(sc, verbose=False)
+    got, largest = shutoff.fluxes(sc, {name: one.data for name, one in res.phasors.items()})
+    data = openem.run(sim, verbose=False)
+    want = [np.asarray(data[name].flux.values) for name in ("plane", "box")]
+    assert len(got) == 2 and largest >= np.abs(got[0]).max()
+    unit = got[1][0] / want[1][0]
+    assert unit > 0 and got[0] == pytest.approx(unit * want[0], rel=1e-3)
+    assert (want[0] < 0).all() and want[1][0] > 2 * np.abs(want[0]).max()
+
+
+def test_only_fluxes_end_a_run_by_their_own(em_cpu):
+    """A field at a point does not follow the fluxes: with one in the run only the decay counts."""
+    from openem.scene import build
+
+    at = em_cpu.FieldMonitor(name="field", center=(0, 0, 0), size=(0, 0, 0), freqs=[3e14])
+    assert shutoff.only_fluxes(build.from_simulation(_cavity(em_cpu, 1e-5, 1)))
+    assert not shutoff.only_fluxes(build.from_simulation(_cavity(em_cpu, 1e-5, 1, at)))
+
+
+def test_a_run_goes_on_until_the_last_window_has_what_it_waits_for():
+    """A monitor that begins late records what is left by then, and that has to decay too; once there is
+    nothing but rounding the run ends."""
+    def steps(begin, rate):
+        pol = shutoff.default_policy(1e-5, begin=begin)
+        for i in range(1, 400):
+            energy = float(np.exp(-rate * i)) + 1e-15
+            if pol.check(400 * i, energy, energy, []):
+                return i
+        return None
+
+    assert steps(0, 0.5) == 25                      # the peak is at 1, and e^-11.5 is 1e-5
+    assert steps(400 * 40, 0.5) == 61               # from e^-19.5 on down to the rounding at 1e-13
+    assert steps(400 * 10, 0.5) == 34
+    assert steps(400 * 100, 0.5) == 100             # nothing was left when it began
 
 
 def test_a_run_waits_for_the_wave_to_reach_the_far_monitor(monkeypatch, tmp_path):

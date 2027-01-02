@@ -841,12 +841,17 @@ default grid to 0.47, away from the 0.53 of the reference run.
 The second row also holds for two references of the first eleven tasks, `dipole` and
 `monopole`. Their strips are 2 mm wide, and the cells next to the plane of the strip are 6.9 mm
 thick, so both resonances are 1.3 % low: with cells of 1 mm there the dipole goes from 0.9851 to
-0.9979 GHz and the monopole from 0.9859 to 0.9988 GHz. The builder now warns about such cells and
-names the entry of `mesh.max_step`. The two references were left as they are. The runs that are
-graded against them were made before this warning, and none of the 114 stored descriptions asks
-for thinner cells there: they ask for 20 to 25 cells per wavelength, the references for 30. Graded
+0.9979 GHz and the monopole from 0.9859 to 0.9988 GHz. The builder now makes the cells there half
+as thick as the strip is wide by itself, where the description has no `mesh.max_step` for the strip.
+The stored runs of the two references are from before that, and so are the runs that are graded
+against them: none of the 114 stored descriptions asks for thinner cells there, they ask for 20 to
+25 cells per wavelength and the references for 30. New episodes need new runs of the two. Graded
 against the finer references, 25 of the 66 resonances of the dipole and 22 of the 60 of the
-monopole would fail where they pass now, by an error that the references share. The evaluation
+monopole would fail where they pass now, by an error that the references share. The same rule
+gives `pifa` two cells and `waveguide` one cell more at their probes. That moves S21 of the
+waveguide at 10 GHz the most, from −5.72 to −5.91 dB, which is a fifth of the tolerance of its check
+and nine tenths of that of its question; finite elements give −6.26 dB. Two of its 56 episodes would
+be graded the other way, one now solved and one now not, and none of the 68 of `pifa`. The evaluation
 was not run again.
 
 The last row is behind two episodes of Opus 5.5 on the quarter-wave section, which left 3 mm

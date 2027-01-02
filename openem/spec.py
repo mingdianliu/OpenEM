@@ -46,7 +46,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from openem import films, mesh, oblique, wideband
-from openem.ports import ATTRS_KEY, CONFORMAL
+from openem.ports import ATTRS_KEY, CONFORMAL, CORNERS
 
 __all__ = ["GUIDE", "Built", "SpecError", "bounds", "build", "frequencies", "is_metal",
            "material_label", "normalize", "placing_order", "properties", "surface_resistance"]
@@ -89,6 +89,8 @@ materials    {"board": {"permittivity": 4.4, "loss_tangent": 0.02}}; a material 
              0.5}, has a permittivity below 1 with the size of its imaginary part: both are those at the
              middle of the band, and away from it the permittivity is that of free charges. Its cells
              are a fifth of the length over which a field fades in it, if mesh.max_step says nothing.
+             A crystal whose axes are x, y and z has one permittivity for each of them: {"permittivity":
+             [2.19, 2.31, 2.31]}, and a loss_tangent or a conductivity that is the same for all.
 background   the material around the objects, default "air"
 objects      a list; where two overlap, the later one wins.
              {"name": "substrate", "shape": "box", "center": [x, y, z], "size": [sx, sy, sz],
@@ -250,7 +252,8 @@ boundaries   {"x": "pml", "y": "pml", "z": ["pec", "pml"]}  per axis "pml" (open
              cells instead of 12 with a little real loss in them (not the Absorber of openem.em,
              which sends more back): slower, and no field can grow in it.
              Take it on a side where a guide leaves if a run says that its energy rises again.
-             "slow_absorber" is that Absorber: 40 cells whose loss sets in slowly. Take it on a side
+             "slow_absorber" is that Absorber, whose loss sets in slowly: two wavelengths of the lowest
+             frequency deep, and no fewer than 40 cells. Take it on a side
              through which a film with a "permittivity" below 0 leaves that is thinner than 1.5 times its
              skin depth: a wave along such a film can grow in the other two, and a warning says so. It sends
              back more of what meets it at a slant, so leave the other sides as they are.
@@ -269,8 +272,8 @@ mesh         {"cells_per_wavelength": 20, "min_cells": {"substrate": [0, 0, 3]},
               wavelength need it: three cells or more across a substrate, and more under a
               narrow strip: the cells between a strip and its ground plane should be no thicker
               than a sixth of the strip width (a warning names the numbers). At the free edge of a
-              "pec" sheet the grid line sits a third of a cell inside the sheet, which lets the
-              sheet act with its true size; "edge_correction": false puts a line on the edge.
+              "pec" sheet or a film the grid line sits a third of a cell inside the sheet, which lets
+              the sheet act with its true size; "edge_correction": false puts a line on the edge.
               A gap between two "pec" sheets of one plane (two coupled lines, a slot) gets
               cells of its own that keep its two edges where they are drawn; nothing has to be
               set for it. "gap_cells" asks for a number of cells across it instead (2 or more;
@@ -280,20 +283,29 @@ mesh         {"cells_per_wavelength": 20, "min_cells": {"substrate": [0, 0, 3]},
               "max_step": {"arm": 0.2} asks for cells no longer than this length (or [x, y, z]) in
               the box around a named object: for slanted and round traces, which min_cells does
               not know the width of. Across a flat object it holds for the cells on its two sides.
+              Beside a flat strip far from any other conductor (the arm of a dipole) cells thicker
+              than 1.5 times its width are made half its width thick, and a note says so; where a
+              strip of that plane has a max_step, the cells are those it asks for.
               "conformal": true puts the round or slanted surface of a metal object with a
               volume (a sphere, a cylinder, a tilted block) where it is drawn instead of on a
               staircase of cells: on the same mesh the error of a conducting sphere is about a
               tenth. That goes for "pec" and for a metal with a conductivity, whose loss is then
               that of the true surface. The time step is 0.7 of the usual one, so a run takes
               about 1.4 times the steps. Flat metal along the grid and sheets are as before.
+              "corners": true, which needs "conformal", also takes the field beside the edges of metal
+              with a volume as it is there, singular, instead of uniform over a cell: for strips, pins
+              and bars drawn with their thickness, whose impedance otherwise comes out some per cent low.
+              It holds for the edges of boxes and polygons along x, y or z, and wants cells beside them
+              no wider than the metal is thick: a thin foil is better a sheet with a "thickness".
               "one_cell": "z" gives an axis with "periodic" sides a single cell, however fine the
               rest is: for a model of two dimensions, in which nothing changes along that axis.
               Every object goes through the whole domain along it. A wave port that reaches
               across such an axis needs it.
-run          {"time": "auto", "shutoff": 1e-6}  time in seconds; the run stops earlier once the
+run          {"time": "auto", "shutoff": 1e-8}  time in seconds; the run stops earlier once the
              energy of the field has decayed to the shutoff level, as a fraction of its peak.
-             At 1e-6 the S-parameters of the two built-in antennas are within 0.002 of those of
-             a ten times longer decay; at the 1e-5 that Tidy3D uses by default, within 0.008.
+             At 1e-8 the S-parameters of the two built-in antennas are within 0.0001 of those of
+             a run until 1e-11 is left. 1e-6 saves a quarter to a third of the steps, and they
+             are then within 0.003; at the 1e-5 that Tidy3D uses by default, within 0.007.
              "auto" is a limit: 200 periods, and the time that the pulse takes to cross the domain in
              its slowest material and come back. When the time is up before the field has decayed, a
              warning says how much of its energy was left.
@@ -304,7 +316,7 @@ UNIFORM = 1e6
 #: The share of the power of a beam beyond the sides of the domain from which a warning tells it.
 BEAM_CUT = 1e-3
 #: Default of ``run.shutoff``.
-SHUTOFF = 1e-6
+SHUTOFF = 1e-8
 #: Micrometres (the length unit of a simulation) per unit of length.
 LENGTH = {"nm": 1e-3, "um": 1.0, "mm": 1e3, "cm": 1e4, "m": 1e6, "mil": 25.4, "in": 25400.0}
 #: Hertz per unit of frequency.
@@ -458,6 +470,15 @@ def _material(v, path: str, known: dict):
             raise SpecError(f"{path}: permittivity_imag goes with the permittivity alone")
         return {"permittivity": _num(v["permittivity"], f"{path}.permittivity"),
                 "permittivity_imag": _num(v["permittivity_imag"], f"{path}.permittivity_imag", above=0.0)}
+    if isinstance(v.get("permittivity"), (list, tuple)):
+        if more := sorted(set(v) - {"permittivity", "loss_tangent", "conductivity"}):
+            raise SpecError(f"{path}: a permittivity for each axis goes with a loss_tangent or a "
+                            f"conductivity, and not with {', '.join(more)}")
+        each = _vec(v["permittivity"], f"{path}.permittivity")
+        out = _material({**v, "permittivity": min(each)}, path, known)
+        if out.get("conductivity", 0.0) >= METAL_SIGMA:
+            raise SpecError(f"{path}: a metal has no permittivity for each axis")
+        return {**out, "permittivity": each}
     if isinstance(v.get("permittivity"), (int, float)) and v["permittivity"] < 1.0:
         raise SpecError(f"{path}.permittivity must be at least 1, got {v['permittivity']:g}: a metal "
                         "at optical frequencies, whose permittivity is below 1, also needs permittivity_imag")
@@ -939,6 +960,8 @@ def normalize(spec: dict) -> dict:
     out["background"] = _material(spec.get("background", "air"), "background", known)
     if "sheet_resistance" in properties(out["background"], out):
         raise SpecError("the background cannot be a resistive film")
+    if by_axis(properties(out["background"], out)):
+        raise SpecError("the background has one permittivity for all directions")
     if _metal(out["background"], known):
         raise SpecError("the background cannot be a metal. For a hollow in metal, list a block "
                         "of the metal as an object and the hollow after it; for a box with "
@@ -1021,6 +1044,19 @@ def normalize(spec: dict) -> dict:
             src = {"type": kind, "center": _vec(s["center"], f"{path}.center"),
                    "polarization": _choice(s["polarization"], f"{path}.polarization", "xyz")}
         out["sources"].append(src)
+    for i, s in enumerate(out["sources"]):
+        if s["type"] == "dipole" or "box" in s:
+            continue
+        w = "xyz".index(s["axis"])
+        at = s["position"] if "position" in s else s["center"][w]
+        for o in out["objects"]:
+            if by_axis(properties(o["material"], out)) and bounds(o)[0][w] < at < bounds(o)[1][w]:
+                raise SpecError(f"sources[{i}]: it starts at {s['axis']} = {at:g}, inside "
+                                f"{o.get('name', 'an object')!r}, whose permittivity is not the same in all "
+                                "directions. Let it start in front of that")
+    if out.get("loss") == "wideband" and any(by_axis(m) and m.get("loss_tangent") for m in (
+            properties(o["material"], out) for o in out["objects"])):
+        raise SpecError('"loss": "wideband" takes no loss_tangent beside a permittivity for each axis')
     if any("box" in s for s in out["sources"]) and len(out["sources"]) > 1:
         raise SpecError("sources: a plane wave in a box has to be the only source, because the "
                         "cross-sections are those of the objects in this wave alone")
@@ -1108,11 +1144,16 @@ def normalize(spec: dict) -> dict:
 
     msh = spec.get("mesh", {})
     _keys(msh, "mesh", ("cells_per_wavelength", "min_cells", "max_step", "grading", "max_cells",
-                        "edge_correction", "gap_cells", "conformal", "one_cell", *ELEMENTS["mesh"]))
+                        "edge_correction", "gap_cells", "conformal", "corners", "one_cell",
+                        *ELEMENTS["mesh"]))
     if not isinstance(msh.get("edge_correction", True), bool):
         raise SpecError("mesh.edge_correction must be true or false")
     if not isinstance(msh.get("conformal", False), bool):
         raise SpecError("mesh.conformal must be true or false")
+    if not isinstance(msh.get("corners", False), bool):
+        raise SpecError("mesh.corners must be true or false")
+    if msh.get("corners") and not msh.get("conformal"):
+        raise SpecError("mesh.corners needs mesh.conformal to be true as well: it corrects the same cells")
     gap_cells = msh.get("gap_cells", "auto")
     if gap_cells != "auto" and (isinstance(gap_cells, bool) or not isinstance(gap_cells, int)
                                 or gap_cells < 0 or gap_cells == 1):
@@ -1150,6 +1191,7 @@ def normalize(spec: dict) -> dict:
         "edge_correction": msh.get("edge_correction", True),
         "gap_cells": gap_cells,
         "conformal": msh.get("conformal", False),
+        **({"corners": True} if msh.get("corners") else {}),
         **({"max_step": steps} if steps else {})}
     if msh.get("one_cell") is not None:
         axis = out["mesh"]["one_cell"] = _choice(msh["one_cell"], "mesh.one_cell", "xyz")
@@ -1184,6 +1226,7 @@ def _for_elements(out: dict, msh: dict, run: dict) -> None:
     used = [properties(what, out) for what in (*(o["material"] for o in out["objects"]), out["background"])]
     for wrong, what in (
             (any("ferrite" in p for p in used), "ferrites"),
+            (any(by_axis(p) for p in used), "a permittivity for each axis"),
             (dipoles, "a dipole source: drive the structure through a port"),
             (any(s["type"] == "gaussian_beam" for s in out["sources"]), "a Gaussian beam"),
             (any("position" in s and any("pml" in sides[a] for a in "xyz" if a != s["axis"])
@@ -1273,7 +1316,7 @@ class Built:
         mesh_asks: What the warnings on the mesh say to set, as entries of ``mesh`` in the description:
             ``min_cells`` and ``max_step`` of objects, and ``gap_cells``. Empty where the cells hold every conductor.
         side_asks: The same for the sides, as entries of ``boundaries``: ``"slow_absorber"`` where a thin film of
-            metal leaves the domain.
+            metal or a crystal leaves the domain.
     """
 
     spec: dict
@@ -1349,6 +1392,45 @@ def _on_surface(spec: dict) -> dict:
     return out
 
 
+def _edges_of_films(sim):
+    """A copy of ``sim`` in which the current along the free edge of a film finds as much of it as was drawn:
+    the last grid line stands for the film from the middle of one cell to the middle of the next, and gets the
+    part of this that the film covers. What lies on the second line before an absorbing layer or beyond it
+    runs on through the layer, so there the film stays as it is."""
+    from openem import em
+    from openem.scene import ends, meshing
+
+    strips, runs_on = {}, ends.runs_on(sim)
+    for i, d, low, high, along in meshing.film_edges(sim):
+        x, st = np.asarray(sim.grid.boundaries.to_dict["xyz"[d]]), sim.structures[i]
+        middle = np.concatenate([x[:1], (x[1:] + x[:-1]) / 2, x[-1:]])
+        cell = np.diff(middle)
+        share = np.clip(np.minimum(high, middle[1:]) - np.maximum(low, middle[:-1]), 0, None) / cell
+        n = next(a for a in range(3) if st.geometry.bounds[0][a] == st.geometry.bounds[1][a])
+        within = (x > runs_on.get((d, 0), -np.inf)) & (x < runs_on.get((d, 1), np.inf))
+        for j in np.flatnonzero((share > 1e-6) & (share < 1 - 1e-6) & within):
+            lo, hi = np.zeros(3), np.zeros(3)
+            lo[n] = hi[n] = st.geometry.bounds[0][n]
+            lo[d], hi[d] = x[j] - 1e-3 * cell[j], x[j] + 1e-3 * cell[j]
+            lo[3 - n - d], hi[3 - n - d] = along
+            strips.setdefault(i, []).append(em.Structure(
+                geometry=em.Box.from_bounds(lo, hi), medium=_part_of_film(st.medium, share[j]),
+                name=st.name))
+    return sim.updated_copy(structures=[s for i, st in enumerate(sim.structures)
+                                        for s in (st, *strips.get(i, ()))]) if strips else sim
+
+
+def _part_of_film(film, share: float):
+    """A film that carries this share of the current."""
+    from openem import em
+
+    def less(m):
+        if isinstance(m, em.Drude):
+            return em.Drude(eps_inf=m.eps_inf, coeffs=[(f * math.sqrt(share), rate) for f, rate in m.coeffs])
+        return em.Medium(conductivity=m.conductivity * share)
+    return em.Medium2D(ss=less(film.ss), tt=less(film.tt))
+
+
 def placing_order(spec: dict) -> list:
     """Indices of the objects of a normalized description in the order they are placed.
 
@@ -1371,6 +1453,11 @@ def properties(mat, spec: dict) -> dict:
     return mat
 
 
+def by_axis(mat: dict) -> bool:
+    """Whether the properties of a material hold a permittivity for each axis."""
+    return isinstance(mat.get("permittivity"), list)
+
+
 def solved_inside(mat, spec: dict) -> bool:
     """Whether a material is a metal whose inside is part of the grid: its current spreads over the
     cells there, in place of a surface resistance on the faces of a perfect conductor."""
@@ -1381,6 +1468,8 @@ def fades_over(mat, spec: dict, freq: float) -> float | None:
     """The length over which a field falls to 1/e in a metal at optical frequencies, in um, and None for
     any other material."""
     p = properties(mat, spec)
+    if by_axis(p):
+        return None
     eps = complex(p.get("permittivity", 1.0), p.get("permittivity_imag", 0.0))
     return C0 * 1e6 / (2 * math.pi * freq * cmath.sqrt(eps).imag) if eps.real < 1.0 else None
 
@@ -1411,7 +1500,8 @@ def material_label(mat) -> str:
                               "permeability", "magnetic_loss_tangent") if mat.get(k))
     extra += ", solved inside" if mat.get("solve_inside") else ""
     extra += f", a ferrite of {mat['ferrite']['saturation']:g} T" if mat.get("ferrite") else ""
-    return f"permittivity {mat.get('permittivity', 1.0):g}{extra}"
+    eps = mat.get("permittivity", 1.0)
+    return f"permittivity {', '.join(f'{e:g}' for e in eps) if by_axis(mat) else f'{eps:g}'}{extra}"
 
 
 def _medium(mat, spec: dict, band: tuple[float, float]):
@@ -1431,8 +1521,8 @@ def _medium(mat, spec: dict, band: tuple[float, float]):
     if "sheet_resistance" in p:
         if inert := p.get("sheet_inductance"):               # 1 / (R + j w L) is the current of free charges
             turn = 2 * math.pi
-            film = em.Drude(coeffs=[(math.sqrt(1 / (inert * em.EPSILON_0)) / turn,
-                                     p["sheet_resistance"] / inert / turn)])
+            rate = max(p["sheet_resistance"] / inert / turn, 1e-9 * band[0])     # a film without loss
+            film = em.Drude(coeffs=[(math.sqrt(1 / (inert * em.EPSILON_0)) / turn, rate)])
         else:
             film = em.Medium(conductivity=1 / p["sheet_resistance"])           # of the surface, in S
         return em.Medium2D(ss=film, tt=film)
@@ -1440,6 +1530,9 @@ def _medium(mat, spec: dict, band: tuple[float, float]):
         foil = {"thickness": p["thickness"] * LENGTH[spec["unit"]]} if "thickness" in p else {}
         return em.LossyMetalMedium(conductivity=p["conductivity"] * 1e-6,       # S/m -> S/um
                                    permeability=p.get("permeability", 1.0), frequency_range=band, **foil)
+    if by_axis(p):
+        each = (_medium({**p, "permittivity": e}, spec, band) for e in p["permittivity"])
+        return em.AnisotropicMedium(**dict(zip(("xx", "yy", "zz"), each)))
     f0 = 0.5 * (band[0] + band[1])
     eps = p.get("permittivity", 1.0)
     tan = p.get("loss_tangent", 0.0)
@@ -1558,6 +1651,55 @@ def _boundary(name: str, layers: int | None = None):
         return em.PML(num_layers=layers)
     return {"pml": em.PML, "pec": em.PECBoundary, "pmc": em.PMCBoundary,
             "periodic": em.Periodic}[name]()
+
+
+#: How deep a "slow_absorber" is, in wavelengths of the background at the lowest frequency. What an Absorber
+#: sends back depends on this and not on the number of its cells: of a wave that meets it head on, or at up to
+#: 30 degrees, at most 10 % for half a wavelength, 1.3 % for one and 0.004 % for two, and of one at 60 degrees
+#: 17 %, 9 % and 2 %, in media of an index from 1 to 3.5 with 20 to 80 cells per wavelength.
+ABSORBER_WAVES = 2.0
+
+
+def _deep_enough(sim, spec: dict, freq: float, notes: list):
+    """The simulation with every "slow_absorber" :data:`ABSORBER_WAVES` deep at the frequency ``freq``, as far
+    as that leaves the grid within ``mesh.max_cells`` and at most twice as large as with the usual number of
+    cells."""
+    from openem import em
+
+    index = math.sqrt(max(complex(sim.medium.eps_model(freq)).real, 1e-12))
+    usual, wanted = em.Absorber().num_layers, {}
+    for a in "xyz":
+        steps = np.diff(np.asarray(sim.grid.boundaries.to_dict[a]))
+        for side, kind, step in zip(("minus", "plus"), spec["boundaries"][a], (steps[0], steps[-1])):
+            if kind == "slow_absorber":
+                deep = ABSORBER_WAVES * C0 / freq / index * 1e6
+                wanted[a, side] = max(usual, math.ceil(deep / float(step) - 1e-6))
+    if not wanted or max(wanted.values()) == usual:
+        return sim
+
+    def made(share: float):
+        sides = sim.boundary_spec
+        for (a, side), n in wanted.items():
+            edge = em.Absorber(num_layers=usual + int(share * (n - usual)))
+            sides = sides.updated_copy(**{a: getattr(sides, a).updated_copy(**{side: edge})})
+        return sim.updated_copy(boundary_spec=sides)
+
+    def cells(s) -> int:
+        return math.prod(s.grid.num_cells)
+
+    most = min(2 * cells(sim), max(spec["mesh"]["max_cells"], cells(sim)))
+    share, above = (1.0, 1.0) if cells(made(1.0)) <= most else (0.0, 1.0)
+    while above - share > 1e-3:
+        half = (share + above) / 2
+        share, above = (half, above) if cells(made(half)) <= most else (share, half)
+    out = made(share)
+    each = ", ".join(f"{a}{'-+'[side == 'plus']} {getattr(getattr(out.boundary_spec, a), side).num_layers}"
+                     for a, side in wanted)
+    notes.append(f"the cells of the \"slow_absorber\": {each}" + (
+        f", two wavelengths at {freq / 1e9:.4g} GHz" if share == 1 else
+        f". Two wavelengths at {freq / 1e9:.4g} GHz would be {max(wanted.values())} of them, more than the "
+        "grid can take: it may send back some of what reaches it"))
+    return out
 
 
 #: The most time steps a description may ask for. The solver keeps several tables with a number per step, of
@@ -1842,6 +1984,10 @@ def _incident_box(wave: dict, spec: dict, boxes: list, d_lo, d_hi) -> tuple:
     endless = np.array([spec["boundaries"][a][0] == "periodic" for a in "xyz"])
     open_across = [d for d in range(3) if d != w and not endless[d]]
     layers = [all(lo[d] <= d_lo[d] and hi[d] >= d_hi[d] for d in open_across) for lo, hi in boxes]
+    for o, layer in zip(spec["objects"], layers):
+        if layer and open_across and by_axis(properties(o["material"], spec)):
+            raise SpecError(f"sources[0].box: the wave passes the layer {o.get('name', 'of an object')!r}, "
+                            "whose permittivity is not the same in all directions")
     bodies = [b for b, layer in zip(boxes, layers) if not layer] or boxes
     low, high = np.min([b[0] for b in bodies], axis=0), np.max([b[1] for b in bodies], axis=0)
     faces = [x for lo, hi in boxes for x in (lo[w], hi[w]) if d_lo[w] < x < d_hi[w]]
@@ -1955,9 +2101,10 @@ def _permittivity(material, spec: dict, band: tuple, freq: float) -> complex | N
     p = properties(material, spec)
     if p.get("pec") or (is_metal(material, spec) and not solved_inside(material, spec)):
         return None
-    if "sheet_resistance" in p or p.get("permeability", 1.0) != 1.0 or p.get("ferrite"):
+    if "sheet_resistance" in p or p.get("permeability", 1.0) != 1.0 or p.get("ferrite") or by_axis(p):
         raise SpecError(f"a far_field monitor over a layer without end of {material_label(material)}: it "
-                        "takes dielectrics and metals, without a permeability, and no resistive films")
+                        "takes dielectrics that are the same in all directions and metals, without a "
+                        "permeability, and no resistive films")
     medium = _medium({**p, "loss_tangent": 0.0} if spec.get("loss") == "wideband" else p, spec, band)
     tangent = p.get("loss_tangent", 0.0) if spec.get("loss") == "wideband" else 0.0
     return complex(medium.eps_model(freq)) + 1j * tangent * p.get("permittivity", 1.0)
@@ -2094,9 +2241,12 @@ STRIP_CELLS_ACROSS = 3
 #: wire in open space, and the rule above does not apply.
 STRIP_REACH = 4.0
 #: A strip far from any conductor acts wider than drawn when the cells next to its plane are thick: a strip
-#: dipole then resonates 0.3 % low at once its width, 0.7 % at twice and 1.2 % at three and a half times.
-#: Beyond this many widths the description gets a warning.
+#: dipole then resonates 0.1 % low at half its width, 0.3 % at once, 0.7 % at twice and 1.2 % at three and a
+#: half times. So the cells there are at most WIRE_CELL widths, on a fine mesh as on a coarse one, unless the
+#: description has a max_step for a strip of that plane or the grid would have too many cells. These two are
+#: told beyond WIRE_BESIDE widths. Conductors count up to STRIP_REACH widths away, above, below and beside it.
 WIRE_BESIDE = 1.5
+WIRE_CELL = 0.5
 #: Two free edges of metal sheets that lie closer together than the cells allow (the edge of a
 #: line above the edge of an opening in its ground plane) each keep a grid line on themselves.
 #: The description then gets a warning that asks for cells small enough to hold both, unless the
@@ -2255,8 +2405,62 @@ def _edge_advice(spec: dict, crowded: list, k: float, box: tuple, told, gaps: li
     return out
 
 
+def _metal_sheets(spec: dict) -> list:
+    """The boxes of metal without a thickness: object, normal axis, position, low corner and high corner."""
+    out = []
+    for o in spec["objects"]:
+        if o["shape"] == "box" and is_metal(o["material"], spec):
+            lo, hi = bounds(o)
+            flat = [d for d in range(3) if hi[d] - lo[d] == 0]
+            if len(flat) == 1:
+                out.append((o, flat[0], float(lo[flat[0]]), lo, hi))
+    return out
+
+
+def _metal_faces(spec: dict) -> list:
+    """The objects of metal that have flat faces: object, the axes across which these lie, low corner and high
+    corner. A sheet has them across its normal, a box across all axes, an upright cylinder and a polygon
+    across their own axis."""
+    out = []
+    for o in spec["objects"]:
+        lo, hi = bounds(o)
+        if is_metal(o["material"], spec) and np.sum(hi == lo) <= 1:
+            n = sheet_axis(o)
+            if axes := [d for d in range(3) if _flat_faces(o, d)] if n is None else [n]:
+                out.append((o, axes, lo, hi))
+    return out
+
+
+def _strip_and_ground(spec: dict, metals: list, lo, hi, n: int, pos: float, lines: list, k: float) -> tuple:
+    """Of the sheet from ``lo`` to ``hi`` across the axis ``n`` at ``pos``: the axis of its width, the width,
+    and where the nearest conductor lies that it faces, infinity where there is none.
+
+    That is a conducting wall, or a flat face of one of ``metals`` (from :func:`_metal_faces`) that reaches
+    over the whole width of the sheet: a ground plane or a block, not a probe or a narrower strip beside it.
+    What is not a box has to do so where the two share the middle of their length. Not seen are spheres,
+    meshes and cylinders that lie, whose distance is not the same over the width, and the walls of a hollow
+    in a metal. ``lines``: the grid lines along x, y and z, in micrometres."""
+    d_w, d_l = sorted((d for d in range(3) if d != n), key=lambda d: hi[d] - lo[d])
+    width, facing = float(hi[d_w] - lo[d_w]), []
+    for o, axes, lo2, hi2 in metals:
+        if not (n in axes and (lo2[n] > pos or hi2[n] < pos) and lo2[d_w] <= lo[d_w] and hi2[d_w] >= hi[d_w]
+                and all(lo2[d] < hi[d] and hi2[d] > lo[d] for d in (d_w, d_l))):
+            continue
+        if o["shape"] != "box":
+            at = np.tile((lo2 + hi2) / 2, (3, 1))
+            at[:, d_l] = (max(lo[d_l], lo2[d_l]) + min(hi[d_l], hi2[d_l])) / 2
+            at[:, d_w] = (lo[d_w] + hi[d_w]) / 2 + width * np.array([-0.5, 0, 0.5]) * (1 - 1e-6)
+            if not np.all(_geometry(o, 1.0).inside(*at.T)):
+                continue
+        facing.append(float(lo2[n] if lo2[n] > pos else hi2[n]))
+    for side, wall in enumerate(spec["boundaries"]["xyz"[n]]):
+        if wall == "pec":
+            facing.append(float(lines[n][0 if side == 0 else -1]) / k)
+    return d_w, width, min(facing, key=lambda q: abs(q - pos), default=np.inf)
+
+
 def _mesh_advice(spec: dict, lines: list, k: float, gaps: list, crowded: list, box: tuple,
-                 asks: dict) -> list:
+                 asks: dict, refused: str = "") -> list:
     """What the grid lacks around thin conducting strips, round cavities, the gaps between
     strips and edges that lie close together, as sentences that say what to change.
 
@@ -2268,36 +2472,12 @@ def _mesh_advice(spec: dict, lines: list, k: float, gaps: list, crowded: list, b
         box: The two corners of the domain, in micrometres.
         asks: Gets the numbers of the sentences, see ``Built.mesh_asks``.
     """
-    unit = spec["unit"]
-    sheets = []                                     # (object, normal axis, position, low, high)
-    for o in spec["objects"]:
-        if o["shape"] != "box" or not is_metal(o["material"], spec):
-            continue
-        lo, hi = bounds(o)
-        flat = [d for d in range(3) if hi[d] - lo[d] == 0]
-        if len(flat) == 1:
-            sheets.append((o, flat[0], float(lo[flat[0]]), lo, hi))
-    out, told, wires = [], set(), []
-    for o, n, pos, lo, hi in sheets:
+    unit, metals = spec["unit"], _metal_faces(spec)
+    out, told = [], set()
+    for o, n, pos, lo, hi in _metal_sheets(spec):
         name = o.get("name", "a metal sheet")
-        inplane = [d for d in range(3) if d != n]
-        d_w = min(inplane, key=lambda d: hi[d] - lo[d])
-        width = float(hi[d_w] - lo[d_w])
-        # the conductor it faces: another sheet that reaches over its whole width (a ground
-        # plane, not a probe or a narrower strip beside it), or a conducting wall
-        facing = []
-        for _other, n2, pos2, lo2, hi2 in sheets:
-            if (n2 == n and pos2 != pos and lo2[d_w] <= lo[d_w] and hi2[d_w] >= hi[d_w]
-                    and all(lo2[d] < hi[d] and hi2[d] > lo[d] for d in inplane)):
-                facing.append(pos2)
-        for side, wall in enumerate(spec["boundaries"]["xyz"[n]]):
-            if wall == "pec":
-                facing.append(float(lines[n][0 if side == 0 else -1]) / k)
-        if width <= 0:
-            continue
-        other = min(facing, key=lambda q: abs(q - pos), default=np.inf)
-        if abs(other - pos) > STRIP_REACH * width:
-            wires.append((o, n, pos, lo, hi))
+        d_w, width, other = _strip_and_ground(spec, metals, lo, hi, n, pos, lines, k)
+        if width <= 0 or abs(other - pos) > STRIP_REACH * width:
             continue
         x = np.asarray(lines[n]) / k
         i = int(np.argmin(np.abs(x - pos)))
@@ -2335,51 +2515,117 @@ def _mesh_advice(spec: dict, lines: list, k: float, gaps: list, crowded: list, b
             out.append(f"mesh: {name!r} has {across} cell{'s' if across != 1 else ''} across its "
                        f"width of {width:.4g} {unit}; a strip over a ground plane needs "
                        f"{STRIP_CELLS_ACROSS} or more." + (_ask(asks, {name: cells}) if "name" in o else ""))
-    thin = _wire_advice(spec, wires, lines, k, box, gaps, asks)
+    thin = _wire_advice(spec, lines, k, box, gaps, asks, refused)
     return (out + _foil_advice(spec, lines, k) + _round_advice(spec, lines, k)
             + _gap_advice(gaps, unit, k, asks) + thin
             + (_edge_advice(spec, crowded, k, box, told, gaps, asks) if crowded else []))
 
 
-def _wire_advice(spec: dict, wires: list, lines: list, k: float, box: tuple, gaps: list, asks: dict) -> list:
-    """What to set where the cells next to the plane of a narrow strip in open space are too thick for it: one
-    sentence a plane, for the narrowest strip there. ``wires``: object, normal axis, position, low, high.
-    The cells it asks for hold the ``gaps`` of that plane too (from ``meshing.gaps_of``), which are then
-    marked as ``told``. ``asks`` gets the numbers of the sentences, see ``Built.mesh_asks``."""
+def _ends(lines: list, k: float, box: tuple) -> np.ndarray:
+    """The two corners of the domain, from ``box`` or else from the grid ``lines``, both in micrometres."""
+    return np.asarray(box if len(box) else [[x[0] for x in lines], [x[-1] for x in lines]], dtype=float) / k
+
+
+def _has_neighbour(spec: dict, metals: list, ends, lo, hi, n: int, pos: float, d_w: int,
+                   width: float) -> bool:
+    """Whether a conductor lies in the plane of a strip, beside it over a part of its length and within
+    :data:`STRIP_REACH` widths: the grounds of a coplanar line, the second strip of a pair, or a conducting
+    wall. ``metals``: the two corners of every piece of metal; ``ends``: those of the domain."""
+    near, d_l, slack = STRIP_REACH * width, 3 - n - d_w, 1e-9 * width
+    for side, wall in enumerate(spec["boundaries"]["xyz"[d_w]]):
+        if wall == "pec" and abs(ends[side][d_w] - (lo, hi)[side][d_w]) <= near:
+            return True
+    return any(lo2[n] - slack <= pos <= hi2[n] + slack and lo2[d_l] < hi[d_l] and hi2[d_l] > lo[d_l]
+               and slack < max(lo2[d_w] - hi[d_w], lo[d_w] - hi2[d_w]) <= near for lo2, hi2 in metals)
+
+
+def _strips_alone(spec: dict, lines: list, k: float, box: tuple) -> list:
+    """The strips far from any conductor that have cells thicker than :data:`WIRE_CELL` widths next to them,
+    for every plane the narrowest one: object, normal axis, position, width, the cell, and whether the
+    description says itself how large the cells of that plane are (a ``max_step`` of one of its strips)."""
     from openem.scene import meshing
 
-    unit, out = spec["unit"], []
-    lines = [np.asarray(x) / k for x in lines]
-    ends = np.asarray(box, dtype=np.float64) / k if len(box) else np.array([[x[0] for x in lines],
-                                                                            [x[-1] for x in lines]])
+    ends = _ends(lines, k, box)
     metals = [o for o in spec["objects"] if is_metal(o["material"], spec)]
-    boxes = [bounds(o) if o["shape"] == "box" else None for o in metals]
-    narrow = {}                                     # (axis, position) -> the narrowest strip of that plane
-    for o, n, pos, lo, hi in wires:
+    corners = [bounds(o) for o in metals]
+    boxes = [c if o["shape"] == "box" else None for o, c in zip(metals, corners)]
+    faces, narrow, own = _metal_faces(spec), {}, set()
+    for o, n, pos, lo, hi in _metal_sheets(spec):
+        d_w, width, other = _strip_and_ground(spec, faces, lo, hi, n, pos, lines, k)
+        if (width <= 0 or abs(other - pos) <= STRIP_REACH * width
+                or _has_neighbour(spec, corners, ends, lo, hi, n, pos, d_w, width)):
+            continue
+        if o.get("name") in spec["mesh"].get("max_step", {}):
+            own.add((n, pos))
         free = meshing._sheet_faces([m is o for m in metals].index(True), boxes)[1]
         tol = 1e-9 * (ends[1] - ends[0])
         widths = [float(hi[d] - lo[d]) for d in range(3)
                   if all(free[d]) and lo[d] > ends[0][d] + tol[d] and hi[d] < ends[1][d] - tol[d]]
         if widths and min(widths) < narrow.get((n, pos), (np.inf,))[0]:
             narrow[n, pos] = (min(widths), o)
+    out = []
     for (n, pos), (width, o) in narrow.items():
-        i = int(np.argmin(np.abs(lines[n] - pos)))
-        cell = float(np.max(np.diff(lines[n][max(i - 1, 0):i + 2])))
+        x = np.asarray(lines[n]) / k
+        i = int(np.argmin(np.abs(x - pos)))
+        cell = float(np.max(np.diff(x[max(i - 1, 0):i + 2])))
+        if cell > WIRE_CELL * width * (1 + 1e-6):
+            out.append((o, n, pos, width, cell, (n, pos) in own))
+    return out
+
+
+def _beside(n: int, pos: float, width: float, gaps: list, k: float) -> tuple[float, list]:
+    """The cells that a strip of ``width`` far from any conductor gets on both sides of its plane, thin enough
+    for the ``gaps`` of that plane as well (from ``meshing.gaps_of``), and these gaps."""
+    there = [g for g in gaps
+             if g["normal_axis"] == n and abs(g["lo"][n] / k - pos) <= 1e-9 * width and _unheld(g)]
+    return min([WIRE_CELL * width, *(0.99 * g["needs"] / k for g in there)]), there
+
+
+def _finer_beside(spec: dict, lines: list, k: float, box: tuple, gaps: list) -> tuple[list, list]:
+    """Regions of the mesh with finer cells on both sides of the strips of :func:`_strips_alone`, except where
+    the description has cells of its own for them, and a note for each. The cells in the plane stay."""
+    unit, regions, notes = spec["unit"], [], []
+    for o, n, pos, width, cell, own in _strips_alone(spec, lines, k, box):
+        if own:
+            continue
+        step = np.full(3, np.inf)
+        step[n] = _beside(n, pos, width, gaps, k)[0]
+        (lo, hi), by = bounds(o), np.where(np.isfinite(step), step, 0.0)
+        name = o.get("name", "a metal strip")
+        regions.append(mesh.Region((lo - by) * k, (hi + by) * k, snap=False, name=name, step=step * k))
+        why = "as the gap in its plane needs" if step[n] < WIRE_CELL * width else "half its width"
+        notes.append(f"mesh: the cells on both sides of {name!r} are {step[n]:.3g} {unit} thick along "
+                     f"{'xyz'[n]}, {why}, in place of {cell:.3g} {unit}: a strip that stands far from any "
+                     "conductor acts wider than drawn in thick cells. A mesh.max_step for the strip takes the "
+                     "place of this.")
+    return regions, notes
+
+
+def _wire_advice(spec: dict, lines: list, k: float, box: tuple, gaps: list, asks: dict,
+                 refused: str = "") -> list:
+    """What to say where the cells next to a narrow strip far from any conductor are too thick for it all the
+    same: because the description asks for them, or because the mesher ``refused`` finer ones, for this
+    reason. One sentence a plane. The cells it asks for hold the ``gaps`` of that plane too (from
+    ``meshing.gaps_of``), which are then marked as ``told``. ``asks`` gets the numbers of the sentences, see
+    ``Built.mesh_asks``."""
+    unit, out = spec["unit"], []
+    for o, n, pos, width, cell, own in _strips_alone(spec, lines, k, box):
         if cell <= WIRE_BESIDE * width:
             continue
         text = (f"mesh: {o.get('name', 'a metal strip')!r} is {width:.4g} {unit} wide, stands far from any "
                 f"conductor and has cells of {cell:.4g} {unit} next to it along {'xyz'[n]}, "
                 f"{cell / width:.2g} times its width. It acts wider than drawn: the resonance of a strip "
                 "dipole comes out 0.3 % low at once the width and 1.2 % low at three and a half times.")
+        if not own:
+            out.append(f"{text} Cells of half its width could not be made ({refused}).")
+            continue
         if o.get("name"):                           # the two axes of its plane stay as they are
             lo, hi = bounds(o)
-            step = np.minimum(np.minimum(hi - lo, ends[1] - ends[0]),
-                              spec["mesh"].get("max_step", {}).get(o["name"], np.inf))
-            step[n] = width / 2
-            for gap in gaps:
-                if gap["normal_axis"] == n and abs(gap["lo"][n] / k - pos) <= 1e-9 * width and _unheld(gap):
-                    step[n] = min(step[n], 0.99 * gap["needs"] / k)
-                    gap["told"] = True
+            step = np.minimum(np.minimum(hi - lo, np.subtract(*_ends(lines, k, box)[::-1])),
+                              spec["mesh"]["max_step"].get(o["name"], np.inf))
+            step[n], there = _beside(n, pos, width, gaps, k)
+            for gap in there:
+                gap["told"] = True
             step = asks.setdefault("max_step", {})[o["name"]] = [float(f"{v:.3g}") for v in step]
             text += f" Set mesh.max_step to {{{json.dumps(o['name'])}: {step}}}."
         out.append(text)
@@ -2396,8 +2642,11 @@ def _foil_advice(spec: dict, lines: list, k: float) -> list:
     across the strip: the mesh places the free edges of a sheet (the one-third rule) and leaves
     those of a box on the grid lines. And the time step is 2.4 to 6 times shorter. A box thinner
     than the cells around it has no cell of its own, and the grid cannot draw it as a body.
+
+    With ``mesh.corners`` the field at the edges is accounted for, and what remains is that of cells
+    beside the box that are wider than it is thick.
     """
-    unit = spec["unit"]
+    unit, corners = spec["unit"], spec["mesh"].get("corners")
     x = [np.asarray(a) / k for a in lines]
     found: dict = {}             # label of the metal: [(name, thickness, its cell, other cells)]
     for i, o in enumerate(spec["objects"]):
@@ -2413,6 +2662,8 @@ def _foil_advice(spec: dict, lines: list, k: float) -> list:
         if inside.size <= FOIL_CELLS + 1:
             cell = float(np.diff(inside).min()) if inside.size > 1 else math.inf
             others = min(float(np.diff(x[a]).min()) for a in range(3) if a != n)
+            if corners and inside.size > 1 and others <= 1.01 * t:
+                continue
             found.setdefault(material_label(o["material"]), []).append(
                 (o.get("name", f"objects[{i}]"), float(t), cell, others,
                  properties(o["material"], spec)))
@@ -2428,6 +2679,10 @@ def _foil_advice(spec: dict, lines: list, k: float) -> list:
         if all(math.isinf(cell) for _, _, cell, _, _ in boxes):
             text += (", thinner than the cells of the grid there: a foil drawn with its "
                      "thickness, which the grid cannot draw as a body.")
+        elif corners:
+            text += (": a foil drawn with its thickness, and the cells beside it are wider than it is thick. "
+                     "\"corners\" wants them no wider: with cells two to six times as wide the strip of a "
+                     "microstrip line loses 10 to 26 % too little.")
         else:
             text += ": a foil drawn with its thickness. On a 50 ohm microstrip line "
             if not metal.get("pec"):
@@ -2438,7 +2693,9 @@ def _foil_advice(spec: dict, lines: list, k: float) -> list:
                 text += "the impedance of such a strip"
             text += (" comes out below that of a sheet, by 8 % with 6 cells across the strip "
                      "and 2 % with 24, because the mesh places the free edges of a sheet with "
-                     "a correction and leaves those of a box on the grid lines.")
+                     "a correction and leaves those of a box on the grid lines. With \"conformal\": true "
+                     "and \"corners\": true in mesh the field at the edges of the box is accounted for, "
+                     "which wants cells beside it no wider than it is thick.")
             if any(cell < 0.5 * others for _, _, cell, others, _ in boxes):
                 text += " Its thin cells also shorten the time step of the whole run."
         text += (" Draw a sheet instead: size 0 along the thin side, on the face that carries "
@@ -2607,30 +2864,64 @@ def _where_it_leaves(o: dict, d: int, side: int, d_lo, d_hi) -> list:
 def _films_that_leave(spec: dict, d_lo, d_hi, band: tuple, k: float, called) -> tuple[list, dict]:
     """``(warnings, {axis: [low side, high side]})`` for the films of metal that leave the domain from ``d_lo``
     to ``d_hi`` through a perfectly matched layer and are thin enough to carry a wave that grows in it
-    (:mod:`openem.films`). ``called`` gives the name of an object by its number."""
+    (:mod:`openem.films`). ``called`` gives the name of an object by its number. A slanted film that leaves
+    through a "slow_absorber" goes on in it, and may come to another side there."""
+    from openem import em
+
     f0, depth, sides, asks, found = 0.5 * (band[0] + band[1]), {}, spec["boundaries"], {}, {}
+    index = math.sqrt(max(complex(_medium(spec["background"], spec, band).eps_model(band[0])).real, 1e-12))
+    waves = max(ABSORBER_WAVES, em.Absorber().num_layers / spec["mesh"]["cells_per_wavelength"])
+    deep = waves * C0 / band[0] / index * 1e6 / k
     for i, o in enumerate(spec["objects"]):
-        if properties(o["material"], spec).get("permittivity", 1.0) < 0:
+        p = properties(o["material"], spec)
+        if not by_axis(p) and p.get("permittivity", 1.0) < 0:
             depth[i] = films.skin_depth(_medium(o["material"], spec, band).eps_model(f0), f0) / k
     walls = tuple((d, side) for d, a in enumerate("xyz") for side in (0, 1) if sides[a][side] in ("pec", "pmc"))
-    for d, a in enumerate("xyz"):
-        for side in (0, 1):
-            if sides[a][side] not in ("pml", "absorber"):
-                continue
-            which, boxes, slants = [], [], []
-            for i in depth:
-                for box, slant in _where_it_leaves(spec["objects"][i], d, side, d_lo, d_hi):
-                    which.append(i), boxes.append(box), slants.append(slant)
-            for j, wide in films.thickness(boxes, d_lo, d_hi, d, side, walls, slants).items():
-                if wide < films.THIN * depth[which[j]]:
-                    names, at = found.setdefault(f"{wide:.4g} {spec['unit']} thick, {wide / depth[which[j]]:.2g}",
-                                                 ({}, {}))
-                    names[called(which[j])] = at[a + "-+"[side]] = None
-                    asks.setdefault(a, list(sides[a]))[side] = "slow_absorber"
+    seen = None
+    while seen != (seen := json.dumps(asks)):                # until no side is added to those asked for
+        slow = np.array([[kind == "slow_absorber" for kind in asks.get(a, sides[a])] for a in "xyz"])
+        for d, a in enumerate("xyz"):
+            beside = np.arange(3) != d
+            low, high = d_lo - deep * (slow[:, 0] & beside), d_hi + deep * (slow[:, 1] & beside)
+            for side in (0, 1):
+                if sides[a][side] not in ("pml", "absorber"):
+                    continue
+                which, boxes, slants = [], [], []
+                for i in depth:
+                    for box, slant in _where_it_leaves(spec["objects"][i], d, side, low, high):
+                        which.append(i), boxes.append(box), slants.append(slant)
+                for j, wide in films.thickness(boxes, low, high, d, side, walls, slants).items():
+                    if wide < films.THIN * depth[which[j]]:
+                        names, at = found.setdefault(
+                            f"{wide:.4g} {spec['unit']} thick, {wide / depth[which[j]]:.2g}", ({}, {}))
+                        names[called(which[j])] = at[a + "-+"[side]] = None
+                        asks.setdefault(a, list(sides[a]))[side] = "slow_absorber"
     return [f"{', '.join(names)}: a film of metal {wide} of its skin depth, leaves the domain at {', '.join(at)}. "
             "A film this thin carries a wave that can grow in a \"pml\" and in an \"absorber\" until the run ends "
             f"without a result. Take \"boundaries\": {json.dumps({**sides, **asks})}"
             for wide, (names, at) in found.items()], asks
+
+
+def _crystals_that_leave(spec: dict, d_lo, d_hi, called, asks: dict) -> list:
+    """The warnings for the crystals that leave the domain through a perfectly matched layer, in which some of
+    their waves can grow; ``asks`` of :func:`_films_that_leave` gets the sides. Along a plane wave at an angle
+    no other kind of side is offered."""
+    sides, names, at = spec["boundaries"], {}, {}
+    slanted = {s["axis"] for s in spec["sources"] if "angle" in s}
+    for i, o in enumerate(spec["objects"]):
+        p = properties(o["material"], spec)
+        if not by_axis(p) or max(p["permittivity"]) <= (1 + films.UNEVEN) * min(p["permittivity"]):
+            continue
+        low, high = bounds(o)
+        for d, a in enumerate("xyz"):
+            for side, leaves in enumerate((low[d] <= d_lo[d], high[d] >= d_hi[d])):
+                if leaves and sides[a][side] in ("pml", "absorber") and a not in slanted:
+                    names[called(i)] = at[a + "-+"[side]] = None
+                    asks.setdefault(a, list(sides[a]))[side] = "slow_absorber"
+    return [f"{', '.join(names)}: a crystal whose permittivity is not the same in all directions, leaves the "
+            f"domain at {', '.join(at)}. In a long run some of its waves can grow in a \"pml\" and in an "
+            "\"absorber\" until it ends without a result. Take "
+            f"\"boundaries\": {json.dumps({**sides, **asks})}"] if names else []
 
 
 def _through_wave_ports(spec: dict, room: float) -> tuple[dict, dict]:
@@ -3229,6 +3520,8 @@ def build(spec: dict) -> Built:
     leaving, side_asks = ([], {}) if fem or "modes" in spec else _films_that_leave(
         spec, d_lo, d_hi, (f_lo, f_hi), k, called)
     warnings += leaving
+    if not fem and "modes" not in spec:
+        warnings += _crystals_that_leave(spec, d_lo, d_hi, called, side_asks)
     for name, p in flat:
         c, s = np.array(p["center"]), np.array(p["size"])
         if np.any(c - s / 2 < d_lo - tol) or np.any(c + s / 2 > d_hi + tol):
@@ -3445,6 +3738,8 @@ def build(spec: dict) -> Built:
     conformal = spec["mesh"]["conformal"]
     if conformal:
         over_band[CONFORMAL] = True
+        if spec["mesh"].get("corners"):
+            over_band[CORNERS] = True
     sim = em.Simulation(center=tuple(center * k), size=tuple(size * k), run_time=float(time),
                         structures=structures, sources=sources, monitors=monitors,
                         medium=background,
@@ -3523,8 +3818,23 @@ def build(spec: dict) -> Built:
         notes.append("mesh: two cells across " + ", ".join(region.name for region in more) + ": a round "
                      "conductor that is a single cell across has nothing of the grid in it and would carry "
                      "no current")
-    gaps = meshing.gaps_of(sim, f_hi, msh["cells_per_wavelength"], msh["min_cells"], gap_cells,
-                           msh["grading"], regions) if msh["edge_correction"] else []
+
+    def gaps_there():
+        return meshing.gaps_of(sim, f_hi, msh["cells_per_wavelength"], msh["min_cells"], gap_cells,
+                               msh["grading"], regions) if msh["edge_correction"] else []
+
+    gaps = gaps_there()
+    finer, said = _finer_beside(spec, [np.asarray(on_grid.grid.boundaries.to_dict[a]) for a in "xyz"], k,
+                                on_grid.bounds, gaps)
+    refused = ""
+    if finer:
+        regions += finer
+        try:
+            on_grid, gaps = gridded(), gaps_there()
+            notes += said
+        except SpecError as exc:                                # too many cells, for one: a warning says so
+            del regions[-len(finer):]
+            refused = str(exc).removeprefix("mesh: ")
     crowded = meshing.crowded_edges_of(
         sim, msh["cells_per_wavelength"], freq_max=f_hi, grading=msh["grading"],
         min_cells=msh["min_cells"], extra_regions=regions,
@@ -3554,15 +3864,18 @@ def build(spec: dict) -> Built:
                      f"field has decayed to {spec['run']['shutoff']:g} of its peak" + (
                          f". Waves at {f_lo / 1e9:.3g} GHz would need {time * 1e9:.4g} ns to ring down, which "
                          f"is more than {MOST_STEPS:,} steps" if allowed < time else ""))
+    sim = _deep_enough(sim, spec, f_lo, notes)
     if held is not None:
         _check_incident_box(held, meshing.domain_lines(sim), k)
     warnings += _loose_ends(sim, flat, spec, k)
     warnings += _unresolved(sim, [called(i) for i in order], spec["unit"], k)
+    if msh["edge_correction"]:
+        sim = _edges_of_films(sim)                           # from here on more bodies than were drawn
     if elements:
         sim = sim.updated_copy(lumped_elements=elements)
     asks = {}
     warnings += _mesh_advice(spec, [np.asarray(sim.grid.boundaries.to_dict[a]) for a in "xyz"], k,
-                             gaps, crowded, sim.bounds, asks)
+                             gaps, crowded, sim.bounds, asks, refused)
     drive, feeds = _fed(spec["drive"])
     ports, moved, loose = _seated(sim, ports, spec["unit"], k, warnings)
     notes, warnings = notes + moved, warnings + loose

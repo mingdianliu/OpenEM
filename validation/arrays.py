@@ -77,15 +77,15 @@ def element_centres(nx: int, ny: int, pitch: float) -> list[tuple[str, float, fl
 def patch_array(nx: int = 4, ny: int | None = None, pitch: float = 28.0, lead: float = 8.0,
                 margin: float = 6.0, height: float = 10.0, cells_w: int = 6, cells_h: int = 3,
                 cells_per_wavelength: int = 20, far_ghz=(RESONANCE_GHZ,), f_min: float = 1.0,
-                f_max: float = 20.0, points: int = 381, shutoff: float | None = None) -> dict:
+                f_max: float = 20.0, points: int = 381, shutoff: float = 1e-6) -> dict:
     """``nx`` by ``ny`` line-fed patches, ``pitch`` apart centre to centre in x and in y.
 
     Each element cell holds the patch with its feed line below it (towards negative y);
     ``lead`` is the length of the line from the patch to its port. ``margin`` is the air between
     the board and the absorber on the four sides and ``height`` the air above the board. The far
     field is recorded at ``far_ghz`` (up to 8 frequencies) on a box that encloses the board.
-    ``shutoff`` is the level of the field energy at which the run stops, when it is not to be
-    the default of the description format.
+    ``shutoff`` is the level of the field energy at which the run stops: the one that openEMS is
+    asked for too, since the times of the two programs are compared.
     """
     ny = nx if ny is None else ny
     h = SHEEN_BOARD["thickness"]
@@ -121,7 +121,7 @@ def patch_array(nx: int = 4, ny: int | None = None, pitch: float = 28.0, lead: f
         "domain": {"padding": [[margin, margin], [margin, margin], [0, height]]},
         "boundaries": {"x": "pml", "y": "pml", "z": ["pec", "pml"]},
         "mesh": {"cells_per_wavelength": cells_per_wavelength, "min_cells": least},
-        **({} if shutoff is None else {"run": {"shutoff": shutoff}}),
+        "run": {"shutoff": shutoff},
     }
 
 

@@ -6,7 +6,7 @@
  "cells": {
   "reference": 15,
   "openem": 15,
-  "mismatched": 0
+  "mismatched": 1
  },
  "summary": {
   "n_numbers_total": 1,
@@ -17,7 +17,7 @@
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 4,
   "n_figures_openem": 4,
-  "max_pixel_diff": 0.10282465150403522
+  "max_pixel_diff": 0.0378970207123772
  },
  "numbers": [
   {
@@ -33,22 +33,22 @@
   {
    "cell": 9,
    "index": 0,
-   "pixel_diff": 0.10282465150403522
+   "pixel_diff": 0.0
   },
   {
    "cell": 11,
    "index": 0,
-   "pixel_diff": 0.0836450569540149
+   "pixel_diff": 0.0378970207123772
   },
   {
    "cell": 13,
    "index": 0,
-   "pixel_diff": 0.05877722625574159
+   "pixel_diff": 0.0015131871388353831
   },
   {
    "cell": 14,
    "index": 0,
-   "pixel_diff": 0.050152235423695554
+   "pixel_diff": 0.0
   }
  ]
 }

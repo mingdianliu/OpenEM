@@ -12,7 +12,7 @@
 | Largest relative difference | - |
 | Over 5% / over 20% | 0 / 0 |
 | Figures | 4 on the reference side, 4 on ours |
-| Largest pixel difference | 1.26% |
+| Largest pixel difference | 4.19% |
 
 Mode solves in this notebook run in Tidy3D's local client solver, on the permittivity that OpenEM computes.
 
@@ -20,11 +20,11 @@ Machine-readable form of everything below: [`data/GroupDelayCalculation.json`](d
 
 ## Figures
 
-Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. This is a screening number, not a physical error: an autoscaled colour bar, antialiasing, or a shifted tick label all register. The figures were also looked at side by side; a second check of the curves and fields as data is under way.
+Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. This is a screening number, not a physical error: an autoscaled colour bar, antialiasing, or a shifted tick label all register. The figures were also looked at side by side.
 
 | Cell | Figure | Pixel difference |
 |---:|---:|---:|
-| 6 | 0 | 0 |
-| 8 | 0 | 1.26% |
-| 9 | 0 | 0 |
-| 12 | 0 | 1.18% |
+| 6 | 0 | 3.72% |
+| 8 | 0 | 3.73% |
+| 9 | 0 | 3.15% |
+| 12 | 0 | 4.19% |

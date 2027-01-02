@@ -122,11 +122,11 @@ The pieces behind the page also work on their own from Python:
   error, not a silent omission. So far it reads models with ports, periodic cells lit by a plane wave, a plane
   wave that falls on a body, also on or in layers without end, a beam or a wave that comes in through an open
   side, and studies for eigenfrequencies, in three dimensions, in a plane (one cell deep) or drawn in a plane
-  and turned around an axis (a quarter of the turned body). Of the 181 public RF and wave optics models, 70
+  and turned around an axis (a quarter of the turned body). Of the 181 public RF and wave optics models, 71
   convert as a whole from the file alone (one of them in its third study, `--study 3`); five of them have a
   file that names no frequencies, so the band has to be given with `--band`. What a study switches off,
   physics or single features, is left out of its model, and the report says so. Solved on the mesh that the
-  importer chooses, all of them run to a result: 54 agree with the published page (a frequency within 0.5 %,
+  importer chooses, all of them run to a result: 55 agree with the published page (a frequency within 0.5 %,
   a gain or an S-parameter within about 0.3 dB, or a whole curve within 0.03 on average), 14 show the same
   behaviour with a larger difference, and for two the page has no number to compare with. Of a sweep or an
   optimization the converted model has the first or the starting design. Finding faces needs `pip install
@@ -156,7 +156,7 @@ The pieces behind the page also work on their own from Python:
 - **A mesher** (`openem.mesh`, `openem.scene.meshing`): grid lines on every interface, a given number of
   cells per wavelength in each material, a least number of cells across thin layers, neighbouring
   cells that differ by at most a factor of 1.4, and grid lines placed around the edges of thin
-  conducting sheets so that a strip acts as wide as it is drawn.
+  conducting sheets and of films with a resistance so that a strip acts as wide as it is drawn.
 - **Far field** (`openem.farfield`): radiation pattern, directivity, gain and radiation efficiency
   from the field on a box around the structure, with image theory for a ground plane. For a structure in
   or on layers without end across any axis (substrates, films, a conductor, with or without a loss) it is
@@ -181,6 +181,13 @@ The pieces behind the page also work on their own from Python:
   time steps. A metal with a loss loses what its true surface does (`openem.scene.cut_loss`): with 24
   cells across, the quality factors of a cylinder and of a hollow sphere are within 1 %, and the loss of a
   coaxial line is off by 0.7 % (rms over its place on the grid, 1.9 % at worst). It is off by default.
+- **Outer edges of conductors** (`openem.scene.corners`): with `"corners": true` beside
+  `"conformal": true`, the field at the edges of metal boxes and polygons is taken as it is there, singular,
+  instead of uniform over a cell. The capacitance of a strip ten times as wide as thick between two planes is
+  then off by 0.14 % with one cell through the strip and by 0.02 % with four, instead of 3.8 and 0.6 %, and
+  its loss by 0.8 and 0.2 %, instead of 26 and 16 % too little. It is off by default, and less good in
+  these cases (see [the limitations](limitations.md)): bars turned on the grid, a foil with cells beside it that
+  are much wider than it is thick, and the points where three edges meet. The time step is that of the conformal treatment: 43 % more steps.
 - **Large scatterers** (`openem.scene.wavespeed`): a wave on the grid is a little slower than the true one,
   and the error of its phase grows with the size of the object. With
   `attrs={"openem": {"compensate_wave_speed": True}}` a simulation of `openem.em` or Tidy3D records its
@@ -197,8 +204,12 @@ The pieces behind the page also work on their own from Python:
   component by itself. Against exact values for bodies of index 3.46 in air, the lowest wave along plates turned
   by 45 degrees is then off by 0.5 % instead of 2.2 % at 17 cells per wavelength, and the permittivity that a
   lattice of balls adds by 3.5 % instead of 13.4 % at 3 cells to the radius; the error falls with the square
-  of the cell. It is off by default: for a ring and a sphere at 12 to 20 cells per wavelength the usual rule
-  comes nearer, because its error and that of the grid have opposite signs there. Runs took 11 to 26 % longer,
+  of the cell. With the option, cells that only flat faces cut are put together as layers as well, which costs no
+  time in the update. That counts where a wall does not lie on a grid line: for the static field around the foot
+  of an upright wall, where silicon, glass and air meet, the potential is off by 0.08 to 0.10 % instead of
+  0.29 to 0.32 % at 8 cells from the foot to the edge of the square. It is off by default: for a ring and a
+  sphere at 12 to 20 cells per wavelength the usual rule comes nearer, because its error and that of the grid
+  have opposite signs there, and so it is with the index of a single waveguide. Runs took 11 to 26 % longer,
   and one of 32 million cells 50 %. It covers lossless dielectrics without dispersion; other materials keep the
   usual rule, and gradients are not offered with it.
 
@@ -211,7 +222,7 @@ The pieces behind the page also work on their own from Python:
 ```python
 from openem import fem
 result = fem.run(sim, ports, freqs=np.linspace(1e9, 5e9, 9))    # an openem.rf.PortData, as from rf.solve
-data = fem.run(sim)                                             # a plane wave: fields, fluxes, far fields
+data = fem.run(sim)                                             # a plane wave or a mode source: fields, fluxes, far fields
 found = fem.modes(sim, near=9.7e9, count=3)                     # resonances with their quality factors
 ```
 
@@ -221,10 +232,9 @@ down to 1 Hz. The mesh comes from Gmsh (`pip install gmsh`) and the system is so
 (`pip install nvidia-cudss-cu12`); both are optional, and without a GPU scipy solves small models. It suits
 structures with fine details or curved conductors and sharp resonances, and a second opinion on a result of
 the FDTD solver, which stays the default. On the chat page one click changes the solver of a model, and in a
-description `"solver": "fem"` does; the results come in the same form. Mode monitors are not supported yet. One
-known fault: a body with a conical hollow as deep as the body itself can be missing from the mesh, without a
-message, when planes of symmetry run through the tip of the cone; solve such a model without the symmetry, or
-compare it with the FDTD solver. See [`docs/finite_elements.md`](finite_elements.md).
+description `"solver": "fem"` does; the results come in the same form. Mode monitors work on the guide of a
+mode source. Before it solves, the mesh is compared with the drawing: a body that Gmsh has lost is named in an
+error. See [`docs/finite_elements.md`](finite_elements.md).
 
 ## What it covers
 

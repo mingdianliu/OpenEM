@@ -48,7 +48,8 @@ KNOBS: dict[str, tuple[str | None, str, str]] = {
     "AVERAGING": ("diagonal", "policy", ("what the averaging of OpenEM leaves of the permittivity tensor in "
                                          "a cell that a slanted surface between dielectrics cuts: "
                                          "diagonal (each component of E by itself), tensor (the "
-                                         "components of D in the cells around it as well, "
+                                         "components of D in the cells around it as well, and "
+                                         "cells that only flat faces cut as layers, "
                                          "openem/slanted.py)")),
     "PEC": ("auto", "policy", ("perfect conductors whose surfaces do not follow the grid: auto "
                                "(the conformal treatment where the simulation asks for it, as a "

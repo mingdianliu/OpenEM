@@ -1,0 +1,55 @@
+{
+ "notebook": "PlasmonicNanoparticle",
+ "category": "Tutorial",
+ "verdict": "agree",
+ "reference_source": "reference rerun",
+ "cells": {
+  "reference": 13,
+  "openem": 13,
+  "mismatched": 1
+ },
+ "summary": {
+  "n_numbers_total": 0,
+  "n_numbers_compared": 0,
+  "max_rel_diff": null,
+  "n_over_5pct": 0,
+  "n_over_20pct": 0,
+  "n_near_zero_over_5pct": 0,
+  "n_figures_reference": 6,
+  "n_figures_openem": 6,
+  "max_pixel_diff": 0.17279444693237797
+ },
+ "numbers": [],
+ "figures": [
+  {
+   "cell": 5,
+   "index": 0,
+   "pixel_diff": 0.11798268167418947
+  },
+  {
+   "cell": 10,
+   "index": 0,
+   "pixel_diff": 0.17279444693237797
+  },
+  {
+   "cell": 11,
+   "index": 0,
+   "pixel_diff": 0.12451992451992452
+  },
+  {
+   "cell": 12,
+   "index": 0,
+   "pixel_diff": 0.07515130190007037
+  },
+  {
+   "cell": 12,
+   "index": 1,
+   "pixel_diff": 0.06238564391273751
+  },
+  {
+   "cell": 12,
+   "index": 2,
+   "pixel_diff": 0.056263194933145674
+  }
+ ]
+}

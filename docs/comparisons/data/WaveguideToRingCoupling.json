@@ -11,53 +11,53 @@
  "summary": {
   "n_numbers_total": 5,
   "n_numbers_compared": 5,
-  "max_rel_diff": 3.7846655791190864,
+  "max_rel_diff": 0.8649270597904253,
   "n_over_5pct": 5,
-  "n_over_20pct": 4,
+  "n_over_20pct": 3,
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 6,
   "n_figures_openem": 6,
-  "max_pixel_diff": 0.19729286020831488
+  "max_pixel_diff": 0.1963357561803034
  },
  "numbers": [
   {
    "cell": 17,
    "label": "max |through difference|: 4.867e-05",
    "reference": 4.867e-05,
-   "openem": 7.659e-05,
-   "rel_diff": 0.5736593384014793,
+   "openem": 6.574e-06,
+   "rel_diff": 0.8649270597904253,
    "near_zero": false
   },
   {
    "cell": 17,
    "label": "max |drop difference|: 3.060e-05",
    "reference": 3.06e-05,
-   "openem": 9.043e-05,
-   "rel_diff": 1.9552287581699348,
+   "openem": 1.637e-05,
+   "rel_diff": 0.46503267973856205,
    "near_zero": false
   },
   {
    "cell": 18,
    "label": "max backward drop power, PML extrusion: 2.075e-05",
    "reference": 2.075e-05,
-   "openem": 1.889e-05,
-   "rel_diff": 0.08963855421686744,
+   "openem": 1.867e-05,
+   "rel_diff": 0.10024096385542171,
    "near_zero": false
   },
   {
    "cell": 18,
    "label": "max backward drop power, absorber: 1.226e-05",
    "reference": 1.226e-05,
-   "openem": 5.866e-05,
-   "rel_diff": 3.7846655791190864,
+   "openem": 1.408e-05,
+   "rel_diff": 0.14845024469820564,
    "near_zero": false
   },
   {
    "cell": 18,
    "label": "max |backward drop power difference|: 1.320e-05",
    "reference": 1.32e-05,
-   "openem": 4.835e-05,
-   "rel_diff": 2.6628787878787876,
+   "openem": 6.802e-06,
+   "rel_diff": 0.4846969696969697,
    "near_zero": false
   }
  ],
@@ -65,32 +65,32 @@
   {
    "cell": 8,
    "index": 0,
-   "pixel_diff": 0.048348214285714286
+   "pixel_diff": 0.0
   },
   {
    "cell": 11,
    "index": 0,
-   "pixel_diff": 0.03041157465936227
+   "pixel_diff": 0.0
   },
   {
    "cell": 12,
    "index": 0,
-   "pixel_diff": 0.19729286020831488
+   "pixel_diff": 0.1963357561803034
   },
   {
    "cell": 17,
    "index": 0,
-   "pixel_diff": 0.07759883214428669
+   "pixel_diff": 0.05120906029996939
   },
   {
    "cell": 18,
    "index": 0,
-   "pixel_diff": 0.05427362308096253
+   "pixel_diff": 0.02916396379699132
   },
   {
    "cell": 19,
    "index": 0,
-   "pixel_diff": 0.019559099437148217
+   "pixel_diff": 0.0003048780487804878
   }
  ]
 }

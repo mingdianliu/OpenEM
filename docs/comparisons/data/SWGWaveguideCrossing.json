@@ -6,18 +6,18 @@
  "cells": {
   "reference": 21,
   "openem": 21,
-  "mismatched": 0
+  "mismatched": 2
  },
  "summary": {
   "n_numbers_total": 8,
   "n_numbers_compared": 8,
-  "max_rel_diff": 0.06813322368421053,
-  "n_over_5pct": 2,
+  "max_rel_diff": 0.09327713815789472,
+  "n_over_5pct": 1,
   "n_over_20pct": 0,
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 3,
   "n_figures_openem": 3,
-  "max_pixel_diff": 0.09346728644974259
+  "max_pixel_diff": 0.062306526049216104
  },
  "numbers": [
   {
@@ -40,48 +40,48 @@
    "cell": 20,
    "label": "Average transmittance (dB) for through mode, TE0: -0.269, TE1: -0.343, TE2: -0.436",
    "reference": -0.269,
-   "openem": -0.265,
-   "rel_diff": 0.014869888475836443,
+   "openem": -0.268,
+   "rel_diff": 0.0037174721189591107,
    "near_zero": false
   },
   {
    "cell": 20,
    "label": "Average transmittance (dB) for through mode, TE0: -0.269, TE1: -0.343, TE2: -0.436",
    "reference": -0.343,
-   "openem": -0.331,
-   "rel_diff": 0.03498542274052481,
+   "openem": -0.338,
+   "rel_diff": 0.01457725947521867,
    "near_zero": false
   },
   {
    "cell": 20,
    "label": "Average transmittance (dB) for through mode, TE0: -0.269, TE1: -0.343, TE2: -0.436",
    "reference": -0.436,
-   "openem": -0.414,
-   "rel_diff": 0.05045871559633032,
+   "openem": -0.444,
+   "rel_diff": 0.018348623853211024,
    "near_zero": false
   },
   {
    "cell": 20,
    "label": "Average transmittance (dB) into cross mode, TE0: -48.640, TE1: -44.789, TE2: -37.736",
    "reference": -48.64,
-   "openem": -45.326,
-   "rel_diff": 0.06813322368421053,
+   "openem": -53.177,
+   "rel_diff": 0.09327713815789472,
    "near_zero": false
   },
   {
    "cell": 20,
    "label": "Average transmittance (dB) into cross mode, TE0: -48.640, TE1: -44.789, TE2: -37.736",
    "reference": -44.789,
-   "openem": -43.613,
-   "rel_diff": 0.026256446895443118,
+   "openem": -45.735,
+   "rel_diff": 0.021121257451606375,
    "near_zero": false
   },
   {
    "cell": 20,
    "label": "Average transmittance (dB) into cross mode, TE0: -48.640, TE1: -44.789, TE2: -37.736",
    "reference": -37.736,
-   "openem": -38.271,
-   "rel_diff": 0.014177443290226938,
+   "openem": -37.443,
+   "rel_diff": 0.007764468942124213,
    "near_zero": false
   }
  ],
@@ -89,17 +89,17 @@
   {
    "cell": 14,
    "index": 0,
-   "pixel_diff": 0.04187134023155887
+   "pixel_diff": 0.0012152225857065212
   },
   {
    "cell": 18,
    "index": 0,
-   "pixel_diff": 0.09318455433183216
+   "pixel_diff": 0.0009787309938912917
   },
   {
    "cell": 19,
    "index": 0,
-   "pixel_diff": 0.09346728644974259
+   "pixel_diff": 0.062306526049216104
   }
  ]
 }

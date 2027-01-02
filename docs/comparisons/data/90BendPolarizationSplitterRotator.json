@@ -6,7 +6,7 @@
  "cells": {
   "reference": 21,
   "openem": 21,
-  "mismatched": 0
+  "mismatched": 3
  },
  "summary": {
   "n_numbers_total": 0,
@@ -16,60 +16,65 @@
   "n_over_20pct": 0,
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 11,
-  "n_figures_openem": 10,
-  "max_pixel_diff": 0.13304670449585335
+  "n_figures_openem": 11,
+  "max_pixel_diff": 0.11913138367525099
  },
  "numbers": [],
  "figures": [
   {
    "cell": 4,
    "index": 0,
-   "pixel_diff": 0.023690808797191775
+   "pixel_diff": 0.0
   },
   {
    "cell": 6,
    "index": 0,
-   "pixel_diff": 0.07452013794000911
+   "pixel_diff": 0.0
   },
   {
    "cell": 8,
    "index": 0,
-   "pixel_diff": 0.13304670449585335
+   "pixel_diff": 0.11600174596246181
   },
   {
    "cell": 9,
    "index": 0,
-   "pixel_diff": 0.05901222837313063
+   "pixel_diff": 0.0014376600842766257
+  },
+  {
+   "cell": 11,
+   "index": 0,
+   "pixel_diff": 0.11913138367525099
   },
   {
    "cell": 12,
    "index": 0,
-   "pixel_diff": 0.057407254399735604
+   "pixel_diff": 0.0017846814839296043
   },
   {
    "cell": 13,
    "index": 0,
-   "pixel_diff": 0.0730612507333853
+   "pixel_diff": 0.00016877908425291143
   },
   {
    "cell": 16,
    "index": 0,
-   "pixel_diff": 0.04678342031312726
+   "pixel_diff": 6.0216780409474105e-05
   },
   {
    "cell": 17,
    "index": 0,
-   "pixel_diff": 0.07668921227027396
+   "pixel_diff": 0.03745075265878709
   },
   {
    "cell": 19,
    "index": 0,
-   "pixel_diff": 0.04746587715776796
+   "pixel_diff": 5.0180650341228424e-05
   },
   {
    "cell": 20,
    "index": 0,
-   "pixel_diff": 0.0706504824151883
+   "pixel_diff": 0.034019569887575624
   }
  ]
 }

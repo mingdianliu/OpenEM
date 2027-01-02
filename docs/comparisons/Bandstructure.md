@@ -8,38 +8,66 @@
 | Verdict | **agree** |
 | Reference output | reference rerun |
 | Cells | 16 on the reference side, 16 on ours, 1 that did not line up |
-| Numbers compared | 2 of 7 paired; the other 5 are near-zero, see below |
-| Largest relative difference | 318% |
-| Over 5% / over 20% | 1 / 1 |
+| Numbers compared | all 37 |
+| Largest relative difference | 129.46% |
+| Over 5% / over 20% | 14 / 4 |
 | Figures | 5 on the reference side, 5 on ours |
-| Largest pixel difference | 1.15% |
+| Largest pixel difference | 4.93% |
 
 Machine-readable form of everything below: [`data/Bandstructure.json`](data/Bandstructure.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
-> 1 of the scraped numbers below differ by more than 5%. The verdict for this notebook is not derived from them: it rests on the conclusion quantity named in its row of [`../validation.md`](../validation.md), plus a visual comparison of the figures. [What produces a large scraped difference](README.md#why-a-scraped-number-can-differ-wildly-while-the-notebook-still-agrees) explains the three causes.
-
 ## Numbers
 
-One row per number the two sides printed in the same place. `near-zero` marks a value at least 100 times smaller than the largest number on its own printed line; those are excluded from the counts above, because a relative difference on them is not meaningful.
+One row per number the two sides printed in the same place. `near-zero` marks a value at least 100 times smaller than the largest one of its own array (in a table: a million times smaller than the largest one of its column); those are excluded from the counts above, because a relative difference on them is not meaningful.
 
 | Cell | Printed line | Reference | OpenEM | Rel. diff | |
 |---:|---|---:|---:|---:|---|
 | 2 | Total runtime = 6.74 ps | 6.74 | 6.74 | 0 |  |
-| 12 | 2.559011e+13  1.159709e+08  693222.812687   0.001382  1.241659  0.000016 | 2.55901e+13 | 1.06897e+14 | 318% |  |
-| 12 | 2.559011e+13  1.159709e+08  693222.812687   0.001382  1.241659  0.000016 | 1.15971e+08 | 1.16898e+11 | 45.64% | near-zero |
-| 12 | 2.559011e+13  1.159709e+08  693222.812687   0.001382  1.241659  0.000016 | 693223 | 2872.82 | 2.70e-04% | near-zero |
-| 12 | 2.559011e+13  1.159709e+08  693222.812687   0.001382  1.241659  0.000016 | 0.001382 | 0.012521 | 4.35e-12% | near-zero |
-| 12 | 2.559011e+13  1.159709e+08  693222.812687   0.001382  1.241659  0.000016 | 1.24166 | 2.52375 | 5.01e-10% | near-zero |
-| 12 | 2.559011e+13  1.159709e+08  693222.812687   0.001382  1.241659  0.000016 | 1.6e-05 | 1.5e-05 | 3.91e-16% | near-zero |
+| 12 | 2.559011e+13  1.159709e+08  693222.812687   0.001382  1.241659  0.000016 | 25590110000000 | 25557490000000 | 0.13% |  |
+| 12 | 2.559011e+13  1.159709e+08  693222.812687   0.001382  1.241659  0.000016 | 115970900 | 266105700 | 129.46% |  |
+| 12 | 2.559011e+13  1.159709e+08  693222.812687   0.001382  1.241659  0.000016 | 693223 | 301727 | 56.47% |  |
+| 12 | 2.559011e+13  1.159709e+08  693222.812687   0.001382  1.241659  0.000016 | 0.001382 | 0.001379 | 0.22% |  |
+| 12 | 2.559011e+13  1.159709e+08  693222.812687   0.001382  1.241659  0.000016 | 1.24166 | 1.2661 | 1.97% |  |
+| 12 | 2.559011e+13  1.159709e+08  693222.812687   0.001382  1.241659  0.000016 | 1.6e-05 | 2.1e-05 | 31.25% |  |
+| 12 | 9.858028e+13  7.308092e+11     423.775541   0.008454  1.266038  0.000016 | 98580280000000 | 98472620000000 | 0.11% |  |
+| 12 | 9.858028e+13  7.308092e+11     423.775541   0.008454  1.266038  0.000016 | 730809200000 | 717361400000 | 1.84% |  |
+| 12 | 9.858028e+13  7.308092e+11     423.775541   0.008454  1.266038  0.000016 | 423.776 | 431.248 | 1.76% |  |
+| 12 | 9.858028e+13  7.308092e+11     423.775541   0.008454  1.266038  0.000016 | 0.008454 | 0.007749 | 8.34% |  |
+| 12 | 9.858028e+13  7.308092e+11     423.775541   0.008454  1.266038  0.000016 | 1.26604 | 1.40284 | 10.81% |  |
+| 12 | 9.858028e+13  7.308092e+11     423.775541   0.008454  1.266038  0.000016 | 1.6e-05 | 1.9e-05 | 18.75% |  |
+| 12 | 1.068927e+14  1.168578e+11    2873.691551   0.023980  2.693032  0.000004 | 106892700000000 | 106739500000000 | 0.14% |  |
+| 12 | 1.068927e+14  1.168578e+11    2873.691551   0.023980  2.693032  0.000004 | 116857800000 | 108560500000 | 7.10% |  |
+| 12 | 1.068927e+14  1.168578e+11    2873.691551   0.023980  2.693032  0.000004 | 2873.69 | 3088.9 | 7.49% |  |
+| 12 | 1.068927e+14  1.168578e+11    2873.691551   0.023980  2.693032  0.000004 | 0.02398 | 0.025144 | 4.85% |  |
+| 12 | 1.068927e+14  1.168578e+11    2873.691551   0.023980  2.693032  0.000004 | 2.69303 | 2.65941 | 1.25% |  |
+| 12 | 1.068927e+14  1.168578e+11    2873.691551   0.023980  2.693032  0.000004 | 4e-06 | 5e-06 | 25.00% |  |
+| 12 | 1.140832e+14  1.900217e+12     188.611646   0.031652  0.923748  0.000021 | 114083200000000 | 113951900000000 | 0.12% |  |
+| 12 | 1.140832e+14  1.900217e+12     188.611646   0.031652  0.923748  0.000021 | 1900217000000 | 1864537000000 | 1.88% |  |
+| 12 | 1.140832e+14  1.900217e+12     188.611646   0.031652  0.923748  0.000021 | 188.612 | 192 | 1.80% |  |
+| 12 | 1.140832e+14  1.900217e+12     188.611646   0.031652  0.923748  0.000021 | 0.031652 | 0.03303 | 4.35% |  |
+| 12 | 1.140832e+14  1.900217e+12     188.611646   0.031652  0.923748  0.000021 | 0.923748 | 1.05132 | 13.81% |  |
+| 12 | 1.140832e+14  1.900217e+12     188.611646   0.031652  0.923748  0.000021 | 2.1e-05 | 2.2e-05 | 4.76% |  |
+| 12 | 1.199124e+14  9.702729e+11     388.257557   0.019035 -2.789670  0.000014 | 119912400000000 | 119795900000000 | 0.10% |  |
+| 12 | 1.199124e+14  9.702729e+11     388.257557   0.019035 -2.789670  0.000014 | 970272900000 | 955174000000 | 1.56% |  |
+| 12 | 1.199124e+14  9.702729e+11     388.257557   0.019035 -2.789670  0.000014 | 388.258 | 394.012 | 1.48% |  |
+| 12 | 1.199124e+14  9.702729e+11     388.257557   0.019035 -2.789670  0.000014 | 0.019035 | 0.019697 | 3.48% |  |
+| 12 | 1.199124e+14  9.702729e+11     388.257557   0.019035 -2.789670  0.000014 | -2.78967 | -2.65759 | 4.73% |  |
+| 12 | 1.199124e+14  9.702729e+11     388.257557   0.019035 -2.789670  0.000014 | 1.4e-05 | 1.6e-05 | 14.29% |  |
+| 12 | 1.383977e+14  8.051714e+11     539.995952   0.019686 -1.421565  0.000046 | 138397700000000 | 138191400000000 | 0.15% |  |
+| 12 | 1.383977e+14  8.051714e+11     539.995952   0.019686 -1.421565  0.000046 | 805171400000 | 790916100000 | 1.77% |  |
+| 12 | 1.383977e+14  8.051714e+11     539.995952   0.019686 -1.421565  0.000046 | 539.996 | 548.909 | 1.65% |  |
+| 12 | 1.383977e+14  8.051714e+11     539.995952   0.019686 -1.421565  0.000046 | 0.019686 | 0.021127 | 7.32% |  |
+| 12 | 1.383977e+14  8.051714e+11     539.995952   0.019686 -1.421565  0.000046 | -1.42156 | -1.22822 | 13.60% |  |
+| 12 | 1.383977e+14  8.051714e+11     539.995952   0.019686 -1.421565  0.000046 | 4.6e-05 | 3.9e-05 | 15.22% |  |
 
 ## Figures
 
-Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. This is a screening number, not a physical error: an autoscaled colour bar, antialiasing, or a shifted tick label all register. The figures were also looked at side by side; a second check of the curves and fields as data is under way.
+Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. This is a screening number, not a physical error: an autoscaled colour bar, antialiasing, or a shifted tick label all register. The figures were also looked at side by side.
 
 | Cell | Figure | Pixel difference |
 |---:|---:|---:|
-| 8 | 0 | 0 |
-| 8 | 1 | 0 |
-| 10 | 0 | 1.15% |
-| 11 | 0 | 0.71% |
-| 15 | 0 | 0.06% |
+| 8 | 0 | 4.93% |
+| 8 | 1 | 4.05% |
+| 10 | 0 | 4.72% |
+| 11 | 0 | 4.49% |
+| 15 | 0 | 4.13% |

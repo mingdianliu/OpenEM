@@ -2,23 +2,23 @@
  "case": "coupled",
  "s": {
   "S11": {
-   "max_difference": 0.006387335097381712,
-   "rms_difference": 0.0038389914052586157
+   "max_difference": 0.006387539818738025,
+   "rms_difference": 0.0038389941058935713
   },
   "S21": {
-   "max_difference": 0.017373222302334,
-   "rms_difference": 0.011306057793439702,
-   "through_db_difference": 0.0047672005270987805,
-   "delay_difference_s": 3.60889384034807e-13,
-   "max_difference_without_delay": 0.0006639158598687195
+   "max_difference": 0.017372994054315607,
+   "rms_difference": 0.011306078082392137,
+   "through_db_difference": 0.004767442785996251,
+   "delay_difference_s": 3.608809930293717e-13,
+   "max_difference_without_delay": 0.0006638302232171436
   },
   "S31": {
-   "max_difference": 0.003734342544671448,
-   "rms_difference": 0.0028569840858186477
+   "max_difference": 0.0037345083005891075,
+   "rms_difference": 0.0028569740530007682
   },
   "S41": {
-   "max_difference": 0.0036101360697964194,
-   "rms_difference": 0.0018893093184544872
+   "max_difference": 0.0036103313394780304,
+   "rms_difference": 0.0018893159411675728
   }
  },
  "resonance": {},
@@ -27,7 +27,7 @@
   "openems": 61824
  },
  "seconds": {
-  "openem": 0.7,
+  "openem": 1.06,
   "openems": 1.57
  }
 }

@@ -17,24 +17,24 @@
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 3,
   "n_figures_openem": 3,
-  "max_pixel_diff": 0.06195425321073909
+  "max_pixel_diff": 0.03695175611525541
  },
  "numbers": [],
  "figures": [
   {
    "cell": 6,
    "index": 0,
-   "pixel_diff": 0.061251080236654924
+   "pixel_diff": 0.0
   },
   {
    "cell": 8,
    "index": 0,
-   "pixel_diff": 0.06195425321073909
+   "pixel_diff": 0.03695175611525541
   },
   {
    "cell": 9,
    "index": 0,
-   "pixel_diff": 0.054814470524440315
+   "pixel_diff": 0.0012497740594417332
   }
  ]
 }

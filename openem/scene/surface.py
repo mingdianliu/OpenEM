@@ -72,8 +72,9 @@ What this leaves out: without a band, the change of ``Rs`` with the frequency an
 cuts the cells, the inductive half of the surface impedance; with one, whatever keeps the surface
 impedance of a conductor from going as the square root of the frequency (a foil that is not several skin
 depths thick at the low end of the band, a rough surface). In both: conductors that are not
-several skin depths thick, the steps of walls other than those cylinders (a sphere, the slanted
-side of a polygon), and the two side walls of a gap one cell wide in the one cell where a wall
+several skin depths thick, the current that crowds at the outer edges of a body, unless the simulation
+asks for it (:mod:`openem.scene.corners`), the steps of walls other than those cylinders (a sphere, the
+slanted side of a polygon), and the two side walls of a gap one cell wide in the one cell where a wall
 closes the gap, whose H component has the same three conducting edges around it as that of a
 step.
 """
@@ -345,7 +346,7 @@ def _step_weight(lines: list, c: int, cross: int, walls) -> np.ndarray | float:
 
 
 def magnetic_conductivity(grid, pec: dict, rs: dict, walls=(),
-                          thickness: dict | None = None, cut=None) -> SurfaceLoss | None:
+                          thickness: dict | None = None, cut=None, corners=None) -> SurfaceLoss | None:
     """The magnetic conductivity of the H components next to the edges of lossy conductors, and
     the resistance of the edges on the rims of sheets that have a thickness.
 
@@ -361,6 +362,9 @@ def magnetic_conductivity(grid, pec: dict, rs: dict, walls=(),
         cut: per component of H the faces beside a wall that cuts the cells, with their magnetic
             conductivity (:class:`openem.scene.cut_loss.Faces`), which takes the place of that of the
             staircase. None where every wall is one.
+        corners: per component of H the faces beside the edge of a conductor whose field is known, with what
+            the two walls that meet there give them
+            (:meth:`openem.scene.conformal.Cut.walls_at_corners`). None for none.
 
     Returns:
         None when no edge is lossy.
@@ -432,10 +436,17 @@ def magnetic_conductivity(grid, pec: dict, rs: dict, walls=(),
         # of the conductor (all four: H_c stays zero)
         across_v[pair_v[0] & pair_v[1] & (pair_u[0] | pair_u[1])] = 0.0
         across_u[pair_u[0] & pair_u[1] & (pair_v[0] | pair_v[1])] = 0.0
-        total = across_v * _step_weight(lines, c, v, walls) + across_u * _step_weight(lines, c, u, walls)
+        across_v = across_v * _step_weight(lines, c, v, walls)
+        across_u = across_u * _step_weight(lines, c, u, walls)
+        total = across_v + across_u
         if cut is not None:
             here = tuple(i - low for i, low in zip(unravel_cells(cut[c].cell, shape), lo))
             total[here] = cut[c].sigma + (1.0 - cut[c].share) * total[here]
+        if corners is not None:
+            at_corner, sigma_there, along = corners[c]
+            here = tuple(i - low for i, low in zip(unravel_cells(at_corner, shape), lo))
+            # the walls along the edge of the conductor are those of the E along it
+            total[here] = sigma_there + np.where(along == u, across_u[here], across_v[here])
         total = total + more[c]
         at = np.nonzero(total)
         comp.append(np.full(at[0].size, c, dtype=np.int32))
@@ -484,16 +495,18 @@ def per_ohm(sim: td.Simulation, grid, pec: dict, freq: float, cut=None) -> list[
     if not kinds:
         return []
     each = [_per_edge(owner, [float(k == i) for k in range(len(kinds))]) for i in range(len(kinds))]
-    faces = [None] * len(kinds)
+    faces = at_corners = [None] * len(kinds)
     if cut is not None:
-        faces = [cut_loss.faces(cut, grid, pec, rs, [
-            float(media.is_lossy_metal(p.medium) and p.medium == metal) for p in cut.parts])
-            for metal, rs in zip(kinds, each)]
+        ohms = [[float(media.is_lossy_metal(p.medium) and p.medium == metal) for p in cut.parts]
+                for metal in kinds]
+        faces = [cut_loss.faces(cut, grid, pec, rs, of) for of, rs in zip(ohms, each)]
+        at_corners = [cut.walls_at_corners(of) for of in ohms]
         if not any(np.any(f.sigma) for of in faces for f in of):
             faces = [None] * len(kinds)
     foil = _per_edge(owner, [foil_thickness(k) for k in kinds])
     steps = round_walls(sim) if faces[0] is None else ()
-    tables = [magnetic_conductivity(grid, pec, rs, steps, foil, of) for rs, of in zip(each, faces)]
+    tables = [magnetic_conductivity(grid, pec, rs, steps, foil, of, at)
+              for rs, of, at in zip(each, faces, at_corners)]
     return [(metal, table) for metal, table in zip(kinds, tables) if table is not None]
 
 
@@ -513,16 +526,18 @@ def build(sim: td.Simulation, grid, pec: dict | None, cut=None, conf=None) -> Su
     f0 = None if limits is None else 0.5 * (limits[0] + limits[1])
     rs = _per_edge(owner, [surface_resistance(k, f0) for k in kinds])
     foil = _per_edge(owner, [foil_thickness(k) for k in kinds])
-    faces = omega = None
+    faces = at_corners = omega = None
     if cut is not None:
         metal = [surface_resistance(p.medium, f0) if media.is_lossy_metal(p.medium) else 0.0
                  for p in cut.parts]
         faces = cut_loss.faces(cut, grid, pec, rs, metal)
         if not any(np.any(f.sigma) for f in faces):
             faces = None                     # the surfaces that are cut are those of perfect conductors
+        at_corners = cut.walls_at_corners(metal)
     # the walls that are cut have no steps to weigh
-    loss = magnetic_conductivity(grid, pec, rs, round_walls(sim) if faces is None else (), foil, faces)
-    if loss is not None and faces is not None:
+    loss = magnetic_conductivity(grid, pec, rs, round_walls(sim) if faces is None else (), foil, faces,
+                                 at_corners)
+    if loss is not None and (faces is not None or at_corners is not None):
         if limits is None:
             omega = 2.0 * math.pi * _middle(kinds)
         loss = _with_parts(loss, conf, omega)

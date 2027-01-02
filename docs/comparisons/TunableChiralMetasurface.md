@@ -20,7 +20,7 @@ Machine-readable form of everything below: [`data/TunableChiralMetasurface.json`
 
 ## Figures
 
-Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. This is a screening number, not a physical error: an autoscaled colour bar, antialiasing, or a shifted tick label all register.
+Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. This is a screening number, not a physical error: an autoscaled colour bar, antialiasing, or a shifted tick label all register. The figures were also looked at side by side.
 
 | Cell | Figure | Pixel difference |
 |---:|---:|---:|
@@ -28,6 +28,6 @@ Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 25
 | 5 | 0 | 0 |
 | 9 | 0 | 0 |
 | 11 | 0 | 4.22% |
-| 12 | 0 | 2.74% |
+| 12 | 0 | 2.76% |
 | 13 | 0 | 0 |
 | 14 | 0 | 0 |

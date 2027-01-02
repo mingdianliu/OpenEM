@@ -46,12 +46,22 @@ def test_off_unless_asked_for(monkeypatch):
         _scene(monkeypatch, _sim(_ball()), "whole")
 
 
-def test_surfaces_along_the_grid_change_nothing(monkeypatch):
-    box = td.Structure(geometry=td.Box(center=(0.01, 0, 0), size=(0.5, 0.37, 0.41)), medium=SILICON)
-    plain, asked = _scene(monkeypatch, _sim(box), "diagonal"), _scene(monkeypatch, _sim(box))
-    assert asked.tensor is None
-    for name in ("eps_ex", "eps_ey", "eps_ez"):
-        np.testing.assert_array_equal(getattr(plain, name), getattr(asked, name))
+def test_surfaces_along_the_grid_couple_nothing(monkeypatch):
+    """A guide on a substrate, upright walls: the update stays as it is. On grid lines nothing changes at all;
+    off them the permittivity does, in the cells on the surface."""
+    slab = td.Structure(geometry=td.Box.from_bounds((-9, -9, -9), (9, 9, 0)), medium=GLASS)
+    for y0, y1 in ((-0.18, 0.18), (-0.2, 0.17)):
+        guide = td.Structure(geometry=td.Box.from_bounds((-9, y0, 0), (9, y1, 0.24)), medium=SILICON)
+        sim = _sim(slab, guide)
+        plain, asked = (_scene(monkeypatch, sim, a) for a in ("diagonal", "tensor"))
+        assert asked.tensor is None
+        if y0 == -0.18:
+            for name in ("eps_ex", "eps_ey", "eps_ez"):
+                np.testing.assert_allclose(getattr(plain, name), getattr(asked, name), rtol=1e-6)
+            continue
+        other = np.argwhere(np.abs(plain.eps_ey - asked.eps_ey) > 1e-6)
+        y = np.asarray(sim.grid["Ey"].y)[other[:, 1]]
+        assert len(other) and np.all(np.minimum(np.abs(y - y0), np.abs(y - y1)) < 0.031)
 
 
 @pytest.mark.parametrize("edge", [None, td.Boundary.periodic(), td.Boundary.absorber(num_layers=8)])

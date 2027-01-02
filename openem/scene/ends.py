@@ -90,6 +90,13 @@ def elements(sim) -> list[End]:
     return out
 
 
+def runs_on(sim) -> dict:
+    """``{(axis, side): position}`` for every absorbing layer: what lies there or beyond runs on through
+    the layer."""
+    lines, layers = _layers(sim)
+    return {(axis, side): float(lines[axis][line]) for axis, side, line in layers}
+
+
 def _layers(sim) -> tuple[list, list]:
     """``(lines, layers)``: the grid lines along x, y and z, and ``(axis, side, line)`` for every absorbing
     layer, with the second line before it."""
@@ -155,9 +162,10 @@ def how(t: End, unit: str = "um", k: float = 1.0) -> str:
 def say(sim) -> str:
     """Sentences for the log on those bodies and elements, empty without any."""
     found = [f"{sim.structures[t.index].name or f'structure {t.index}'}: {how(t)}" for t in near(sim)]
+    found = list(dict.fromkeys(found))                       # a film and its edges have one name
     found += [f"{sim.lumped_elements[t.index].name}: {how_element(t)}" for t in elements(sim)]
     more = f"; and {len(found) - NAMED} more" if len(found) > NAMED else ""
     return "; ".join(found[:NAMED]) + more
 
 
-__all__ = ["End", "elements", "how", "how_element", "near", "say"]
+__all__ = ["End", "elements", "how", "how_element", "near", "runs_on", "say"]

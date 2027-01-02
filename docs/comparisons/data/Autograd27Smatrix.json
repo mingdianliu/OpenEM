@@ -6,18 +6,18 @@
  "cells": {
   "reference": 26,
   "openem": 26,
-  "mismatched": 1
+  "mismatched": 2
  },
  "summary": {
   "n_numbers_total": 108,
   "n_numbers_compared": 108,
-  "max_rel_diff": 18.247025852207734,
-  "n_over_5pct": 47,
-  "n_over_20pct": 29,
+  "max_rel_diff": 0.2342999313658201,
+  "n_over_5pct": 13,
+  "n_over_20pct": 4,
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 33,
   "n_figures_openem": 33,
-  "max_pixel_diff": 0.09588189588189588
+  "max_pixel_diff": 0.016524216524216526
  },
  "numbers": [
   {
@@ -40,8 +40,8 @@
    "cell": 17,
    "label": "J = 0.2660",
    "reference": 0.266,
-   "openem": 0.256,
-   "rel_diff": 0.03759398496240605,
+   "openem": 0.2664,
+   "rel_diff": 0.0015037593984962836,
    "near_zero": false
   },
   {
@@ -64,8 +64,8 @@
    "cell": 17,
    "label": "gradient norm = 0.0286",
    "reference": 0.0286,
-   "openem": 0.0287,
-   "rel_diff": 0.0034965034965034753,
+   "openem": 0.0286,
+   "rel_diff": 0.0,
    "near_zero": false
   },
   {
@@ -80,8 +80,8 @@
    "cell": 18,
    "label": "J = 2.8214e-01",
    "reference": 0.28214,
-   "openem": 0.28363,
-   "rel_diff": 0.005281066137378576,
+   "openem": 0.28218,
+   "rel_diff": 0.00014177358758057877,
    "near_zero": false
   },
   {
@@ -96,8 +96,8 @@
    "cell": 18,
    "label": "grad_norm = 1.8372e-02",
    "reference": 0.018372,
-   "openem": 0.01952,
-   "rel_diff": 0.06248639233616372,
+   "openem": 0.018379,
+   "rel_diff": 0.0003810145874156359,
    "near_zero": false
   },
   {
@@ -112,8 +112,8 @@
    "cell": 18,
    "label": "J = 2.3074e-01",
    "reference": 0.23074,
-   "openem": 0.21601,
-   "rel_diff": 0.06383808615757992,
+   "openem": 0.23073,
+   "rel_diff": 4.33388229176129e-05,
    "near_zero": false
   },
   {
@@ -128,8 +128,8 @@
    "cell": 18,
    "label": "grad_norm = 9.9531e-03",
    "reference": 0.0099531,
-   "openem": 0.0079353,
-   "rel_diff": 0.20273080748711458,
+   "openem": 0.0099556,
+   "rel_diff": 0.00025117802493703124,
    "near_zero": false
   },
   {
@@ -144,8 +144,8 @@
    "cell": 18,
    "label": "J = 2.0380e-01",
    "reference": 0.2038,
-   "openem": 0.19003,
-   "rel_diff": 0.06756624141315017,
+   "openem": 0.20489,
+   "rel_diff": 0.00534838076545623,
    "near_zero": false
   },
   {
@@ -160,8 +160,8 @@
    "cell": 18,
    "label": "grad_norm = 6.5286e-03",
    "reference": 0.0065286,
-   "openem": 0.0064624,
-   "rel_diff": 0.01013999938731118,
+   "openem": 0.0065362,
+   "rel_diff": 0.0011641086909904065,
    "near_zero": false
   },
   {
@@ -176,8 +176,8 @@
    "cell": 18,
    "label": "J = 1.8484e-01",
    "reference": 0.18484,
-   "openem": 0.17531,
-   "rel_diff": 0.05155810430642724,
+   "openem": 0.18454,
+   "rel_diff": 0.0016230253191949508,
    "near_zero": false
   },
   {
@@ -192,8 +192,8 @@
    "cell": 18,
    "label": "grad_norm = 5.9481e-03",
    "reference": 0.0059481,
-   "openem": 0.0063969,
-   "rel_diff": 0.07545266555706866,
+   "openem": 0.0059368,
+   "rel_diff": 0.0018997663119314871,
    "near_zero": false
   },
   {
@@ -208,8 +208,8 @@
    "cell": 18,
    "label": "J = 1.7224e-01",
    "reference": 0.17224,
-   "openem": 0.16073,
-   "rel_diff": 0.0668253599628425,
+   "openem": 0.17257,
+   "rel_diff": 0.0019159312587087609,
    "near_zero": false
   },
   {
@@ -224,8 +224,8 @@
    "cell": 18,
    "label": "grad_norm = 5.9589e-03",
    "reference": 0.0059589,
-   "openem": 0.0071999,
-   "rel_diff": 0.20825991374246938,
+   "openem": 0.0059465,
+   "rel_diff": 0.002080920975347668,
    "near_zero": false
   },
   {
@@ -240,8 +240,8 @@
    "cell": 18,
    "label": "J = 1.5902e-01",
    "reference": 0.15902,
-   "openem": 0.14566,
-   "rel_diff": 0.08401458935982885,
+   "openem": 0.1589,
+   "rel_diff": 0.0007546220601181062,
    "near_zero": false
   },
   {
@@ -256,8 +256,8 @@
    "cell": 18,
    "label": "grad_norm = 6.5046e-03",
    "reference": 0.0065046,
-   "openem": 0.0084379,
-   "rel_diff": 0.29722042861974596,
+   "openem": 0.0064813,
+   "rel_diff": 0.0035820803738893098,
    "near_zero": false
   },
   {
@@ -272,8 +272,8 @@
    "cell": 18,
    "label": "J = 1.4726e-01",
    "reference": 0.14726,
-   "openem": 0.13026,
-   "rel_diff": 0.11544207524107032,
+   "openem": 0.1474,
+   "rel_diff": 0.0009506994431617631,
    "near_zero": false
   },
   {
@@ -288,8 +288,8 @@
    "cell": 18,
    "label": "grad_norm = 7.5650e-03",
    "reference": 0.007565,
-   "openem": 0.0099171,
-   "rel_diff": 0.31091870456047593,
+   "openem": 0.0075351,
+   "rel_diff": 0.003952412425644332,
    "near_zero": false
   },
   {
@@ -304,8 +304,8 @@
    "cell": 18,
    "label": "J = 1.3329e-01",
    "reference": 0.13329,
-   "openem": 0.11101,
-   "rel_diff": 0.16715432515567555,
+   "openem": 0.13345,
+   "rel_diff": 0.0012003901267913664,
    "near_zero": false
   },
   {
@@ -320,8 +320,8 @@
    "cell": 18,
    "label": "grad_norm = 8.9116e-03",
    "reference": 0.0089116,
-   "openem": 0.011,
-   "rel_diff": 0.23434624534314813,
+   "openem": 0.0088354,
+   "rel_diff": 0.008550653081377107,
    "near_zero": false
   },
   {
@@ -336,8 +336,8 @@
    "cell": 18,
    "label": "J = 1.1570e-01",
    "reference": 0.1157,
-   "openem": 0.090895,
-   "rel_diff": 0.21439066551426098,
+   "openem": 0.11612,
+   "rel_diff": 0.0036300777873811904,
    "near_zero": false
   },
   {
@@ -352,8 +352,8 @@
    "cell": 18,
    "label": "grad_norm = 1.0077e-02",
    "reference": 0.010077,
-   "openem": 0.010938,
-   "rel_diff": 0.08544209586186373,
+   "openem": 0.010048,
+   "rel_diff": 0.002877840627170737,
    "near_zero": false
   },
   {
@@ -368,8 +368,8 @@
    "cell": 18,
    "label": "J = 9.7908e-02",
    "reference": 0.097908,
-   "openem": 0.071777,
-   "rel_diff": 0.26689341014013157,
+   "openem": 0.098225,
+   "rel_diff": 0.003237733382359069,
    "near_zero": false
   },
   {
@@ -384,8 +384,8 @@
    "cell": 18,
    "label": "grad_norm = 1.0771e-02",
    "reference": 0.010771,
-   "openem": 0.0096569,
-   "rel_diff": 0.10343514993965276,
+   "openem": 0.0108,
+   "rel_diff": 0.0026924148175658017,
    "near_zero": false
   },
   {
@@ -400,8 +400,8 @@
    "cell": 18,
    "label": "J = 7.7544e-02",
    "reference": 0.077544,
-   "openem": 0.060675,
-   "rel_diff": 0.2175410089755494,
+   "openem": 0.078475,
+   "rel_diff": 0.012006086866811117,
    "near_zero": false
   },
   {
@@ -416,8 +416,8 @@
    "cell": 18,
    "label": "grad_norm = 1.0175e-02",
    "reference": 0.010175,
-   "openem": 0.0085794,
-   "rel_diff": 0.1568157248157249,
+   "openem": 0.010186,
+   "rel_diff": 0.0010810810810811394,
    "near_zero": false
   },
   {
@@ -432,8 +432,8 @@
    "cell": 18,
    "label": "J = 6.2473e-02",
    "reference": 0.062473,
-   "openem": 0.051217,
-   "rel_diff": 0.18017383509676183,
+   "openem": 0.062044,
+   "rel_diff": 0.006866966529540742,
    "near_zero": false
   },
   {
@@ -448,8 +448,8 @@
    "cell": 18,
    "label": "grad_norm = 8.5627e-03",
    "reference": 0.0085627,
-   "openem": 0.0091142,
-   "rel_diff": 0.0644072547210576,
+   "openem": 0.0086101,
+   "rel_diff": 0.005535637123804555,
    "near_zero": false
   },
   {
@@ -464,8 +464,8 @@
    "cell": 18,
    "label": "J = 5.1949e-02",
    "reference": 0.051949,
-   "openem": 0.038479,
-   "rel_diff": 0.25929276790698574,
+   "openem": 0.051846,
+   "rel_diff": 0.001982713815472847,
    "near_zero": false
   },
   {
@@ -480,8 +480,8 @@
    "cell": 18,
    "label": "grad_norm = 9.1905e-03",
    "reference": 0.0091905,
-   "openem": 0.0058159,
-   "rel_diff": 0.36718350470594646,
+   "openem": 0.0091115,
+   "rel_diff": 0.008595832653283383,
    "near_zero": false
   },
   {
@@ -496,8 +496,8 @@
    "cell": 18,
    "label": "J = 4.5226e-02",
    "reference": 0.045226,
-   "openem": 0.038466,
-   "rel_diff": 0.1494715429177907,
+   "openem": 0.043194,
+   "rel_diff": 0.04492990757528853,
    "near_zero": false
   },
   {
@@ -512,8 +512,8 @@
    "cell": 18,
    "label": "grad_norm = 9.9427e-03",
    "reference": 0.0099427,
-   "openem": 0.0058859,
-   "rel_diff": 0.40801794281231457,
+   "openem": 0.0096989,
+   "rel_diff": 0.02452050247920591,
    "near_zero": false
   },
   {
@@ -528,8 +528,8 @@
    "cell": 18,
    "label": "J = 3.7023e-02",
    "reference": 0.037023,
-   "openem": 0.043785,
-   "rel_diff": 0.18264322178105494,
+   "openem": 0.040386,
+   "rel_diff": 0.09083542662669146,
    "near_zero": false
   },
   {
@@ -544,8 +544,8 @@
    "cell": 18,
    "label": "grad_norm = 7.7900e-03",
    "reference": 0.00779,
-   "openem": 0.01706,
-   "rel_diff": 1.189987163029525,
+   "openem": 0.0073864,
+   "rel_diff": 0.051810012836970426,
    "near_zero": false
   },
   {
@@ -560,8 +560,8 @@
    "cell": 18,
    "label": "J = 4.4086e-02",
    "reference": 0.044086,
-   "openem": 0.036945,
-   "rel_diff": 0.1619788595018827,
+   "openem": 0.043644,
+   "rel_diff": 0.010025858549199245,
    "near_zero": false
   },
   {
@@ -576,8 +576,8 @@
    "cell": 18,
    "label": "grad_norm = 2.0016e-02",
    "reference": 0.020016,
-   "openem": 0.01089,
-   "rel_diff": 0.4559352517985611,
+   "openem": 0.020639,
+   "rel_diff": 0.031125099920064053,
    "near_zero": false
   },
   {
@@ -592,8 +592,8 @@
    "cell": 18,
    "label": "J = 3.3325e-02",
    "reference": 0.033325,
-   "openem": 0.053511,
-   "rel_diff": 0.6057314328582146,
+   "openem": 0.032016,
+   "rel_diff": 0.03927981995498868,
    "near_zero": false
   },
   {
@@ -608,8 +608,8 @@
    "cell": 18,
    "label": "grad_norm = 1.0578e-02",
    "reference": 0.010578,
-   "openem": 0.041714,
-   "rel_diff": 2.9434675742106258,
+   "openem": 0.010791,
+   "rel_diff": 0.020136131593874045,
    "near_zero": false
   },
   {
@@ -624,8 +624,8 @@
    "cell": 18,
    "label": "J = 5.4691e-02",
    "reference": 0.054691,
-   "openem": 0.028671,
-   "rel_diff": 0.4757638368287287,
+   "openem": 0.060739,
+   "rel_diff": 0.11058492256495593,
    "near_zero": false
   },
   {
@@ -640,8 +640,8 @@
    "cell": 18,
    "label": "grad_norm = 7.0848e-02",
    "reference": 0.070848,
-   "openem": 0.010042,
-   "rel_diff": 0.8582599367660343,
+   "openem": 0.076462,
+   "rel_diff": 0.07924006323396579,
    "near_zero": false
   },
   {
@@ -656,8 +656,8 @@
    "cell": 18,
    "label": "J = 4.0703e-02",
    "reference": 0.040703,
-   "openem": 0.043535,
-   "rel_diff": 0.06957718104316621,
+   "openem": 0.044744,
+   "rel_diff": 0.09928015134019595,
    "near_zero": false
   },
   {
@@ -672,8 +672,8 @@
    "cell": 18,
    "label": "grad_norm = 4.5776e-02",
    "reference": 0.045776,
-   "openem": 0.04367,
-   "rel_diff": 0.04600664103460322,
+   "openem": 0.045656,
+   "rel_diff": 0.002621461027612616,
    "near_zero": false
   },
   {
@@ -688,8 +688,8 @@
    "cell": 18,
    "label": "J = 3.9999e-02",
    "reference": 0.039999,
-   "openem": 0.018192,
-   "rel_diff": 0.5451886297157429,
+   "openem": 0.045686,
+   "rel_diff": 0.14217855446386155,
    "near_zero": false
   },
   {
@@ -704,8 +704,8 @@
    "cell": 18,
    "label": "grad_norm = 3.8556e-02",
    "reference": 0.038556,
-   "openem": 0.0034499,
-   "rel_diff": 0.9105223570909846,
+   "openem": 0.044372,
+   "rel_diff": 0.15084552339454305,
    "near_zero": false
   },
   {
@@ -720,8 +720,8 @@
    "cell": 18,
    "label": "J = 1.9562e-02",
    "reference": 0.019562,
-   "openem": 0.045633,
-   "rel_diff": 1.3327369389632961,
+   "openem": 0.019805,
+   "rel_diff": 0.01242204273591658,
    "near_zero": false
   },
   {
@@ -736,8 +736,8 @@
    "cell": 18,
    "label": "grad_norm = 3.4968e-03",
    "reference": 0.0034968,
-   "openem": 0.067303,
-   "rel_diff": 18.247025852207734,
+   "openem": 0.0043161,
+   "rel_diff": 0.2342999313658201,
    "near_zero": false
   },
   {
@@ -752,8 +752,8 @@
    "cell": 18,
    "label": "J = 3.2912e-02",
    "reference": 0.032912,
-   "openem": 0.016838,
-   "rel_diff": 0.48839329120077785,
+   "openem": 0.032754,
+   "rel_diff": 0.004800680602819593,
    "near_zero": false
   },
   {
@@ -768,8 +768,8 @@
    "cell": 18,
    "label": "grad_norm = 3.0316e-02",
    "reference": 0.030316,
-   "openem": 0.0076124,
-   "rel_diff": 0.748898271539781,
+   "openem": 0.029618,
+   "rel_diff": 0.023024145665655124,
    "near_zero": false
   },
   {
@@ -784,8 +784,8 @@
    "cell": 18,
    "label": "J = 2.6889e-02",
    "reference": 0.026889,
-   "openem": 0.03645,
-   "rel_diff": 0.3555729108557404,
+   "openem": 0.03204,
+   "rel_diff": 0.19156532411023092,
    "near_zero": false
   },
   {
@@ -800,8 +800,8 @@
    "cell": 18,
    "label": "grad_norm = 2.1668e-02",
    "reference": 0.021668,
-   "openem": 0.034029,
-   "rel_diff": 0.5704725863023813,
+   "openem": 0.026541,
+   "rel_diff": 0.2248938526859885,
    "near_zero": false
   },
   {
@@ -816,8 +816,8 @@
    "cell": 18,
    "label": "J = 2.1815e-02",
    "reference": 0.021815,
-   "openem": 0.029924,
-   "rel_diff": 0.3717167086866834,
+   "openem": 0.021776,
+   "rel_diff": 0.0017877607151043245,
    "near_zero": false
   },
   {
@@ -832,8 +832,8 @@
    "cell": 18,
    "label": "grad_norm = 3.9575e-03",
    "reference": 0.0039575,
-   "openem": 0.023658,
-   "rel_diff": 4.978016424510423,
+   "openem": 0.0048616,
+   "rel_diff": 0.22845230574857855,
    "near_zero": false
   },
   {
@@ -848,8 +848,8 @@
    "cell": 18,
    "label": "J = 2.6270e-02",
    "reference": 0.02627,
-   "openem": 0.018544,
-   "rel_diff": 0.29409973353635327,
+   "openem": 0.024894,
+   "rel_diff": 0.052379139703083444,
    "near_zero": false
   },
   {
@@ -864,8 +864,8 @@
    "cell": 18,
    "label": "grad_norm = 1.5076e-02",
    "reference": 0.015076,
-   "openem": 0.0039241,
-   "rel_diff": 0.7397121252321571,
+   "openem": 0.011679,
+   "rel_diff": 0.22532501989917753,
    "near_zero": false
   },
   {
@@ -889,22 +889,22 @@
   {
    "cell": 3,
    "index": 0,
-   "pixel_diff": 0.04018955512572534
+   "pixel_diff": 0.0
   },
   {
    "cell": 7,
    "index": 0,
-   "pixel_diff": 0.0418568665377176
+   "pixel_diff": 0.0
   },
   {
    "cell": 10,
    "index": 0,
-   "pixel_diff": 0.043067698259187624
+   "pixel_diff": 0.0
   },
   {
    "cell": 12,
    "index": 0,
-   "pixel_diff": 0.042143517906700144
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
@@ -924,132 +924,132 @@
   {
    "cell": 18,
    "index": 3,
-   "pixel_diff": 0.0011230017175320386
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 4,
-   "pixel_diff": 0.002246003435064077
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 5,
-   "pixel_diff": 0.004029594398203197
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 6,
-   "pixel_diff": 0.005548949663099485
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 7,
-   "pixel_diff": 0.006209538908706566
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 8,
-   "pixel_diff": 0.005813185361342317
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 9,
-   "pixel_diff": 0.0066719513806315234
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 10,
-   "pixel_diff": 0.006936187078874356
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 11,
-   "pixel_diff": 0.0066719513806315234
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 12,
-   "pixel_diff": 0.00624256837098692
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 13,
-   "pixel_diff": 0.006011362135024441
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 14,
-   "pixel_diff": 0.00535077288941736
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 15,
-   "pixel_diff": 0.0045580657946888625
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 16,
-   "pixel_diff": 0.004425947945567446
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 17,
-   "pixel_diff": 0.0037323292376800106
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 18,
-   "pixel_diff": 0.0018496498876998282
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 19,
-   "pixel_diff": 0.0033359756903157617
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 20,
-   "pixel_diff": 0.005747126436781609
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 21,
-   "pixel_diff": 0.003203857841194345
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 22,
-   "pixel_diff": 0.004194741709604968
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 23,
-   "pixel_diff": 0.002972651605231867
+   "pixel_diff": 0.0
   },
   {
    "cell": 18,
    "index": 24,
-   "pixel_diff": 0.0028405337561104504
+   "pixel_diff": 0.0
   },
   {
    "cell": 19,
    "index": 0,
-   "pixel_diff": 0.04119653216038758
+   "pixel_diff": 0.008689519984700708
   },
   {
    "cell": 21,
    "index": 0,
-   "pixel_diff": 0.039473887814313345
+   "pixel_diff": 1.5473887814313347e-05
   },
   {
    "cell": 22,
    "index": 0,
-   "pixel_diff": 0.042886216466234965
+   "pixel_diff": 0.003715078630897317
   },
   {
    "cell": 24,
    "index": 0,
-   "pixel_diff": 0.09588189588189588
+   "pixel_diff": 0.016524216524216526
   }
  ]
 }

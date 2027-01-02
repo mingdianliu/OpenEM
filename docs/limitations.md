@@ -5,9 +5,6 @@
 - **One GPU.** No multi-GPU and no multi-node. A simulation has to fit on a single card;
   `install()` refuses anything above 80 M cells by default, and `install(max_cells=...)` moves that
   ceiling.
-- **The finite-element solver can lose a body.** One with a conical hollow as deep as the body itself can be
-  missing from the mesh, without a message, when planes of symmetry run through the tip of the cone. Solve such
-  a model without the symmetry, or compare it with the FDTD solver.
 - **OpenEM's own objects cover most of what the solver can run, not all of it.** Class names, field
   names, units and defaults are those of Tidy3D's documented interface, with these gaps and
   differences:
@@ -164,8 +161,18 @@
   help only slowly, because nothing stands for the current that crowds at the outer edges of a body: in the
   mode solver a strip between two planes, 5 to 10 times as wide as it is thick, loses 24 to 26 % too little
   with one cell through it, 16 % with four and 12 to 13 % with eight, and a square bar in a square shield 19 %
-  with four cells and 16 % with eight, on the average of four places on the grid, with the conformal treatment
-  as well. Conductors without outer edges, such as round rods and the walls of waveguides and cavities, do not
+  with four cells and 16 % with eight, on the average of four places on the grid, with the conformal
+  treatment as well. With `"corners": true` the strips are within 1 % with four cells or more, and 9 % too
+  high at worst with one; a square bar turned by 20 or 45 degrees is 1 to 5 % too low on the average with
+  four and eight cells and 15 % at worst, where its tip passes between two nodes. It needs cells beside the
+  strip that are no wider than the strip is thick: on a microstrip line with 35 µm of foil, 0.8 mm wide, the
+  strip then loses 3 to 6 % too little, with cells twice as wide as the foil is thick 10 %, and on a 2.4 mm
+  strip with cells six times as wide 20 to 26 %: there a sheet with a `thickness` is better (within 2 %).
+  The loss of a coplanar line of thick copper, on seven meshes whose cells differ by up to three times, is
+  0.4 to 4.6 % too low, and that of two strips side by side 0.7 to 2.6 %.
+  The points where three edges meet keep the cells as they are: the resonance of a cavity with a square post
+  that ends inside it is 0.5 % low with eight cells across the post, instead of 1.0 %. Conductors without
+  outer edges, such as round rods and the walls of waveguides and cavities, do not
   have this error. A rim that crosses the grid in steps keeps the loss of its faces alone. Without the
   conformal treatment a wall that does not follow the grid is drawn in steps, and only the side of a
   cylinder along a grid axis is corrected for them: the stepped part of a sphere, a cone or a slanted side
@@ -175,6 +182,10 @@
   it. A wall named `pec` in the boundaries has no loss, and neither has a metal sheet that lies on the upper
   of the two walls across it, where the wall holds the field; the builder warns. A plane that is to lose
   power lies on the lower wall, or a cell or more inside the domain.
+- **Cells that grow cost accuracy.** By default a cell may be 1.4 times as large as the one before it (`grading`
+  in the `mesh` of a description). That alone puts the impedance of a line 0.4 to 0.8 % low, and a finer
+  mesh removes only part of it: 0.35 and 0.5 % are left with cells two and four times as fine. With 1.2 it is
+  0.1 to 0.3 %, for 10 to 60 % more cells.
 - **Twelve layers send a little back at normal incidence as well.** A wave that meets them head on comes back with
   up to 3.4 × 10⁻⁴ of its amplitude (-69 dB), from `em.PML(num_layers=30)` with up to 1.3 × 10⁻⁵ (-98 dB); with
   only 8 layers the mode of a silicon guide came back with 6.9 × 10⁻⁴. Against 40 layers the gradients of such a
@@ -204,7 +215,13 @@
   for a million. The run names the film or the crystal when its fields grow. Use `Absorber` on the sides where
   it leaves, or end it before the layers. In a description that side is `"slow_absorber"`; `"absorber"` is a PML
   with a little loss and does not help here. The builder says so when a film of metal thinner than 1.5 skin
-  depths leaves through another kind of side, and a converted model gets that side by itself.
+  depths, or a crystal whose permittivities (`"permittivity": [2.19, 2.31, 2.31]`, along x, y and z) differ by
+  more than a tenth, leaves through another kind of side, and a converted model gets that side by itself.
+  A `"slow_absorber"` is two wavelengths of the background deep at the lowest frequency, and at least 40 cells.
+  What an `Absorber` sends back depends on its depth in wavelengths, not on the number of its cells: of a wave
+  that meets it at up to 30 degrees from the normal at most 10 % of the power for half a wavelength, 1.3 % for
+  one and 0.004 % for two, and of one at 60 degrees 17 %, 9 % and 2 %. Where two wavelengths would more than
+  double the grid, it is made as deep as that allows, and the notes of the description say so.
   A film of 12 nm between two layers that are only 220 nm apart grew by a factor of e in 690 steps, and in 190
   with 55 nm; with 820 nm it did not grow. Keep the layers a wavelength apart or more.
 - **Leave three cells between the end of a body and an absorbing layer.** From the second grid line before a layer
@@ -219,6 +236,11 @@
   power. Tidy3D counts it too: for an archived grating antenna our flux agrees within 3e-4 with that power and
   would be 2.2 % off without it. How much it is depends on the layers and not on the structure, 15 % in one small
   domain. Give the plane the size of the domain where the power through the domain is meant.
+- **The round and the slanted edges of a film are drawn in steps.** An edge along a grid axis gets the rule
+  that lets the film act as wide as it is drawn; with 7 cells across a strip it is then within 0.042 of the
+  exact share of power that passes, and without the rule up to 0.26 away (the table is in
+  [`docs/chat.md`](chat.md)). Other edges do not have it, so a film of such an outline needs finer cells. A
+  grid that comes from Tidy3D's client keeps the edges of films where that client puts them.
 - **A film in a magnetic wall has its full strength, one in a plane of symmetry half of it on either side.** A
   resistive film or a lumped element that lies in a wall given as a boundary (`PMCBoundary`, `"pmc"`) acts as it
   does one cell further in. In a plane of `symmetry`, where the whole structure is given, the other half belongs

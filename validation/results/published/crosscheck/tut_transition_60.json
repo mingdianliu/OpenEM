@@ -2,28 +2,28 @@
  "case": "tutorial",
  "s": {
   "S11": {
-   "max_difference": 0.004233049953523535,
-   "rms_difference": 0.0025938463528948604
+   "max_difference": 0.0042280337732603975,
+   "rms_difference": 0.002589426028599328
   },
   "S21": {
-   "max_difference": 0.011421317362050336,
-   "rms_difference": 0.0061095759844298795
+   "max_difference": 0.011419552347601362,
+   "rms_difference": 0.006109182995208346
   },
   "S31": {
-   "max_difference": 0.022104111553449983,
-   "rms_difference": 0.013136940934503948
+   "max_difference": 0.022104200199387844,
+   "rms_difference": 0.013137909438612025
   },
   "S12": {
-   "max_difference": 0.013759796688105952,
-   "rms_difference": 0.0072474800459520605
+   "max_difference": 0.01375847494436905,
+   "rms_difference": 0.007247378075209939
   },
   "S22": {
-   "max_difference": 0.006657991058642969,
-   "rms_difference": 0.004062467392045102
+   "max_difference": 0.006657423324517571,
+   "rms_difference": 0.004062069577063424
   },
   "S32": {
-   "max_difference": 0.021032226771673185,
-   "rms_difference": 0.012277727800229845
+   "max_difference": 0.021034344745940976,
+   "rms_difference": 0.012279083200731216
   }
  },
  "resonance": {},
@@ -32,7 +32,7 @@
   "openems": 484848
  },
  "seconds": {
-  "openem": 11.13,
+  "openem": 10.85,
   "openems": 275.9
  }
 }

@@ -3,6 +3,8 @@
 """Volume fractions over the averaging volume of a field component, against brute-force sampling
 and against the closed forms of a single face."""
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -235,14 +237,50 @@ def test_sample_points_integrate_over_the_volume():
     a symmetric volume, and the second moments along the edge (h^2 / 10) and across it
     (3 h^2 / 10)."""
     vol = Volumes(0, np.zeros((1, 3)), np.array([0.3]), np.full((1, 2), 0.2), np.full((1, 2), 0.2))
-    pts, w = raster.sample_points(vol, n=4096)
+    pts, w = raster.sample_points(vol)
     assert w.sum() == pytest.approx(1.0)
     s = 1 - np.abs(pts[0, :, 0]) / 0.3
     assert np.all(np.abs(pts[0, :, 1]) <= 0.2 * s + 1e-12)
     assert np.all(np.abs(pts[0, :, 2]) <= 0.2 * s + 1e-12)
-    np.testing.assert_allclose((w[..., None] * pts).sum(axis=1), 0.0, atol=1e-3)
-    assert (w * pts[..., 0] ** 2).sum() == pytest.approx(0.3 ** 2 / 10, rel=1e-2)
-    assert (w * pts[..., 1] ** 2).sum() == pytest.approx(0.2 ** 2 / 5, rel=1e-2)
+    np.testing.assert_allclose((w[..., None] * pts).sum(axis=1), 0.0, atol=1e-15)
+    assert (w * pts[..., 0] ** 2).sum() == pytest.approx(0.3 ** 2 / 10, rel=2e-2)
+    assert (w * pts[..., 1] ** 2).sum() == pytest.approx(0.2 ** 2 / 5, rel=2e-2)
+
+
+def test_sample_points_see_the_image_of_a_cell_as_the_image():
+    """Cells of unequal halves, mirrored along each axis or turned, with the shape in them: the same share to
+    the last digits, and one within half a hundredth of the exact one."""
+    rng = np.random.default_rng(9)
+    for axis in range(3):
+        vol = _random_volumes(rng, 200, axis)
+        for d in range(3):
+            turn = np.where(np.arange(3) == d, -1.0, 1.0)
+            other = dataclasses.replace(vol, center=vol.center * turn)
+            if d != axis:
+                col = raster.transverse(axis).index(d)
+                minus, plus = vol.minus.copy(), vol.plus.copy()
+                minus[:, col], plus[:, col] = vol.plus[:, col], vol.minus[:, col]
+                other = dataclasses.replace(other, minus=minus, plus=plus)
+
+            def inside(x, y, z):
+                x, y, z = (np.abs(v) if k == d else v for k, v in enumerate((x, y, z)))
+                return 0.8 * x + 0.5 * y + 0.3 * z < 0.25
+
+            here, normal = raster.sampled_fraction(vol, inside)
+            there, mirrored = raster.sampled_fraction(other, inside)
+            np.testing.assert_allclose(here, there, atol=1e-13)
+            np.testing.assert_allclose(normal, mirrored * turn, atol=1e-9)
+            # the same with the two axes across the edge exchanged
+            p, q = raster.transverse(axis)
+            turned = np.arange(3)
+            turned[[p, q]] = q, p
+            other = Volumes(axis, vol.center[:, turned], vol.half_a, vol.minus[:, ::-1], vol.plus[:, ::-1])
+            there, _ = raster.sampled_fraction(other, lambda *at: inside(*(at[k] for k in turned)))
+            np.testing.assert_allclose(here, there, atol=1e-13)
+            fine, _ = raster.sampled_fraction(vol, inside, n=160 * raster.SAMPLES, chunk=50)
+            assert np.sqrt(np.mean((here - fine) ** 2)) < 5e-3
+    with pytest.raises(ValueError, match="multiple of 512"):
+        raster.sample_points(vol, 500)
 
 
 def test_polygon_rect_area_and_chord():
@@ -517,7 +555,7 @@ def test_slanted_fraction_against_sampling(axis, dist):
         vol = _random_volumes(rng, 30, axis)
         vol.center *= 0.7
         got = raster.slanted_fraction(vol, walls, w, -0.33, 0.41)
-        pts, _ = raster.sample_points(vol, 20000)
+        pts, _ = raster.sample_points(vol, 40 * raster.SAMPLES)
         inside = (walls.contains(pts[..., p], pts[..., q], pts[..., w])
                   & (pts[..., w] >= -0.33) & (pts[..., w] <= 0.41))
         assert np.abs(got - inside.mean(axis=1)).max() < 6e-3

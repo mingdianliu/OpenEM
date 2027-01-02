@@ -19,10 +19,13 @@ import numpy as np
 from openem.cpml import ETA_0
 from openem.em.constants import C_0, EPSILON_0
 from openem.em.data import (DiffractionData, DiffractionDataArray, FieldData, FluxData, FluxDataArray,
-                            ScalarFieldDataArray, SimulationData)
+                            ModeAmpsDataArray, ModeData, ModeIndexDataArray, ScalarFieldDataArray,
+                            SimulationData)
 from openem.em.grid import GridSpec
-from openem.em.monitor import AbstractFieldProjectionMonitor, DiffractionMonitor, FieldMonitor, FluxMonitor
-from openem.em.source import TFSF, FixedInPlaneKSpec, PlaneWave
+from openem.em.mode import ModeSpec
+from openem.em.monitor import (AbstractFieldProjectionMonitor, DiffractionMonitor, FieldMonitor,
+                               FluxMonitor, ModeMonitor)
+from openem.em.source import TFSF, FixedInPlaneKSpec, ModeSource, PlaneWave
 from openem.em.lumped import CoaxialLumpedResistor, LinearLumpedElement
 from openem.fem import mesh as meshing
 from openem.fem import problem as equations
@@ -493,6 +496,124 @@ def _with_widths(sim, ports) -> tuple:
     return sim, [meshing.with_width(p, sim) for p in ports]
 
 
+@dataclass
+class _Guide:
+    """The guide of a mode source as a wave port: what the source sends enters through it, and what comes back
+    leaves through it.
+
+    Attributes:
+        sim: The simulation as it was given.
+        ports: The port of the source, and one on the same plane for every mode of a mode monitor.
+        read: For every mode monitor the numbers of its ports, and how far it stands in front of the plane.
+    """
+
+    sim: object
+    ports: list
+    read: list
+
+    @classmethod
+    def of(cls, sim) -> tuple:
+        """``(sim without the source, its absorbers and the mode monitors, the guide)``."""
+        src, across = sim.sources[0], f"the plane of the mode source, {sim.sources[0].name or 'source'!r}"
+        if len(sim.sources) > 1:
+            raise NotImplementedError("openem.fem takes a ModeSource as the only source")
+        if sim.normalize_index is None:
+            raise NotImplementedError("with normalize_index=None the results hold the spectrum of the pulse, "
+                                      "which openem.fem does not have: leave normalize_index at 0")
+        if src.frame is not None:
+            raise NotImplementedError("openem.fem takes a ModeSource without a frame: draw the walls of the "
+                                      "guide")
+        axis, forward = src.size.index(0.0), 1.0 if src.direction == "+" else -1.0
+
+        def face(plane):
+            low, high = (np.clip(b, *_edges(sim)) for b in plane.bounds)
+            return (low + high) / 2, high - low
+
+        def ahead(plane):
+            return float(forward * (plane.center[axis] - src.center[axis]))
+        for each in sim.internal_absorbers:
+            if each.size[axis] != 0 or each.direction == src.direction or ahead(each) > 0:
+                raise NotImplementedError("openem.fem takes an InternalAbsorber behind a ModeSource only, "
+                                          "for what comes back on the guide")
+        centre, size = face(src)
+        plane = {"center": tuple(centre), "size": tuple(size), "direction": src.direction}
+        ports, read = [_mode_port("the mode source", plane, src.mode_spec, src.mode_index)], []
+        for mon in sim.monitors:
+            if not isinstance(mon, ModeMonitor):
+                continue
+            far, (at, wide) = ahead(mon), face(mon)
+            at[axis] = centre[axis]
+            if mon.size[axis] != 0 or not np.allclose([at, wide], [centre, size], atol=1e-6 * size.max()):
+                raise NotImplementedError("openem.fem reads modes on the guide of the mode source only: "
+                                          f"give monitor {mon.name!r} the size of {across}, and the same "
+                                          "place across the guide")
+            if not _runs_on(sim, axis, centre, size, forward * far):
+                raise NotImplementedError(f"the guide changes between {across}, and monitor {mon.name!r}: "
+                                          "openem.fem reads modes where the guide is that of the source")
+            first = len(ports)
+            ports += [_mode_port(f"{mon.name}, mode {n}", plane, mon.mode_spec, n)
+                      for n in range(mon.mode_spec.num_modes)]
+            read.append((mon, np.arange(first, len(ports)), far))
+        kept = [m for m in sim.monitors if not isinstance(m, ModeMonitor)]
+        return sim.updated_copy(sources=(), internal_absorbers=(), monitors=kept), cls(sim, ports, read)
+
+    def freqs(self) -> np.ndarray:
+        return np.concatenate([np.empty(0), *(np.asarray(mon.freqs, float) for mon, _, _ in self.read)])
+
+    def data(self, solved: _Ports, freqs, answers: dict, fields: SimulationData) -> SimulationData:
+        """``fields``, the other monitors, with what the mode monitors read."""
+        leaving, made = solved.scattering(*_curves(answers, freqs), freqs)[:, :, 0], []
+        ways = self.ports[0].direction + {"+": "-", "-": "+"}[self.ports[0].direction]
+        for mon, numbers, far in self.read:
+            index, line, sent = np.zeros((3, len(mon.freqs), len(numbers)), dtype=np.complex128)
+            for n, f in enumerate(map(float, mon.freqs)):
+                (_, modes, parts), = solved.modes(f)
+                index[n] = modes.b[np.abs(parts[numbers]).argmax(axis=1)] / solved.problem.wave_number(f)
+                sent[n] = parts[numbers] @ parts[0]
+                line[n] = [np.conj(solved.lines[self.ports[k].name].get(f, np.nan)) for k in numbers]
+            turn = np.exp(2j * np.pi * np.asarray(mon.freqs)[:, None] / C_0 * index * far)
+            amps = np.stack([turn * sent * (far >= 0),
+                             np.conj(leaving[np.searchsorted(freqs, mon.freqs)][:, numbers]) / turn])
+            places = dict(f=list(mon.freqs), mode_index=np.arange(len(numbers)))
+            made.append(ModeData(
+                monitor=mon, amps=ModeAmpsDataArray(amps, coords=dict(direction=list(ways), **places)),
+                n_complex=ModeIndexDataArray(index, coords=places),
+                line_impedance=None if np.isnan(line).any() else ModeIndexDataArray(line, coords=places)))
+        return SimulationData(simulation=self.sim, data=(*fields.data, *made), log=fields.log)
+
+
+def _mode_port(name: str, plane: dict, spec: ModeSpec, number: int) -> WavePort:
+    """The wave port for mode ``number`` of those that ``spec`` asks for."""
+    plain = ModeSpec(num_modes=spec.num_modes, target_neff=spec.target_neff, turned_pair=spec.turned_pair,
+                     precision=spec.precision)
+    if spec != plain or (spec.target_neff is not None and spec.num_modes > 1):
+        raise NotImplementedError(f"{name}: openem.fem takes the modes of a ModeSpec by their number, one of "
+                                  "them by a target_neff, or a turned_pair, without other settings")
+    if spec.target_neff is not None:
+        return WavePort(name, near_index=spec.target_neff, **plane)
+    if spec.turned_pair is not None and number - spec.turned_pair[0] in (0, 1):
+        first, angle = spec.turned_pair
+        return WavePort(name, mode_index=int(first), **plane,
+                        polarization=math.degrees(angle) + 90.0 * (number - first))
+    return WavePort(name, mode_index=number, **plane)
+
+
+def _runs_on(sim, axis: int, centre, size, far: float, across: int = 40, along: int = 9) -> bool:
+    """Whether the cross-section stays the same up to ``far`` along the axis."""
+    grid = [np.zeros(1) if a == axis else ((np.arange(across) + 0.5) / across - 0.5) * size[a]
+            for a in range(3)]
+    points = centre + np.stack(np.meshgrid(*grid, indexing="ij"), axis=-1).reshape(-1, 3)
+    mediums = list(sim.scene.mediums)
+
+    def found(way):
+        out, at = np.full(len(points), -1), points + way * np.eye(3)[axis]
+        for s in sim.scene.sorted_structures:
+            out[np.asarray(s.geometry.inside(*at.T))] = mediums.index(s.medium)
+        return out
+    first = found(1e-3 * far)
+    return all(np.array_equal(first, found(part * far)) for part in np.linspace(1e-3, 1 - 1e-3, along)[1:])
+
+
 def _in_metal(sim, points) -> np.ndarray:
     """Which of the points lie in something that is not meshed."""
     found = np.zeros(len(points), dtype=bool)
@@ -867,8 +988,10 @@ def run(sim, ports=None, freqs=None, drive=None, *, feeds: dict | None = None, d
     """Solve a simulation with finite elements, one frequency after the other.
 
     The structures, media, walls, symmetries, plane waves, ports and monitors are those of the
-    simulation. Its grid only says where a field monitor has its samples; ``run_time`` and the
-    spectrum of the source play no part.
+    simulation. A :class:`openem.em.ModeSource` is a wave port at its plane, which sends 1 W and takes up what
+    comes back, as an :class:`openem.em.InternalAbsorber` behind it does; mode monitors are read on its guide,
+    up to where the cross-section changes. The grid only says where a field monitor has its samples;
+    ``run_time`` and the spectrum of the source play no part.
 
     Example::
 
@@ -934,8 +1057,12 @@ def run(sim, ports=None, freqs=None, drive=None, *, feeds: dict | None = None, d
         chosen[name] if value is None else value for name, value in (
             ("order", order), ("density", density), ("sizes", sizes), ("max_elements", max_elements),
             ("sweep", sweep)))
-    sim, ports = _own(sim), list(ports or [])
+    ports, guide = list(ports or []), None
     asked = np.unique(np.atleast_1d(np.asarray([] if freqs is None else freqs, dtype=np.float64)))
+    if not ports and any(isinstance(s, ModeSource) for s in getattr(sim, "sources", ())):
+        sim, guide = _Guide.of(sim)
+        ports, drive, asked = guide.ports, guide.ports[0].name, np.union1d(asked, guide.freqs())
+    sim = _own(sim)
     shown = np.unique(np.concatenate([np.empty(0), *(np.asarray(m.freqs, float) for m in sim.monitors
                                                      if hasattr(m, "freqs"))]))
     every_one = np.union1d(asked, shown)
@@ -946,7 +1073,7 @@ def run(sim, ports=None, freqs=None, drive=None, *, feeds: dict | None = None, d
             raise NotImplementedError(f"port {p.name!r} is a {type(p).__name__}: openem.fem takes lumped "
                                       "and wave ports, and a CoaxialPort at the end of a coaxial line")
     if ports and sim.sources:
-        raise NotImplementedError("openem.fem takes ports or a plane wave, not both")
+        raise NotImplementedError("openem.fem takes ports or a source, not both")
     drive = [p.name for p in ports] if drive is None else [drive] if isinstance(drive, str) else list(drive)
     unknown = set(drive) - {p.name for p in ports}
     if unknown:
@@ -1021,6 +1148,8 @@ def run(sim, ports=None, freqs=None, drive=None, *, feeds: dict | None = None, d
         info.update(cells=len(m.cells), unknowns=problem.size, solutions=solutions)
     if wave is not None:
         return data_of(0)
+    if guide is not None:
+        return guide.data(solve_ports, asked, answers, data_of(0))
     return (_active_data if together else _port_data)(solve_ports, drive, asked, answers, data_of)
 
 

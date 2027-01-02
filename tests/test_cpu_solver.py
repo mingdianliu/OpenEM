@@ -303,8 +303,9 @@ def test_the_run_stops_once_the_field_has_decayed():
     says why, and reports progress at every check; pinned to a step count it runs them all."""
     sc = _box(steps=6000, shutoff=1e-5)
     # its short pulse leaves the field of a charge behind, and that of the magnetic dipole a magnetic one as
-    # well, which together look like a wave that is still under way (openem.shutoff.PhasorConvergence)
-    sc = dataclasses.replace(sc, dipoles=sc.dipoles[:1])
+    # well, which together look like a wave that is still under way. Of a charge the fluxes know nothing, and
+    # where they are all that is asked for they end the run (openem.shutoff.PhasorConvergence)
+    sc = dataclasses.replace(sc, dipoles=sc.dipoles[:1], field_monitors=[], field_time_monitors=[])
     seen = []
     res = cpu_solver.run(sc, verbose=False, progress=lambda step, total: seen.append((step, total)))
     assert res.shutoff_triggered and res.stop_reason
@@ -314,7 +315,9 @@ def test_the_run_stops_once_the_field_has_decayed():
     assert [s for s, _ in res.decay_trace] == [s for s, _ in seen]
     energy = [v for s, v in res.energy_trace if s % cpu_solver.SHUTOFF_INTERVAL == 0]
     assert len(energy) == len(seen) and all(b < a for a, b in zip(energy, energy[1:]))
-    assert res.time_slots["t"] == res.steps_run
+    # a record in time is as long as the run, which here ends by the decay
+    res = cpu_solver.run(_box(steps=6000, shutoff=1e-2), verbose=False)
+    assert res.shutoff_triggered and res.time_slots["t"] == res.steps_run < 6000
     pinned = cpu_solver.run(sc, num_steps=800, use_shutoff=False, verbose=False)
     assert pinned.steps_run == 800 and not pinned.shutoff_triggered
 
@@ -490,7 +493,8 @@ def test_stops_at_the_same_step_as_the_gpu_solver():
     from openem import solver
     from openem.device import Kernels
     sc = _box(steps=6000, shutoff=1e-5)
-    sc = dataclasses.replace(sc, dipoles=sc.dipoles[:1])              # as in the test of the stop above
+    # as in the test of the stop above
+    sc = dataclasses.replace(sc, dipoles=sc.dipoles[:1], field_monitors=[], field_time_monitors=[])
     gpu = solver.run(sc, kernels=Kernels(), verbose=False)
     cpu = cpu_solver.run(sc, verbose=False)
     assert gpu.shutoff_triggered and cpu.shutoff_triggered

@@ -6,7 +6,7 @@
  "cells": {
   "reference": 6,
   "openem": 6,
-  "mismatched": 0
+  "mismatched": 1
  },
  "summary": {
   "n_numbers_total": 14,
@@ -17,7 +17,7 @@
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 1,
   "n_figures_openem": 1,
-  "max_pixel_diff": 0.03523825650630847
+  "max_pixel_diff": 5.874770624764577e-05
  },
  "numbers": [
   {
@@ -137,7 +137,7 @@
   {
    "cell": 5,
    "index": 0,
-   "pixel_diff": 0.03523825650630847
+   "pixel_diff": 5.874770624764577e-05
   }
  ]
 }

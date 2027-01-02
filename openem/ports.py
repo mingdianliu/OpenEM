@@ -52,6 +52,10 @@ ATTRS_KEY = "openem"
 #: perfect conductors whose surfaces do not follow the grid (:mod:`openem.scene.conformal`).
 CONFORMAL = "conformal"
 
+#: The key by which it asks as well for the field beside the edges of conductors with a volume
+#: (:mod:`openem.scene.corners`).
+CORNERS = "corners"
+
 #: Name prefix of the Tidy3D source and monitors that ``openem.rf`` adds for a port.
 NAME_PREFIX = "__openem_port_"
 

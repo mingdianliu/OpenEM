@@ -21,19 +21,19 @@ sum is the curl the solver takes anyway. What changes is
 Both are tables of the cells at the surface (:class:`openem.model.Conformal`); the rest of the
 grid, and a scene whose conductors all follow the grid, is untouched.
 
-**Where the surface is.** A grid node is in a conductor when one of the eight points beside it
-is (:data:`openem.scene.media.SURFACE_MARGIN`, as for the staircase: a surface on a grid line
-belongs to the conductor whichever way the last bit falls; with a loss within :data:`SNAP` of a cell). An edge
-with one end in a conductor with a volume and the other in no conductor is cut, and the place is found
-by halving. A face takes
-its part from its four corners and the cuts of its edges, the surface being a straight line
-between them. Every other edge is what the staircase makes of it, which also keeps conductors
-thinner than a cell and sheets as they were: the treatment is for conductors with a volume. One thing
-is set right: the corner of a hollow can poke through the middle of an edge whose two ends are in the
+**Where the surface is.** A grid node is in a conductor when one of the eight points beside it is
+(:data:`openem.scene.media.SURFACE_MARGIN`, as for the staircase: a surface on a grid line belongs to the
+conductor whichever way the last bit falls; with a loss within :data:`SNAP` of a cell). An edge with one end
+in a conductor with a volume and the other in no conductor is cut, and the place is found by halving. A face
+takes its part from its four corners and the cuts of its edges, the surface being a straight line between
+them, or the two walls along the grid that meet in the face at a right angle
+(:meth:`_Window.inner_corners`). Every other edge is what the staircase makes of it, which also keeps
+conductors thinner than a cell and sheets as they were: the treatment is for conductors with a volume. One
+thing is set right: the corner of a hollow can poke through the middle of an edge whose two ends are in the
 conductor, and a round hollow can touch an edge there where it is widest. The staircase takes such an edge
-as open and with it a whole cell beyond the wall, so it is taken as conducting here
-(:meth:`_Window._tips`). Square tubes turned by 45 degrees resonated up to 1.5 % low with 22 cells a side,
-and a round guide 15 cells wide had its cut-off 1.8 % low.
+as open and with it a whole cell beyond the wall, so it is taken as conducting here (:meth:`_Window._tips`).
+Square tubes turned by 45 degrees resonated up to 1.5 % low with 22 cells a side, and a round guide 15 cells
+wide had its cut-off 1.8 % low.
 
 **A thin wall.** A wall across the grid can pass through two opposite corners of a face and leave the two
 others outside, one on either side of it. One value of H for what is outside on both sides would be a hole in
@@ -101,8 +101,8 @@ import numpy as np
 from openem import knobs
 from openem.model import Conformal
 from openem.ports import ATTRS_KEY, CONFORMAL
+from openem.scene import corners, media
 from openem.scene import geometry as _geometry
-from openem.scene import media
 from openem.scene._util import E_KEYS
 from openem.scene.boundaries import PERIODIC, boundary_types
 from openem.scene.kinds import is_a
@@ -139,6 +139,9 @@ HALVINGS = 30
 
 #: What the sum of Q over the faces of an edge may reach; 4 is the limit of the time stepping.
 BUDGET = 3.9
+
+#: How far from where two walls would meet it is looked whether they do, over what is open of a cell.
+INNER = 0.05
 
 C_0 = 299792458.0
 LO, HI = slice(0, -1), slice(1, None)
@@ -192,13 +195,14 @@ def _along(values: np.ndarray, axis: int) -> np.ndarray:
 
 class Part(NamedTuple):
     """A structure as the cut cells see it: the test of a point, what it is (:data:`FREE`,
-    :data:`OTHER`, :data:`SOLID`), its bounds and its medium."""
+    :data:`OTHER`, :data:`SOLID`), its bounds, its medium and its shape."""
 
     inside: object
     kind: int
     low: np.ndarray
     high: np.ndarray
     medium: object
+    shape: object
 
 
 def _cuts(sim: td.Simulation, medium) -> bool:
@@ -226,7 +230,7 @@ def _parts(sim: td.Simulation, margins) -> list:
             kind = OTHER
         low, high = shape.bounds
         out.append(Part(_geometry._inside(shape), kind, np.asarray(low, float),
-                        np.asarray(high, float), st.medium))
+                        np.asarray(high, float), st.medium, shape))
     return out
 
 
@@ -249,7 +253,7 @@ def _last_at(parts: list, x, y, z) -> np.ndarray:
     found = np.full(np.shape(x), -1, dtype=np.int32)
     flat = found.reshape(-1)
     x, y, z = (np.ravel(v) for v in (x, y, z))
-    for place, (inside, _, low, high, _) in enumerate(parts):
+    for place, (inside, _, low, high, *_) in enumerate(parts):
         near = np.flatnonzero((x >= low[0]) & (x <= high[0]) & (y >= low[1]) & (y <= high[1])
                               & (z >= low[2]) & (z <= high[2]))
         if near.size:
@@ -268,7 +272,7 @@ def _boxes(parts: list, lines: list, margins, within=None) -> list:
     of ``n`` cells is the node ``n`` on its high side.
     ``within`` limits them to a range per axis."""
     boxes = []
-    for _, kind, low, high, _ in parts:
+    for _, kind, low, high, *_ in parts:
         if kind != SOLID:
             continue
         box = []
@@ -393,6 +397,13 @@ class _Window:
         wall: per axis, the faces across it that a conductor passes through from corner to corner.
         closed: per axis, the edges that are closed behind such a wall (:meth:`_across_walls`).
         part: per axis, the outside part of every edge.
+        beside_corner: where the field beside the edges of the conductors is taken into account, per
+            axis what stands for the part of every edge of the grid and of every face across the axis, NaN
+            where neither is near such an edge (:meth:`take_corners`); else None.
+        wall_at_corner: then also per axis, for every face across it, the two integrals of
+            :class:`openem.scene.corners.Factors`, NaN and 0 away from such edges, and the place in
+            ``found`` of the edge they belong to.
+        found: then the edges, each with the place of its conductor in ``parts``.
     """
 
     def __init__(self, parts: list, lines: list, margins, box: list, wrap: list, wide: bool = False):
@@ -423,6 +434,7 @@ class _Window:
         self.tips = self._tips(parts)
         self.wall, self.closed = self._across_walls(parts, other)
         self.part = [None, None, None]
+        self.beside_corner = None
 
     def _cut(self, parts: list, other: np.ndarray, a: int) -> tuple:
         """The edges along ``a`` with one end in a conductor with a volume and the other in no
@@ -619,10 +631,87 @@ class _Window:
         mask[self.cells(a)] = self.once(part, a) == 0.0
         self.part[a] = part
 
+    def take_corners(self, parts: list, lines: list, found: list) -> None:
+        """Set :attr:`beside_corner` and :attr:`wall_at_corner` from the corners ``found``, each with the
+        place of its conductor in ``parts``; of two near an edge of the grid the nearer one counts."""
+        size = self.solid.shape
+        of_edges = [np.full([n - (d == a) for d, n in enumerate(size)], np.nan) for a in range(3)]
+        of_faces = [np.full([n - (d != a) for d, n in enumerate(size)], np.nan) for a in range(3)]
+        of_walls, fields = ([np.full(x.shape, of) for x in of_faces] for of in (np.nan, 0.0))
+        whose = [np.zeros(x.shape, dtype=int) for x in of_faces]
+        nearest = [[np.full(x.shape, np.inf) for x in arrays] for arrays in (of_edges, of_faces, of_walls)]
+        for number, (_, corner) in enumerate(found):
+            w, across = corner.axis, [a for a in range(3) if a != corner.axis]
+            if any(not self.coords[a][0] <= at <= self.coords[a][-1] for a, at in zip(across, corner.at)):
+                continue
+            factors = corners.factors(corner, *(lines[a] for a in across))
+            if factors is None:
+                continue
+            # the cells along the corner that it passes through, one more than the window has at each end
+            (lo, hi), n = self.box[w], lines[w].size - 1
+            cells = np.arange(max(lo - 1, 0), min(hi + 1, n))
+            low, high = lines[w][cells], lines[w][cells + 1]
+            small = min(float(np.diff(lines[a])[max(int(np.searchsorted(lines[a], at)) - 1, 0)])
+                        for a, at in zip(across, corner.at))
+            whole = corners.alone(corner, lambda *at: _kind_at(parts, *at), 0.5 * (low + high), small, SOLID)
+            whole &= (low >= corner.low - self.margins[w]) & (high <= corner.high + self.margins[w])
+            along = {k: bool(v) for k, v in zip(cells, whole)}
+            on_cells = [k - lo for k in range(lo, hi) if along[k]]
+            # at a node both cells beside it, or the one that there is at an end of the axis
+            on_nodes = [k - lo for k in range(lo, hi + 1)
+                        if along.get(k - 1, k == 0) and along.get(k, k == n)]
+            for way in (0, 1):
+                for kind, values, axis, places in ((0, factors.part[way], across[way], on_nodes),
+                                                   (1, factors.part[way], across[1 - way], on_cells),
+                                                   (2, factors.wall[way][0], across[1 - way], on_cells)):
+                    i, j = np.nonzero(np.isfinite(values))
+                    value, far = values[i, j], factors.distance[way][i, j]
+                    i = i + factors.first[0] - self.box[across[0]][0]
+                    j = j + factors.first[1] - self.box[across[1]][0]
+                    arrays = (of_edges, of_faces, of_walls)[kind][axis]
+                    here = ((i >= 0) & (i < arrays.shape[across[0]]) & (j >= 0)
+                            & (j < arrays.shape[across[1]]))
+                    index = [None] * 3
+                    index[across[0]], index[across[1]] = i[here][:, None], j[here][:, None]
+                    index[w] = np.asarray(places, dtype=np.int64)[None]
+                    index = tuple(np.broadcast_arrays(*index))
+                    closer = far[here][:, None] < nearest[kind][axis][index]
+                    index = tuple(x[closer] for x in index)
+                    arrays[index] = np.broadcast_to(value[here][:, None], closer.shape)[closer]
+                    nearest[kind][axis][index] = np.broadcast_to(far[here][:, None], closer.shape)[closer]
+                    if kind == 2:
+                        field = factors.wall[way][1][np.isfinite(values)][here]
+                        fields[axis][index] = np.broadcast_to(field[:, None], closer.shape)[closer]
+                        whose[axis][index] = number
+        self.beside_corner = of_edges, of_faces
+        self.wall_at_corner, self.found = list(zip(of_walls, fields, whose)), found
+
     def flat(self, index: tuple, shape: tuple) -> np.ndarray:
         """Flat cell indices of the grid for node indices of the window."""
         i, j, k = (index[d] + self.box[d][0] for d in range(3))
         return ((i * shape[1] + j) * shape[2] + k).astype(np.int64)
+
+    def inner_corners(self, parts: list, lines: list, c: int) -> np.ndarray:
+        """The outside parts of the faces across ``c`` with one corner outside, where two walls along the grid
+        meet at a right angle: the rectangle between them, twice the triangle that the line between the two
+        cuts leaves. NaN elsewhere."""
+        a, b = (x for x in range(3) if x != c)
+        corner = [[_take(self.solid, {a: i, b: j}) for j in (LO, HI)] for i in (LO, HI)]
+        out = np.full(corner[0][0].shape, np.nan)
+        three = sum(x.astype(np.int8) for row in corner for x in row) == 3
+        for i, j in itertools.product((0, 1), repeat=2):
+            # the two edges that end at the corner outside, and the two between the others
+            u, v, *held = (_take(self.part[d], {across: (LO, HI)[side]}) for d, across, side in (
+                (a, b, j), (b, a, i), (a, b, 1 - j), (b, a, 1 - i)))
+            index = np.nonzero(three & ~corner[i][j] & (held[0] == 0.0) & (held[1] == 0.0))
+            u, v = u[index], v[index]
+            at = [lines[d][index[d] + self.box[d][0]] for d in range(3)]
+            for d, far, outside in ((a, i, u), (b, j, v)):          # just off where the walls would meet
+                place = (1.0 - INNER) * outside
+                size = lines[d][index[d] + self.box[d][0] + 1] - at[d]
+                at[d] = at[d] + size * (1.0 - place if far else place)
+            out[index] = np.where(_kind_at(parts, *at) == FREE, u * v, np.nan)
+        return out
 
 
 class Cut:
@@ -646,6 +735,10 @@ class Cut:
         if self.lossy:                      # a node that close to a wall is on it, as its edges are
             margins = tuple(SNAP * float(np.diff(v).min()) for v in self.lines)
         self.windows = [_Window(self.parts, self.lines, margins, box, self.wrap, self.lossy) for box in boxes]
+        if corners.wanted(sim):
+            found = [(i, c) for i, p in enumerate(self.parts) if p.kind == SOLID for c in corners.of(p.shape)]
+            for w in self.windows:
+                w.take_corners(self.parts, self.lines, found)
 
     @property
     def lossy(self) -> bool:
@@ -658,6 +751,42 @@ class Cut:
         return sum(int(np.count_nonzero((part > 0.0) & (part < 1.0) & np.all(
             [index[d] < w.solid.shape[d] - 1 for d in w.last if d != a], axis=0)))
                    for w in self.windows for a, (index, part) in enumerate(w.cuts))
+
+    @property
+    def has_corners(self) -> bool:
+        """Whether an edge of the grid is beside an edge of a conductor whose field is known."""
+        return any(np.any(np.isfinite(x))
+                   for w in self.windows if w.beside_corner for x in w.beside_corner[0])
+
+    def walls_at_corners(self, metal: list) -> list | None:
+        """Per axis the faces across it beside an edge of a conductor with a loss: their flat cell
+        indices, the magnetic conductivity that the walls along the edge give them, in ohm/m over the whole
+        face, and the axis the edge runs along. ``metal``: the surface resistance of each of the
+        :attr:`parts`. None where there are none."""
+        if not self.has_corners or not any(metal):
+            return None
+        shape = tuple(v.size - 1 for v in self.lines)
+        blocks = [[] for _ in range(3)]
+        for w in self.windows:
+            axis = np.array([corner.axis for _, corner in w.found], dtype=int)
+            ohm = np.array([metal[owner] for owner, _ in w.found])
+            faces, sums = [], np.zeros((2, len(w.found), max(w.solid.shape)))
+            for c, (lost, field, whose) in enumerate(w.wall_at_corner):
+                index = np.nonzero(np.isfinite(lost))
+                number = whose[index]
+                # the faces beside an edge go by the cells along it
+                cell = np.choose(axis[number], index)
+                for total, of in zip(sums, (lost, field)):
+                    np.add.at(total, (number, cell), of[index])
+                faces.append((index, number, cell, lost[index] > 0.0))
+            wide = 1e6 * sums[0] / np.where(sums[1] > 0.0, sums[1], 1.0)
+            for c, (index, number, cell, wall) in enumerate(faces):
+                keep = (ohm[number] > 0.0) & ((c not in w.last) | (index[c] < w.solid.shape[c] - 1))
+                index = tuple(i[keep] for i in index)
+                sigma = np.where(wall, ohm[number] * wide[number, cell], 0.0)[keep]
+                blocks[c].append((w.flat(index, shape), sigma, axis[number[keep]]))
+        out = [tuple(np.concatenate(x) for x in zip(*of)) for of in blocks]
+        return out if any(cell.size for cell, *_ in out) else None
 
     def take(self, a: int, mask: np.ndarray) -> np.ndarray:
         """The staircase ``mask`` of the E components along ``a`` with the cut edges settled:
@@ -691,8 +820,14 @@ class Cut:
         for w in self.windows:
             lo = [b[0] for b in w.box]
             hi = [b[1] for b in w.box]
+            length, whole_edge = w.part, [None] * 3
+            if w.beside_corner is not None:
+                whole_edge = [~np.isfinite(x) | (part == 0.0) for x, part in zip(w.beside_corner[0], w.part)]
+                near = w.beside_corner[0] if _EXACT.get() else [
+                    np.maximum(np.round(x / STEP), 1.0) * STEP for x in w.beside_corner[0]]
+                length = [np.where(keep, part, x) for keep, part, x in zip(whole_edge, w.part, near)]
             # l / eps_r of every edge
-            weight = [w.part[a] / np.asarray(w.whole(eps[E_KEYS[a]], a), dtype=float)
+            weight = [length[a] / np.asarray(w.whole(eps[E_KEYS[a]], a), dtype=float)
                       for a in range(3)]
             used = [np.zeros(w.part[a].shape) for a in range(3)]       # by the faces of an edge
             # across an axis of one cell the two faces of an edge are one, whose parts cancel: they count,
@@ -709,7 +844,18 @@ class Cut:
                           for s, t in ((LO, LO), (HI, LO), (HI, HI), (LO, HI))]
                 n_in = sum(p.astype(np.int8) for p in corner)
                 area = _open_area(corner, la0, la1, lb0, lb1, w.wall[c])
+                inner = w.inner_corners(self.parts, self.lines, c)
+                area = np.where(np.isfinite(inner), inner, area)
                 cut = (n_in >= 1) & (n_in <= 3)
+                if w.beside_corner is not None:
+                    for axis, across in ((a, b), (b, a)):
+                        for side in (LO, HI):
+                            cut |= ~_take(whole_edge[axis], {across: side})
+                    # a gap of one cell between two conductors, whose four corners are all in one
+                    across = np.maximum(np.maximum(la0, la1), np.maximum(lb0, lb1)) > 0.0
+                    area = np.where((n_in == 4) & across, 1.0, area)
+                    near = w.beside_corner[1][c]
+                    area = np.where(np.isfinite(near) & (area > 0.0), near, area)
                 # Q times the part of the face
                 ga, gb = weight[a] * (b not in w.flat_axes), weight[b] * (a not in w.flat_axes)
                 stiff = scale * (
@@ -757,7 +903,7 @@ class Cut:
                     least = np.maximum(least, stiff / room)
                 part = np.where(cut & (stiff > 0.0), least, 1.0)
                 # a face across ``c`` lies at a node along ``c`` and between two along ``a`` and ``b``
-                index = np.nonzero(_take(part, {c: LO} if c in w.last else {}) < 1.0 - 1e-6)
+                index = np.nonzero(np.abs(_take(part, {c: LO} if c in w.last else {}) - 1.0) > 1e-6)
                 limited += int(np.count_nonzero(part[index] > area[index] + 1e-9))
                 faces["comp"].append(np.full(index[0].size, c, dtype=np.int32))
                 faces["cell"].append(w.flat(index, shape))
@@ -773,10 +919,11 @@ class Cut:
                 if not _EXACT.get():        # powers of 2^(1/4), for the table of coefficients of the E update
                     factor = 2.0 ** (np.ceil(4.0 * np.log2(factor) - 1e-6) / 4.0)
                 self.slower[key].append((w.flat(index, shape), factor))
-                index = np.nonzero((w.once(w.part[a], a) > 0.0) & (w.once(w.part[a], a) < 1.0))
+                part = w.once(length[a], a)
+                index = np.nonzero((part > 0.0) & (part != 1.0))
                 edges["comp"].append(np.full(index[0].size, a, dtype=np.int32))
                 edges["cell"].append(w.flat(index, shape))
-                edges["part"].append(w.part[a][index])
+                edges["part"].append(length[a][index])
         edges = {name: np.concatenate(v) if v else np.zeros(0) for name, v in edges.items()}
         faces = {name: np.concatenate(v) if v else np.zeros(0) for name, v in faces.items()}
         self.slower = {key: tuple(np.concatenate(x) for x in zip(*v)) for key, v in self.slower.items() if v}
@@ -792,11 +939,12 @@ class Cut:
 def cut(sim: td.Simulation, within=None) -> Cut | None:
     """What the surfaces of the conductors of ``sim`` cut; None when ``sim`` does not ask
     for the treatment (:func:`wanted`) or all its conductors follow the grid, and the
-    staircase is then the whole of it. ``within``: see :class:`Cut`."""
+    staircase is then the whole of it, but for the field beside their edges where that is
+    asked for. ``within``: see :class:`Cut`."""
     if not wanted(sim):
         return None
     found = Cut(sim, within)
-    return found if found.n_cut else None
+    return found if found.n_cut or found.has_corners else None
 
 
 def on_plane(table: Conformal | None, shape: tuple, normal: int, at: int) -> tuple:

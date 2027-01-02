@@ -43,7 +43,7 @@ BELOW = 0.1
 SAME = 1e-3
 #: A sample of a field counts as one of the largest from this part of the largest
 LARGE = 0.9
-#: Modes whose b differ by less than this part are a pair that a port can turn
+#: Modes whose b differ by less than this part are a pair that a port can turn, and that it has whole
 PAIR = 0.01
 #: Modes that are looked for beyond the one of a port, to begin with
 MORE = 3
@@ -71,6 +71,11 @@ class Modes:
     currents: np.ndarray
     overlaps: np.ndarray
     line: np.ndarray | None = None
+
+    def first(self, count: int) -> Modes:
+        """The first ``count`` of them."""
+        return Modes(self.b[:count], self.at, self.fields[:, :count], self.currents[:, :count],
+                     self.overlaps[:, :count], None if self.line is None else self.line[:count])
 
     def fades(self) -> np.ndarray:
         """Which of them do not propagate."""
@@ -282,10 +287,19 @@ class Section:
         return out if (mean @ out[two]).real @ [math.cos(angle), math.sin(angle)] > 0 else -out
 
     def enough(self, k: float, v: np.ndarray, e: np.ndarray, index: int, near: float = 0.0) -> Modes:
-        """The modes that a port for the mode ``index`` needs: all that propagate, and a few that fade."""
+        """The modes that a port for the mode ``index`` needs: all that propagate, and a few that fade. The
+        last one has all others of the same index with it, as TE11 and TM11 of a rectangular guide have one: a
+        step in front of the port excites both, and the port would take up the power of the one that it does
+        not know."""
         count = index + 1 + MORE
         while True:
-            out = self.modes(k, v, e, min(count, self.size - 2), near)
-            if out.fades()[-1] or len(out.b) < count:
+            out = self.modes(k, v, e, min(count + 1, self.size - 2), near)
+            if len(out.b) <= count:
                 return out
-            count *= 2
+            last, following = out.b[-2:]
+            if not out.fades()[-2]:
+                count *= 2
+            elif abs(following - last) < PAIR * abs(last):
+                count += 1
+            else:
+                return out.first(count)

@@ -16,8 +16,8 @@ one NVIDIA GPU, and shows S-parameters, fields and radiation patterns.
   the results and tunes the design. In a test of 30 tasks, two language models each solved 180 of 180 runs
   ([how it was tested](evaluation/README.md)).
 - **Your projects come along.** OpenEM reads COMSOL and HFSS project files and reports what became of every
-  feature. 70 of COMSOL's 181 public RF and wave optics models convert as a whole. Run on the mesh that OpenEM
-  chooses, 54 of them agree with the published page and 14 come near it. Scripts and notebooks written for
+  feature. 71 of COMSOL's 181 public RF and wave optics models convert as a whole. Run on the mesh that OpenEM
+  chooses, 55 of them agree with the published page and 14 come near it. Scripts and notebooks written for
   Tidy3D run without an edit.
 - **Fast on a single GPU.** 19 to 28 billion cell updates per second on one NVIDIA H800, which makes it one of
   the fastest open-source FDTD solvers ([benchmarks](benchmarks/README.md)).
@@ -94,9 +94,9 @@ The full list of media, shapes, sources, ports and monitors is in [`docs/feature
 
 | Compared with | Number | What came out |
 |---|---|---|
-| Formulas, a measurement and a second solver | 285 | The impedance of a 50 Ω line is 0.26 % from the formula on a fine mesh. Antenna resonances agree with openEMS within 0.01 % on the same grid. |
-| Example pages of COMSOL and HFSS | 194 | 97 agree, 87 are near, 8 do not agree yet, and 2 pages show only pictures. |
-| Example notebooks of Tidy3D | 124 | 83 agree and 19 agree within a wider band. 22 differ only in the path that an optimizer takes. Another 15 are [held back, with the reasons](docs/validation.md). |
+| Formulas, a measurement and a second solver | 285 | The impedance of a 50 Ω line is 0.25 % from the formula on a fine mesh. On the same grid the resonances of strip dipoles, strip monopoles and patch antennas agree with openEMS within 0.05 %. |
+| Example pages of COMSOL and HFSS | 195 | 99 agree, 85 are near, 9 do not agree yet, and 2 pages show only pictures. |
+| Example notebooks of Tidy3D | 128 | 81 agree and 23 agree within a wider band. 24 differ only in the path that an optimizer takes. Another 12 are [held back, with the reasons](docs/validation.md). |
 
 [`docs/checks.md`](docs/checks.md) explains each comparison, and [`validation/`](validation/README.md) has the
 cases with their results, the open ones included.
@@ -123,7 +123,7 @@ cases with their results, the open ones included.
 |---|---|
 | [Checks and speed](docs/checks.md) | all comparisons explained |
 | [Validation cases](validation/README.md) | lines, circuits, antennas, periodic cells, COMSOL and HFSS examples |
-| [124 notebooks](docs/validation.md) | one row per notebook, with [every number](docs/comparisons/) and [the times](docs/performance.md) |
+| [128 notebooks](docs/validation.md) | one row per notebook, with [every number](docs/comparisons/) and [the times](docs/performance.md) |
 | [Benchmarks](benchmarks/README.md) · [Assistant](evaluation/README.md) | throughput beside other open-source solvers; the 30 tasks |
 
 | Contribute | |

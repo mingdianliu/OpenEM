@@ -14,7 +14,7 @@
 - **助手帮你建模。** 缺什么信息它会先问，然后设好源、端口和网格，还能解释结果、调整设计。我们用 30 个任务测试，
   两个语言模型各跑 180 次，全部做对（[怎么测的](evaluation/README.md)）。
 - **原来的工程可以带过来。** 能读 COMSOL 和 HFSS 的工程文件，并逐项说明每个设置怎么处理的。COMSOL 公开的 181 个射频和
-  波动光学模型，有 70 个能完整转换。用 OpenEM 自动选的网格计算，其中 54 个的结果和官方页面一致，14 个接近。
+  波动光学模型，有 71 个能完整转换。用 OpenEM 自动选的网格计算，其中 55 个的结果和官方页面一致，14 个接近。
   为 Tidy3D 写的脚本和 notebook 不用改就能跑。
 - **一块显卡就很快。** 在一块 NVIDIA H800 上，每秒更新 190 亿到 280 亿个网格，是最快的开源 FDTD 求解器之一
   （[测速](benchmarks/README.md)）。
@@ -88,9 +88,9 @@ openem.install()        # 之后 td.web.run、Batch 和梯度都在本机的显�
 
 | 和什么比 | 数量 | 结果 |
 |---|---|---|
-| 公式、实测和另一个求解器 | 285 | 网格足够细时，50 Ω 传输线的阻抗和公式差 0.26%。同样的网格上，天线谐振频率和 openEMS 相差不到 0.01%。 |
-| COMSOL 和 HFSS 的公开例子 | 194 | 97 个一致，87 个接近，8 个还没对上，2 个页面只有图片。 |
-| Tidy3D 的例子 notebook | 124 | 83 本一致，19 本在放宽的范围内一致，22 本只有优化过程走的路线不同。另有 15 本[暂未列入，原因写在表后](docs/validation.md)。 |
+| 公式、实测和另一个求解器 | 285 | 网格足够细时，50 Ω 传输线的阻抗和公式差 0.25%。同样的网格上，条形偶极子、条形单极子和贴片天线的谐振频率和 openEMS 相差不到 0.05%。 |
+| COMSOL 和 HFSS 的公开例子 | 195 | 99 个一致，85 个接近，9 个还没对上，2 个页面只有图片。 |
+| Tidy3D 的例子 notebook | 128 | 81 本一致，23 本在放宽的范围内一致，24 本只有优化过程走的路线不同。另有 12 本[暂未列入，原因写在表后](docs/validation.md)。 |
 
 每一类对比怎么做的，见 [`docs/checks.zh-CN.md`](docs/checks.zh-CN.md)。算例和结果都在 [`validation/`](validation/README.md)，
 没对上的也列在里面。
@@ -116,7 +116,7 @@ openem.install()        # 之后 td.web.run、Batch 和梯度都在本机的显�
 |---|---|
 | [验证和速度说明](docs/checks.zh-CN.md) | 每一类对比的说明 |
 | [验证算例](validation/README.md) | 传输线、电路、天线、周期结构、COMSOL 和 HFSS 的例子 |
-| [124 本 notebook](docs/validation.md) | 每本一行，另有[全部数字](docs/comparisons/)和[用时](docs/performance.md) |
+| [128 本 notebook](docs/validation.md) | 每本一行，另有[全部数字](docs/comparisons/)和[用时](docs/performance.md) |
 | [测速](benchmarks/README.md) · [助手测试](evaluation/README.md) | 和其他开源求解器比速度；助手的 30 个任务 |
 
 | 参与开发 | |

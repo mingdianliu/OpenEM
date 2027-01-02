@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Mingdian Liu
 """The cells that a slanted or curved surface cuts, with their whole permittivity tensor in the update
-(:mod:`openem.slanted`), where ``OPENEM_AVERAGING=tensor`` asks for it.
+(:mod:`openem.slanted`), where ``OPENEM_AVERAGING=tensor`` asks for it. The cells that flat faces cut take
+their diagonal from there too.
 
 It holds for surfaces between lossless dielectrics that are the same in every direction. An edge in a
 conductor, in a lossy, dispersive or time-varying medium or in an absorbing layer that works by a

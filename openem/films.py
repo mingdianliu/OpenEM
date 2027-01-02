@@ -27,6 +27,9 @@ from openem.units import UM
 
 #: A film thinner than this many skin depths can carry a wave that grows in a perfectly matched layer.
 THIN = 1.5
+#: So can a crystal whose permittivities differ by this share or more: lithium niobate, with 4 %, was quiet
+#: for a million steps, and 6 / 4 / 5 was not.
+UNEVEN = 0.1
 
 
 def skin_depth(permittivity: complex, freq: float) -> float:

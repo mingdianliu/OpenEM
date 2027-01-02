@@ -21,10 +21,14 @@ What a structure asks of the grid:
   more loss than permittivity) asks for the lines on its faces only: no wave has to be resolved
   inside it;
 - a sheet (no thickness along one axis) asks for a line in its plane;
-- the free edges of a perfectly conducting sheet get the one-third rule of :mod:`openem.mesh`
-  (a line a third of a cell inside the sheet, the next one two thirds outside) instead of a line
-  on the edge, so that the sheet acts with its true size. An edge is free where no other
-  conductor carries on beyond it; ``edge_correction=False`` puts the lines back on the edges;
+- the free edges of a perfectly conducting sheet and of a film get the one-third rule of
+  :mod:`openem.mesh` (a line a third of a cell inside the sheet, the next one two thirds outside)
+  instead of a line on the edge, so that the sheet acts with its true size. An edge is free where
+  no other conductor carries on beyond it; ``edge_correction=False`` puts the lines back on the
+  edges. For a film that is right for the current towards the edge, whatever its resistance. The
+  current along the edge fills the film evenly, so there the last line counts with the part of its
+  cell that the film covers, see :func:`film_edges`. Where the edge of a film and that of a perfect
+  conductor are too close for the rule, the film keeps its line and the conductor gets the rule;
 - a gap between two perfectly conducting sheets of one plane (two coupled lines, a slot) gets
   equal cells across, the two outer ones holding its edges: as few as keep them no longer than
   the cells of the sheets beside it, but none thinner than the cells normal to the sheets, or
@@ -52,7 +56,7 @@ from openem.units import C_UM
 if TYPE_CHECKING:
     import tidy3d as td
 
-__all__ = ["auto_grid", "crowded_edges_of", "describe", "domain_lines", "gaps_of",
+__all__ = ["auto_grid", "crowded_edges_of", "describe", "domain_lines", "film_edges", "gaps_of",
            "lines_asked", "regions_of"]
 
 
@@ -361,10 +365,14 @@ def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float 
         lo, hi = st.geometry.bounds
         step = None if n is None else C_UM / (freq_max * n * cells_per_wavelength)
         faces = None
-        if edge_correction and boxes[k] is not None and is_pec_like(st.medium):
+        film = is_a(st.medium, "Medium2D")
+        thin = edge_correction and (is_pec_like(st.medium) or film)
+        if thin and boxes[k] is not None:
             faces = _sheet_faces(k, boxes)
             if faces is not None and any(odd):
                 faces = _without_joints(faces, lo, hi, odd)
+            if faces is not None and film and not is_pec_like(st.medium):
+                faces = ((True, True),) * 3, faces[1]      # its length between two conductors counts
         if faces is not None:
             sheets[k] = faces
         snap, edge = faces if faces is not None else (_flat_ends(st.geometry), False)
@@ -373,7 +381,6 @@ def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float 
             # round one
             flat = _flat_axis(st.geometry)
             snap, edge = tuple(d == flat for d in range(3)), False
-            thin = edge_correction and is_pec_like(st.medium)
             for d, at, side, beyond in _sides_of(st.geometry, flat):
                 if _in_metal(beyond, shapes, flat):
                     continue                               # the metal goes on there
@@ -385,7 +392,7 @@ def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float 
                                          edge=face if thin else False,
                                          name=st.name or f"structures[{k}]"))
         out.append(mesh.Region(lo, hi, step=step, cells=min_cells.get(st.name, 0), snap=snap,
-                               conductor=n is None, edge=edge,
+                               conductor=n is None, edge=edge, yields=film and not is_pec_like(st.medium),
                                name=st.name or f"structures[{k}]"))
     n_bg = _index(sim.medium, freq_max) or 1.0
     air = (C_UM / (freq_max * n_bg * cells_per_wavelength), n_bg * n_bg)
@@ -398,6 +405,34 @@ def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float 
                                edge_cell=(gap["axis"], gap["cell"], gap["inset"]),
                                name="gap between {} and {}".format(*gap["between"])))
     return out + sides
+
+
+def film_edges(sim) -> list:
+    """The free edges of the films of ``sim`` that run along a grid axis, as ``(index of the structure, d,
+    low, high, (from, to))``: the film lies between ``low`` and ``high`` along ``d``, one of them the edge and
+    the other infinite or its second edge, and the edge runs ``from`` .. ``to`` along the other axis of the
+    plane."""
+    kinds = [is_a(st.medium, "Medium2D") and not is_pec_like(st.medium) for st in sim.structures]
+    metal = [film or _index(st.medium, 1e9) is None for film, st in zip(kinds, sim.structures)]
+    shapes = [(st.geometry, conducts) for st, conducts in zip(sim.structures, metal)]
+    boxes = [tuple(np.asarray(b, dtype=np.float64) for b in st.geometry.bounds)
+             if conducts and is_a(st.geometry, "Box") else None
+             for st, conducts in zip(sim.structures, metal)]
+    out = []
+    for k, st in enumerate(sim.structures):
+        n = _flat_axis(st.geometry) if kinds[k] else None
+        if n is None:
+            continue
+        if boxes[k] is not None:
+            (lo, hi), (_, free) = boxes[k], _sheet_faces(k, boxes)
+            out += [(k, d, lo[d] if free[d][0] else -np.inf, hi[d] if free[d][1] else np.inf,
+                     (lo[3 - n - d], hi[3 - n - d])) for d in range(3) if d != n and any(free[d])]
+            continue
+        for d, at, side, beyond in _sides_of(st.geometry, n):
+            if not _in_metal(beyond, shapes, n):
+                ends = beyond[1, 3 - n - d] + np.array([-1, 1]) * abs(np.ptp(beyond[:, 3 - n - d])) / 1.6
+                out.append((k, d, *((at, np.inf) if side > 0 else (-np.inf, at)), tuple(ends)))
+    return out
 
 
 def _gap_plans(regions: list, index: list, gaps: list, air: tuple, gap_cells: int | None,

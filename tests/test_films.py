@@ -126,6 +126,11 @@ def test_a_slanted_film_that_leaves_is_told():
     told, = (w for w in built.warnings if "film of metal" in w)
     assert "12 nm thick, 0.87 of its skin depth, leaves the domain at x-." in told
     assert built.side_asks == {"x": ["slow_absorber", "pml"]}
+    d["domain"]["center"] = [0, size[1] / 4 - 50, 0]                         # it ends 50 nm below the film
+    d["boundaries"] = {"x": "pml", "y": "pml", "z": "periodic"}
+    assert spec.build(d).side_asks == {"x": ["slow_absorber", "pml"], "y": ["slow_absorber", "pml"]}
+    d["boundaries"]["x"] = ["slow_absorber", "pml"]
+    assert spec.build(d).side_asks == {"y": ["slow_absorber", "pml"]}
 
 
 def test_a_thin_film_that_leaves_is_told():
@@ -147,7 +152,7 @@ def test_a_thin_film_that_leaves_is_told():
 
 def test_the_slow_absorber_of_a_description():
     sides = spec.build(_film(side=["slow_absorber", "pml"], thick=28.0)).sim.boundary_spec.x
-    assert sides.minus == em.Absorber() and sides.plus == em.PML()
+    assert sides.minus == em.Absorber(num_layers=sides.minus.num_layers) and sides.plus == em.PML()
     with pytest.raises(spec.SpecError, match='a "slow_absorber": take "pml"'):
         spec.normalize(_film(solver="fem"))
     wave = {"unit": "um", "wavelength": {"min": 1, "max": 1, "points": 1},
@@ -165,6 +170,38 @@ def test_the_slow_absorber_of_a_description():
              "boundaries": {"x": "slow_absorber"}}
     with pytest.raises(spec.SpecError, match="a cross-section ends in a"):
         spec.normalize(guide)
+
+
+@pytest.mark.parametrize("cells, longest, deep", [(30, 1, 2), (12, 1, 2), (30, 20, None)])
+def test_how_deep_the_slow_absorber_is(cells, longest, deep):
+    """Two wavelengths at the lowest frequency, or as much as doubles the grid."""
+    d = _film(side=["pml", "slow_absorber"], thick=28.0)
+    d["wavelength"] = {"min": WAVELENGTH, "max": longest * WAVELENGTH, "points": longest}
+    d["mesh"]["cells_per_wavelength"] = cells
+    sim, told = (built := spec.build(d)).sim, " ".join(built.notes)
+    n, step = sim.boundary_spec.x.plus.num_layers, np.diff(sim.grid.boundaries.to_dict["x"])[-1] * 1e3
+    if deep:
+        assert n == np.ceil(deep * WAVELENGTH / step) and f"x+ {n}, two wavelengths" in told
+    else:
+        usual = sim.updated_copy(boundary_spec=sim.boundary_spec.updated_copy(
+            x=em.Boundary(minus=em.PML(), plus=em.Absorber())))
+        ratio = np.prod(sim.grid.num_cells) / np.prod(usual.grid.num_cells)
+        assert 1.9 < ratio <= 2 and "more than the grid can take" in told
+
+
+def test_what_the_slow_absorber_sends_back(tmp_path):
+    """A wave in a dense medium, on a grid on which 40 cells are half a wavelength and send back 10 %."""
+    from openem.ui import studio
+    medium = {"permittivity": 12.25}
+    studio.run({"unit": "um", "wavelength": {"min": 3.5, "max": 3.5, "points": 1}, "background": medium,
+                "objects": [{"name": "the same", "shape": "box", "center": [0, 0, 0], "size": [1, 1, 0.1],
+                             "material": medium}],
+                "sources": [{"type": "plane_wave", "axis": "z", "position": -1, "polarization": "x"}],
+                "domain": {"center": [0, 0, 0], "size": [0.05, 0.05, 4]},
+                "boundaries": {"x": "periodic", "y": "periodic", "z": ["pml", "slow_absorber"]},
+                "monitors": [{"name": "back", "type": "flux", "center": [0, 0, -1.5], "size": [1, 1, 0]}],
+                "mesh": {"cells_per_wavelength": 80}}, tmp_path)
+    assert abs(studio.results(tmp_path)["flux"][0]["value"][0]) < 1e-4
 
 
 def test_a_wave_along_a_thin_film():

@@ -7,12 +7,12 @@
 | Category | Example Library |
 | Verdict | **agree** |
 | Reference output | reference rerun |
-| Cells | 13 on the reference side, 13 on ours, 0 that did not line up |
+| Cells | 13 on the reference side, 13 on ours, 1 that did not line up |
 | Numbers compared | none printed |
 | Largest relative difference | - |
 | Over 5% / over 20% | 0 / 0 |
 | Figures | 7 on the reference side, 7 on ours |
-| Largest pixel difference | 23.51% |
+| Largest pixel difference | 19.68% |
 
 This notebook solves modes only, with Tidy3D's local client solver on the permittivity that OpenEM computes; nothing is propagated in time.
 
@@ -20,14 +20,14 @@ Machine-readable form of everything below: [`data/ScaleInvariantWaveguide.json`]
 
 ## Figures
 
-Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. This is a screening number, not a physical error: an autoscaled colour bar, antialiasing, or a shifted tick label all register. The figures were also looked at side by side; a second check of the curves and fields as data is under way.
+Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 255. This is a screening number, not a physical error: an autoscaled colour bar, antialiasing, or a shifted tick label all register. The figures were also looked at side by side.
 
 | Cell | Figure | Pixel difference |
 |---:|---:|---:|
-| 5 | 0 | 4.39% |
-| 7 | 0 | 23.51% |
-| 8 | 0 | 3.59% |
-| 9 | 0 | 9.44% |
-| 10 | 0 | 20.64% |
-| 11 | 0 | 5.27% |
-| 12 | 0 | 9.42% |
+| 5 | 0 | 0 |
+| 7 | 0 | 19.68% |
+| 8 | 0 | 0.61% |
+| 9 | 0 | 1.64% |
+| 10 | 0 | 17.17% |
+| 11 | 0 | 0.60% |
+| 12 | 0 | 1.62% |

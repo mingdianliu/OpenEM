@@ -1,12 +1,12 @@
 {
  "notebook": "WaveguidePluginDemonstration",
  "category": "Tutorial",
- "verdict": "agree",
+ "verdict": "close",
  "reference_source": "official archived output",
  "cells": {
   "reference": 24,
   "openem": 24,
-  "mismatched": 4
+  "mismatched": 6
  },
  "summary": {
   "n_numbers_total": 32,
@@ -17,7 +17,7 @@
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 18,
   "n_figures_openem": 18,
-  "max_pixel_diff": 0.07204718466282806
+  "max_pixel_diff": 0.03476254385345295
  },
  "numbers": [
   {
@@ -281,92 +281,92 @@
   {
    "cell": 2,
    "index": 0,
-   "pixel_diff": 0.03161702127659574
+   "pixel_diff": 0.0
   },
   {
    "cell": 3,
    "index": 0,
-   "pixel_diff": 0.05719495675732
+   "pixel_diff": 0.0
   },
   {
    "cell": 4,
    "index": 0,
-   "pixel_diff": 0.05401947192311301
+   "pixel_diff": 0.0
   },
   {
    "cell": 5,
    "index": 0,
-   "pixel_diff": 0.03436454849498328
+   "pixel_diff": 0.0
   },
   {
    "cell": 6,
    "index": 0,
-   "pixel_diff": 0.038181972212809216
+   "pixel_diff": 0.0
   },
   {
    "cell": 7,
    "index": 0,
-   "pixel_diff": 0.03659071524308517
+   "pixel_diff": 0.0
   },
   {
    "cell": 8,
    "index": 0,
-   "pixel_diff": 0.04774424082724478
+   "pixel_diff": 0.0
   },
   {
    "cell": 10,
    "index": 0,
-   "pixel_diff": 0.02787966460760049
+   "pixel_diff": 0.00012340685182265064
   },
   {
    "cell": 11,
    "index": 0,
-   "pixel_diff": 0.04189322691808048
+   "pixel_diff": 0.010979907120020536
   },
   {
    "cell": 12,
    "index": 0,
-   "pixel_diff": 0.02799456255477122
+   "pixel_diff": 0.0005244236515066829
   },
   {
    "cell": 13,
    "index": 0,
-   "pixel_diff": 0.06293653445340716
+   "pixel_diff": 0.02915135315736719
   },
   {
    "cell": 15,
    "index": 0,
-   "pixel_diff": 0.07204718466282806
+   "pixel_diff": 0.010200340730197753
   },
   {
    "cell": 16,
    "index": 0,
-   "pixel_diff": 0.04132083421108068
+   "pixel_diff": 0.0
   },
   {
    "cell": 19,
    "index": 0,
-   "pixel_diff": 0.06706929434202162
+   "pixel_diff": 0.03476254385345295
   },
   {
    "cell": 20,
    "index": 0,
-   "pixel_diff": 0.027326899173795424
+   "pixel_diff": 0.0
   },
   {
    "cell": 21,
    "index": 0,
-   "pixel_diff": 0.05423918298283781
+   "pixel_diff": 0.0
   },
   {
    "cell": 22,
    "index": 0,
-   "pixel_diff": 0.04433378069741706
+   "pixel_diff": 0.00012008193826375645
   },
   {
    "cell": 23,
    "index": 0,
-   "pixel_diff": 0.04563343974341681
+   "pixel_diff": 0.0
   }
  ]
 }
