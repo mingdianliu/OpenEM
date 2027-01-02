@@ -797,6 +797,42 @@ def test_a_mode_source_is_a_wave_port():
             fem.run(sent.updated_copy(**change))
 
 
+@pytest.mark.parametrize("how", ["port", "source"])
+def test_what_is_outside_a_cable_that_ends_at_its_port(how):
+    """A cone of 200 mm over a disk, fed from below by 100 mm of cable that ends in the open: the current on the
+    disk runs down the outside of the cable and has to stop at its end. The reflections are those of the body
+    of revolution, solved for the field around the axis in a half plane, with triangles of second order that
+    shrink towards every edge; they hold to 2e-4. Metal behind the port as far as the wall moves the first by
+    0.05."""
+    _gmsh()
+    exact, freqs = np.array([0.0499 + 0.6465j, 0.3501 - 0.2224j]), [0.2e9, 0.3e9]
+    metal, mm = em.PEC, 1e3
+
+    def rod(radius, low, high, medium, **more):
+        return em.Structure(medium=medium, geometry=em.Cylinder(
+            radius=radius * mm, center=(0, 0, (low + high) / 2 * mm), length=(high - low) * mm, axis=2, **more))
+    b, a, ends = 4.916, 1.5, -100.0
+    structures = [rod(282, -10, 0, metal), rod(b + 3, ends, 0, metal),
+                  rod(b, ends, 0, em.Medium(permittivity=2.07)), rod(a, ends, a, metal),
+                  rod((200 + a) / 2, a, 200, metal, sidewall_angle=-math.pi / 4)]
+    plane = {"center": (0, 0, ends * mm), "size": (10 * mm, 10 * mm, 0)}
+    sim = _sim((800 * mm, 800 * mm, 540 * mm), structures, center=(0, 0, 50 * mm), symmetry=(1, 1, 0))
+    if how == "port":
+        got = fem.run(sim, [WavePort("in", closed=True, **plane)], freqs).s[:, 0, 0]
+    else:
+        spec, pulse = em.ModeSpec(num_modes=1), em.GaussianPulse(freq0=3e8, fwidth=1e8)
+        behind = em.InternalAbsorber(direction="-", boundary_spec=em.ABCBoundary(), **plane)
+        data = fem.run(sim.updated_copy(
+            sources=[em.ModeSource(direction="+", mode_spec=spec, source_time=pulse, **plane)],
+            internal_absorbers=[behind.updated_copy(center=(0, 0, (ends - 1) * mm))],
+            monitors=[em.ModeMonitor(freqs=freqs, mode_spec=spec, name="in", **plane)]))
+        ahead, back = (data["in"].amps.sel(direction=d).values[:, 0] for d in "+-")
+        got = np.conj(back / ahead)
+    # a cross-section of twelve flat sides would be off by 1 % in the impedance of the cable; the sides are
+    # curved, and what the edges of the disk and the cone leave is smaller
+    assert np.max(np.abs(got - exact)) < 0.01
+
+
 def test_a_coaxial_line_from_a_wave_port_to_a_ring_port():
     """The wave of the guide becomes a voltage of a matched ring, and the other way round."""
     _gmsh()

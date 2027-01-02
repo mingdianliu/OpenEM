@@ -404,11 +404,11 @@ class _Parser:
         self.at += 1
         if kind == "number":
             v = Value(float(word))
-            if self.attached and self.at < len(self.tokens):
+            if self.at < len(self.tokens):                   # what follows without a space: 2.5j, or 3mm
                 kind, name, start = self.tokens[self.at]
-                if kind == "name" and start == place + len(word):
+                if kind == "name" and start == place + len(word) and (self.attached or name in ("i", "j")):
                     self.at += 1
-                    return self.scaled(v, name)
+                    return Value(v.number * 1j) if name in ("i", "j") else self.scaled(v, name)
             return v
         if kind == "name":
             if self.sign("("):
@@ -600,11 +600,12 @@ class Names:
 
     def list(self, text) -> list:
         """The values of a list: entries set apart by commas or spaces. An entry may hold one
-        ``range(start, step, end)``, which stands for each of its values in turn: ``a*range(0, 1, 3)``."""
+        ``range(start, step, end)``, which stands for each of its values in turn: ``a*range(0, 1, 3)``, or
+        ``10^{range(0, 1, 3)}``."""
         if not isinstance(text, str):
             return [self(t) for t in text] if isinstance(text, (list, tuple)) else [self(text)]
         out = []
-        for part in _split(text):
+        for part in _split(re.sub(r"\{([^{}]*)\}", r"(\1)", text)):
             m = re.search(r"\brange\s*\(", part)
             if not m:
                 out.append(self(part))

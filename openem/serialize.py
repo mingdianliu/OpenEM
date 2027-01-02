@@ -332,7 +332,8 @@ def _load_mode_sources(z) -> list:
 
 
 #: The fields of a ColumnWave apart from its poles.
-_COLUMN_FIELDS = ("k_t", "kappa", "origin", "dl", "eps", "sigma", "first", "sheet", "drive", "held")
+_COLUMN_FIELDS = ("k_t", "kappa", "origin", "dl", "eps", "sigma", "first", "sheet", "drive", "held",
+                  "alpha")
 
 
 def _load_column(z, key: str) -> ColumnWave | None:
@@ -343,6 +344,7 @@ def _load_column(z, key: str) -> ColumnWave | None:
         got[f] = tuple(float(v) for v in got[f])
     for f in ("first", "sheet"):
         got[f] = int(got[f])
+    got["alpha"] = float(got.get("alpha", 0.05))
     poles = (tuple(z[f"{key}pole_{f}"] for f in ("owner", "am1", "b"))
              if f"{key}pole_b" in z else None)
     mix = (DispersionMix(**{f: z[f"{key}mix_{f}"] for f in _DMIX_FIELDS})

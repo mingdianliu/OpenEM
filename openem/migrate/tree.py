@@ -11,6 +11,7 @@ does to the model after its first study belongs to the next one.
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import dataclass, field
 
 #: Calls that solve: they end one study.
@@ -73,6 +74,9 @@ CREATED = {"component", "geom"}
 SILENT = {"run", "runPre", "label", "geomRep", "lengthUnit", "angularUnit", "descr", "repairTolType"}
 #: Calls that say what a selection holds.
 CHOOSING = {"set", "add", "remove", "named", "all", "geom", "clear", "init", "allGeom", "allVoids", "inherit"}
+#: The commands of a physics that cut the geometry in two along a plane of symmetry, such as
+#: PMCZXSymmetryPlane: the wall, and the two axes that lie in the plane.
+SYMMETRY = re.compile(r"(PEC|PMC)([XYZ])([XYZ])SymmetryPlane")
 #: What holds a list of selections. Everything else has selections of its own.
 WITH_SELECTIONS = {"model", "component", "geom"}
 
@@ -88,11 +92,13 @@ class Chosen:
     named: str = ""
     dimension: int | None = None
     every: bool = False
+    voids: bool = False                                   # the space around the bodies, and their hollows
+    halved: bool = False                                  # numbers of a geometry that a command cut in two
     extra: list = field(default_factory=list)            # calls on it that are kept as they are
     version: int = 0                                      # the state of the geometry when it was set
 
     def __bool__(self) -> bool:
-        return bool(self.items or self.named or self.every or self.extra)
+        return bool(self.items or self.named or self.every or self.voids or self.extra)
 
 
 @dataclass
@@ -118,6 +124,10 @@ class Node:
     def features(self, *types) -> list:
         """The active features of these types (of all types without one), in their order."""
         return [n for n in self.all("feature").values() if n.active and (not types or n.type in types)]
+
+    def commands(self) -> list:
+        """The names of the commands of the program that were run on it, as by a button of its window."""
+        return [str(args[0]) for name, args in self.extra if name == "runCommand" and args]
 
     def called(self, method: str):
         """The arguments of the last other call of this name; None without one."""
@@ -196,6 +206,7 @@ class State:
 
     def __init__(self):
         self.changed = False                                 # since the last copy
+        self.halved = False                                  # by a command for a plane of symmetry
         # {component: {tag: Node}} and parts, one per state
         self.geometries = []
 
@@ -255,6 +266,8 @@ class State:
 
     def _choose(self, model: Node, chosen: Chosen, method: str, args: list) -> None:
         flat = _flat(args)
+        if method in ("set", "named", "all", "clear", "init"):
+            chosen.voids = False
         if method == "set":
             chosen.items, chosen.named, chosen.every = flat, "", False
         elif method == "add":
@@ -272,12 +285,14 @@ class State:
         elif method == "init":
             chosen.dimension = args[0] if args else chosen.dimension
             chosen.items, chosen.named, chosen.every = [], "", False
+        elif method == "allVoids":
+            chosen.voids = True
         elif method in ("inherit", "embedded"):
             pass
         else:
             chosen.extra.append((method, args))
         if any(isinstance(i, int) for i in chosen.items):
-            chosen.version = self.now(model)
+            chosen.version, chosen.halved = self.now(model), self.halved
 
     def _act(self, model: Node, node: Node, at, name: str, args: list, line: int) -> None:
         if at is not None:
@@ -349,6 +364,7 @@ class State:
             node.active = bool(args[0]) if args else True
         else:
             owner.extra.append((name, args) if at is None else (f"{kind}.{name}", args))
+            self.halved |= name == "runCommand" and bool(SYMMETRY.fullmatch(str(args[0]) if args else ""))
 
     @staticmethod
     def _source(model, rows, tag) -> Node | None:

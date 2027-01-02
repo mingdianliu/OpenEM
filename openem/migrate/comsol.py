@@ -17,6 +17,7 @@ import copy
 import json
 import math
 import os
+import re
 
 import numpy as np
 
@@ -27,17 +28,25 @@ from .comsol_geometry import GeometryError, axisymmetric, building, listed
 from .comsol_selections import SelectionError, Selections
 from .expressions import ExpressionError, Names, Value, unit
 from .java import calls
+from .lattice import Lattice, hull
 from .report import NotSupported, Report
 from .solids import SolidsError
-from .tree import Node, grow
+from .tree import SYMMETRY, Node, grow
 
 #: The physics that solves Maxwell's equations at one frequency after another: for the full field, or for an
 #: envelope of it, which is the full field over a phase that is given.
 WAVES = ("ElectromagneticWaves", "ElectromagneticWavesFrequencyDomain", "ElectromagneticWavesBeamEnvelopes")
+#: The same for bodies in space without end, which belongs to the model: with unknowns on the faces of the
+#: bodies, or worked out from the wave that falls on them as if it met each face alone. OpenEM solves all of
+#: them in the same way.
+BOUNDARY = ("ElectromagneticWavesBoundaryElements", "ElectromagneticWavesBEM")
+ASYMPTOTIC = "ElectromagneticWavesAsymptoticScattering"
+#: The physics for optics: plain frequencies are in THz, and media are given by their refractive index.
+OPTICAL = (*WAVES[1:], BOUNDARY[1])
 #: Their features that say what holds in a domain.
 EQUATIONS = ("WaveEquationElectric", "WaveEquationBeamEnvelopes")
 #: The same equations in time. Such a model has no frequencies of its own: whoever reads it gives the band.
-IN_TIME = ("TransientElectromagneticWaves",)
+IN_TIME = ("TransientElectromagneticWaves", "ElectromagneticWavesTimeExplicit")
 #: The studies over a list of frequencies. OpenEM gets the whole band from one pulse, so that the quicker ways
 #: to many frequencies are the same to it.
 SWEEPS = ("Frequency", "Wavelength", "Frequencymodal", "FrequencyAdaptive")
@@ -46,9 +55,12 @@ SOLVES = (*SWEEPS, "Eigenfrequency", "ModeAnalysis")
 #: What a step of a study can leave out, by the setting that lists it.
 SWITCHED_OFF = {"physics": "disabledphysics", "variable": "disabledvariables",
                 "coordSystem": "disabledcoordinatesystems"}
-#: The frequency with which COMSOL begins a mode analysis of radio frequencies, in Hz: a file says nothing of
-#: it where nobody changed it.
-MODE_FREQUENCY = 1e9
+#: The frequency with which COMSOL begins a study of radio frequencies, over frequencies or for the modes of a
+#: cross-section, in Hz: a file says nothing of it where nobody changed it.
+FIRST_FREQUENCY = 1e9
+#: What a button in the window of a physics does to a model, where it is nothing to OpenEM: ports for
+#: diffraction orders, which OpenEM counts anyway, and the surfaces of conductors, which it takes from them.
+HARMLESS = ("addDiffractionOrders", "lossyFeaturesFromMaterials")
 #: A study for the resonances near a frequency: the band that OpenEM looks in goes from and to these times it.
 AROUND = (1 / math.sqrt(2), math.sqrt(2))
 #: The same where the study asks for those above the frequency.
@@ -79,6 +91,8 @@ WALL_CELLS = 1000
 #: What a mesh gets to begin with.
 CELLS_PER_WAVELENGTH = 20
 CELLS_ACROSS = 4
+#: A far field is taken at so many frequencies at most: the pattern of an antenna, and what a body scatters.
+PATTERNS, SCATTERED = 5, 8
 #: Cells across a round conductor, and the most of them in one usual cell: what a wire far thinner than the
 #: cells does to the field around it depends on its thickness by a logarithm alone.
 CELLS_ACROSS_ROUND = 8
@@ -88,6 +102,9 @@ SMALL_SHEET = 0.125
 MESH_ROUNDS = 5
 #: A run may take at least so many periods of the step between the frequencies of the study.
 RINGS = 2.0
+#: With one frequency there is no such step, and a run may take so many periods: a closed box with a lossy
+#: body in it can ring for several hundred.
+PERIODS = 1000
 #: A small model is made so many times finer all over, by the first of these numbers with which its
 #: runs stay below the work that they may take. The error of a strip or a narrow gap goes down with the
 #: size of the cells, and no faster.
@@ -221,6 +238,10 @@ class _Model:
     walls = ()                           # what the two sides along z of a plane model can be
     entering = ()                        # the sides on which a field comes in: feature, name, faces, kind
     narrow = ()                          # the names of the objects whose own shape asks for finer cells
+    cell = None                          # the cell of a periodic model, where it is no rectangle
+    phased = ()                          # periodic conditions that give a wave vector of their own
+    void = False                         # the space around the bodies, without end, belongs to the model
+    beyond = None                        # what joins the model to a wave in such a space around it
 
     def __init__(self, model: Node, component: Node, geom: Node, geometries: list, report: Report,
                  band=None, numbers=None, shapes=None, folder=None, work: float = MOST_WORK):
@@ -289,7 +310,7 @@ class _Model:
     # -- the whole ----------------------------------------------------------------------------
 
     def description(self) -> dict:
-        known = WAVES + (IN_TIME if self.given else ())
+        known = (*WAVES, *BOUNDARY, ASYMPTOTIC, *(IN_TIME if self.given else ()))
         off = _switched_off(self.model)
         waves = [p for p in self.component.all("physics").values()
                  if p.active and p.tag not in off and p.type in known]
@@ -311,6 +332,8 @@ class _Model:
                 NotSupported(self.report) if self.report.missing else ComsolError("the model has no physics")
             )
         self.physics, self.first = waves[0], None
+        if len(waves) == 2 and (joined := self._joined(*waves)):
+            self.physics, waves = joined, [joined]
         if len(waves) == 2:                                  # the wave of one is scattered in the other
             self.physics, self.first = next(((p, q) for p, q in (waves[::-1], waves) if _scatters(p, q)),
                                             (None, None))
@@ -326,6 +349,7 @@ class _Model:
                 self._listed()
                 self.chosen = Selections(built, self.component, self.names)
                 self._geometry_told()
+                self._cut()
                 self._domains()
                 self._faces()
                 self._space()
@@ -337,6 +361,45 @@ class _Model:
                 raise ComsolError(str(e)) from None
             self.report.refused("the rest was not read", str(e))
             raise NotSupported(self.report) from None
+
+    def _joined(self, p: Node, q: Node) -> Node | None:
+        """The one of two waves that is solved in the domains, where the other goes on with it in the space
+        around them. Sets ``beyond`` to what joins them."""
+        for node in self.component.all("multiphysics").values():
+            inner, outer = ({w.tag: w for w in (p, q)}.get(str(node.get(f"E_{end}_physics", "")))
+                            for end in ("src", "dst"))
+            if node.type == "ElectricFieldCoupling" and node.active and inner and outer and (
+                    inner.type in WAVES and outer.type in BOUNDARY):
+                chosen, what = outer.selections.get(""), f"physics {outer.name}"
+                more = [f.type for f in outer.features() if f.type not in ("", "FarFieldCalculation")] + [
+                    b.tag for b in outer.all("prop").values() if b.get("SolveFor") == "scatteredField"]
+                if chosen is None or not chosen.voids or chosen.items or chosen.named or chosen.every or more:
+                    self.report.refused(what, "a wave in the space around the model that has bodies or "
+                                        f"features of its own: {', '.join(more) or 'domains'}")
+                self.beyond = node
+                self.report.converted(what, "the space around the model, which OpenEM's absorber stands for")
+                return inner
+        return None
+
+    def _cut(self) -> None:
+        """What the buttons of the physics have done to the geometry. A plane of symmetry leaves a half of it
+        in COMSOL; here the whole stays, which has to look the same on both sides of the plane."""
+        what = f"physics {self.physics.name}"
+        for command in (c for p in self.physics.all("prop").values() for c in p.commands()):
+            if command in HARMLESS:
+                continue
+            plane = SYMMETRY.fullmatch(command)
+            if not plane:
+                self.report.refused(what, f"the command {command}")
+                continue
+            axis = next(a for a in "XYZ" if a not in plane.groups()[1:])
+            low, high = bodies.extent(self.shape, 3, range(len(self.shape.domains)))
+            if abs((low + high)["XYZ".index(axis)]) > 2 * self.near:
+                self.report.refused(what, f"a plane of symmetry across {axis.lower()}, and the geometry does "
+                                    "not reach as far on one side of it as on the other")
+            else:
+                self.report.changed(what, f"all of the body is solved, and not the half on one side of the "
+                                    f"plane of symmetry across {axis.lower()}")
 
     def _whole(self) -> dict:
         low, high = self.low, self.high
@@ -367,6 +430,8 @@ class _Model:
             out["monitors"] = self.monitors
         out["domain"] = {"center": _clean((low + high) / 2), "size": _clean(high - low)}
         out["boundaries"] = {a: [self.sides[2 * i], self.sides[2 * i + 1]] for i, a in enumerate("xyz")}
+        if phases := self._phases():
+            out["boundaries"]["phase"] = phases
         mesh = {"cells_per_wavelength": CELLS_PER_WAVELENGTH}
         if self.across:
             mesh["min_cells"] = self.across
@@ -391,6 +456,32 @@ class _Model:
                 "own for COMSOL's numbers, which is not COMSOL's word: check the middle and the size "
                 "given with every selection"
             )
+        return out
+
+    def _phases(self) -> dict:
+        """How many degrees later each cell along an axis follows the one before it, where periodic conditions
+        give the wave vector between them."""
+        out, metre = {}, Names()(f"1[{self.unit}]").to("m")
+        for f, what in self.phased:
+            wave = [[v.to("1/m") for v in self.at(ghz * 1e9).list(f.get("kFloquet", ["0"] * 3))]
+                    for ghz in (self.band["min"], self.middle / 1e9, self.band["max"])]
+            lies = {bodies.flat_axis(*bodies.extent(self.shape, 2, [k]), self.near)
+                    for k, (_, g) in self.on.items() if g is f}
+            axes = (0, 1) if None in lies else sorted(lies)
+            if any(s["type"] == "plane_wave" for s in self.sources):
+                self.report.refused(what, "a phase between the cells beside a plane wave, which has its own")
+            elif self.cell and self.rings:
+                self.report.refused(what, "resonances in a cell that is not a rectangle: the rectangle that "
+                                    "repeats the same way rings at those of other wave vectors too")
+            else:
+                phases = {"xyz"[d]: _round(math.degrees(wave[1][d] * metre * (self.high[d] - self.low[d])), 9)
+                          for d in axes}
+                out.update({a: v for a, v in phases.items() if v % 360})
+                self.report.converted(what, "each cell follows the one before it " + " and ".join(
+                    f"along {a} by {v:g} degrees" for a, v in phases.items()))
+                if not np.allclose(wave[0], wave[2], rtol=1e-6):
+                    self.report.changed(what, "its wave vector changes with the frequency, and the phase is "
+                                        "that of the middle of the band")
         return out
 
     def _asked_modes(self) -> dict:
@@ -429,7 +520,7 @@ class _Model:
             if along != 0:
                 raise NotImplementedError("the field of this plane model turns along z, which it cannot here")
             lit = (any(f.get("PortType") == "Periodic" or _field_of_its_own(f) for f in fed)
-                   or self.physics.features("PeriodicStructure")
+                   or self.physics.features("PeriodicStructure", "BackgroundField")
                    or any(str(f.get("IncidentField", "NoIncidentField")) in ("EField", "GaussianBeam")
                           for f in self.physics.features("Scattering", "MatchedBoundaryCondition")))
             if lit or kind not in ("inplane", "outofplane") or self._property(
@@ -524,6 +615,9 @@ class _Model:
                     self.report.left_out(what, "its modes are a step of the sweep over the frequencies")
                 elif f.type == "Eigenfrequency":
                     found = (f, what)
+                elif f.type == "Parametric" and (by := self._frequencies_alone(f, st)) is not None:
+                    self.report.converted(what, f"{by[0]} sets nothing but the frequencies, which are those "
+                                          "of all its values")
                 elif f.type == "Parametric":
                     self.report.changed(
                         what,
@@ -538,6 +632,13 @@ class _Model:
                     self.report.left_out(what, "it does not solve for the electromagnetic wave")
                 elif f.type not in SWEEPS:
                     self.report.refused(what, f"a study of the type {f.type}")
+        begun = next((f for f in steps if f.type == "Frequency"), None)
+        if found is None and begun and self.physics.type not in OPTICAL:
+            what = f"study {study.tag}, {begun.name}"
+            self.report.changed(what, f"the file gives no frequency for it: {FIRST_FREQUENCY / 1e9:g} GHz is "
+                                "taken, with which COMSOL begins such a study. Give the band (band=, or "
+                                "--band) if it is another one")
+            return {"min": FIRST_FREQUENCY / 1e9, "max": FIRST_FREQUENCY / 1e9, "points": 1}
         if found is None:
             raise NotSupported(self.report) if self.report.missing else ComsolError(
                 "the file does not say the frequencies of its study: give the band (band=, or --band)")
@@ -548,9 +649,13 @@ class _Model:
             return self._at_one(f, what)
         # numbers without a unit are in GHz, and in THz for the optical physics, unless the file says
         # otherwise, as the pages of COMSOL's models have it
-        plain = "THz" if self.physics.type in WAVES[1:] else "GHz"           # of the optical physics
+        plain = "THz" if self.physics.type in OPTICAL else "GHz"
         unit = f.get("punit", plain if f.type != "Wavelength" else None)
-        values = self.names.within("1", freq="1[Hz]").list(f.get("plist"))
+        by = next((by for p in study.features("Parametric") if (by := self._frequencies_alone(p, study))),
+                  ("freq", ["1[Hz]"]))
+        values = [v for at in by[1] for v in Names(
+            {**self.names.texts, by[0]: at}, self.names.functions).within("1", freq="1[Hz]").list(
+                f.get("plist"))]
         if unit is None and not all(any(v.dim) for v in values):
             raise ComsolError(
                 f"{what}: its wavelengths are numbers without a unit: give the band (band=, or --band)"
@@ -574,6 +679,43 @@ class _Model:
             self.report.changed(what, f"{len(at)} frequencies at equal steps between the same ends")
         return {"min": _round(at[0] / 1e9), "max": _round(at[-1] / 1e9), "points": len(at)}
 
+    def _frequencies_alone(self, sweep: Node, study: Node) -> tuple | None:
+        """``(name, values)`` of the one parameter that a step of a study goes through, where it sets the
+        frequencies and nothing else of the model, and one run can hold all of them; None otherwise."""
+        names = [str(n) for n in _list(sweep.get("pname", []))]
+        rows = [str(r) for r in _list(sweep.get("plistarr", []))]
+        steps = [f for f in study.features(*SWEEPS) if f.get("plist") is not None]
+        if len(names) != 1 or len(rows) != 1 or not rows[0].strip() or len(steps) != 1 or (
+                not self._alike_at_all_frequencies()):
+            return None
+        variables = {k: v for n in self.component.all("variable").values() for k, v in n.settings.items()}
+        reached, more = set(), {names[0]}
+        while more:
+            reached |= more
+            more = {k for k, v in {**self.names.texts, **variables}.items() if _words(v) & reached} - reached
+        if not _words(steps[0].get("plist")) & reached or any(
+                _words(text) & reached for kind in ("geom", "physics", "material", "coordSystem", "func")
+                for node in self.component.all(kind).values() for text in _settings(node)):
+            return None
+        unit = str(next(iter(_list(sweep.get("punit", []))), "") or "1")
+        try:
+            values = self.names.list(rows[0])
+        except ExpressionError:
+            return None
+        return names[0], [v if any(v.dim) else Value(v.number * (u := Names()(f"1[{unit}]")).number, u.dim)
+                          for v in values]
+
+    def _alike_at_all_frequencies(self) -> bool:
+        """Whether nothing in the model changes with the frequency: no medium, and no plane wave at an angle,
+        which one run has at one frequency only."""
+        nodes = [*self.model.all("material").values(), *self.component.all("material").values()]
+        texts = [t for n in nodes for t in _settings(n)]
+        tilts = [f.get(k) for f in self.physics.features() for k in ("alpha1_inc", "alpha_inc")]
+        return not (
+            any(w.rpartition(".")[2] in ("freq", "omega", "lambda0", "k0") for t in texts for w in _words(t))
+            or any(g.startswith("DispersionModel") for n in nodes for g in n.all("propertyGroup"))
+            or any(self.names(t).number for t in tilts if t is not None))
+
     def _at_one(self, f, what) -> dict:
         """The frequency of a mode analysis, as a band."""
         if f.get("modeFreq") is not None:
@@ -581,7 +723,7 @@ class _Model:
             freq = v.to("Hz") if any(v.dim) else v.number.real
             self.report.converted(what, f"the modes of the cross-section at {freq / 1e9:.6g} GHz")
         elif self.physics.type == "ElectromagneticWaves":
-            freq = MODE_FREQUENCY
+            freq = FIRST_FREQUENCY
             self.report.changed(what, f"the file gives no frequency for it: {freq / 1e9:g} GHz are taken, "
                                 "with which COMSOL begins such a study. Give the band (band=, or --band) if "
                                 "it is another one")
@@ -629,6 +771,9 @@ class _Model:
             raise SelectionError(
                 f"{what}: its numbers were set before the geometry was changed, and are not followed"
             )
+        if chosen and chosen.halved:
+            raise SelectionError(f"{what}: its numbers count the half of the geometry that a command for a "
+                                 "plane of symmetry has left")
         try:
             found = self.chosen.of(chosen, dimension, default)
         except SelectionError as e:
@@ -637,6 +782,9 @@ class _Model:
 
     def _told(self, dimension: int, which) -> str:
         """The middle and the size of what was picked."""
+        if None in which:
+            rest = set(which) - {None}
+            return "; ".join([*([self._told(dimension, rest)] if rest else []), "the space around"])
         kind, built, plane = {1: "edge", 2: "face", 3: "domain"}[dimension], self.built, self.built.plane
         if plane:                                            # numbers and coordinates of the drawing
             which, dimension, built = plane.down(dimension, which), dimension - 1, plane.built
@@ -690,7 +838,10 @@ class _Model:
         """Which domains are solved, which absorb, and what each is made of."""
         count = len(self.shape.domains)
         p = self.physics
-        solved = self._pick(f"physics {p.name}", p.selections.get(""), 3, set(range(count)))
+        chosen = p.selections.get("")
+        self.void = p.type == ASYMPTOTIC or p.type in BOUNDARY and (not chosen or chosen.voids)
+        solved = set() if p.type == ASYMPTOTIC else self._pick(
+            f"physics {p.name}", chosen, 3, set(range(count)))
         self.layers, self.metal = set(), {}
         for c in self.component.all("coordSystem").values():
             what = f"coordinate system {c.name}"
@@ -705,14 +856,15 @@ class _Model:
             elif c.type == "InfiniteElement":
                 self.report.refused(what, "a layer of infinite elements")
         self.medium = self._media()
+        self.around = self.medium.pop(None, "air")           # the medium of the space without end
         for i in range(count):
             if i not in solved and i not in self.layers:
                 self.metal[i] = "pec"
         self.report.converted(
             f"physics {p.name}",
-            f"{p.type} on {len(solved)} of {count} domains; the others are perfect conductors"
-            if len(solved) < count
-            else p.type,
+            p.type + (" in the space around the bodies" if self.void else "") + (
+                f" on {len(solved)} of {count} domains; the others are perfect conductors"
+                if len(solved) < count else ""),
         )
         for i, name in list(self.medium.items()):
             if self._metal(name) and i not in self.metal:
@@ -730,7 +882,8 @@ class _Model:
         return name == "pec" or m.get("conductivity", 0.0) >= METAL
 
     def _media(self) -> dict:
-        """The name of the material of each domain. The material that is listed last counts."""
+        """The name of the material of each domain, and of the space around them under None where it belongs
+        to the model. The material that is listed last counts."""
         out, self.skins = {}, []
         nodes = [n for n in self.component.all("material").values() if n.active]
         every = set(range(len(self.shape.domains)))
@@ -758,6 +911,8 @@ class _Model:
                 self.report.converted(what, "for the faces that refer to it")
                 continue
             found = self._pick(what, chosen, 3, every)
+            if self.void and chosen and chosen.voids:
+                found = {*found, None}
             used = {i for i in found - self.layers}
             if not used:
                 self.report.left_out(what, "no domain is made of it")
@@ -789,9 +944,11 @@ class _Model:
                 elif (f.type in EQUATIONS or copied) and f.active:
                     what = f"{self.physics.tag} {f.name}"
                     found = self._pick(what, f.selections.get(""), 3, every if copied else None)
+                    if (chosen := f.selections.get("")) and chosen.voids:
+                        found = {*found, None}
                     out.update(dict.fromkeys(found, f))
                     self.report.converted(what, self._told(3, found))
-        return {i: out.get(i, first) for i in every}
+        return {i: out.get(i, first) for i in (*every, None)}
 
     def _properties(self, source: Node, freq: float, equation: Node | None = None) -> dict:
         """What :meth:`_medium_along` gives for a material, with a permittivity for each axis if they
@@ -817,7 +974,7 @@ class _Model:
         feature that says by what the material is described, and holds the values that are not those of the
         material."""
         kind = str(equation.get("DisplacementFieldModel", "")) if equation else ""
-        needed = kind or ("RefractiveIndex" if self.physics.type in WAVES[1:] else "RelativePermittivity")
+        needed = kind or ("RefractiveIndex" if self.physics.type in OPTICAL else "RelativePermittivity")
         if needed not in ("RelativePermittivity", "RefractiveIndex", "LossTangentDF", "LossTangent",
                           "DielectricLoss"):
             raise ExpressionError(f"a permittivity by the model {needed}")
@@ -842,6 +999,10 @@ class _Model:
         prime, tan = one("LossTangentDF", "epsilonPrim", "epsilonPrimDF"), one(
             "LossTangentDF", "tanDelta", "tanDelta")
         terms = get("DispersionModelSellmeierStandard", "ODsma")
+        more = get("DispersionModelSellmeierModified2", "ODsmc")
+        if index is None and more:                           # a constant, two strengths, two squares in um^2
+            v, square = [names(t).number for t in more], (C0 / freq * 1e6) ** 2
+            index = Value(cmath.sqrt(v[0] + sum(b * square / (square - c) for b, c in zip(v[1:3], v[3:]))))
         if index is None and terms:                          # three strengths, and three squares in um^2
             v, square = [names(t).number for t in terms], (C0 / freq * 1e6) ** 2
             index = Value(cmath.sqrt(1 + sum(b * square / (square - c) for b, c in zip(v[:3], v[3:]))))
@@ -946,22 +1107,51 @@ class _Model:
         inside = set(solved)
         for k, d in near.items():
             mine = [i for i in d if i in inside]
-            if len(mine) == 1 and not any(i in self.layers for i in d):
+            if len(mine) == 1 and not any(i in self.layers for i in d) and not (self.void and len(d) == 1):
                 self.on[k] = ("pec", None)                   # nothing said: a perfect conductor
+        if self.void and (free := set(range(len(self.shape.faces))) - set(near)):
+            self.report.refused(f"physics {self.physics.name}", "faces in the space around the bodies, which "
+                                f"belong to none of them; {self._told(2, free)}")
         if self.flat and not self.turned:
             self.on.update(dict.fromkeys(self.built.plane.caps, (self.walls[0], None)))
         self.fed, self.lights, self.entering = [], [], []
         for f in self.physics.features():
             self._feature(f)
+        if self.beyond:
+            self._on_Scattering(self.beyond, f"multiphysics {self.beyond.name}")
+        if self.physics.type == ASYMPTOTIC:                  # it gives nothing else
+            self._on_FarFieldDomain(self.physics, f"physics {self.physics.name}")
+        self._skin_deep(near)
         lost = [k for k in self.on if k not in near]
         if lost:
             self.report.left_out("conditions on faces outside all domains", self._told(2, lost))
         for p in self.physics.all("prop").values():
             if p.tag == "BackgroundField" and p.get("SolveFor") == "scatteredField":
                 self.outside = p
+        if self.physics.type == ASYMPTOTIC:                  # it has such a wave even if nobody sets one
+            self.outside = copy.copy(self.physics.all("prop").get("BackgroundField", Node("prop", "wave")))
+            self.outside.settings = {"WaveType": "LinearPolByAngle", **self.outside.settings}
+
+    def _skin_deep(self, near: dict) -> None:
+        """What the faces of a body to the field say about its inside, which is not solved: it is made of the
+        metal that all of them are made of, and a port all around it goes through free space."""
+        metal = dict(self.metal)
+        for i, name in metal.items():
+            on = [self.on.get(k, ("", None)) for k in self.shape.domains[i]["faces"]
+                  if any(j not in metal for j in near[k]) or len(near[k]) == 1]
+            if name != "pec" or not on or on.count(on[0]) < len(on):
+                continue
+            if on[0][0] == "metal":
+                self.metal[i] = on[0][1]
+            elif on[0][0] == "port":
+                del self.metal[i]
+                self.medium[i] = self.around
 
     def _feature(self, f: Node) -> None:
         what = f"{self.physics.tag} {f.name}"
+        for command in f.commands():
+            if command not in HARMLESS:
+                self.report.refused(what, f"the command {command}")
         handle = getattr(self, f"_on_{f.type}", None)
         if f.type in ("", "DomainPerfectElectricConductor", *EQUATIONS):
             return                                           # told where the domains are read
@@ -1060,7 +1250,7 @@ class _Model:
         """The film for a layer of this thickness, {} if nothing is in it, None if it is too thick for one:
         where the field changes across it by more than some 4 %."""
         d = thick * self.names.within("1")(f"1[{self.unit}]").to("m")
-        kind = f.get("DisplacementFieldModel", "RefractiveIndex" if self.physics.type in WAVES[1:]
+        kind = f.get("DisplacementFieldModel", "RefractiveIndex" if self.physics.type in OPTICAL
                      else "RelativePermittivity")
         group = source.all("propertyGroup") if source is not None else {}
 
@@ -1189,9 +1379,7 @@ class _Model:
                 way = f.get("enpI")
             else:
                 way = f.get("pI") or ["0", "0", f.get("pIz", "0")]
-            e = np.array([complex(self.names(t).number) for t in _list(way)])
-            if len(e) != 3 or np.count_nonzero(np.abs(e) > 1e-9 * max(np.abs(e).max(), 1e-300)) != 1:
-                raise _Refused("a dipole that is not along x, y or z")
+            axis = self._along_one_axis(way)
             places = sorted(self._pick(what, f.selections.get(""), 1 if plane else 0))
         except (_Refused, ExpressionError) as error:
             self.report.refused(what, str(error))
@@ -1201,11 +1389,22 @@ class _Model:
             at = [np.array([*drawn[i][:2], middle]) for i in places]
         else:
             at = [self.shape.corners[i] for i in places]
-        axis = "xyz"[int(np.argmax(np.abs(e)))]
         self.sources += [{"type": "dipole", "center": _clean(p), "polarization": axis} for p in at]
         self.report.converted(what, f"a dipole along {axis} at " + ", ".join(_short(p) for p in at))
 
+    def _on_BackgroundField(self, f, what):
+        """A pulse that runs through a model in time. What is scattered of it at each frequency is a share of
+        it, so that its shape and its start do not count."""
+        known = {"polarization2D", "centerFrequency", "offset"}
+        if not self.flat or self.turned or str(f.get("polarization2D", "")) != "z" or set(f.settings) - known:
+            self.report.refused(what, "a pulse from outside other than one along x in a plane model with its "
+                                "electric field along z")
+        else:
+            self.outside = f
+
     def _on_LumpedPort(self, f, what):
+        if f.get("PortType") is None and f.get("hPort") is not None:
+            f.settings["PortType"] = "UserDefined"           # the height is given in this type alone
         if self._put(f, what, "port", None):
             self.fed.append((f, what))
 
@@ -1237,6 +1436,9 @@ class _Model:
     def _on_FarFieldDomainInhomogeneous(self, f, what):
         self._on_FarFieldDomain(f, what)                     # OpenEM takes the layers from the objects
 
+    def _on_FarFieldCalculation(self, f, what):
+        self._on_FarFieldDomain(f, what)
+
     def _on_FarFieldDomain(self, f, what):
         if self.rings:
             self.report.left_out(what, "there is no far field without a source")
@@ -1245,9 +1447,10 @@ class _Model:
             self.report.left_out(what, "the far field of a plane model, which has no end along z, is not "
                                  "computed: take the fields around the objects from a field monitor")
             return
-        freqs = [
-            _round(x) for x in np.linspace(self.band["min"], self.band["max"], min(self.band["points"], 5))
-        ]
+        # what a body scatters is looked at over the frequencies, and the pattern of an antenna at a few
+        scattered = self.outside or self._property("BackgroundField", "SolveFor", "") == "scatteredField"
+        freqs = [_round(x) for x in np.linspace(self.band["min"], self.band["max"], min(
+            self.band["points"], SCATTERED if scattered else PATTERNS))]
         self.monitors.append({"name": "far field", "type": "far_field", "frequencies": sorted(set(freqs))})
         self.report.converted(what, f"at {len(set(freqs))} of the frequencies")
 
@@ -1256,7 +1459,8 @@ class _Model:
     def _on_PeriodicCondition(self, f, what):
         kind = f.get("PeriodicType", "Continuity")
         if kind == "Floquet" and f.get("Floquet_source") != "FromPeriodicPort":
-            self.report.refused(what, "a phase between the cells that no port for plane waves gives")
+            if self._put(f, what, "periodic", None):
+                self.phased += ((f, what),)
         elif kind not in ("Floquet", "Continuity"):
             self.report.refused(what, f"a periodic condition of the type {kind}")
         else:
@@ -1284,9 +1488,13 @@ class _Model:
         area = float(np.prod(np.delete(high - low, up)))
         if all(sum(shape.faces[k]["measure"] for k in sides[s]) < (1 - bodies.EQUAL) * area
                for s in (bottom, top)):
-            self.report.refused(what, "a cell that is not a rectangle")
-            return
-        around = set().union(*(sides[s] for s in range(6) if s not in (bottom, top)))
+            try:
+                around = self._around_a_cell(mine)
+            except ValueError as e:
+                self.report.refused(what, f"a cell that is not a rectangle along x and y: {e}")
+                return
+        else:
+            around = set().union(*(sides[s] for s in range(6) if s not in (bottom, top)))
         self.on.update(dict.fromkeys(around, ("periodic", f)))
         chosen = self._pick(what, f.selections.get("excitedPortSelection"), 2, set())
         lit = bottom if chosen and chosen <= sides[bottom] else top
@@ -1297,6 +1505,36 @@ class _Model:
             self.lights.append((f, what, sides[s], s == lit))
         for g in f.features():
             self._feature(g)
+
+    def _around_a_cell(self, domains) -> set:
+        """The faces on the sides of a cell that is no rectangle."""
+        if self.flat:
+            raise ValueError("the model is a plane one")
+        cell = self._lattice(domains)
+        return {k for k, d in self.shape.sides().items() if sum(i in domains for i in d) == 1
+                and cell.side(self._seen_from_above([k]), self.near) is not None}
+
+    def _seen_from_above(self, faces) -> np.ndarray:
+        edges = {e for k in faces for e in self.shape.faces[k]["edges"]}
+        return bodies.points_of(self.shape, edges)[:, :2]
+
+    def _lattice(self, domains) -> Lattice:
+        """The plane covered with the outline of these domains. Raises ValueError where it cannot be."""
+        faces = {k for i in domains for k in self.shape.domains[i]["faces"]}
+        return Lattice(hull(self._seen_from_above(faces), self.near), self.near)
+
+    def _slanted_cell(self, solved) -> Lattice | None:
+        """The cell of a periodic model whose sides do not all lie across x and y."""
+        faces = [k for k, (kind, _) in self.on.items() if kind == "periodic"]
+        if self.flat or all(bodies.flat_axis(*bodies.extent(self.shape, 2, [k]), self.near) is not None
+                            for k in faces):
+            return None
+        try:
+            cell = self._lattice(solved)
+        except ValueError:
+            return None                                      # its faces are refused one by one
+        on = {cell.side(self._seen_from_above([k]), self.near) for k in faces}
+        return cell if on == set(range(len(cell.outline))) else None
 
     def _upwards(self) -> int:
         """The axis along which plane waves meet a periodic cell: z, and y in a plane model."""
@@ -1345,6 +1583,9 @@ class _Model:
         told = _tilted({"axis": name, **wave}) or "head on"
         self.report.converted(what, f"a plane wave along {'+-'[side]}{name}, {told}, its electric field "
                               f"{_pointing(wave)}, and the diffraction orders at the ends")
+        if wave.get("angle") and self.cell:
+            self.report.changed(what, "its azimuth is counted from the side of the cell closest to x; where "
+                                "the cell looks different from its other sides, compare that with the model")
         if wave.get("angle") and self.band["max"] > self.band["min"]:
             self.report.changed(what, "its angle is that of the middle of the band: the phase between the "
                                 "cells is the same at every frequency, so the angle differs at the others")
@@ -1356,6 +1597,8 @@ class _Model:
         kind = f.get("Polarization", "LinearPol" if f.type == "PeriodicStructure" else "UserDefined")
         tilt = self._degrees(f, "alpha1_inc")
         around = self._degrees(f, "alpha2_inc") % 360
+        if self.cell:                                        # counted from a side of the cell
+            around = (around + self.cell.turn) % 360
         turns = round(around / 90)
         plane, names = turns % 2, "xy"
         if abs(around - 90 * turns) > 1e-6:                  # the plane of incidence holds neither x nor y
@@ -1412,12 +1655,17 @@ class _Model:
         what = f"{self.physics.tag} {p.tag}"
         try:
             plane = self.flat and not self.turned
-            kind = p.get("WaveType", "UserDefined")
-            if kind not in ("UserDefined", "UserDef", "LinearPolByAngle"):
+            kind = "pulse" if p.type == "BackgroundField" else p.get("WaveType", "UserDefined")
+            if kind not in ("UserDefined", "UserDef", "LinearPolByAngle", "ElectricPointDipole", "pulse"):
                 raise _Refused(f"a field from outside of the type {kind}")
             if set(self.sides[:4 if plane else 6]) != {"pml"}:
                 raise _Refused("a wave from outside, and the model is not open on all sides")
-            if kind == "LinearPolByAngle":
+            if kind == "ElectricPointDipole":
+                self._dipole_outside(p, what)
+                return
+            if kind == "pulse":
+                wave = {"axis": "x", "direction": "+", "polarization": "z"}
+            elif kind == "LinearPolByAngle":
                 wave = self._turned_wave(p)
             elif self.first is not None:
                 wave = self._through_layers()
@@ -1436,6 +1684,23 @@ class _Model:
             size = self.high - self.low
             self.monitors.append({"name": "field", "type": "field", "size": _clean([*size[:2], 0.0]),
                                   "center": _clean((self.low + self.high) / 2)})
+
+    def _dipole_outside(self, p: Node, what: str) -> None:
+        """The field of a dipole that the bodies scatter: the dipole itself, which has that field."""
+        way = self._along_one_axis(p.get("pQ", ["0", "0", "0"]))
+        at = self._lengths(self.names, p.get("r0", ["0", "0", "0"]))
+        if self.flat or np.any(at <= self.low) or np.any(at >= self.high):
+            raise _Refused("a dipole outside the box around the model, or in a plane model")
+        self.sources = [{"type": "dipole", "center": _clean(at), "polarization": way}]
+        self.report.converted(what, f"a dipole along {way} at {_short(at)}")
+        self.report.changed("the field from outside", "fields and patterns are those of the dipole and the "
+                            "bodies together, where the model can show what the bodies scatter alone")
+
+    def _along_one_axis(self, vector) -> str:
+        e = np.abs([complex(self.names(t).number) for t in _list(vector)])
+        if len(e) != 3 or np.count_nonzero(e > 1e-9 * max(e.max(), 1e-300)) != 1:
+            raise _Refused("a dipole that is not along x, y or z")
+        return "xyz"[int(np.argmax(e))]
 
     def _from_a_side(self) -> None:
         """A wave or a beam that comes in through an open side of the model."""
@@ -1797,10 +2062,17 @@ class _Model:
         shape = self.shape
         own = [i for i in range(len(shape.domains)) if i not in self.layers]
         solved = [i for i in own if i not in self.metal]
-        if not solved:
+        if not solved and not self.void:
             raise ComsolError("the physics is on no domain")
-        self.low, self.high = bodies.extent(shape, 3, solved)
+        self.low, self.high = bodies.extent(shape, 3, own if self.void else solved)
+        if self.void:                                        # as far as the near field of the bodies reaches
+            across = [0, 1] if self.flat and not self.turned else [0, 1, 2]
+            self.low[across] -= 0.5 * self._wavelength(self.band["min"])
+            self.high[across] += 0.5 * self._wavelength(self.band["min"])
         size = float(np.prod(self.high - self.low))
+        self.cell = self._slanted_cell(solved)
+        if self.cell:
+            size = self.cell.area * float(self.high[2] - self.low[2])
         levels = bodies.Levels(np.concatenate([shape.corners, [self.low, self.high]]), self.near / 100)
         levels.put(shape)
         self.levels, rest = levels, None
@@ -1809,11 +2081,20 @@ class _Model:
         if abs(sum(shape.domains[i]["measure"] for i in own) - size) > 1e-9 * size:
             rest = self.solids.left_over(tags, self.low, self.high)
             levels.put(rest)
+        if self.cell:
+            rest = self._inside_the_cell(rest, size - sum(shape.domains[i]["measure"] for i in own))
         first = len(shape.domains)
         self.cells = bodies.Cells(shape, rest)
         near = self.cells.near
         self.kind = {**{i: self.medium.get(i, "air") for i in solved}, **self.metal}
         for i in range(first, len(shape.domains)):
+            if self.void:
+                self.kind[i] = self.around
+                solved.append(i)
+                for k in (k for k in shape.domains[i]["faces"] if len(near[k]) == 1):
+                    cap = self.walls and bodies.flat_axis(*bodies.extent(shape, 2, [k]), self.near) == 2
+                    self.on[k] = (self.walls[0] if cap and not self.turned else "open", None)
+                continue
             around = [self.on.get(k, ("", None)) for k in shape.domains[i]["faces"]]
             if "object" in shape.domains[i] and len({kind == "open" for kind, _ in around}) > 1:
                 self.report.refused("the space beside the domains", "the outside of the model is open in some "
@@ -1832,6 +2113,26 @@ class _Model:
                 self.kind[i] = next((name for kind, name in around if kind == "metal"), "pec")
         self.solved = set(solved)
 
+    def _inside_the_cell(self, rest, room: float):
+        """What of the space beside the domains lies in the cell, where it has to fill the ``room`` that they
+        leave. From here on the box is the rectangle that repeats with the cell."""
+        def reach(d) -> np.ndarray:
+            edges = {e for k in d["faces"] for e in rest.faces[k]["edges"]}
+            return np.array([d["low"], d["high"]]) if "object" in d else bodies.points_of(rest, edges)
+        kept = [d for d in rest.domains if self.cell.holds(reach(d)[:, :2], self.near)] if rest else []
+        if abs(sum(d["measure"] for d in kept) - room) > bodies.EQUAL * room + 1e-9 * abs(
+                np.prod(self.high - self.low)):
+            self.report.refused("the space beside the domains", "it reaches the sides of a cell that is not "
+                                "a rectangle, or a mesh does not tell which part of it lies in the cell")
+        if rest:
+            rest.domains = kept
+        self.low[:2], self.high[:2] = self.cell.low, self.cell.high
+        self.report.changed("the cell of the model", "it is not a rectangle: the description holds the one "
+                            f"that repeats the same way, with {self.cell.count} of its cells, and the "
+                            "diffraction orders are counted for that one. Those that the cell does not have "
+                            "stay empty")
+        return rest
+
     def _sides(self) -> None:
         """What the six sides of the box are."""
         shape, near = self.shape, self.cells.near
@@ -1843,6 +2144,10 @@ class _Model:
             what = "open" if layer and kinds else self.on.get(k, ("", None))[0]
             opened |= what == "open"
             at_a_side = False
+            if what == "periodic" and self.cell:
+                for s in range(4):
+                    flush[s].setdefault(what, set()).add(k)
+                continue
             if len(kinds) == 1:
                 low, high = bodies.extent(shape, 2, [k])
                 for axis in range(3):
@@ -1941,9 +2246,12 @@ class _Model:
             place = next((n for n, (v, _) in enumerate(rows) if v <= big),
                          len(rows))
             rows.insert(place, (big, o))
-        self.objects = self._distinct([o for _, o in rows] + self._coats() + flat)
-        for *_, o, finer in walls:
-            self.finer[o["name"]] = finer
+        objects = [o for _, o in rows] + self._coats() + flat
+        copies = self.cell.spread(objects, self.low, self.high, self.near) if self.cell else [
+            (o, o) for o in objects]
+        self.objects = self._distinct([o for o, _ in copies])
+        for *_, wall, finer in walls:
+            self.finer.update({o["name"]: finer for o, first in copies if first is wall})
         self._feeds()
         self._through()
         for s, room in self.longer.items():
@@ -2529,7 +2837,8 @@ class _Model:
     def _fine_enough(self, out: dict) -> None:
         """As many cells at narrow strips and gaps as the builder asks for in its warnings, and time enough to
         tell the frequencies of the study apart: a resonance as narrow as the step between them has faded to
-        exp(-2 pi) after RINGS / step."""
+        exp(-2 pi) after RINGS / step. At a single frequency nothing tells how long the model rings, and the
+        limit is PERIODS."""
         from openem import spec
         mesh, built, first = out["mesh"], None, 0
         for _ in range(MESH_ROUNDS):
@@ -2563,8 +2872,8 @@ class _Model:
             more = f", {first / 1e6:.2g} before the warnings on its mesh were followed" * (math.prod(n) != first)
             self.report.remark(f"with the finer cells at {', '.join(map(repr, self.narrow))} the model has "
                                f"{math.prod(n) / 1e6:.2g} million cells ({n[0]} x {n[1]} x {n[2]}){more}")
-        band = out["frequency"]
-        if band["points"] > 1 and "resonances" not in out and "modes" not in out:
+        band, rings = out["frequency"], "resonances" not in out and "modes" not in out
+        if rings and band["points"] > 1:
             step = (band["max"] - band["min"]) / (band["points"] - 1) * 1e9
             time = min(RINGS / step, (spec.MOST_STEPS - 2) * built.sim.dt)
             if time > built.sim.run_time:
@@ -2573,6 +2882,14 @@ class _Model:
                                    "the frequencies of the study, so that resonances as narrow as this step "
                                    "fade. It ends earlier where the field has faded")
         self._finer_all_over(out, built)
+        if rings and band["points"] == 1:                    # after the choice of cells, which counts steps
+            time = min(PERIODS / band["max"] * 1e-9,
+                       (spec.MOST_STEPS - 2) * built.sim.dt / max(FINER, default=1))
+            if time > built.sim.run_time:
+                out["run"] = {"time": _round(time)}
+                self.report.remark(f"the run may take {time * 1e9:.4g} ns, {time * band['max'] * 1e9:.0f} "
+                                   "periods, because the file does not say how long the model rings. It ends "
+                                   "earlier where the field has faded")
 
     def _finer_all_over(self, out: dict, built) -> None:
         """Smaller cells everywhere in a model that stays quick to run with them, see :data:`FINER`."""
@@ -2991,6 +3308,19 @@ def _tidy(o: dict) -> dict:
 
 def _short(v) -> str:
     return "(" + ", ".join(f"{0.0 if abs(x) < 1e-9 else x:.5g}" for x in v) + ")"
+
+
+def _words(text) -> set:
+    """The names in an expression."""
+    return set(re.findall(r"[^\W\d][\w.]*", str(text)))
+
+
+def _settings(node: Node):
+    """All that is set on a feature and on those below it."""
+    yield from node.settings.values()
+    for rows in node.lists.values():
+        for below in rows.values():
+            yield from _settings(below)
 
 
 def _list(v) -> list:

@@ -537,7 +537,8 @@ class _Guide:
                                           "for what comes back on the guide")
         centre, size = face(src)
         plane = {"center": tuple(centre), "size": tuple(size), "direction": src.direction}
-        ports, read = [_mode_port("the mode source", plane, src.mode_spec, src.mode_index)], []
+        make = meshing.EndedPort if sim.internal_absorbers else WavePort
+        ports, read = [_mode_port(make, "the mode source", plane, src.mode_spec, src.mode_index)], []
         for mon in sim.monitors:
             if not isinstance(mon, ModeMonitor):
                 continue
@@ -551,7 +552,7 @@ class _Guide:
                 raise NotImplementedError(f"the guide changes between {across}, and monitor {mon.name!r}: "
                                           "openem.fem reads modes where the guide is that of the source")
             first = len(ports)
-            ports += [_mode_port(f"{mon.name}, mode {n}", plane, mon.mode_spec, n)
+            ports += [_mode_port(make, f"{mon.name}, mode {n}", plane, mon.mode_spec, n)
                       for n in range(mon.mode_spec.num_modes)]
             read.append((mon, np.arange(first, len(ports)), far))
         kept = [m for m in sim.monitors if not isinstance(m, ModeMonitor)]
@@ -582,20 +583,20 @@ class _Guide:
         return SimulationData(simulation=self.sim, data=(*fields.data, *made), log=fields.log)
 
 
-def _mode_port(name: str, plane: dict, spec: ModeSpec, number: int) -> WavePort:
-    """The wave port for mode ``number`` of those that ``spec`` asks for."""
+def _mode_port(make, name: str, plane: dict, spec: ModeSpec, number: int) -> WavePort:
+    """The wave port, made by ``make``, for mode ``number`` of those that ``spec`` asks for."""
     plain = ModeSpec(num_modes=spec.num_modes, target_neff=spec.target_neff, turned_pair=spec.turned_pair,
                      precision=spec.precision)
     if spec != plain or (spec.target_neff is not None and spec.num_modes > 1):
         raise NotImplementedError(f"{name}: openem.fem takes the modes of a ModeSpec by their number, one of "
                                   "them by a target_neff, or a turned_pair, without other settings")
     if spec.target_neff is not None:
-        return WavePort(name, near_index=spec.target_neff, **plane)
+        return make(name, near_index=spec.target_neff, **plane)
     if spec.turned_pair is not None and number - spec.turned_pair[0] in (0, 1):
         first, angle = spec.turned_pair
-        return WavePort(name, mode_index=int(first), **plane,
-                        polarization=math.degrees(angle) + 90.0 * (number - first))
-    return WavePort(name, mode_index=number, **plane)
+        return make(name, mode_index=int(first), **plane,
+                    polarization=math.degrees(angle) + 90.0 * (number - first))
+    return make(name, mode_index=number, **plane)
 
 
 def _runs_on(sim, axis: int, centre, size, far: float, across: int = 40, along: int = 9) -> bool:
@@ -1014,7 +1015,8 @@ def run(sim, ports=None, freqs=None, drive=None, *, feeds: dict | None = None, d
         ports: :class:`openem.rf.LumpedPort` objects, each a flat rectangle between two conductors (or a
             line, which is solved as a strip a quarter of its length wide, or less on narrow conductors),
             :class:`openem.rf.WavePort` and :class:`openem.fem.CoaxialPort` objects. The guide of a wave
-            port goes on behind it: nothing drawn there, over the size of the port, plays a part. Between two
+            port goes on behind it: nothing drawn there, over the size of the port, plays a part. That of a
+            ``closed`` one ends there on a metal plate, and what is drawn behind the plate counts. Between two
             periodic sides, a lumped port over the whole end of the domain with the impedance 376.73 ohm x
             length / width sends and absorbs a plane wave at normal incidence.
         freqs: Frequencies in Hz. The ones of the monitors are always solved. Each costs a solution; see

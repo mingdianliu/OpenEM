@@ -14,7 +14,7 @@ piece which structure holds there: the last one in ``sim.scene.sorted_structures
   wavelength. What meets the side of the domain goes on through the shell.
 * With a symmetry only the upper half is meshed.
 * What lies behind a wave port, over the size of the port and to the end of the domain, is left out: the
-  port stands for it.
+  port stands for it. Where the guide ends inside the domain, at a closed port, only a plate is.
 
 The size of the elements follows the wavelength in each medium. Towards the sharp edges of metals
 it shrinks to a part of the distance to the nearest other conductor or edge, and round surfaces get
@@ -85,6 +85,9 @@ _GMSH = threading.RLock()
 EXTENT, ROUNDING = 10.0, 1e-9
 #: A cone that runs past its tip by less than this part of its largest radius ends there
 TIP = 1e-5
+#: The thickness of the plate on which a guide ends inside the domain, as a part of the shorter side of its
+#: port
+PLATE = 0.05
 #: Gmsh's numbers of the two kinds of elements, (tetrahedra, triangles), by their order
 KINDS = {1: (4, 2), 2: (11, 9)}
 
@@ -154,6 +157,11 @@ class Mesh:
     def inward(self, points) -> np.ndarray:
         """Points of the simulation (um) in the unit of the mesh."""
         return (np.asarray(points, dtype=np.float64) - self.centre) / self.unit
+
+
+@dataclass(frozen=True)
+class EndedPort(WavePort):
+    """A wave port whose guide goes no further, as that of a closed one, for any of its modes."""
 
 
 @dataclass(frozen=True)
@@ -695,12 +703,16 @@ def _face(port, frame: Frame):
 
 
 def _behind(port: WavePort, face: Box, frame: Frame) -> tuple[np.ndarray, np.ndarray]:
-    """The corners of the box behind a wave port with the rectangle ``face``, through the matched layers."""
+    """The corners of the box behind a wave port with the rectangle ``face``: through the matched layers, or
+    of the plate on which its guide ends."""
     low, high = (np.clip(frame.point(b), frame.low, frame.high) for b in face.bounds)
+    thick = math.inf
+    if port.closed or isinstance(port, EndedPort):
+        thick = PLATE * min(x for a, x in enumerate(high - low) if a != port.axis)
     if port.direction == "+":
-        low[port.axis] = frame.outer_low[port.axis]
+        low[port.axis] = max(frame.outer_low[port.axis], low[port.axis] - thick)
     else:
-        high[port.axis] = frame.outer_high[port.axis]
+        high[port.axis] = min(frame.outer_high[port.axis], high[port.axis] + thick)
     return low, high
 
 

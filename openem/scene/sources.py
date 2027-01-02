@@ -1526,7 +1526,7 @@ def _tfsf_column(sim, src, grid: Grid, med: MediaTables) -> TFSFSource:
         dl=grid.axes[a].dl[cells].astype(np.float64), eps=eps[:, cells],
         sigma=None if sigma is None else sigma[:, cells], poles=poles, mix=mix,
         held=None if held is None else held[:, cells],
-        first=first, sheet=sheet, drive=np.zeros((2, 0)))
+        first=first, sheet=sheet, drive=np.zeros((2, 0)), alpha=tfsf_column.alpha_of(freq0))
     n = np.arange(n_steps + 1, dtype=np.float64)
     half = np.asarray(src.source_time.amp_time((n + 0.5) * dt), dtype=np.complex128)
     # the wave has the phase of the pulse at the edge of the grid where it enters the box

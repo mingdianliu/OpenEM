@@ -201,6 +201,14 @@ def test_the_constants_are_those_of_physics():
     assert names("2*pi").to("1") == pytest.approx(2 * math.pi)
 
 
+def test_an_imaginary_number():
+    names = Names({"n": "3"})
+    assert names("-38-10.9j").number == -38 - 10.9j and names("2i*n").number == 6j
+    assert names("1e2j[S/m]").number == 100j
+    with pytest.raises(ExpressionError):
+        names("3n")
+
+
 @pytest.mark.parametrize("text, why", (
     ("2^100000", "too large"), ("(" * 5000 + "1" + ")" * 5000, "nested too deep"),
     ("-" * 5000 + "1", "nested too deep")))

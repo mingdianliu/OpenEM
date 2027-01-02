@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import openem
-from openem import cpu_solver, em, scene, serialize
+from openem import cpu_solver, em, scene, serialize, tfsf_column
 from openem.cpml import C_0, ETA_0
 
 F0 = 3.0e14
@@ -257,7 +257,8 @@ def test_the_scene_file_keeps_the_column(tmp_path):
     sc = scene.from_simulation(simulation(box(), structures=[slab], medium=LOSSY))
     back = serialize.load(serialize.save(sc, str(tmp_path / "scene.npz")))
     a, b = sc.tfsf_sources[0].column, back.tfsf_sources[0].column
-    for name in ("k_t", "kappa", "origin", "dl", "eps", "sigma", "first", "sheet", "drive"):
+    for name in ("k_t", "kappa", "origin", "dl", "eps", "sigma", "first", "sheet", "drive",
+                 "alpha"):
         assert np.array_equal(getattr(a, name), getattr(b, name)), name
     assert all(np.array_equal(x, y) for x, y in zip(a.poles, b.poles))
     assert np.array_equal(a.mix.qb, b.mix.qb) and np.array_equal(a.mix.cell, b.mix.cell)
@@ -274,6 +275,27 @@ def test_a_box_at_normal_incidence_without_sides_is_a_plane_wave(phi):
                                  sides=[em.Boundary.periodic()] * 2, monitors=[flux]))
     exact = layers([(lambda f: 4.0, 0.3), (lambda f: 1.0, None)], 0.0, FREQS, "s", 1.0)
     assert np.asarray(data["in"].flux) / 0.01 == pytest.approx(exact, abs=5e-3)
+
+
+def test_a_wave_of_a_low_frequency_goes_through_the_box_once():
+    """At 0.2 GHz as at optical frequencies: the ends of the column send nothing back, so the power through
+    a layer is that of the closed form down to the low end of the band."""
+    f0, um = 2e8, F0 / 2e8
+    freqs = (0.5 * f0, 0.75 * f0, f0)
+    wall = em.Structure(medium=em.Medium(permittivity=4.0),
+                        geometry=em.Box(size=(em.inf, em.inf, 0.3 * um)))
+    source = em.TFSF(size=(em.inf, em.inf, 1.6 * um), injection_axis=2, direction="+",
+                     source_time=em.GaussianPulse(freq0=f0, fwidth=0.5 * f0))
+    flux = em.FluxMonitor(name="in", center=(0, 0, 0.6 * um), size=(em.inf, em.inf, 0), freqs=freqs)
+    pml, periodic = em.Boundary.pml(num_layers=20), em.Boundary.periodic()
+    sim = em.Simulation(size=(0.1 * um, 0.1 * um, 2.6 * um), grid_spec=em.GridSpec.uniform(0.025 * um),
+                        run_time=1e-7, sources=[source], monitors=[flux], structures=[wall], shutoff=0,
+                        boundary_spec=em.BoundarySpec(x=periodic, y=periodic, z=pml))
+    fields = np.abs(tfsf_column.tables(scene.from_simulation(sim).tfsf_sources[0], sim.dt,
+                                       sim.num_time_steps)[0])
+    assert fields[-50:].max() < 1e-5 * fields.max()
+    exact = layers([(lambda f: 4.0, 0.3 * um), (lambda f: 1.0, None)], 0.0, freqs, "s", 1.0)
+    assert np.asarray(openem.run(sim)["in"].flux) / (0.1 * um) ** 2 == pytest.approx(exact, abs=5e-3)
 
 
 @pytest.mark.parametrize("sides, structures", [

@@ -32,6 +32,8 @@ Frequencies at which such a wave would not travel are left out of the pulse.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 
 from openem import cpml
@@ -44,11 +46,20 @@ BEFORE = 2
 #: Plain cells, and absorbing cells, that the column has beyond the box at both ends.
 PLAIN, ABSORBING = 12, 60
 #: The grading of the absorbing cells, sigma in units of the speed of the wave over the impedance and the
-#: cell, alpha in S/m. The small alpha keeps waves that hardly travel along the axis from growing there
-#: (with alpha 0 they do, slowly).
-_GRADING = cpml.PMLParams(num_layers=ABSORBING, sigma_max=2.0, kappa_max=3.0, alpha_max=0.05)
+#: cell, alpha in S/m (:func:`alpha_of`).
+_GRADING = cpml.PMLParams(num_layers=ABSORBING, sigma_max=2.0, kappa_max=3.0)
 #: Below this ratio of the wave numbers along the axis and along the face a wave is left out.
 _GRAZING = 0.02
+
+
+def alpha_of(freq0: float) -> float:
+    """The alpha of the absorbing cells (S/m) for a pulse around ``freq0``.
+
+    A small alpha keeps waves that hardly travel along the axis from growing there (with none they do,
+    slowly). It has to stay well below ``omega EPSILON_0``, or the cells let the wave through to their end
+    and back: 0.05 does so from 30 GHz on, and below that it goes down with the frequency.
+    """
+    return min(0.05, 0.03 * 2.0 * np.pi * freq0 * cpml.EPSILON_0)
 
 
 def kappa_of(k: float, cells: np.ndarray) -> float:
@@ -256,12 +267,12 @@ def tables(t: TFSFSource, dt: float, n_steps: int) -> tuple[np.ndarray, np.ndarr
     mixed = None if w.mix is None else _Mixed(w.mix, n1, dt)
 
     # absorbing cells at both ends, matched to the medium there
-    grade = {}
+    grade, grading = {}, replace(_GRADING, alpha_max=w.alpha)
     for f in ("E", "H"):
         a_, b_, k_ = np.zeros(n1), np.zeros(n1), np.ones(n1)
         for side, end in (("lo", 0), ("hi", n1 - 1)):
             speed = 1.0 / float(np.sqrt(max(w.eps[0, end], 1.0)))
-            c = cpml.graded(_GRADING, side, dt, speed / (cpml.ETA_0 * float(w.dl[end])), 1.0)
+            c = cpml.graded(grading, side, dt, speed / (cpml.ETA_0 * float(w.dl[end])), 1.0)
             here = slice(0, ABSORBING) if side == "lo" else slice(n1 - ABSORBING, n1)
             a_[here], b_[here] = getattr(c, f"a_{f}"), getattr(c, f"b_{f}")
             k_[here] = getattr(c, f"inv_kappa_{f}")

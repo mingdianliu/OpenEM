@@ -57,6 +57,11 @@ def java(v) -> str:
     return f'"{v}"' if isinstance(v, str) else str(v).lower()
 
 
+def of_type(kind, parts) -> list:
+    """The same lines with a physics of another type."""
+    return [[x.replace('"ElectromagneticWaves"', f'"{kind}"') for x in part] for part in parts]
+
+
 def block(tag, low, high) -> list:
     return made(G, tag, "Block", size=[b - a for a, b in zip(low, high)], pos=low)
 
@@ -166,6 +171,15 @@ def test_the_first_mesh_holds_narrow_conductors_and_the_run_narrow_resonances(tm
     assert len(said) == 1 and " x ".join(map(str, built.sim.grid.num_cells)) in said[0]
     assert "before the warnings on its mesh were followed" in said[0]
     assert any("200 ns" in text for text in out.report.remarks)
+
+
+def test_a_model_at_one_frequency_may_ring_for_long(tmp_path):
+    """A thousand periods, and nothing for the modes of a closed box, which has a time of its own."""
+    parts = line()
+    out = read(tmp_path, *parts[:-1], study("5[GHz]"))
+    assert out.description["run"]["time"] == pytest.approx(2e-7)
+    assert "1000 periods" in str(out.report)
+    assert "run" not in read(tmp_path, *cavity((30, 23, 17), eigen(shift="6[GHz]"))).description
 
 
 def test_a_small_model_is_made_finer_all_over(tmp_path, monkeypatch):
@@ -353,13 +367,35 @@ def test_models_on_a_line_or_with_a_field_that_turns_along_z_are_refused(tmp_pat
              material("air", "all()", relpermittivity="1"), study())
 
 
-def test_a_study_without_frequencies_asks_for_them(tmp_path):
+def test_a_study_without_frequencies(tmp_path):
+    """For radio frequencies it is at the one that COMSOL begins with, for light it asks for them."""
     parts = line()[:-1]
     bare = ['model.study().create("std1");', 'model.study("std1").create("freq", "Frequency");']
-    with pytest.raises(ComsolError) as e:
-        read(tmp_path, *parts, bare)
-    assert "band" in str(e.value)
+    out = read(tmp_path, *parts, bare)
+    assert out.description["frequency"] == {"min": 1, "max": 1, "points": 1, "unit": "GHz"}
+    assert "gives no frequency" in str(out.report)
+    with pytest.raises(ComsolError, match="band"):
+        read(tmp_path, *of_type("ElectromagneticWavesFrequencyDomain", parts), bare)
     assert read(tmp_path, *parts, bare, band=(1e9, 2e9)).description["frequency"]["max"] == 2
+
+
+def test_a_parameter_that_sets_the_frequencies_alone(tmp_path):
+    """A study goes through it, so that the frequencies are those of all its values. Where it sets something
+    else too, such as a size, the description has the one value of the parameter list."""
+    def swept(*more):
+        return ['model.param().set("x", "1");', 'model.param().set("f", "x*2[GHz]");',
+                *(f'model.param().set("{k}", "{v}");' for k, v in more)]
+    sweep = ['model.study("std1").create("param", "Parametric");', *(
+        f'model.study("std1").feature("param").setIndex("{k}", "{v}", 0);'
+        for k, v in (("pname", "x"), ("plistarr", "10^{range(0,0.25,1)}"), ("punit", "")))]
+    out = read(tmp_path, swept(), *line()[:-1], [*study("f"), *sweep])
+    assert out.description["frequency"] == {"min": 2, "max": 20, "points": 5, "unit": "GHz"}
+    assert "x sets nothing but the frequencies" in str(out.report)
+    drifts = [x.replace('"3.5"', '"3.5+0.1*freq/1[GHz]"') for part in line()[:-1] for x in part]
+    assert read(tmp_path, swept(), drifts, [*study("f"), *sweep]).description["frequency"]["points"] == 1
+    taller = [[x.replace('"30", "10", "6"', '"30", "10", "top"') for x in part] for part in line()[1:-1]]
+    other = read(tmp_path, swept(("top", "6*x")), start(), *taller, [*study("f"), *sweep])
+    assert other.description["frequency"]["points"] == 1 and "no sweep over x" in str(other.report)
 
 
 def test_frequencies_without_a_unit_are_in_ghz(tmp_path):
@@ -1078,6 +1114,57 @@ def test_a_periodic_structure_is_a_cell_lit_by_a_plane_wave(tmp_path, monkeypatc
     assert got["transmitted"] == pytest.approx(1 - fresnel(40, kind), abs=4e-3)
 
 
+def hexagon(*more, side=4.0, air=6, glass=6) -> tuple:
+    """The same with a cell that is a hexagon, two of its sides along x."""
+    h = side * 3**.5 / 2
+    corners = [(side, 0), (side / 2, h), (-side / 2, h), (-side, 0), (-side / 2, -h), (side / 2, -h)]
+    parts = []
+    for n, (low, high) in enumerate(((-glass, 0), (0, air)), 1):
+        plane = f'{G}.feature("wp{n}").geom()'
+        parts += [*made(G, f"wp{n}", "WorkPlane", quickplane="xy", quickz=str(low)),
+                  f'{plane}.create("pol1", "Polygon");', f'{plane}.feature("pol1").set("source", "vectors");',
+                  *(f'{plane}.feature("pol1").set("{a}", "{" ".join(str(p[i]) for p in corners)}");'
+                    for i, a in enumerate("xy")),
+                  *made(G, f"ext{n}", "Extrude", distance=[str(high - low)]),
+                  f'{G}.feature("ext{n}").selection("input").set("wp{n}");']
+    return (start(), parts, *more[:-1], [f'{G}.run();'],
+            within("below", (-side, -h, -glass), (side, h, 0), 3),
+            material("air", "all()", relpermittivity="1"),
+            material("glass", 'named("below")', relpermittivity="2.25"), more[-1], study("30[GHz]"),
+            ['model.sol("sol1").runAll();'])
+
+
+@pytest.mark.parametrize("kind, towards, field", [("TE", "0", "y"), ("TM", "12[deg]", "p")])
+def test_a_periodic_structure_of_hexagons(tmp_path, monkeypatch, kind, towards, field):
+    """The cell becomes the rectangle of two hexagons, and glass returns what the formulas of Fresnel say."""
+    lit = made(E, "ps1", "PeriodicStructure", alpha1_inc="40[deg]", alpha2_inc=towards, LinearPol=kind)
+    lit[0] = lit[0].replace('");', '", 3);')
+    d, report = (out := read(tmp_path, *hexagon(lit))).description, str(out.report)
+    assert d["boundaries"] == {"x": ["periodic"] * 2, "y": ["periodic"] * 2, "z": ["pml"] * 2}
+    assert d["domain"]["size"][:2] == pytest.approx([12, 4 * 3**.5])
+    assert [o["shape"] for o in d["objects"]] == ["box"]
+    assert d["sources"][0]["polarization"] == field
+    assert "2 of its cells" in report and "counted from the side" in report
+    got = shares(d, tmp_path, monkeypatch)
+    assert got["reflected"] == pytest.approx(fresnel(40, kind), abs=2e-3)
+    assert got["transmitted"] == pytest.approx(1 - fresnel(40, kind), abs=4e-3)
+
+
+def test_a_body_in_a_cell_of_hexagons_stands_in_both(tmp_path):
+    """A half ball of metal that the air leaves out at its floor, stands in every one."""
+    ball = [*made(G, "sph1", "Sphere", r="2"), f'{G}.create("dif1", "Difference");',
+            f'{G}.feature("dif1").selection("input").set("ext2");',
+            f'{G}.feature("dif1").selection("input2").set("sph1");']
+    lit = made(E, "ps1", "PeriodicStructure", addListenerPort=False)
+    lit[0] = lit[0].replace('");', '", 3);')
+    parts = [[x for x in part if "ext1" not in x and '"wp1"' not in x] for part in hexagon(ball, lit)]
+    d = read(tmp_path, *parts).description
+    assert d["boundaries"]["z"] == ["pec", "pml"]
+    at = sorted((np.sum(spec.bounds(o), axis=0) / 2)[:2].round(1).tolist() for o in d["objects"])
+    assert {o["material"] for o in d["objects"]} == {"pec"}
+    assert at == [[-6, -3.5], [-6, 3.5], [0, 0], [6, -3.5], [6, 3.5]]
+
+
 @pytest.mark.parametrize("lit, hand", [
     (made(E, "ps1", "PeriodicStructure", alpha1_inc="40[deg]", Polarization="CircularPol"), "right"),
     ({"Polarization": "CircularPol"}, "right"),
@@ -1191,6 +1278,146 @@ def test_a_wave_from_outside_falls_on_a_body(tmp_path):
                   ("0", "1", "exp(-j*emw.k0*x)"), ("0", "0", "cos(emw.k0*x)")):
         with pytest.raises(migrate.NotSupported, match="from outside"):
             read(tmp_path, *model[:-1], outside(*other), model[-1])
+
+
+# -- a wave in space without end --------------------------------------------------------------------
+
+BEM = "ElectromagneticWavesBoundaryElements"
+AROUND = [f"{E}.selection().set();", f"{E}.selection().allVoids();"]
+
+
+def by_angle(**settings) -> list:
+    return [f'{E}.prop("BackgroundField").set("{k}", {java(v)});' for k, v in {
+        "SolveFor": "scatteredField", "WaveType": "LinearPolByAngle", **settings}.items()]
+
+
+def cut(plane) -> list:
+    return [f'{E}.prop("Toolbar").runCommand("{plane}SymmetryPlane");']
+
+
+@pytest.mark.parametrize("kind", [BEM, "ElectromagneticWavesAsymptoticScattering"])
+def test_a_conductor_in_space_without_end(tmp_path, kind):
+    """The body is no domain of the physics, and nothing is drawn around it: the description has half a
+    wavelength of air on all sides. The half that a plane of symmetry leaves in COMSOL is the whole here."""
+    model = of_type(kind, (start(), made(G, "sph1", "Sphere", r="6"), [f"{G}.run();"],
+                           AROUND if kind == BEM else [], by_angle(), cut("PMCZX"), study("5[GHz]")))
+    d = read(tmp_path, *model).description
+    sphere, = d["objects"]
+    assert (sphere["shape"], sphere["radius"], sphere["material"]) == ("sphere", 6, "pec")
+    assert d["boundaries"] == {a: ["pml", "pml"] for a in "xyz"} and "background" not in d
+    assert d["domain"]["size"] == pytest.approx([12 + 299.792458 / 5] * 3)
+    assert d["sources"] == [{"type": "plane_wave", "axis": "x", "direction": "+", "polarization": "z",
+                             "box": "auto"}]
+    assert [m["type"] for m in d.get("monitors", [])] == ([] if kind == BEM else ["far_field"])
+    wide = read(tmp_path, *model[:-1], study("range(1[GHz],0.1[GHz],3[GHz])")).description
+    assert [len(m["frequencies"]) for m in wide.get("monitors", [])] == ([] if kind == BEM else [8])
+    spec.build(d)
+    half = [*model[:1], *of_type(kind, [made(G, "blk1", "Block", size=["6", "6", "6"])]), *model[2:]]
+    with pytest.raises(migrate.NotSupported, match="does not reach as far on one side of it"):
+        read(tmp_path, *half)
+    with pytest.raises((migrate.NotSupported, ComsolError), match="count the half"):
+        read(tmp_path, *model[:-1], condition("pec2", "PerfectElectricConductor", "set(new int[]{3})"),
+             model[-1])
+
+
+def test_bodies_and_the_space_around_them_have_their_materials(tmp_path):
+    """Without a selection the physics is on the bodies and on the space around. A dipole lights them."""
+    bar = made(G, "cyl1", "Cylinder", r="20", h="120", pos=["0", "-60", "0"], axistype="y")
+    parts = (start("nm"), bar, [f"{G}.run();"], within("bar", (-20, -60, -20), (20, 60, 20), 3),
+             material("water", "allVoids()", relpermittivity="1.77"),
+             material("metal", 'named("bar")', relpermittivity="-38-10.9j"),
+             [f'{E}.feature("wee1").set("DisplacementFieldModel", "RelativePermittivity");'],
+             condition("ffc1", "FarFieldCalculation", "all()"), study("520"))
+    lit = by_angle(WaveType="ElectricPointDipole", pQ=["0", "4e-24[C*m]", "0"], r0=["0", "-80[nm]", "0"])
+    d = read(tmp_path, *of_type("ElectromagneticWavesBEM", (*parts[:-1], lit, parts[-1]))).description
+    assert d["frequency"]["min"] == pytest.approx(520e3)     # of an optical physics: in THz
+    assert d["background"] == "water" and d["materials"]["water"] == {"permittivity": 1.77}
+    bar, = d["objects"]
+    assert bar["material"] == "metal" and d["materials"]["metal"] == {
+        "permittivity": -38, "permittivity_imag": 10.9}
+    assert d["sources"] == [{"type": "dipole", "center": [0, -80, 0], "polarization": "y"}]
+    assert d["monitors"][0]["type"] == "far_field"
+    spec.build(d)
+    far = by_angle(WaveType="ElectricPointDipole", pQ=["0", "1[C*m]", "0"], r0=["0", "-8[um]", "0"])
+    with pytest.raises(migrate.NotSupported, match="outside the box"):
+        read(tmp_path, *of_type("ElectromagneticWavesBEM", (*parts[:-1], far, parts[-1])))
+
+
+def test_a_rod_with_a_port_in_space_without_end(tmp_path):
+    """Three blocks in a row: the two arms have the surface of a metal and are bodies of it, and the port goes
+    around the one between them. Its type is known from the height that only one of them has."""
+    arms = (((-60, -2, -2), (-2, 2, 2)), ((2, -2, -2), (60, 2, 2)))
+    inside = [within(f"arm{i}", *arm, 3) for i, arm in enumerate(arms)]
+    faces = [[f'{C}.selection().create("skin{i}", "Adjacent");',
+              f'{C}.selection("skin{i}").set("input", new String[]{{"arm{i}"}});'] for i in (0, 1)]
+    around = [x for i, (low, high) in enumerate((((-2, -2, -2), (2, 2, -2)), ((-2, -2, 2), (2, 2, 2)),
+                                                 ((-2, -2, -2), (2, -2, 2)), ((-2, 2, -2), (2, 2, 2))))
+              for x in within(f"side{i}", low, high)]
+    d = read(tmp_path, *of_type(BEM, (
+        start(), block("blk1", *arms[0]), block("blk2", (-2, -2, -2), (2, 2, 2)), block("blk3", *arms[1]),
+        [f"{G}.run();"], *inside, *faces, around,
+        [f'{C}.selection().create("gap", "Union");',
+         f'{C}.selection("gap").set("entitydim", "2");',
+         f'{C}.selection("gap").set("input", new String[]{{"side0", "side1", "side2", "side3"}});'],
+        AROUND, condition("lport1", "LumpedPort", 'named("gap")', hPort="4[mm]", wPort="16[mm]",
+                          ahPort=["1", "0", "0"]),
+        *(condition(f"imp{i}", "Impedance", f'named("skin{i}")') for i in (0, 1)),
+        material("air", "allVoids()", relpermittivity="1"),
+        [*material("copper", 'geom("geom1", 2)', electricconductivity="5.998e7[S/m]"),
+         f'{C}.material("copper").selection().all();'], study("1[GHz]")))).description
+    assert sorted((o["center"][0], o["size"][0], o["material"]) for o in d["objects"]
+                  if o["material"] == "copper") == [(-31, 58, "copper"), (31, 58, "copper")]
+    port, = d["ports"]
+    assert port["voltage_axis"] == "x" and port["size"][0] == 4 and port["center"] == [0, 0, 0]
+    assert not any(s.geometry.inside(0, 0, 0) for s in spec.build(d).sim.structures)
+
+
+def test_a_model_that_goes_on_in_the_space_around_it(tmp_path):
+    """The faces where the two waves meet are where the absorber begins: what a scattering condition says."""
+    parts = list(open_model())
+    own = [p for p in parts if not any("sctr" in x for x in p)]
+    outer = [f'{C}.selection().create("outer", "Union");', f'{C}.selection("outer").set("entitydim", "2");',
+             f'{C}.selection("outer").set("input", {java([f"out{i}" for i in range(6)])});']
+    second = f'{C}.physics("embe")'
+    joined = [f'{C}.physics().create("embe", "{BEM}", "geom1");', f"{second}.selection().set();",
+              f"{second}.selection().allVoids();",
+              f'{C}.multiphysics().create("elfc1", "ElectricFieldCoupling", 2);',
+              f'{C}.multiphysics("elfc1").set("E_src_physics", "emw");',
+              f'{C}.multiphysics("elfc1").set("E_dst_physics", "embe");',
+              f'{C}.multiphysics("elfc1").selection().named("outer");']
+    assert read(tmp_path, *own[:-1], outer, joined, own[-1]).description == read(
+        tmp_path, *parts).description
+    more = [f'{second}.create("pec2", "PerfectElectricConductor", 2);']
+    with pytest.raises(migrate.NotSupported, match="features of its own"):
+        read(tmp_path, *own[:-1], outer, joined, more, own[-1])
+
+
+def test_a_pulse_from_outside_in_a_plane_model(tmp_path):
+    """A wave in time, with the band by hand: the pulse is the plane wave along x."""
+    model = of_type("ElectromagneticWavesTimeExplicit", (
+        drawing(made(G, "c1", "Circle", r="2.5"), made(G, "c2", "Circle", r="0.7"), [
+            f'{G}.create("dif1", "Difference");', f'{G}.feature("dif1").selection("input").set("c1");',
+            f'{G}.feature("dif1").selection("input2").set("c2");'], unit="m"),
+        material("air", "all()", relpermittivity="1"),
+        condition("bf1", "BackgroundField", "all()", polarization2D="z", centerFrequency="200[MHz]",
+                  offset="2.5"),
+        condition("sctr1", "Scattering", "set(1, 2, 5, 8)", 1),
+        ['model.study().create("std1");', 'model.study("std1").create("time", "Transient");']))
+    d = read(tmp_path, *model, band=(1e8, 3e8, 3)).description
+    assert d["sources"] == [{"type": "plane_wave", "axis": "x", "direction": "+", "polarization": "z",
+                             "box": "auto"}]
+    assert d["boundaries"] == {"x": ["pml", "pml"], "y": ["pml", "pml"], "z": ["periodic", "periodic"]}
+    hole = next(o for o in d["objects"] if o["material"] == "pec" and o["shape"] == "cylinder")
+    assert (hole["radius"], hole["axis"]) == (0.7, "z")
+    with pytest.raises(migrate.NotSupported, match="a pulse from outside"):
+        read(tmp_path, *[[x.replace('"polarization2D", "z"', '"polarization2D", "y"') for x in p]
+                         for p in model], band=(1e8, 3e8, 3))
+
+
+def test_a_command_that_is_not_known_is_refused(tmp_path):
+    more = [f'{E}.feature("lport1").runCommand("splitByConnectivity");']
+    with pytest.raises(migrate.NotSupported, match="the command splitByConnectivity"):
+        read(tmp_path, *line(more))
 
 
 def on_glass(*first, field=("emw.Ex", "emw.Ey", "emw.Ez")) -> list:
@@ -1803,6 +2030,27 @@ def test_a_wave_from_outside_in_a_plane_model_passes_a_rod(tmp_path, monkeypatch
 def flat(tag, low, high) -> list:
     """A selection of the domains of a plane model that lie in a rectangle."""
     return [v for v in within(tag, (*low, 0), (*high, 0)) if '"zm' not in v]
+
+
+def test_resonances_with_a_wave_vector_between_the_cells(tmp_path, monkeypatch):
+    """An empty cell rings at c |k + G| / (2 pi), with every G that fits into the cell in whole waves."""
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path / "work")
+    ends = {"left": ((0, 0), (0, 10)), "right": ((10, 0), (10, 10)), "below": ((0, 0), (10, 0)),
+            "above": ((0, 10), (10, 10))}
+    out = read(tmp_path, drawing(rectangle("r1", (0, 0), (10, 10)), field="outofplane"),
+               *(edges(name, *at) for name, at in ends.items()),
+               material("air", "all()", relpermittivity="1"),
+               ['model.param().set("q", "2*pi/10[mm]");'],
+               *(condition(f"pc{i}", "PeriodicCondition", f'named("{on}")', 1, PeriodicType="Floquet",
+                           kFloquet=["0.3*q", "0.2*q", "0"]) for i, on in enumerate(ends)),
+               eigen(shift="15[GHz]", neigsactive=True, neigs=3), band=(6e9, 27e9))
+    d = out.description
+    assert d["boundaries"]["phase"] == {"x": 108, "y": 72} and d["resonances"] == {}
+    studio.run(d, tmp_path)
+    found = sorted(r["frequency_hz"] for r in studio.results(tmp_path)["rings"])
+    exact = sorted(29.9792458e9 * np.hypot(.3 + m, .2 + n) for m, n in ((0, 0), (-1, 0), (0, -1)))
+    assert found == pytest.approx(exact, rel=3e-3)
 
 
 def open_box(*more, sides=("left", "right", "below", "above"), field="outofplane", glass=True) -> tuple:

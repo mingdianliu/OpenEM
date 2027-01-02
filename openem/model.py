@@ -83,6 +83,8 @@ class ColumnWave:
         first: The edge of the column that is the edge ``box_lo[axis]`` of the grid.
         sheet: The edge of the column with the current.
         drive: ``(2, N+1)`` the current along u and v at the half steps (A/m).
+        alpha: The alpha of the absorbing cells at the ends of the column (S/m), see
+            ``tfsf_column.alpha_of``.
     """
 
     k_t: tuple[float, float]
@@ -97,6 +99,7 @@ class ColumnWave:
     sheet: int
     drive: np.ndarray
     held: np.ndarray | None = None
+    alpha: float = 0.05
 
 
 @dataclass(frozen=True)
