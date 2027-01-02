@@ -1426,7 +1426,7 @@ class DivergenceError(RuntimeError):
 #: and passes through zero with it. That rebound is gone at the end, an instability is not: at least
 #: GROWTH_LASTS of it has to be left there.
 GROWTH_FLOOR = 1e-3
-GROWTH_REBOUND = 1e3
+GROWTH_REBOUND = shutoff.GROWTH
 GROWTH_LASTS = 0.1
 #: Physical ceiling on the mode amplitude in a pure mode-source scene: a mode source injects 1 W, so
 #: in a passive structure no mode can have |amp|^2 above 1. A factor of 10 margin is allowed, and N
@@ -1481,21 +1481,29 @@ def _in_a_layer(sim) -> list[str]:
     return found
 
 
-def _advise_on_layers(sim) -> bool:
-    """Name the remedy for a run that grew although nothing in it is wrong: some of the waves along a thin
+def advice_on_layers(sim) -> str:
+    """The remedy for a run that grew although nothing in it is wrong: some of the waves along a thin
     film of metal or in a crystal carry their energy against their phase, and a stretched layer makes such a
     wave grow, whatever its number of cells (E. Becache, S. Fauqueux, P. Joly, J. Comput.
-    Phys. 188, 399 (2003)). Returns whether there was anything to name."""
+    Phys. 188, 399 (2003)). Empty where no such structure runs into a layer."""
     found = _in_a_layer(sim)
-    if found:
-        more = f" and {len(found) - 3} more" if len(found) > 3 else ""
-        note("the fields grew, and these structures run into a PML: " + "; ".join(found[:3]) + more
-             + ". A thin film of metal and a crystal whose permittivity differs from axis to axis can carry "
-             "waves that grow in a PML, and often in a StablePML, instead of being absorbed, whatever its "
-             "number of cells and the time step. What helps: Absorber() as the boundary on those sides "
-             "(\"slow_absorber\" in a description, where \"absorber\" is a PML too), or a structure that ends "
-             "before them with a few cells in between")
-    return bool(found)
+    if not found:
+        return ""
+    more = f" and {len(found) - 3} more" if len(found) > 3 else ""
+    return ("these structures run into a PML: " + "; ".join(found[:3]) + more
+            + ". A thin film of metal and a crystal whose permittivity differs from axis to axis can carry "
+            "waves that grow in a PML, and often in a StablePML, instead of being absorbed, whatever its "
+            "number of cells and the time step. What helps: Absorber() as the boundary on those sides "
+            "(\"slow_absorber\" in a description, where \"absorber\" is a PML too), or a structure that ends "
+            "before them with a few cells in between")
+
+
+def _advise_on_layers(sim) -> bool:
+    """Say :func:`advice_on_layers` of a run that grew. Returns whether there was anything to say."""
+    told = advice_on_layers(sim)
+    if told:
+        note("the fields grew, and " + told)
+    return bool(told)
 
 
 #: The energy has to rise this many times from its lowest since the source stopped, and to reach this
@@ -1570,11 +1578,14 @@ def _refuse_energy_growth(ours) -> None:
         return
     steps = np.array([t[0] for t in tr], dtype=np.int64)
     e = np.array([t[1] for t in tr], dtype=np.float64)
-    if not np.all(np.isfinite(e)) or float(e.max()) <= 0.0:
-        return                                   # NaN and Inf belong to _refuse_nonfinite_ours
+    if float(np.nanmax(e)) <= 0.0:
+        return
     why = None
     src_end = int(meta.get("source_end", -1))
-    if src_end >= 0:
+    lost = np.flatnonzero(~np.isfinite(e))
+    if lost.size:                                # also where no monitor is there to show it
+        why = f"at step {steps[lost[0]]} it was not finite any more"
+    elif src_end >= 0:
         # At least three samples are needed to speak of a peak: with only the one or two points at
         # step 0, the energy is essentially zero (measured 3.8e-33 on one scene) and any later energy
         # would read as an explosion. A source that stops before the third one has given all it has by then.

@@ -45,6 +45,11 @@ KNOBS: dict[str, tuple[str | None, str, str]] = {
     "SUBPIXEL": ("auto", "policy", ("who computes the subpixel-averaged permittivity: auto (the "
                                     "tidy3d-extras add-on where it is installed and licensed, "
                                     "OpenEM's own averaging elsewhere), extras, native")),
+    "AVERAGING": ("diagonal", "policy", ("what the averaging of OpenEM leaves of the permittivity tensor in "
+                                         "a cell that a slanted surface between dielectrics cuts: "
+                                         "diagonal (each component of E by itself), tensor (the "
+                                         "components of D in the cells around it as well, "
+                                         "openem/slanted.py)")),
     "PEC": ("auto", "policy", ("perfect conductors whose surfaces do not follow the grid: auto "
                                "(the conformal treatment where the simulation asks for it, as a "
                                "description with mesh.conformal does, and a staircase "

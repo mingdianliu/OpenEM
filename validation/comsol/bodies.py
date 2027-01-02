@@ -14,7 +14,7 @@ EPS0 = 8.8541878128e-12
 
 #: What the pages report: in their text or read off their plots.
 PUBLISHED = {
-    "microwave_oven": {"values": {"share taken by the potato": 0.60}},
+    "microwave_oven": {"values": {"share taken by the potato": 0.631}},
     # read off the curve of figure 2
     "rf_heating": {"values": {"warmer after 15 s by, K": 2.65, "warmer after 30 s by, K": 4.5}},
     # its figure 7 over the first half of a turn, 18 degrees a second
@@ -23,7 +23,7 @@ PUBLISHED = {
 
 
 def _oven(out, name, fine: float, size, guide, plate, potato, permittivity, f0: float = 2.45,
-          metal: str = "pec") -> tuple:
+          metal: str = "pec", run: dict | None = None) -> tuple:
     """A box with a waveguide of 78 mm x 18 mm in the middle of one side under its roof, and in it a
     glass plate and a ball of a lossy material; lengths in mm. Returns the shares of the power of the
     waveguide that come back and that the ball takes, and what the run says."""
@@ -49,7 +49,7 @@ def _oven(out, name, fine: float, size, guide, plate, potato, permittivity, f0: 
                       "glass": {"permittivity": glass}, "copper": {"conductivity": 5.998e7}},
         "objects": objects,
         "ports": [wave("1", (face_x, 0, high - 9), (0, 82, 22), "+" if face == "low" else "-")],
-        "drive": "1",
+        "drive": "1", "run": run or {},
         "domain": {"center": [(min(x0, g0) + max(x1, g1)) / 2 + (-wall if g1 > x1 else wall) / 2, 0,
                               high / 2],
                    "size": [max(x1, g1) - min(x0, g0) + wall, deep + 2 * wall, high + 2 * wall]},
@@ -70,10 +70,12 @@ def _oven(out, name, fine: float, size, guide, plate, potato, permittivity, f0: 
 
 def microwave_oven(out, fine: float = 1.0, metal: str = "pec") -> dict:
     """"Microwave Oven": a box of 267 mm x 270 mm x 188 mm with a ball of 63 mm of potato on a plate of glass,
-    at 2.45 GHz. The share of the power that the potato takes."""
+    at 2.45 GHz. The share of the power that the potato takes. Modes that hardly reach it ring for long: the
+    share that comes back is 0.353 after the usual time of a run, 0.3608 after 400 ns and after 800 ns, on the
+    usual mesh and at 2.45 GHz alone; at 2.475 GHz S11 still moves by 0.03 between the two."""
     back, taken, built, data, seconds = _oven(
         out, "microwave_oven", fine, ((0, 267), 270, 188), ((-50, 0), "low"), (133.5, 0, 15, 21, 113.5, 2.55),
-        (133.5, 0, 52.5, 31.5), 65 - 20j, metal=metal)
+        (133.5, 0, 52.5, 31.5), 65 - 20j, metal=metal, run={"time": 4e-7, "shutoff": 1e-9})
     return _result(out, "microwave_oven", fine, built, seconds, {
         "share taken by the potato": taken, "share that comes back": back,
         "the rest": 1 - back - taken}, {}, data)

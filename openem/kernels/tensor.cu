@@ -102,6 +102,54 @@ extern "C" __global__ void tensor_dot(
     out[e] = acc;
 }
 
+// enew[e] += sum over the eight edges of the other two directions around the entry, each with its own
+// coefficient (TensorEps.near): the cells that a slanted surface cuts (openem/slanted.py). For either
+// direction b, lowest first, the four with axis a at {0, +1} and, within that, axis b at {0, -1}. It
+// comes after the second pass of tensor_dot and reads the same fields.
+extern "C" __global__ void tensor_near(
+    float* __restrict__ out,
+    const float* __restrict__ Fx, const float* __restrict__ Fy,
+    const float* __restrict__ Fz,
+    const float* __restrict__ near,          // (n_entry, 8) row-major
+    const int* __restrict__ comp, const int* __restrict__ cell,
+    const int* __restrict__ nxt_x, const int* __restrict__ nxt_y,
+    const int* __restrict__ nxt_z,
+    const int* __restrict__ prv_x, const int* __restrict__ prv_y,
+    const int* __restrict__ prv_z,
+    const float* __restrict__ mnx_x, const float* __restrict__ mnx_y,
+    const float* __restrict__ mnx_z,
+    const float* __restrict__ mpv_x, const float* __restrict__ mpv_y,
+    const float* __restrict__ mpv_z,
+    const int ny, const int nz, const int n_entry)
+{
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= n_entry) return;
+
+    const int a = comp[e];
+    const int id = cell[e];
+    const int at[3] = {id / (nz * ny), (id / nz) % ny, id % nz};
+    const int step[3] = {ny * nz, nz, 1};
+    const int* nxt[3] = {nxt_x, nxt_y, nxt_z};
+    const int* prv[3] = {prv_x, prv_y, prv_z};
+    const float* mnx[3] = {mnx_x, mnx_y, mnx_z};
+    const float* mpv[3] = {mpv_x, mpv_y, mpv_z};
+    const float* F[3] = {Fx, Fy, Fz};
+
+    const int up = (nxt[a][at[a]] - at[a]) * step[a];
+    const float wa = mnx[a][at[a]];
+    const float* w = near + e * 8;
+    float acc = out[e];
+    for (int b = 0; b < 3; ++b) {
+        if (b == a) continue;
+        const int dn = (prv[b][at[b]] - at[b]) * step[b];
+        const float wb = mpv[b][at[b]];
+        acc += w[0] * F[b][id] + w[1] * wb * F[b][id + dn]
+             + wa * (w[2] * F[b][id + up] + w[3] * wb * F[b][id + up + dn]);
+        w += 4;
+    }
+    out[e] = acc;
+}
+
 // Write back E^{n+1}. The pec factors follow the same convention as update_e: component a is
 // multiplied by the pec of the **other two axes**. Tangential E is identically 0 on the wall at
 // i=0 of an absorbing axis, and a passthrough cell is no exception; otherwise the tensor path

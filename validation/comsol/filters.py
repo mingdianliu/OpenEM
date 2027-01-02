@@ -119,7 +119,8 @@ def gcpw_numeric_tem_port(fine: float = 1.0) -> dict:
     """"Modeling of a Grounded CPW Using Numeric TEM Ports": a strip of 0.12 mm between slots of 0.125 mm on
     0.2 mm of a material with a permittivity of 12.9, over a ground that two rows of vias join to the planes.
     The ports of the page cut the first and the last vias in half: here these go on as walls behind the
-    ports."""
+    ports. The run goes on until 1e-8 of the energy is left: one that ends at the usual 1e-6 gives S21 up to
+    0.0023 dB above 1 on the finest mesh."""
     w, slot, h, wide, end, r = 0.12, 0.125, 0.2, 1.5, 6.0, 0.05
     far, back = w / 2 + slot + 0.08, 0.05                         # the axes of the vias; the ports
     ends = (-back, end + back)
@@ -140,7 +141,7 @@ def gcpw_numeric_tem_port(fine: float = 1.0) -> dict:
             "ports": [wave("1", (-back, 0, 1), (0, 3.9, 2), "+"),
                       wave("2", (end + back, 0, 1), (0, 3.9, 2), "-")],
             "drive": "1", "domain": {"center": [end / 2, 0, 1], "size": [end + 2 * back, 4, 2]},
-            "boundaries": {"x": "pml", "y": "pml", "z": ["pec", "pml"]},
+            "boundaries": {"x": "pml", "y": "pml", "z": ["pec", "pml"]}, "run": {"shutoff": 1e-8},
             "mesh": {"cells_per_wavelength": 20 * fine,
                      "max_step": {k: [0.02 / fine, 0.01 / fine, 0.02 / fine] for k in ("under", "over")}}}
 
@@ -260,7 +261,9 @@ def waveguide_adapter(fine: float = 1.0, conformal: bool = True) -> dict:
     """"Waveguide Adapter": a guide of 22.86 mm x 10.16 mm that turns into an elliptical one over 80 mm. The
     page reads the shape from a file; here it is measured in the page's figure 2, with the camera that the
     known end of the guide gives: straight up to 30 mm and from 110 to 140 mm, half axes of 15.1 and 9.1 mm
-    (each to 0.1 mm)."""
+    (each to 0.1 mm). The lowest frequency is 0.7 % above the cut-off of the first guide, where waves are
+    slow: with the run of 20 ns that the usual shutoff gives it is off by 0.023, with one of 60 ns by 0.0003
+    on the usual mesh and by 0.0018 on one twice as fine."""
     a, b, big, small = 11.43, 5.08, 15.1, 9.1
     turn = np.linspace(0, 2 * np.pi, 145)[:-1]
     oval = np.stack([small * np.cos(turn), big * np.sin(turn)], axis=1)
@@ -272,8 +275,9 @@ def waveguide_adapter(fine: float = 1.0, conformal: bool = True) -> dict:
          lofted("bore", rings, "air"),
          {**sheet("second", oval, 110), "range": [110, 140], "material": "air"}],
         [wave("1", (0, 0, 0), (19, 31, 0), "+"), wave("2", (0, 0, 140), (19, 31, 0), "-")],
-        6.6, 10, 69, ("pec", "pec", "pml"), fine=fine, time=3e-8, conformal=conformal,
-        max_step={k: [0.5 / fine, 0.5 / fine, 0.7 / fine] for k in ("first", "bore", "second")})
+        6.6, 10, 69, ("pec", "pec", "pml"), fine=fine, time=6e-8, conformal=conformal,
+        max_step={k: [0.5 / fine, 0.5 / fine, 0.7 / fine] for k in ("first", "bore", "second")}
+    ) | {"run": {"time": 6e-8, "shutoff": 1e-7}}
 
 
 def _ribbon(path, before: float, after: float | None = None) -> list:
@@ -292,7 +296,10 @@ def cpw_resonator(out, fine: float = 1.0, ringing: float = 8.2e-10) -> dict:
     is the energy, from the voltage V at the open end, over the power that leaves along the feed line, from
     its voltages V1 and V2. Both lines have one impedance, and a line of n quarters of a wave then has
     Q = n pi/4 V^2/(V1^2 + V2^2). The second resonance, of three quarters, fades fast enough to be fitted as
-    well, which checks this."""
+    well, which checks this. In the 2.3 periods that are seen Q of the first one is good to some 20 %. The
+    resonance rises with the mesh, to 5.00 GHz on the finest one: the bends are drawn in steps, which make
+    each half turn of 291 um longer, by 25, 13 and 10 um with cells of 2, 1.33 and 1 um. Without them it
+    would be near 5.05 GHz."""
     from openem import resonance
     from validation import run as cases
 
@@ -615,7 +622,9 @@ BANDS = {"us": {"a": 6.63, "h": 4.0, "w": 0.89, "pin": 5.35, "iris": (0.675, 0.6
 def cavity_filter_5g(fine: float = 1.0, band: str = "us", conformal: bool = True) -> dict:
     """"Thermo-Structural Effects on a Cavity Filter", without them: two floors of three cavities, joined by
     irises and by a pin through the floor between them, with a cable into the first and the last, for 28 or 26
-    GHz. The walls, of silver on the page, are perfect conductors here."""
+    GHz. The walls, of silver on the page, are perfect conductors here. The cavities give their last energy
+    back slowly, so the run goes on until 1e-8 of it is left: at the usual 1e-6 the S-parameters are off by up
+    to 0.006 and 0.009 in the two bands, and with this by 0.0015."""
     d = BANDS[band]
     a, h, w = d["a"], d["h"], d["w"]
     pitch, end = a + w, 8.5
@@ -640,7 +649,8 @@ def cavity_filter_5g(fine: float = 1.0, band: str = "us", conformal: bool = True
         [wave("1", (0, 0, -end), (3.2, 3.2, 0), "+"), wave("2", (0, 0, end), (3.2, 3.2, 0), "-")],
         lo, hi, int(round((hi - lo) / 0.025)) + 1, ("pec", "pec", "pml"), fine=fine, time=3e-8, cells=40,
         conformal=conformal, materials={"ptfe": {"permittivity": 2.1}},
-        max_step={k: [v / fine] * 3 for k, v in step.items()}) | {"drive": "1"}
+        max_step={k: [v / fine] * 3 for k, v in step.items()}
+    ) | {"drive": "1", "run": {"time": 3e-8, "shutoff": 1e-8}}
 
 
 SWEEP = {"cavity_filter_5g": [{"band": "us"}, {"band": "eu"}]}

@@ -15,29 +15,29 @@
  "warnings": [
   "copper: a foil 0.035 mm thick is not thin against a sheet 0.6 mm wide. Such a foil carries its current over more surface than a sheet, and the loss comes out too high by about 1.5 times the thickness over the width (9 %)"
  ],
- "seconds": 24.23,
+ "seconds": 26.04,
  "band_3db_hz": [
-  2812361075.221133,
-  10814183578.878511
+  2812371073.0771213,
+  10814212491.233908
  ],
- "centre_hz": 6813272327.049822,
- "s21_max_db": -0.11650028842815582,
- "return_loss_db": 11.834630638655987,
- "s11_at_6ghz_db": -12.041890804352771,
- "s21_at_6ghz_db": -0.4391668829140504,
- "s21_at_4ghz_db": -0.29666877136412145,
- "s21_at_8ghz_db": -0.5301773782129114,
+ "centre_hz": 6813291782.155515,
+ "s21_max_db": -0.11667192839152947,
+ "return_loss_db": 11.83151228737694,
+ "s11_at_6ghz_db": -12.046144045330093,
+ "s21_at_6ghz_db": -0.4396410881800059,
+ "s21_at_4ghz_db": -0.2986850972218462,
+ "s21_at_8ghz_db": -0.5304636436514177,
  "reflection_zeros_hz": [
-  3571829393.6738877,
-  5100930188.471367,
-  7198052827.15254,
-  9077700962.880445,
-  10401363748.65483
+  3572088279.860862,
+  5100947881.289175,
+  7197857864.893859,
+  9077560063.043362,
+  10401373892.049902
  ],
- "s11_max_between_zeros_db": -11.834630638655987,
+ "s11_max_between_zeros_db": -11.83151228737694,
  "group_delay_ns": [
-  0.28735033970741425,
-  0.5862523017002275
+  0.28738682926753434,
+  0.586946154730081
  ],
  "published": {
   "band_hz": [

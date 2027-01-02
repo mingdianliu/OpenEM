@@ -17,6 +17,11 @@ In coordinates: let ``a`` be the axis of the edge and ``u``, ``v`` the other two
 ``mv``, ``pv`` are the half sizes of the neighbouring cells. Every routine below integrates the
 area of ``shape x slice`` over ``s``.
 
+**The plain cell** (``Volumes.cell``) is the whole box around the edge: the same base all along it. The
+boxes of one direction fill space by themselves, so the shares of a body along a row of cells add up
+to its width wherever it lies on the grid. Those of the bipyramids do not: a wall is moved by up to 0.1
+cells, back and forth with its position in the cell.
+
 - A box is integrated exactly: the area is piecewise quadratic in ``s``, with known breakpoints.
 - A sphere, a cylinder along a coordinate axis and an extruded polygon are integrated by
   Gauss-Legendre quadrature over slices whose area is exact (a disc or a polygon cut by a
@@ -61,6 +66,7 @@ class Volumes:
         low_a: ``(n,)`` the distance from the base to the apex on the low side, where that is not
             ``half_a``: the edges of the dual grid, along which H lies, go from the middle of one
             cell to the middle of the next, and their base is the grid line in between.
+        cell: the volume is the whole box around the edge instead of the bipyramid.
     """
 
     axis: int
@@ -69,6 +75,7 @@ class Volumes:
     minus: np.ndarray
     plus: np.ndarray
     low_a: np.ndarray | None = None
+    cell: bool = False
 
     @property
     def n(self) -> int:
@@ -78,11 +85,11 @@ class Volumes:
     def volume(self) -> np.ndarray:
         w = self.minus + self.plus
         length = 2.0 * self.half_a if self.low_a is None else self.low_a + self.half_a
-        return length * w[:, 0] * w[:, 1] / 3.0
+        return length * w[:, 0] * w[:, 1] / (1.0 if self.cell else 3.0)
 
     def take(self, idx) -> "Volumes":
         return Volumes(self.axis, self.center[idx], self.half_a[idx], self.minus[idx],
-                       self.plus[idx], None if self.low_a is None else self.low_a[idx])
+                       self.plus[idx], None if self.low_a is None else self.low_a[idx], self.cell)
 
     def height(self, side: float) -> np.ndarray:
         """The distance from the base to the apex on the low (``side < 0``) or the high side."""
@@ -140,6 +147,10 @@ def box_fraction(vol: Volumes, lo, hi) -> np.ndarray:
     """
     lo = np.atleast_2d(np.asarray(lo, dtype=np.float64))
     hi = np.atleast_2d(np.asarray(hi, dtype=np.float64))
+    if vol.cell:
+        lo_b, hi_b = vol.bounds()
+        held = np.maximum(0.0, np.minimum(hi_b, hi) - np.maximum(lo_b, lo))
+        return np.prod(held / (hi_b - lo_b), axis=1)
     a = vol.axis
     u, v = transverse(a)
     n = vol.n
@@ -214,13 +225,14 @@ def _slices(vol: Volumes, side: float, s1, s2):
     w = half * _GL_WEIGHTS[None, :]
     xa = vol.center[:, a][:, None] + side * vol.height(side)[:, None] * (1.0 - s)
     cu, cv = vol.center[:, u][:, None], vol.center[:, v][:, None]
-    return (s, w, xa, cu - vol.minus[:, 0][:, None] * s, cu + vol.plus[:, 0][:, None] * s,
-            cv - vol.minus[:, 1][:, None] * s, cv + vol.plus[:, 1][:, None] * s)
+    size = np.ones_like(s) if vol.cell else s
+    return (s, w, xa, cu - vol.minus[:, 0][:, None] * size, cu + vol.plus[:, 0][:, None] * size,
+            cv - vol.minus[:, 1][:, None] * size, cv + vol.plus[:, 1][:, None] * size)
 
 
 def _normalize(total: np.ndarray, vol: Volumes) -> np.ndarray:
     w = vol.minus + vol.plus
-    return np.clip(total * 3.0 / (2.0 * w[:, 0] * w[:, 1]), 0.0, 1.0)
+    return np.clip(total * (1.0 if vol.cell else 3.0) / (2.0 * w[:, 0] * w[:, 1]), 0.0, 1.0)
 
 
 def sphere_fraction(vol: Volumes, center, radius: float) -> np.ndarray:
@@ -271,6 +283,11 @@ def cylinder_fraction(vol: Volumes, center, radius: float, axis: int, lo_w: floa
 #: Number of sample points per volume for shapes with no dedicated routine.
 SAMPLES = 512
 
+#: The root of ``g^4 = g + 1``. The points ``(n/g, n/g^2, n/g^3) mod 1`` for ``n = 1, 2, 3, ...`` fill a cube
+#: evenly, however many of them are taken, and never fall into rows as those of a lattice do. In one
+#: dimension the golden ratio, the root of ``g^2 = g + 1``, does the same.
+GOLDEN_3D = 1.2207440846057596
+
 
 def sample_points(vol: Volumes, n: int = SAMPLES) -> tuple[np.ndarray, np.ndarray]:
     """Sample points that integrate over each averaging volume: ``n`` points of a low-discrepancy
@@ -282,10 +299,12 @@ def sample_points(vol: Volumes, n: int = SAMPLES) -> tuple[np.ndarray, np.ndarra
     """
     a = vol.axis
     u, v = transverse(a)
-    g = 1.2207440846057596                                     # root of g^4 = g + 1
+    g = GOLDEN_3D
     t = (0.5 + np.outer(np.arange(n), [1.0 / g, 1.0 / g ** 2, 1.0 / g ** 3])) % 1.0
     side = np.where(t[:, 0] < 0.5, -1.0, 1.0)
-    s = (2.0 * (t[:, 0] % 0.5)) ** (1.0 / 3.0)                # the volume up to s grows as s^3
+    s = 2.0 * (t[:, 0] % 0.5)
+    size = np.ones_like(s) if vol.cell else s ** (1.0 / 3.0)  # the volume up to s grows as s^3
+    s = s if vol.cell else size
     pts = np.empty((vol.n, n, 3))
     pts[:, :, a] = vol.center[:, a][:, None] + vol.half_a[:, None] * (side * (1.0 - s))[None, :]
     wts = np.full((vol.n, n), 1.0 / n)
@@ -296,8 +315,8 @@ def sample_points(vol: Volumes, n: int = SAMPLES) -> tuple[np.ndarray, np.ndarra
         wts[:, ~low] *= vol.weight(1.0)[:, None]
     for d, col in ((u, 0), (v, 1)):
         width = (vol.minus[:, col] + vol.plus[:, col])[:, None]
-        pts[:, :, d] = (vol.center[:, d][:, None] - vol.minus[:, col][:, None] * s[None, :]
-                        + width * (s * t[:, 1 + col])[None, :])
+        pts[:, :, d] = (vol.center[:, d][:, None] - vol.minus[:, col][:, None] * size[None, :]
+                        + width * (size * t[:, 1 + col])[None, :])
     return pts, wts
 
 
@@ -360,10 +379,38 @@ def _tetrahedron_below(height: np.ndarray) -> np.ndarray:
     return out
 
 
+def _cell_below(vol: Volumes, normal: np.ndarray, offset: np.ndarray) -> np.ndarray:
+    """:func:`halfspace_fraction` of the plain cell: the part of a box below a plane in closed form
+    (Scardovelli and Zaleski, J. Comput. Phys. 164, 228, 2000)."""
+    lo, hi = vol.bounds()
+    step = np.sort(np.abs((hi - lo) * normal), axis=1)        # the rise of the height along each axis
+    rise = step.sum(axis=1)
+    low = np.minimum(lo * normal, hi * normal).sum(axis=1) - np.sum(vol.center * normal, axis=1)
+    level = (offset - low) / np.where(rise > 0, rise, 1.0)    # where the plane is, from 0 to 1
+    m = step / np.where(rise > 0, rise, 1.0)[:, None]
+    d = np.minimum(level, 1.0 - level)                        # the smaller part is below d, by symmetry
+    # an axis along which the plane does not rise drops out; half its rise is that of its middle
+    for k in range(2):
+        none = m[:, k] < 1e-7
+        d = np.where(none, d - 0.5 * m[:, k], d)
+        m[:, k] = np.where(none, 0.0, m[:, k])
+    a, b, c = m.T
+    with np.errstate(divide="ignore", invalid="ignore"):
+        edge = d ** 3 - np.maximum(d - a, 0.0) ** 3 - np.maximum(d - b, 0.0) ** 3
+        solid = (edge - np.maximum(d - c, 0.0) ** 3) / (6.0 * a * b * c)
+        part = np.select([d >= a + b, (d >= a) & (d < b), rise > 0],
+                         [(d - 0.5 * (a + b)) / c, a * a / (6.0 * b * c) + d * (d - a) / (2.0 * b * c),
+                          solid], 0.0)
+    part = np.clip(np.nan_to_num(part), 0.0, 0.5)
+    out = np.where(level > 0.5, 1.0 - part, part)
+    return np.where(level >= 1, 1.0, np.where(level <= 0, 0.0, out))
+
+
 def halfspace_fraction(vol: Volumes, normal, offset) -> np.ndarray:
     """Fraction of each averaging volume in the half space ``normal . (r - center) <= offset``.
 
     Exact: the bipyramid is four tetrahedra around the edge, each cut by :func:`_tetrahedron_below`.
+    For the plain cell see :func:`_cell_below`.
 
     Args:
         normal: ``(3,)`` or ``(n, 3)``; need not be normalized.
@@ -373,6 +420,8 @@ def halfspace_fraction(vol: Volumes, normal, offset) -> np.ndarray:
     u, v = transverse(a)
     nrm = np.broadcast_to(np.asarray(normal, dtype=np.float64), (vol.n, 3))
     off = np.broadcast_to(np.asarray(offset, dtype=np.float64), (vol.n,))
+    if vol.cell:
+        return _cell_below(vol, nrm, off)
     # heights of the six vertices above the plane
     apex = [-vol.height(-1.0) * nrm[:, a] - off, vol.half_a * nrm[:, a] - off]
     base = []

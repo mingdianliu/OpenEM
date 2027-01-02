@@ -337,7 +337,7 @@ def attach(sim, ports, drive=None, source_time=None, delays: dict | None = None,
                            normalize_index=0 if sources else None, **closing)
     out = _record_on_the_port_planes(out, ports)
     recorded = {_core.monitor_name(p.name) for p in ports}
-    step = record_interval(out, recorded, source_time) if drive is not None else 1
+    step = record_interval(out, recorded, source_time) if driven else 1
     if step > 1:
         out = out.updated_copy(monitors=[m.updated_copy(interval=step) if m.name in recorded else m
                                          for m in out.monitors])
@@ -451,8 +451,8 @@ class PortData:
             is missing comes from a fit of the last part of the record (:func:`openem.ports.foretold`). It is
             added to ``s``, ``v`` and ``i``, and this is how far the sum can be off. Elsewhere, with wave
             ports, what rings on at the cut-off of a guide is added (:mod:`openem.cutoff`), ``s`` is at every
-            frequency that of the sum over the run that has come to rest, and the estimate is for that one
-            (:func:`openem.waveports.settled`).
+            frequency that of the sum over the run that has come to rest, or between two sums where they are
+            about as good, and the estimate is for that value (:func:`openem.waveports.settled`).
         sure: ``{driven port: float}`` the frequency in Hz from which on the error stays below
             :data:`TRUNCATION_NOTE`; NaN where that is not known.
         decayed: ``{driven port: bool}`` True when the run stopped early because the field had
@@ -1411,21 +1411,19 @@ def _collect_waves(ports, freqs, sim_data: dict) -> PortData:
         for run, name in enumerate(sim_data):
             j = names.index(name)
             s[:, :, :, j] = leave[:, :, :, run] / enter[:, :, j, run][:, :, None]
-    faded, _ = _waves.settled(s)
-    taken = np.where(faded, 2, 0), np.arange(nf)
-    out.s = s[taken]
+    early, _ = _waves.settled(s)
+    out.s = _waves.mixed(s, early)
     for run, name in enumerate(sim_data):
         j = names.index(name)
         if name not in out.truncation:
             *most, left = _waves.after(sim_data[name], [ports[k] for k in guides], stops)
-            apart = _waves.settled(s[..., j], after=most)[1]
-            apart = np.where(faded, apart, np.maximum(apart, left * ring[name]))
+            apart = _waves.settled(s[..., j], after=most, least=left * ring[name], early=early)[1]
             out.truncation[name], out.where[name] = float(np.max(apart)), _off_between(freqs, apart)
         if j in guides:
-            out.incident[name] = np.abs(enter[(*taken, j, run)]) ** 2
+            out.incident[name] = np.abs(_waves.mixed(enter[:, :, j, run], early)) ** 2
             continue
         whole, cur = (np.full((n, nf), np.nan, dtype=np.complex128) for _ in range(2))
-        whole[lumped] = np.swapaxes(volts[name], 1, 2)[taken].T
+        whole[lumped] = _waves.mixed(np.swapaxes(volts[name], 1, 2), early).T
         cur[lumped] = ((np.arange(r.size) == lumped.index(j))[:, None] - whole[lumped]) / r[:, None]
         out.v[name], out.i[name] = whole, cur
     return out
@@ -1552,7 +1550,7 @@ def collect_together(ports, freqs, data) -> ActiveData:
     out = ActiveData(ports=ports, freqs=freqs, driven=driven, reflection=reflection, source=source, v=v,
                      i=cur, sim_data=data)
     tails, errors, sure, where = [], [], [], []
-    taken = np.zeros(freqs.size, dtype=int), np.arange(freqs.size)          # which sum at each frequency
+    early = np.zeros(freqs.size)                                          # the share of the early sum
     settle = bool(guides) and not _weak(sim.sources[0].source_time, freqs)
     if lumped:
         r = np.array([float(ports[k].impedance) for k in lumped])
@@ -1567,6 +1565,8 @@ def collect_together(ports, freqs, data) -> ActiveData:
         reference = pulses[0]
     if guides:
         waves = np.stack([_waves.waves(data, p) for p in guides], axis=1)[None]           # (1, 2, guides, nf)
+        tail, error = _waves.ringing(data, guides, _width(sim))
+        tails.append(tail)
     if settle:
         # the waves at every port by each of the three sums, and the largest of those that enter
         stops = _waves.cutoffs(data, guides)
@@ -1577,11 +1577,10 @@ def collect_together(ports, freqs, data) -> ActiveData:
             there.append(bars / reference / np.sqrt(2.0 * r)[:, None])
             size += [np.abs(hat / reference) / np.sqrt(8.0 * r[j]) for hat, j in fed]
         *most, left = _waves.after(data, guides, stops)
-        faded, apart = _waves.settled(np.swapaxes(np.concatenate(there, axis=1), 1, 2), np.max(size, axis=0),
-                                      most)
-        taken = np.where(faded, 2, 0), taken[1]
+        early, apart = _waves.settled(np.swapaxes(np.concatenate(there, axis=1), 1, 2), np.max(size, axis=0),
+                                      most, left * max([*errors, error]))
     if lumped:
-        v_bar = np.swapaxes(bars, 1, 2)[taken].T if settle else v_bar
+        v_bar = _waves.mixed(np.swapaxes(bars, 1, 2), early).T if settle else v_bar
         source[lumped] = 0.0
         amps = -v_bar / r[:, None]
         for name, vs_hat in zip(driven, pulses):
@@ -1598,9 +1597,8 @@ def collect_together(ports, freqs, data) -> ActiveData:
     if guides:
         # the data are those for the first source being 1 but for the phase of its carrier, see _delayed
         phase = np.exp(1j * float(getattr(sim.sources[0].source_time, "phase", 0.0)))
-        both = np.moveaxis(np.moveaxis(waves, 3, 1)[taken], 0, 2)                           # (2, guides, nf)
-        tail, error = _waves.ringing(data, guides, _width(sim))
-        tails.append(tail)
+        waves = np.moveaxis(waves, 3, 1)                                                # (., nf, 2, guides)
+        both = np.moveaxis(_waves.mixed(waves, early) if settle else waves[0], 0, 2)        # (2, guides, nf)
         if not settle:
             lack = _waves.rest(data, guides, freqs, _over(sim), _balanced(sim, freqs))
             both = both + lack[0]
@@ -1610,8 +1608,6 @@ def collect_together(ports, freqs, data) -> ActiveData:
                 for found, one in zip((errors, sure, where), _judged(sim, freqs, others)):
                     found.append(one)
         else:
-            errors.append(error)
-            apart = np.where(faded, apart, np.maximum(apart, left * max(errors)))
             errors, where = [float(np.max(apart))], [_off_between(freqs, apart)]
         for k, p in enumerate(guides):
             out.waves[p.name] = both[:, k] * phase

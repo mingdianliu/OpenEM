@@ -215,7 +215,8 @@ class Simulation(Component):
         ordered += [s for element in self.lumped_elements for s in element.to_structures(self.grid)]
         if not any(isinstance(s.medium, Medium2D) for s in ordered):
             return tuple(ordered)
-        return tuple(on_the_grid(ordered, self.medium, self.grid.boundaries.to_list, self._repeats))
+        walls = [isinstance(sides[0], PMCBoundary) for sides in self.boundary_spec.to_list]
+        return tuple(on_the_grid(ordered, self.medium, self.grid.boundaries.to_list, self._repeats, walls))
 
     @property
     def _repeats(self) -> list[bool]:

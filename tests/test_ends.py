@@ -66,13 +66,15 @@ def lines_with(sim, values) -> dict:
 @pytest.mark.parametrize("at", (-10, -9, -8, -7, 0, 7, 8, 9))
 @pytest.mark.parametrize("x", ("pml", "periodic", "magnetic"))
 def test_an_element_stays_where_it_is_drawn(x, at):
-    """On its line only, with all its cells, however close the layer or the wall is."""
+    """On its line only, with all its cells and its whole conductance, however close the layer or the wall is.
+    Only half a cell belongs to a line on a magnetic wall, so the conductivity there is twice as high."""
     kind = dict(center=(at * U, 0, 0), size=(0, 2 * U, 2 * U), voltage_axis=2, name="load")
     sim = simulation(x=x, elements=[em.LumpedResistor(resistance=50.0, **kind)])
     sigma = np.asarray(scene(sim).sigma_ez)
     assert lines_with(sim, sigma) == {at: 6}
     middle = simulation(x=x, elements=[em.LumpedResistor(resistance=50.0, **{**kind, "center": (0, 0, 0)})])
-    assert sigma.max() == pytest.approx(np.asarray(scene(middle).sigma_ez).max(), rel=1e-12)
+    cells = 2 if x == "magnetic" and at == -10 else 1
+    assert sigma.max() == pytest.approx(cells * np.asarray(scene(middle).sigma_ez).max(), rel=1e-12)
     store = em.LinearLumpedElement(network=em.RLCNetwork(capacitance=1e-12), **kind)
     sim = simulation(x=x, elements=[store])
     assert lines_with(sim, np.asarray(scene(sim).eps_ez) - 1) == {at: 6}
@@ -113,6 +115,34 @@ def test_which_bodies_are_named():
         build.from_simulation(simulation(named[0]))
     many = ends.say(simulation(*(body(f"plate {n}", (9, n, 0), (9.5, n + 0.5, 1)) for n in range(8))))
     assert many.count(" is left out") == ends.NAMED and many.endswith("; and 3 more")
+
+
+def test_elements_that_the_client_of_tidy3d_moves(monkeypatch):
+    """They are named where the client averages, and on the edge of the domain in any case."""
+    td = pytest.importorskip("tidy3d")
+
+    def found(averaging, *at, **more):
+        monkeypatch.setattr(ends.subpixel, "averaging", lambda: averaging)
+        loads = [td.LumpedResistor(center=(x * U, 0, 0), size=(0, 2 * U, 2 * U), voltage_axis=2,
+                                   resistance=50.0, name=f"load {x}") for x in at]
+        sim = td.Simulation(
+            size=(20 * U,) * 3, grid_spec=td.GridSpec.uniform(dl=U), run_time=1e-9, lumped_elements=loads,
+            boundary_spec=td.BoundarySpec.all_sides(td.PML(num_layers=5)), **more)
+        return ends.say(sim), [(at[t.index], t.side, round(t.cells, 6), t.gone) for t in ends.elements(sim)]
+
+    every = (-10, -9, -8, -7, 0, 7, 8, 9, 10)
+    said, names = found("extras", *every)
+    assert names == [(-10, 0, 0, True), (-9, 0, 1, True), (-8, 0, 2, False), (8, 1, 2, False),
+                     (9, 1, 1, True), (10, 1, 0, True)]
+    assert ("load -9: it lies 1 cell from the absorbing layer on the low x side. "
+            "Tidy3D's client leaves it out") in said
+    assert found("extras", 8)[0].endswith("move the edge of the domain out by 1e+03 um or more")
+    assert found("extras", -7, 7) == ("", [])
+    edge = [(-10, 0, 0, True), (10, 1, 0, True)]
+    assert found("native", *every)[1] == edge and found("extras", *every, subpixel=False)[1] == edge
+    given = em.LumpedResistor(center=(9 * U, 0, 0), size=(0, 2 * U, 2 * U), voltage_axis=2, resistance=50.0,
+                              name="own")
+    assert ends.say(simulation(elements=[given])) == ""
 
 
 def board(load: dict, room: float) -> dict:

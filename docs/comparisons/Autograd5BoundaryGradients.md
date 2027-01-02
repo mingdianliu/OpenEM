@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | Category | Inverse Design |
-| Verdict | **agree** |
+| Verdict | **trajectory divergence** |
 | Reference output | official archived output |
 | Cells | 27 on the reference side, 27 on ours, 0 that did not line up |
 | Numbers compared | 252 of 253 paired; the other 1 are near-zero, see below |

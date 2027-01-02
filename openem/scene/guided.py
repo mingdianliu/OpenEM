@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 from typing import NamedTuple
 
 import numpy as np
-from scipy import ndimage
+from scipy import linalg, ndimage
 
 from openem import waveguide
 from openem.cpml import C_0
@@ -45,6 +45,14 @@ DEPS_STEP = 1e-4
 #: Two modes whose indices differ by less than this part of them can be a pair (:func:`_turned`): the grid
 #: splits the index of such a pair by far less.
 PAIR_RTOL = 1e-2
+#: The modes of a port are solved at more frequencies until the index between them is interpolated to this
+#: part of itself. Half of it is what the port then sends back by mistake.
+INDEX_RTOL = 1e-4
+#: At so many frequencies in between it is looked at, those with the smallest index: near the cut-off of a
+#: guide the index goes with the square root of the distance from it, which a polynomial does not follow.
+LOOKED_AT = 3
+#: Currents that reach the rim of a section are rounding below this part of the largest one.
+ROUNDING = 1e-12
 
 
 class Section(NamedTuple):
@@ -122,6 +130,7 @@ class Cut:
     magnets: object = None       # the simulation with its conductors, when magnetic media reach the plane
     walls: tuple | None = ()     # what :func:`_lossy_walls` gives
     dt: float | None = None      # the time step, for the modes of the solver in time (:func:`solve`)
+    metal: np.ndarray | None = None   # whether Ew is in a conductor, over the plane of the whole grid
 
     def eps(self, freq: float) -> tuple:
         """The permittivities at the positions of Eu, Ev and Ew."""
@@ -172,13 +181,13 @@ def cut(sim, grid, box) -> Cut:
         raise NotImplementedError("the background of the simulation is a conductor. Make the conductor a "
                                   "structure, a box around the waveguide, and list the openings in it "
                                   "after it")
-    pec, parts, walls = None, None, ()
+    pec, parts, walls, metal = None, None, (), None
     magnets = sim if permeability.reaches(sim, s.normal, s.at) else None
     if media.has_pec(sim):
         copy, free = media.pec_point_sample_sim(sim), media.pec_free_sim(sim)
-        pec, parts, walls = _conductors(sim, copy, free, grid, s)
+        pec, parts, walls, metal = _conductors(sim, copy, free, grid, s)
         sim = free
-    out = Cut(sim, grid, s, lines, pec, None, parts, magnets, walls)
+    out = Cut(sim, grid, s, lines, pec, None, parts, magnets, walls, metal=metal)
     if media.is_freq_independent(sim):
         out.fixed = out.eps(media.reference_freq(sim) or 1e14)
     return out
@@ -186,7 +195,8 @@ def cut(sim, grid, box) -> Cut:
 
 def _conductors(sim, copy, free, grid, s: Section) -> tuple:
     """Which E of the plane are in a conductor, and with the conformal treatment the parts of the
-    edges and faces outside: as the scene has them, whose guide this is; and the walls with a loss.
+    edges and faces outside: as the scene has them, whose guide this is; the walls with a loss; and
+    which Ew are in a conductor, beyond the cells of the section too.
     ``copy`` is the simulation for the staircase, ``free`` the one without conductors, for the
     permittivities."""
     near = [(0, n) for n in grid.shape]
@@ -195,7 +205,7 @@ def _conductors(sim, copy, free, grid, s: Section) -> tuple:
     if surfaces is None:
         masks = media.conducting_edges(copy)
         return (tuple(s.turn(masks[a][s.index]) for a in (*s.axes, s.normal)), None,
-                _lossy_walls(sim, grid, s, masks))
+                _lossy_walls(sim, grid, s, masks), s.turn(np.take(masks[s.normal], s.at, s.normal)))
     masks = [surfaces.take(a, media.conducting(copy, COORD_KEYS[a])) for a in range(3)]
     freq = media.reference_freq(free) or 1e14
     table = surfaces.table(sim, {key: np.real(media.epsilon_complex(free, COORD_KEYS[a], freq))
@@ -204,7 +214,7 @@ def _conductors(sim, copy, free, grid, s: Section) -> tuple:
     return (tuple(s.turn(masks[a][s.index]) for a in (*s.axes, s.normal)),
             tuple(tuple(s.turn(part[a][here]) for a in (*s.axes, s.normal))
                   for part in conformal.on_plane(table, grid.shape, s.normal, s.at)),
-            _lossy_walls(sim, grid, s, masks, surfaces))
+            _lossy_walls(sim, grid, s, masks, surfaces), s.turn(np.take(masks[s.normal], s.at, s.normal)))
 
 
 def _lossy_walls(sim, grid, s: Section, masks: list, surfaces=None) -> tuple | None:
@@ -261,6 +271,80 @@ def source_profile(this: Cut, spec, index: int, freq: float, direction: str = "+
         out[name] = np.zeros(tuple(this.grid.axes[a].n for a in s.axes), dtype=np.complex128)
         out[name][tuple(slice(*c) for c in s.whole)] = field[..., index]
     return out, complex(modes.n_eff[index])
+
+
+def with_closed_rim(this: Cut, profile: dict) -> dict:
+    """The ``profile`` of :func:`source_profile` with currents along the rim of the section that carry on
+    what the source sends into it.
+
+    A source that sends a mode one way is a sheet of currents, those of H across the plane. The walls that
+    a mode has at the rim of its section take up what reaches them there. Where a line is open the structure
+    has no such walls: the currents would end in charges, and their field, which does not travel, stands
+    around the source and grows as 1/f. Here they run on along the rim to the conductors that cross it. Of
+    all the currents that leave no charge on the rim they are those with the smallest sum of ``length * I^2``,
+    as in a wire of the same resistance all along. Where no conductor crosses the rim and the currents of the
+    section do not add up to zero, every crossing keeps the same share of the rest. In a closed guide nothing
+    changes. Along an axis with a single cell nothing varies, and the mode has no walls at its ends: they are
+    no rim. Along several cells it has walls at both ends, also where the section goes over the whole period
+    of a periodic axis and the structure has none: there the two ends are one line of the rim. In a Bloch cell
+    that line has a phase, which this leaves out: such a section stays as it is."""
+    s, axes = this.section, [this.grid.axes[a] for a in this.section.axes]
+    n = [x.n for x in axes]
+    if any(x.boundary_hi == "BlochBoundary" and hi == x.n for x, (_, hi) in zip(axes, s.whole)):
+        return profile
+    width = [x.dl_inside for x in axes]
+    flow = -profile["Hz"] * width[1], profile["Hy"] * width[0][:, None]          # the currents along u and v
+    surplus = np.zeros([m + 1 for m in n], dtype=np.complex128)                  # what flows into a crossing
+    surplus[1:, :-1] += flow[0]
+    surplus[:-1, 1:] += flow[1]
+    surplus[:-1, :-1] -= flow[0] + flow[1]
+    # the crossings that take any current: conductors, and the ends of the domain
+    metal = np.zeros(surplus.shape, dtype=bool)
+    if this.metal is not None:
+        metal[:-1, :-1] = this.metal
+    for d, x in enumerate(axes):
+        ends, sums = np.moveaxis(metal, d, 0), np.moveaxis(surplus, d, 0)
+        if x.is_periodic:
+            sums[0] += sums[-1]
+            continue
+        ends[0] |= x.boundary_lo != "PMCBoundary"
+        ends[-1] = True
+        if s.mirror[d]:                                                # the lower side may not be drawn
+            middle, top = s.cells[d]
+            ends[2 * middle - top:middle] = ends[top:middle:-1]
+
+    def at(*crossing):
+        return tuple(c % m if x.is_periodic else c for c, m, x in zip(crossing, n, axes))
+
+    lines = {}                                                # (along, u, v) of an edge: its two crossings
+    for d, (lo, hi) in enumerate(s.whole):
+        if axes[1 - d].is_flat or axes[1 - d].n == 1:                  # nothing changes that way: no rim
+            continue
+        for end, magnetic in zip(s.whole[1 - d], (s.below[1 - d], s.above[1 - d])):
+            # a magnetic wall at the far end runs through the last cell, and no current crosses it
+            for i in range(lo, hi - s.above[d]) if not magnetic else ():
+                edge = [at(*(c if d == 0 else c[::-1])) for c in ((i, end), (i + 1, end))]
+                if not all(metal[c] for c in edge):
+                    lines[(d, *edge[0])] = edge
+    nodes = {c: k for k, c in enumerate(sorted({c for edge in lines.values() for c in edge if not metal[c]}))}
+    into = np.array([surplus[c] for c in nodes])
+    if not nodes or np.abs(into).max() < ROUNDING * np.abs(flow).max():
+        return profile
+    leaves = np.zeros((len(nodes), len(lines)))
+    size = np.sqrt([axes[d].dl[(i, j)[d]] for d, i, j in lines])
+    for k, edge in enumerate(lines.values()):
+        for c, sign in zip(edge, (1.0, -1.0)):
+            if c in nodes:
+                leaves[nodes[c], k] += sign / size[k]
+    parts = linalg.lstsq(leaves, np.stack([into.real, into.imag], axis=1), lapack_driver="gelsy")[0]
+    current = (parts[:, 0] + 1j * parts[:, 1]) / size
+    out = {name: field.copy() for name, field in profile.items()}
+    for (d, i, j), value in zip(lines, current):
+        if d == 0:
+            out["Hz"][i, j] -= value / width[1][j]
+        else:
+            out["Hy"][i, j] += value / width[0][i]
+    return out
 
 
 def _natural(normal: int) -> tuple[int, int]:
@@ -517,10 +601,34 @@ def backward(this: Cut, spec, freqs, modes: list) -> list:
 def over_frequencies(this: Cut, spec, freqs, direction: str = "+") -> list:
     """The modes at every frequency, in the order that follows each mode through the band when
     ``spec.sort_spec.track_freq`` asks for it; solved at fewer frequencies and interpolated where
-    ``spec.interp_spec`` does."""
+    ``spec.interp_spec`` does, for a port at no fewer than it takes (:data:`INDEX_RTOL`)."""
     freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
-    at = solved_at(spec, freqs)
-    out = [solve(this, spec, float(f), direction) for f in at]
+    at, known = solved_at(spec, freqs), {}
+
+    def solved(at) -> list:
+        known.update({f: solve(this, spec, f, direction) for f in at.tolist() if f not in known})
+        return [known[f] for f in at.tolist()]
+
+    out = _in_order(this, solved(at), at, spec)
+    if at is freqs:
+        return out
+    while this.dt is not None and name_of(spec.interp_spec.sampling_spec) == "ChebSampling":
+        between, index = _between(at, out)
+        look = np.argsort(np.abs(index).min(axis=1))[:LOOKED_AT]
+        off = [np.abs(there.n_eff[:, None] - index[i]).min(axis=0) / np.abs(index[i])
+               for i, there in zip(look, solved(between[look]))]
+        if np.max(off) <= INDEX_RTOL:
+            break
+        at = np.sort(np.concatenate([at, between]))
+        if at.size >= freqs.size:
+            return _in_order(this, solved(freqs), freqs, spec)
+        out = _in_order(this, solved(at), at, spec)
+    return _interpolated(this, out, at, freqs, spec.interp_spec.method)
+
+
+def _in_order(this: Cut, out: list, at: np.ndarray, spec) -> list:
+    """The modes ``out`` at the frequencies ``at``, each followed from one to the next, and those that are
+    kept."""
     start = {"lowest": 0, "central": at.size // 2, "highest": at.size - 1}.get(_tracked_from(spec))
     if start is not None and at.size > 1 and out[0].num_modes > 1:
         rank = np.argsort(at)
@@ -528,8 +636,18 @@ def over_frequencies(this: Cut, spec, freqs, direction: str = "+") -> list:
             before = out[rank[start]]
             for i in path:
                 out[rank[i]] = before = _aligned(before, out[rank[i]])
-    out = _those_kept(this, out, spec)
-    return out if at is freqs else _interpolated(this, out, at, freqs, spec.interp_spec.method)
+    return _those_kept(this, out, spec)
+
+
+def _between(at: np.ndarray, modes: list) -> tuple[np.ndarray, np.ndarray]:
+    """The Chebyshev points between the ``n`` of ``at``, those of ``2 n - 1`` that are not among them, and the
+    indices of the modes there, interpolated: ``(n - 1,)`` and ``(n - 1, num_modes)``."""
+    from scipy.interpolate import BarycentricInterpolator
+
+    n = 2 * at.size - 2
+    along, between = (np.cos(np.pi * np.arange(k, -1, -2) / n) for k in (n, n - 1))
+    index = BarycentricInterpolator(along, np.stack([m.n_eff for m in modes]))(between)
+    return 0.5 * (at[0] + at[-1]) + 0.5 * (at[-1] - at[0]) * between, index
 
 
 def _tracked_from(spec) -> str | None:

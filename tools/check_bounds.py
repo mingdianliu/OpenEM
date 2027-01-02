@@ -71,6 +71,7 @@ template <class T> struct Ptr {
     }
     __device__ T& operator*() const { return (*this)[0]; }
     __device__ Ptr operator+(long long i) const { return Ptr(p, n, at + i, slot); }
+    __device__ Ptr& operator+=(long long i) { at += i; return *this; }
 };
 template <class T> struct PtrTable {
     T* const* p; const long long* sizes; long long n; int slot;

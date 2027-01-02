@@ -43,6 +43,9 @@ IN_TIME = ("TransientElectromagneticWaves",)
 SWEEPS = ("Frequency", "Wavelength", "Frequencymodal", "FrequencyAdaptive")
 #: The step of a study that solves something: a sweep, the resonances, or the modes of a cross-section.
 SOLVES = (*SWEEPS, "Eigenfrequency", "ModeAnalysis")
+#: What a step of a study can leave out, by the setting that lists it.
+SWITCHED_OFF = {"physics": "disabledphysics", "variable": "disabledvariables",
+                "coordSystem": "disabledcoordinatesystems"}
 #: The frequency with which COMSOL begins a mode analysis of radio frequencies, in Hz: a file says nothing of
 #: it where nobody changed it.
 MODE_FREQUENCY = 1e9
@@ -79,6 +82,8 @@ CELLS_ACROSS = 4
 #: Cells across a round conductor, and the most of them in one usual cell: what a wire far thinner than the
 #: cells does to the field around it depends on its thickness by a logarithm alone.
 CELLS_ACROSS_ROUND = 8
+#: A sheet is small below this part of the wavelength in free space.
+SMALL_SHEET = 0.125
 #: So many times the mesh is made with what the builder asked for the time before.
 MESH_ROUNDS = 5
 #: A run may take at least so many periods of the step between the frequencies of the study.
@@ -89,6 +94,8 @@ RINGS = 2.0
 FINER = (2.0, 1.5)
 #: The gap behind a coaxial port, as a part of the space between its conductors, and the wall behind it.
 PORT_GAP = 0.35
+#: The types of a lumped port whose faces go around a rod.
+ROUND_PORTS = ("UserDefined", "Via")
 SIDES = ("x-", "x+", "y-", "y+", "z-", "z+")
 
 
@@ -110,6 +117,7 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None, s
         raise ComsolError(f"the file solves {solved} times, and study {study} was asked for")
     report = Report()
     components = list(model.all("component").values())
+    _leave_out(model, components, report)
     spaces = [(c, g) for c in components for g in c.all("geom").values()]
     solid = next((rows for d in (3, 2) if (rows := [(c, g) for c, g in spaces if g.dimension == d])), [])
     if len(solid) > 1:                                       # those that the study solves for
@@ -138,19 +146,45 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None, s
 
 
 def _studied(model: Node) -> Node | None:
-    """The last study that has frequencies, or looks for them."""
-    return next((st for st in reversed(model.all("study").values()) if any(
-        f.type in SOLVES for f in st.features())), None)
+    """The study that is solved, or the last one before it where it has no frequencies and looks for none."""
+    able = [st for st in model.all("study").values() if any(f.type in SOLVES for f in st.features())]
+    return next((st for st in able if st.tag == model.solved), able[-1] if able else None)
 
 
 def _switched_off(model: Node) -> set:
     """The tags of the physics that every step of this study leaves out."""
+    study = _studied(model)
+    each = [_not_solved(f) for f in study.features(*SOLVES)] if study else []
+    return set.intersection(*each) if each else set()
+
+
+def _not_solved(step: Node) -> set:
+    """The tags of the physics that a step of a study leaves out."""
+    on = {str(args[0]).rsplit("/", 1)[-1]: args[1] for name, args in step.extra
+          if name in ("setSolveFor", "activate") and len(args) == 2}
+    return {tag for tag, solved in on.items() if solved is False}
+
+
+def _leave_out(model: Node, components: list, report: Report) -> None:
+    """Switch off what every step of this study leaves out: physics, single features of them, variables and
+    coordinate systems."""
     study, each = _studied(model), []
     for f in study.features(*SOLVES) if study else ():
-        on = {str(args[0]).rsplit("/", 1)[-1]: args[1] for name, args in f.extra
-              if name in ("setSolveFor", "activate") and len(args) == 2}
-        each.append({tag for tag, solved in on.items() if solved is False})
-    return set.intersection(*each) if each else set()
+        on = str(f.get("useadvanceddisable", "off")).lower() in ("on", "true")
+        each.append({(kind, str(path)) for kind, key in SWITCHED_OFF.items() for path in _list(f.get(key, []))
+                     } if on else set())
+    for kind, path in sorted(set.intersection(*each)) if each else ():
+        first, *below = path.split("/")
+        for component in components:
+            node = component.all(kind).get(first)
+            for tag in below:
+                node = node.all("feature").get(tag) if node is not None else None
+            if node is not None and node.active:
+                node.active = False
+                if below:
+                    report.left_out(" ".join([first, *below[:-1], node.name]), "the study switches it off")
+                elif kind != "physics":                      # of physics it is told further on
+                    report.left_out(f"{kind} {node.name}", "the study switches it off")
 
 
 def _scatters(physics: Node, first: Node) -> bool:
@@ -391,7 +425,7 @@ class _Model:
             along = self.names(self._property("outofplanewavenumber", "kz", 0)).number
             if along != 0:
                 raise NotImplementedError("the field of this plane model turns along z, which it cannot here")
-            lit = (any(f.get("PortType") == "Periodic" for f in fed)
+            lit = (any(f.get("PortType") == "Periodic" or _field_of_its_own(f) for f in fed)
                    or self.physics.features("PeriodicStructure")
                    or any(str(f.get("IncidentField", "NoIncidentField")) in ("EField", "GaussianBeam")
                           for f in self.physics.features("Scattering", "MatchedBoundaryCondition")))
@@ -452,7 +486,7 @@ class _Model:
     # -- studies ------------------------------------------------------------------------------
 
     def _band(self) -> dict:
-        """The frequencies of the last study that has any, in GHz, or those that were given. Sets ``rings``:
+        """The frequencies of the study that is solved, in GHz, or those that were given. Sets ``rings``:
         whether that study looks for resonances, and ``cross``: its step that looks for the modes of a
         cross-section, or None."""
         found, study = None, _studied(self.model)
@@ -473,6 +507,8 @@ class _Model:
                 "points": int(points) if high > low else 1,
             }
         for st in self.model.all("study").values():
+            if study is not None and st is not study and st.tag != self.model.solved:
+                continue
             for f in st.features():
                 what = f"study {st.tag}, {f.name}"
                 if f.type in SWEEPS and f.get("plist") is not None:
@@ -495,6 +531,8 @@ class _Model:
                     self.report.converted(what, "OpenEM works out the modes of a wave port itself")
                 elif f.type == "FreqToTimeFFT":
                     self.report.left_out(what, "it turns the result over the frequencies into one over time")
+                elif f.type not in SWEEPS and self.physics.tag in _not_solved(f):
+                    self.report.left_out(what, "it does not solve for the electromagnetic wave")
                 elif f.type not in SWEEPS:
                     self.report.refused(what, f"a study of the type {f.type}")
         if found is None:
@@ -737,17 +775,19 @@ class _Model:
 
     def _equations(self, every: set) -> dict:
         """For each domain the wave equation that holds there, which says how the permittivity is given: the
-        last one that is on it, or the first of the physics, which is on all."""
+        last one that is on it, or the first of the physics, which is on all. A copy of that one has no type
+        in the file either, and is on all as well where nothing else is chosen for it."""
         first, out = None, {}
         for p in (self.physics, *self.physics.features("PeriodicStructure")):
             for f in p.all("feature").values():
-                if f.type in EQUATIONS and f.active:
+                copied = f.type == "" and f.tag.startswith("wee")
+                if copied and first is None:
+                    first = f
+                elif (f.type in EQUATIONS or copied) and f.active:
                     what = f"{self.physics.tag} {f.name}"
-                    found = self._pick(what, f.selections.get(""), 3)
+                    found = self._pick(what, f.selections.get(""), 3, every if copied else None)
                     out.update(dict.fromkeys(found, f))
                     self.report.converted(what, self._told(3, found))
-                elif f.type == "" and f.tag.startswith("wee"):
-                    first = first or f
         return {i: out.get(i, first) for i in every}
 
     def _properties(self, source: Node, freq: float, equation: Node | None = None) -> dict:
@@ -960,7 +1000,7 @@ class _Model:
 
     def _foil(self, f, what, thick, faces):
         """Faces of a real metal, as the surface of a body or as a foil of this thickness. A layer that is far
-        thinner than the wave in it is a film."""
+        thinner than the wave in it is a film, and any other layer a body of its thickness."""
         if not faces:
             self.report.left_out(what, "it is on no face")
             return
@@ -969,11 +1009,15 @@ class _Model:
             if thick and (film := self._film(f, source, thick)) is not None:
                 self._cover(f, what, faces, source, film)
                 return
-            if source is None:
+            if source is None and not thick:
                 raise ExpressionError("its faces have no material")
-            p = self._properties(source, self.middle)
+            p = self._properties(source or Node("material", f.tag), self.middle,
+                                 self._layer(f) if thick else None)
             if p.get("conductivity", 0.0) < METAL:
-                raise ExpressionError("its faces are not made of a metal")
+                if not thick:
+                    raise ExpressionError("its faces are not made of a metal")
+                self._coat(f, what, faces, source, p, thick)
+                return
         except ExpressionError as e:
             self.report.refused(what, str(e))
             return
@@ -1030,7 +1074,7 @@ class _Model:
             return {}
         w = 2 * math.pi * self.middle
         if z[0].real < -1e-9 * abs(z[0]) or z[0].imag < -0.01 * abs(z[0]):
-            raise ExpressionError("a thin layer of a dielectric, which has no film in a description")
+            return None                          # a dielectric, which has no film in a description
         out = {"sheet_resistance": _round(max(z[0].real, 0.0))}
         if z[0].imag > 1e-3 * abs(z[0]):
             out["sheet_inductance"] = _round(z[0].imag / w)
@@ -1041,6 +1085,56 @@ class _Model:
                                 "inductance, those at the middle of the band: up to "
                                 f"{100 * off:.0f} % off at the ends")
         return out
+
+    def _layer(self, f: Node) -> Node:
+        """The feature of a layer with its medium under the names that a wave equation has for it."""
+        own = {k.replace("sigmabnd", "sigma").replace("murbnd", "mur"): v for k, v in f.settings.items()}
+        return Node(f.kind, f.tag, f.type, label=f.label, settings=own)
+
+    def _coat(self, f, what, faces, source, medium: dict, thick: float) -> None:
+        """Put a layer on faces that becomes a body of its thickness, one half of it on each side."""
+        sides = self.shape.sides()
+        if any(len(sides[k]) != 2 for k in faces):
+            raise ExpressionError("a layer on a side of the model")
+        name = ((source.label or source.tag) if source is not None else f.label or f.tag).strip().lower()
+        if self.materials.get(name, medium) != medium:
+            name = f"{name} ({f.tag})"
+        self.materials[name] = medium
+        self.on.update(dict.fromkeys(faces, ("coat", (name, thick))))
+        self.report.changed(what, f"{name}: a body {thick:.4g} {self.unit} thick, where the model has a face "
+                            f"with the properties of such a layer; {self._told(2, faces)}")
+
+    def _coats(self) -> list:
+        """The bodies of the layers on faces."""
+        out, groups = [], {}
+        for k, (kind, layer) in self.on.items():
+            if kind == "coat" and k in self.cells.near:
+                axis = bodies.flat_axis(*bodies.extent(self.shape, 2, [k]), self.near)
+                groups.setdefault((layer, axis), set()).add(k)
+        for ((name, thick), axis), faces in groups.items():
+            if axis is not None:
+                found = bodies.sheets(self.shape, faces, axis, self.near, thick)
+            elif self.flat and not self.turned:
+                found = [self._ribbon(k, thick) for k in sorted(faces)]
+            else:
+                self.report.refused(f"the layer {name}", "it is curved or slanted, in a model with three "
+                                    f"dimensions; {self._told(2, faces)}")
+                continue
+            out += [{"name": "layer", **o, "material": name} for o in found]
+        return out
+
+    def _ribbon(self, k: int, thick: float) -> dict:
+        """A curved or slanted line of a plane model with a thickness. Where it ends at the side of the box it
+        goes on beyond it, as far as the box is wide."""
+        sides = [np.array(self.shape.edges[n]["points"]) for n in self.shape.faces[k]["edges"]]
+        line = next(p for p in sides if np.ptp(p[:, 2]) <= self.near)[:, :2]
+        for end, beside in ((0, 1), (-1, -2)):
+            p = line[end].copy()
+            if np.any((np.abs(p - self.low[:2]) <= self.near) | (np.abs(p - self.high[:2]) <= self.near)):
+                way = p - line[beside]
+                line[end] = p + way / np.linalg.norm(way) * float((self.high - self.low)[:2].max())
+        return {"shape": "polygon", "axis": "z", "vertices": bodies.ribbon(line, thick).tolist(),
+                "range": [float(self.low[2]), float(self.high[2])]}
 
     def _cover(self, f, what, faces, source, film) -> None:
         """Put a film on faces."""
@@ -1098,6 +1192,13 @@ class _Model:
             for g in f.features():
                 self.report.converted(f"{what} {g.name}", "the diffraction orders hold every order with both "
                                       "polarizations")
+            return
+        if _field_of_its_own(f):
+            first = not any(g.type == "Port" for g, _ in self.fed) and not self.entering
+            if str(f.get("PortExcitation", "on" if first else "off")).lower() not in ("on", "true"):
+                self.report.refused(what, "a port with a field of its own that only listens")
+            elif faces := self._put(f, what, "open", None):
+                self.entering.append((f, what, faces, "E0"))
             return
         if self._put(f, what, "wave", None):
             self.fed.append((f, what))
@@ -1314,7 +1415,7 @@ class _Model:
                     raise _Refused("beside another source")
                 if self.turned:
                     raise _Refused("in a model that is turned around its axis")
-                if kind not in ("EField", "GaussianBeam"):
+                if kind not in ("E0", "EField", "GaussianBeam"):
                     raise _Refused("given in another way than by its electric field")
                 names = self._on_a_side(faces)
                 way = self._way_in(f, names)
@@ -1449,13 +1550,58 @@ class _Model:
         across = [d for d in range(3) if d != axis]
         if any(low[d] > self.low[d] + self.near or high[d] < self.high[d] - self.near for d in across):
             raise _Refused("through a part of a side only")
-        field = self._across_the_way(names, f.get("E0i"), axis, [])
+        if f.type == "Port" and (beta := f.get("beta")) is not None:
+            if abs(names(beta).to("1/m") / names(f"{self.physics.tag}.k").to("1/m") - 1) > 1e-3:
+                raise _Refused("its propagation constant is not that of a wave straight through the side")
+        given = f.get("E0i" if f.type != "Port" else "E0")
+        beam = self._profile(given, names, axis, low, high)
+        if beam is not None:
+            ahead = abs((high if way[axis] < 0 else low)[axis] - start)
+            beam["center"][axis] = start
+            return {"type": "gaussian_beam", "axis": "xyz"[axis], "direction": "+" if way[axis] > 0 else "-",
+                    "center": _clean(beam["center"]), "waist": beam["waist"], "focus": _round(ahead),
+                    "polarization": self._across_the_way(names, given, axis, []),
+                    **({"uniform": "z"} if self.flat else {})}
+        field = self._across_the_way(names, given, axis, [])
         if any(self.sides[2 * d + e] == "pml" for d in across for e in (0, 1)):
             self.report.changed(f"{self.physics.tag} {f.name}", "the wave starts from the whole side, as in "
                                 "the model. Where the sides beside it are open it loses its edges, and "
                                 "further on it is not quite even")
         return {"type": "plane_wave", "axis": "xyz"[axis], "direction": "+" if way[axis] > 0 else "-",
                 "position": _round(start), "polarization": field}
+
+    def _profile(self, given, names: Names, axis: int, low, high) -> dict | None:
+        """The middle and the waist of a field that changes along a side as a Gaussian beam does at its waist;
+        None for one that is the same all over. ``names`` are left at the place where it is strongest."""
+        across = [d for d in range(3) if d != axis and not (self.flat and d == 2)]
+        lines = [np.linspace(low[d], high[d], 201 if len(across) == 1 else 31) for d in across]
+        places = np.tile((low + high) / 2, (math.prod(map(len, lines)), 1))
+        places[:, across] = np.stack(np.meshgrid(*lines, indexing="ij"), axis=-1).reshape(-1, len(across))
+        metre = self.names.within("1")(f"1[{self.unit}]").to("m")
+
+        def at(place) -> np.ndarray:
+            for a, v in zip("xyz", place):
+                names.set(a, f"{float(v) * metre!r}[m]")
+            return np.array([complex(names(t).number) for t in _list(given or [])])
+
+        e = np.array([at(p) for p in places])
+        size = np.linalg.norm(e, axis=1)
+        top = int(size.argmax())
+        at(places[top])
+        if not size[top] or np.abs(e - e[top]).max() <= 1e-6 * size[top]:
+            return None
+        seen, r = size > 1e-4 * size[top], places[:, across] - places[top, across]
+        rows = np.column_stack([np.ones(len(r)), r, (r**2).sum(axis=1)])
+        fit = np.linalg.lstsq(rows[seen] * size[seen, None], np.log(size[seen]) * size[seen], rcond=None)[0]
+        bell = np.exp(rows @ fit)[:, None] * e[top] / size[top]
+        if fit[-1] < 0 and np.abs(e - bell).max() < 0.01 * size[top]:
+            ends = np.any((places[:, across] == low[across]) | (places[:, across] == high[across]), axis=1)
+            if size[ends].max() > 0.05 * size[top]:
+                raise _Refused("a beam that the ends of the side cut off")
+            middle = places[top].copy()
+            middle[across] -= fit[1:-1] / (2 * fit[-1])
+            return {"center": middle, "waist": _round(1 / math.sqrt(-fit[-1]))}
+        raise _Refused("its strength along the side is neither even nor that of a Gaussian beam")
 
     def _across_the_way(self, names: Names, given, axis: int, tilted: list) -> str:
         """The axis of the polarization of a wave: the one across its direction that an electric field is
@@ -1645,9 +1791,13 @@ class _Model:
                                     "behind them parts: bring the geometry as a STEP file")
             layer = any(j in self.layers for k in shape.domains[i]["faces"] for j in near[k])
             if layer or any(kind == "open" for kind, _ in around):
-                beside = [self.kind[j] for k in shape.domains[i]["faces"] for j in near[k] if j in self.kind
-                          and j < first]
-                self.kind[i] = max(set(beside), key=beside.count) if beside else "air"
+                beside = {}                                  # what it touches: in how many faces, and how large
+                for k in shape.domains[i]["faces"]:
+                    for j in near[k]:
+                        if j in self.kind and j < first:
+                            n, area = beside.get(self.kind[j], (0, 0.0))
+                            beside[self.kind[j]] = n + 1, area + shape.faces[k]["measure"]
+                self.kind[i] = max(beside, key=beside.get) if beside else "air"
             else:
                 self.kind[i] = next((name for kind, name in around if kind == "metal"), "pec")
         self.solved = set(solved)
@@ -1761,7 +1911,7 @@ class _Model:
             place = next((n for n, (v, _) in enumerate(rows) if v <= big),
                          len(rows))
             rows.insert(place, (big, o))
-        self.objects = self._distinct([o for _, o in rows] + flat)
+        self.objects = self._distinct([o for _, o in rows] + self._coats() + flat)
         for *_, o, finer in walls:
             self.finer[o["name"]] = finer
         self._feeds()
@@ -1779,15 +1929,19 @@ class _Model:
     def _gaps(self, todo: dict) -> list:
         """``(volume, object)`` for the gap in a conductor that a port goes around as a strip. Where the model
         has no space inside the strip, the conductors on both sides of it are one body with the gap."""
+        self._lids()
         out = []
         for f, what in self.fed:
             faces = {k for k, (kind, g) in self.on.items() if g is f and kind == "port"}
-            if not faces or f.get("PortType") != "UserDefined":
+            if not faces or f.get("PortType") not in ROUND_PORTS:
                 continue
             low, high = bodies.extent(self.shape, 2, faces)
             if bodies.flat_axis(low, high, self.near) is not None:
                 continue
-            n = int(np.argmax([abs(self.number(t)) for t in f.get("ahPort", [0, 0, 0])]))
+            try:
+                n = self._along(f, faces)
+            except _Refused:
+                continue                                     # told where the ports are made
             middle, long = float(low[n] + high[n]) / 2, float(high[n] - low[n])
             for i in set.intersection(*(set(self.cells.near[k]) for k in faces)):
                 if i not in todo or not self._metal(self.kind[i]):
@@ -1808,6 +1962,28 @@ class _Model:
                 share = long / float(ends[1][n] - ends[0][n])
                 out.append((share * domain["measure"], {"name": "gap", **o, "material": "air"}))
         return out
+
+    def _lids(self) -> None:
+        """A port around a rod becomes a source that fills the rod, and a source needs a conductor at both of
+        its ends. An end that the model leaves open inside the conductor around it gets the same one."""
+        shape, near = self.shape, self.cells.near
+        for f, what in self.fed:
+            faces = {k for k, (kind, g) in self.on.items() if g is f and kind == "port"}
+            if not faces or f.get("PortType") not in ROUND_PORTS:
+                continue
+            low, high = bodies.extent(shape, 2, faces)
+            inside = [i for i in set.intersection(*(set(near[k]) for k in faces)) if i in self.solved
+                      and np.all(np.abs(np.array(shape.domains[i]["center"]) - (low + high) / 2) < self.near)
+                      and shape.domains[i]["measure"] <= np.prod(high - low) * (1 + 1e-6)]
+            for lid in {k for i in inside for k in shape.domains[i]["faces"]} - faces:
+                if lid in self.on or any(self._metal(self.kind.get(i, "")) for i in near[lid]):
+                    continue
+                around = [v for k, v in self.on.items() if k in near and v[0] in ("pec", "metal")
+                          and set(shape.faces[k]["edges"]) & set(shape.faces[lid]["edges"])]
+                if around:
+                    self.on[lid] = around[0]
+                    self.report.changed(what, "an end of the rod that it goes around is open in the model "
+                                        f"and closed here: the source fills the rod; {self._told(2, [lid])}")
 
     def _skin(self, domains) -> None:
         """Triangles for the faces of these cells. Bodies beside the domains were drawn apart and have them
@@ -2150,11 +2326,8 @@ class _Model:
         kind, turn = f.get("PortType", "Uniform"), 0.0
         if kind == "Uniform":
             axis, low, high, turn = self._between(faces)
-        elif kind == "UserDefined":
-            toward = [abs(self.number(t)) for t in f.get("ahPort", [0, 0, 0])]
-            if sorted(toward)[:2] != [0, 0] or not max(toward):
-                raise _Refused("the direction of its voltage is not along x, y or z")
-            axis = toward.index(max(toward))
+        elif kind in ROUND_PORTS:
+            axis = self._along(f, faces)
             low, high = bodies.extent(self.shape, 2, faces)
             if bodies.flat_axis(low, high, self.near) is None:
                 middle, half = (low + high) / 2, (high - low) / 2 / math.sqrt(2)
@@ -2187,6 +2360,19 @@ class _Model:
         return {"name": self._port_name(f), "center": _clean((low + high) / 2), "size": _clean(high - low),
                 "voltage_axis": "xyz"[axis], "impedance": self._resistance(f),
                 **({"turn": turn} if turn else {})}
+
+    def _along(self, f, faces) -> int:
+        """The axis of the voltage of a port around a rod: given by the file, or from one end of a via to the
+        other."""
+        if f.get("PortType") == "Via":
+            ends = {bodies.flat_axis(p.min(axis=0), p.max(axis=0), self.near)
+                    for p in map(np.array, bodies.loops(self.shape, faces))}
+            toward = [float(ends == {axis}) for axis in range(3)]
+        else:
+            toward = [abs(self.number(t)) for t in f.get("ahPort", [0, 0, 0])]
+        if sorted(toward)[:2] != [0, 0] or not max(toward):
+            raise _Refused("the direction of its voltage is not along x, y or z")
+        return toward.index(max(toward))
 
     def number(self, text) -> float:
         return float(self.names(text).number)
@@ -2546,6 +2732,7 @@ class _Model:
             if self._metal(o["material"]) and o["shape"] != "mesh" and o["name"] not in self.finer and 0 in _sizes(o):
                 self._cells_over_a_strip(o, cell)
                 self._cells_between_steps(o, cell)
+                self._cells_of_a_small_sheet(o, cell)
             if self._metal(o["material"]) or o["shape"] == "mesh" or eps < 1:
                 continue                     # below 1 a description has small cells of its own
             lam = self._wavelength() / math.sqrt(eps)
@@ -2558,12 +2745,17 @@ class _Model:
 
     def _cells_at_round_metal(self, o: dict, cell: float) -> None:
         """Cells across a body of metal with round or slanted sides, or across such a hole in it, and as many along
-        it where it ends inside the model."""
+        it where it ends inside the model. A post with flat sides counts as a round one: what it does to the
+        field around it depends on its thickness too, and the grid has lines at its sides only."""
         size, outlines = _sizes(o), [o["vertices"], *o.get("holes", ())] if o["shape"] == "polygon" else []
-        if 0.0 in size or o["shape"] == "box":
+        thin, wide, long = sorted(size)
+        post = o["shape"] in ("box", "polygon") and wide < min(cell, long / 3)
+        if thin == 0 or o["shape"] == "box" and not post:
             return
         widths = [float(np.ptp(np.array(uv), axis=0).min()) for uv in outlines if self._slanted(uv)]
-        if o["shape"] != "polygon":
+        if post:
+            widths.append(thin)
+        elif o["shape"] != "polygon":
             widths = [2 * o["radius"]]
         step = max(min(widths, default=np.inf), cell) / CELLS_ACROSS_ROUND
         if step < cell:
@@ -2582,6 +2774,18 @@ class _Model:
         if width / CELLS_ACROSS < cell:
             self.finer[o["name"]] = [_round(width / CELLS_ACROSS if d == axis else cell, 3) for d in range(3)]
             self.narrow += (o["name"],)
+
+    def _cells_of_a_small_sheet(self, o: dict, cell: float) -> None:
+        """Cells across a sheet that is small against the wavelength both ways, as a capacitor is: its charge
+        crowds at its edges, which a cell of the wave is too coarse for. As for a rod, no cells smaller than an
+        eighth of that one."""
+        size = _sizes(o)
+        plane = [d for d in range(3) if size[d]]
+        if len(plane) == 2 and max(size) < SMALL_SHEET * cell * CELLS_PER_WAVELENGTH:
+            steps = self.finer.setdefault(o["name"], [_round(s or cell, 3) for s in size])
+            for d in plane:
+                steps[d] = min(steps[d], _round(max(size[d], cell) / CELLS_ACROSS_ROUND, 3))
+            self.narrow += (o["name"],) if o["name"] not in self.narrow else ()
 
     def _cells_between_steps(self, o: dict, cell: float) -> None:
         """Cells across the parts of a sheet that gets wider and narrower in steps. The narrow part of a line
@@ -2718,6 +2922,12 @@ def _tilted(wave: dict) -> str:
         first, second = (a for a in "xyz" if a != wave["axis"])
         towards = f"{towards:g} degrees from {first} to {second}"
     return f"at {wave['angle']:g} degrees towards {towards}"
+
+
+def _field_of_its_own(f: Node) -> bool:
+    """Whether a port is given the electric field on it, in place of a mode of its guide."""
+    return f.type == "Port" and f.get("PortType", "UserDefined") == "UserDefined" and any(
+        str(t).strip() not in ("0", "0.0", "") for t in _list(f.get("E0", [])))
 
 
 def _clean(v) -> list:

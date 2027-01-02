@@ -776,6 +776,8 @@ def to_tidy3d(obj):
     if isinstance(obj, em.ModeSpec):
         del fields["precision"]                  # "auto" depends on what is installed there
         assert fields.pop("turned_pair") is None             # Tidy3D has no such field
+    if isinstance(obj, em.ModeSource):
+        assert not fields.pop("closed_rim")                  # nor here
     if isinstance(obj, (em.PML, em.StablePML)):
         assert fields.pop("loss") == 0.0         # nor here
     for name in ("permeability", "magnetic_conductivity"):

@@ -66,6 +66,7 @@ from openem import cpml, knobs, oneway, plane_time, tfsf1d, tfsf_column, tfsf_ob
 from openem import flux as flux_mod
 from openem import shutoff as shutoff_mod
 from openem.flux import cells_beside
+from openem.fronts import Front
 from openem.grid import transverse_axes
 from openem.model import COMPONENTS, Scene
 from openem.results import Phasors, Result
@@ -289,7 +290,8 @@ def _tensor(sc: Scene) -> SimpleNamespace | None:
                     cells.append(np.ravel_multi_index(tuple(pos), sc.shape))
                     weights.append(w.astype(C64 if np.iscomplexobj(w) else F32))
             reads.append((mine, b, cells, weights))
-    return SimpleNamespace(comp=t.comp, cell=t.cell.astype(np.int64), reads=reads,
+    near = None if t.near is None else (t.near * (sc.dt / cpml.EPSILON_0)).astype(F32)
+    return SimpleNamespace(comp=t.comp, cell=t.cell.astype(np.int64), reads=reads, near=near,
                            m1=m1.astype(F32), m2=m2.astype(F32), n=t.n_entry)
 
 
@@ -301,6 +303,17 @@ def _dot(t, m: np.ndarray, f: list, own: bool = True) -> np.ndarray:
         if own or len(cells) > 1:
             flat = f[b].reshape(-1)
             out[mine] += m[mine, b] * sum(w * flat[at] for w, at in zip(weights, cells))
+    return out
+
+
+def _near(t, f: list) -> np.ndarray:
+    """What the eight edges around each entry of a :func:`_tensor` add to it (``TensorEps.near``)."""
+    out = np.zeros(t.n, f[0].dtype)
+    for mine, b, cells, weights in t.reads:
+        if len(cells) > 1:
+            flat, first = f[b].reshape(-1), 4 * (b - (b > t.comp[mine[0]]))
+            for j, (w, at) in enumerate(zip(weights, cells)):
+                out[mine] += t.near[mine, first + j] * (4 * w) * flat[at]
     return out
 
 
@@ -1165,6 +1178,8 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
         if tensor is not None:
             # E of these cells and of those around them is the curl of H so far, with the sources
             new = before + _dot(tensor, tensor.m2, e)
+            if tensor.near is not None:
+                new += _near(tensor, e)
             if lost_at is not None:        # the poles of a neighbour are no part of the average
                 new += _dot(tensor, tensor.m2, lost_at, own=False)
             for c in range(3):
@@ -1251,10 +1266,22 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
         else:
             fl = np.zeros(0)
         stop = pol.check(step, m_e2, m_u, fl, m_h) and step > source_end and step >= guard
+        stop = pol.ran_away(m_u, source_end) or stop
         trace.append((step, pol.field_decay.ratio if pol.field_decay else float("nan")))
         if verbose and len(trace) % 25 == 0:
             print(f"  step {step:7d} / {n_total}  {pol.summary()}", flush=True)
         return stop
+
+    front = None if nonlinear is None else Front(sc)
+
+    def look_at_fronts(step: int):
+        """As solver._look_at_fronts."""
+        now = np.empty_like(nonlinear.before)
+        for c, (mine, cells) in enumerate(nonlinear.rows):
+            now[:, mine] = nonlinear.scale * parts(e[c].reshape(-1)[cells])
+        change = np.abs(now - nonlinear.before)
+        front.look(step, float(change.max()), float((np.sqrt(nonlinear.a0) * change).max()),
+                   float(np.abs(now).max()))
 
     t0 = time.time()
     for tm in tmons:                       # the sample at t = 0 is the zero field before the loop
@@ -1270,6 +1297,8 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
         plane_time.sample(n + 1, ftmons, e, h)
         accumulate(n)
         steps_run = n + 1
+        if nonlinear is not None and steps_run % SHUTOFF_INTERVAL == 0:
+            look_at_fronts(steps_run)
         if steps_run % pol.interval:
             if use_shutoff and shutoff_mod.looks(steps_run, source_end, pol.interval):
                 pol.look(steps_run, *energies()[:2])

@@ -1,6 +1,6 @@
 # Per-notebook comparison data
 
-One page per notebook, 122 in all, holding every number and every figure that was compared between the reference implementation and OpenEM. Across the set that is **5,870 paired numbers** (5,108 of them compared; the rest are near-zero) and **1,102 figures**.
+One page per notebook, 124 in all, holding every number and every figure that was compared between the reference implementation and OpenEM. Across the set that is **6,006 paired numbers** (5,222 of them compared; the rest are near-zero) and **1,113 figures**.
 
 The notebooks belong to Flexcompute and are **not** redistributed here. Each page links to the notebook on the official example library; what this directory contains is our own measurement of the difference between the two runs.
 
@@ -33,15 +33,15 @@ The numbers below are **scraped automatically** from printed output. That is a s
 2. **The value is not a physical quantity.** `GeneticAlgorithmReflector` prints the index and bit string of each individual in a genetic algorithm. All 97 of its over-5% entries are those listings, which are stochastic by construction and carry no physics.
 3. **It is a per-iteration value of a non-convex optimization.** `grad_norm` and `objective` printed each iteration follow the optimization trajectory, and two trajectories separate even when the solver agrees step for step. The notebooks where this happens are judged on the first step: `Autograd5BoundaryGradients` on its initial objective, 0.722 against 0.721, and `Autograd21GaPLightExtractor` on its first-step objective, 9.46 against 9.463.
 
-Concretely: of the 86 notebooks judged **agree**, 10 contain at least one scraped number over 5%, and every one of those traces to a cause above. The conclusion quantity of each, which is what the verdict is set on, is in its row of [`../validation.md`](../validation.md) together with a note on what was found.
+Concretely: of the 83 notebooks judged **agree**, 8 contain at least one scraped number over 5%, and every one of those traces to a cause above. The conclusion quantity of each, which is what the verdict is set on, is in its row of [`../validation.md`](../validation.md) together with a note on what was found.
 
 ## The verdicts
 
 | Verdict | Notebooks | Meaning |
 |---|---:|---|
-| **agree** | 86 | largest relative difference at most 5% on every comparable number and conclusion quantity, with no real difference in any figure |
-| **close** | 16 | between 5% and 20%, or the difference sits on near-zero quantities or on a metric that does not itself converge |
-| **trajectory divergence** | 20 | the forward solve, and the first-step gradient where there is one, match, but after a full non-convex optimization or a random search the two sides reach different designs; this kind is inherently incomparable |
+| **agree** | 83 | largest relative difference at most 5% on every comparable number and conclusion quantity, with no real difference in any figure |
+| **close** | 19 | between 5% and 20%, or the difference sits on near-zero quantities or on a metric that does not itself converge |
+| **trajectory divergence** | 22 | the forward solve, and the first-step gradient where there is one, match, but after a full non-convex optimization or a random search the two sides reach different designs; this kind is inherently incomparable |
 
 ## Index
 
@@ -54,7 +54,7 @@ Concretely: of the 86 notebooks judged **agree**, 10 contain at least one scrape
 | [BeerLambert](BeerLambert.md) | agree | 4 | 1.01% | 3 | 6.00% |
 | [BoundaryConditions](BoundaryConditions.md) | agree | 0 | - | 14 | 37.87% |
 | [CavityFOM](CavityFOM.md) | agree | 8 | 0.04% | 3 | 0.18% |
-| [CustomFieldSource](CustomFieldSource.md) | agree | 0 | - | 5 | 8.93% |
+| [CustomFieldSource](CustomFieldSource.md) | close | 0 | - | 5 | 8.93% |
 | [Dispersion](Dispersion.md) | agree | 0 | - | 7 | 1.29% |
 | [FarFieldProjectionNonDecayingField](FarFieldProjectionNonDecayingField.md) | agree | 0 | - | 4 | 34.28% |
 | [FieldProjections](FieldProjections.md) | agree | 0 | - | 18 | 18.02% |
@@ -82,22 +82,23 @@ Concretely: of the 86 notebooks judged **agree**, 10 contain at least one scrape
 | [VizData](VizData.md) | agree | 11 | 0.21% | 8 | 1.11% |
 | [WaveguidePluginDemonstration](WaveguidePluginDemonstration.md) | agree | 32 | 3.92e-05% | 18 | 7.20% |
 
-### Example Library (65)
+### Example Library (66)
 
 | Notebook | Verdict | Numbers | Largest rel. diff | Figures | Largest pixel diff |
 |---|---|---:|---:|---:|---:|
 | [8ChannelDemultiplexer](8ChannelDemultiplexer.md) | agree | 0 | - | 17 | 7.66% |
 | [90BendPolarizationSplitterRotator](90BendPolarizationSplitterRotator.md) | agree | 0 | - | 10 | 13.30% |
 | [90OpticalHybrid](90OpticalHybrid.md) | agree | 0 | - | 10 | 6.24% |
+| [AllDielectricStructuralColor](AllDielectricStructuralColor.md) | close | 131 | 15.27% | 2 | 9.96% |
 | [AnisotropicMetamaterialBroadbandPBS](AnisotropicMetamaterialBroadbandPBS.md) | agree | 2 | 0.07% | 8 | 11.21% |
 | [Bandstructure](Bandstructure.md) | agree | 2 | 318% | 5 | 1.15% |
 | [BilayerSiNSiGC](BilayerSiNSiGC.md) | close | 271 | 180% | 10 | 7.85% |
+| [BilevelPSR](BilevelPSR.md) | close | 0 | - | 10 | 14.04% |
 | [BiosensorGrating](BiosensorGrating.md) | agree | 0 | - | 3 | 0.69% |
 | [BistablePCCavity](BistablePCCavity.md) | agree | 6 | 3.28% | 10 | 9.03% |
 | [BraggGratings](BraggGratings.md) | agree | 0 | - | 3 | 2.93% |
 | [BroadbandDirectionalCoupler](BroadbandDirectionalCoupler.md) | agree | 4 | 1.92e-09% | 13 | 11.67% |
 | [BullseyeCavityPSO](BullseyeCavityPSO.md) | agree | 12 | 0 | 7 | 62.26% |
-| [CMOSRGBSensor](CMOSRGBSensor.md) | close | 1 | 0 | 6 | 13.55% |
 | [DielectricMetasurfaceAbsorber](DielectricMetasurfaceAbsorber.md) | agree | 0 | - | 7 | 0.68% |
 | [DirectionalCoupler](DirectionalCoupler.md) | close | 2 | 0.11% | 5 | 5.26% |
 | [DirectionalScatteringNanodisks](DirectionalScatteringNanodisks.md) | agree | 0 | - | 3 | 6.18% |
@@ -126,6 +127,7 @@ Concretely: of the 86 notebooks judged **agree**, 10 contain at least one scrape
 | [NonHermitianMetagratings](NonHermitianMetagratings.md) | agree | 1 | 0.03% | 6 | 14.22% |
 | [OpticalLuneburgLens](OpticalLuneburgLens.md) | agree | 0 | - | 9 | 5.69% |
 | [OpticalSwitchDBS](OpticalSwitchDBS.md) | agree | 25 | 0.12% | 5 | 17.74% |
+| [OptimizedL3](OptimizedL3.md) | close | 6 | 0.01% | 5 | 51.48% |
 | [ParticleSwarmOptimizedPBS](ParticleSwarmOptimizedPBS.md) | trajectory divergence | 19 | 33.13% | 6 | 14.89% |
 | [PhaseChangeAntennas](PhaseChangeAntennas.md) | agree | 14 | 0.72% | 4 | 25.01% |
 | [PhotonicCrystalWaveguidePolarizationFilter](PhotonicCrystalWaveguidePolarizationFilter.md) | agree | 0 | - | 5 | 11.10% |
@@ -165,7 +167,7 @@ Concretely: of the 86 notebooks judged **agree**, 10 contain at least one scrape
 | [Autograd17BandPassFilter](Autograd17BandPassFilter.md) | trajectory divergence | 149 | 66.38% | 43 | 28.05% |
 | [Autograd18TopologyBend](Autograd18TopologyBend.md) | trajectory divergence | 100 | 71.65% | 32 | 10.19% |
 | [Autograd1Intro](Autograd1Intro.md) | agree | 7 | 2.93% | 4 | 3.98% |
-| [Autograd21GaPLightExtractor](Autograd21GaPLightExtractor.md) | agree | 210 | 41.18% | 73 | 11.43% |
+| [Autograd21GaPLightExtractor](Autograd21GaPLightExtractor.md) | trajectory divergence | 210 | 41.18% | 73 | 11.43% |
 | [Autograd22PhotonicCrystal](Autograd22PhotonicCrystal.md) | trajectory divergence | 31 | 68.12% | 8 | 12.38% |
 | [Autograd24DigitalSplitter](Autograd24DigitalSplitter.md) | trajectory divergence | 125 | 31.15% | 19 | 12.98% |
 | [Autograd25WaveguideCrossing](Autograd25WaveguideCrossing.md) | close | 79 | 77.05% | 33 | 14.59% |
@@ -176,7 +178,7 @@ Concretely: of the 86 notebooks judged **agree**, 10 contain at least one scrape
 | [Autograd30ParallelAdjoint](Autograd30ParallelAdjoint.md) | agree | 6 | 53.42% | 1 | 4.03% |
 | [Autograd31GratingCouplerWithBeamOptimization](Autograd31GratingCouplerWithBeamOptimization.md) | trajectory divergence | 126 | 138% | 7 | 8.92% |
 | [Autograd3InverseDesign](Autograd3InverseDesign.md) | trajectory divergence | 118 | 70.54% | 26 | 9.97% |
-| [Autograd5BoundaryGradients](Autograd5BoundaryGradients.md) | agree | 252 | 80.51% | 8 | 8.48% |
+| [Autograd5BoundaryGradients](Autograd5BoundaryGradients.md) | trajectory divergence | 252 | 80.51% | 8 | 8.48% |
 | [Autograd6GratingCoupler](Autograd6GratingCoupler.md) | trajectory divergence | 377 | 4,019% | 4 | 14.19% |
 | [Autograd7Metalens](Autograd7Metalens.md) | close | 186 | 2,363% | 6 | 10.79% |
 | [Autograd8WaveguideBend](Autograd8WaveguideBend.md) | agree | 151 | 317% | 8 | 6.18% |

@@ -34,7 +34,23 @@ def skin_depth(permittivity: complex, freq: float) -> float:
     return C_0 / UM / (2 * math.pi * freq * abs(cmath.sqrt(permittivity).imag))
 
 
-def thickness(boxes: list, low, high, axis: int, side: int, walls: tuple = ()) -> dict:
+def cuts(outlines: list, axis: int, level: float) -> list:
+    """Where the line at ``level`` of an axis runs inside a flat shape, given by its outline and those of
+    its holes, each an array of points ``(n, 2)``: ``[(from, to, slant)]`` along the other axis. What is
+    between two parallel sides is ``slant`` times as thick as the cut through it is long."""
+    found = []
+    for p in map(np.asarray, outlines):
+        q = np.roll(p, -1, axis=0)
+        over = (p[:, axis] > level) != (q[:, axis] > level)
+        p, way = p[over], (q - p)[over]
+        at = p[:, 1 - axis] + (level - p[:, axis]) / way[:, axis] * way[:, 1 - axis]
+        found += zip(at.tolist(), (np.abs(way[:, axis]) / np.hypot(*way.T)).tolist())
+    found.sort()
+    return [(a, b, min(s, t)) for (a, s), (b, t) in zip(found[::2], found[1::2])]
+
+
+def thickness(boxes: list, low, high, axis: int, side: int, walls: tuple = (),
+              slants: list | None = None) -> dict:
     """How thick what leaves a domain through one of its sides is there.
 
     Args:
@@ -43,6 +59,8 @@ def thickness(boxes: list, low, high, axis: int, side: int, walls: tuple = ()) -
         axis, side: The side: 0 or 1 for the low or the high end of an axis.
         walls: The ``(axis, side)`` with a conducting or magnetic wall. A film on one goes on behind it as its
             own image.
+        slants: For each body how much thinner it is along each axis than its box there, 1 for one that meets
+            the side straight on.
 
     Returns:
         ``{number of the body: thickness}`` of those that reach the side and are thinner than the domain.
@@ -67,5 +85,6 @@ def thickness(boxes: list, low, high, axis: int, side: int, walls: tuple = ()) -
             on = [a <= low[across] + near, b >= high[across] - near]
             if all(on) or any(on[s] and (across, s) not in walls for s in (0, 1)):
                 continue                         # no film across this axis: it fills the domain or leaves it
-            out[i] = min(out.get(i, math.inf), (b - a) * (2 if any(on) else 1))
+            wide = (b - a) * (2 if any(on) else 1) * (slants[i][across] if slants else 1)
+            out[i] = min(out.get(i, math.inf), wide)
     return out

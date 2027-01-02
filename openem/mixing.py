@@ -216,10 +216,11 @@ class Lattice:
         return tuple(out)
 
     def reach(self, layer) -> tuple[slice, slice, slice]:
-        """The index ranges in which a layer can hold the position of the component. A fixed one is looked for
-        by the positions: a sheet on a seam has no part of the half volume above it."""
+        """The index ranges in which a layer can hold the position of the component. A sheet is looked for
+        by the positions: one on a seam, on the first line of a periodic axis or on a magnetic wall has no
+        part of the volume that begins there."""
         lo, hi = layer.shape.lo, layer.shape.hi
-        if not layer.fixed:
+        if np.all(hi > lo):
             return self.window(lo, hi)
         return tuple(slice(int(np.searchsorted(self.node[d], lo[d] - ON_FACE, side="left")),
                            int(np.searchsorted(self.node[d], hi[d] + ON_FACE, side="right")))
@@ -307,6 +308,12 @@ def _squares(vec: np.ndarray) -> np.ndarray:
     return np.where(tot > 0, sq / np.where(tot > 0, tot, 1.0), 1.0 / 3.0)
 
 
+def _dyads(vec: np.ndarray) -> np.ndarray:
+    """``n n^T`` of the unit vectors along the rows of ``vec``; zero for a zero row."""
+    size2 = np.sum(vec * vec, axis=1)
+    return vec[:, :, None] * vec[:, None, :] / np.where(size2 > 0, size2, 1.0)[:, None, None]
+
+
 def _slab(d: int, lo_d: float, hi_d: float) -> tuple[np.ndarray, np.ndarray]:
     lo, hi = np.full(3, -np.inf), np.full(3, np.inf)
     lo[d], hi[d] = lo_d, hi_d
@@ -350,6 +357,18 @@ class _Shape:
         """Whether the shape has these positions, those on its flat faces (:data:`ON_FACE`) included."""
         return self._has(x, y, z, ON_FACE)
 
+    def sloped(self, lo_b, hi_b) -> np.ndarray:
+        """In which boxes a wall that does not run along the grid may pass; arguments as for
+        ``relation``."""
+        return self.relation(lo_b, hi_b) == 0
+
+    def slopes(self, vol: Volumes) -> tuple[np.ndarray, np.ndarray]:
+        """``(f, q)``: the fraction of every volume inside the shape, and ``(n, 3, 3)`` the mean of
+        ``n n^T`` over the walls that do not run along the grid, ``n`` their unit normal. Zero where no
+        such wall passes. ``measure`` gives the diagonal of this only, with the flat faces in it."""
+        f, normal = raster.sampled_fraction(vol, self.inside)
+        return f, _dyads(normal)
+
 
 class Box(_Shape):
     """The axis-aligned box ``[lo, hi]``; infinite bounds are allowed."""
@@ -358,6 +377,12 @@ class Box(_Shape):
         self.lo = np.asarray(lo, dtype=np.float64)
         self.hi = np.asarray(hi, dtype=np.float64)
         self.flat_box = (self.lo, self.hi)
+
+    def sloped(self, lo_b, hi_b) -> np.ndarray:
+        return np.zeros(np.broadcast(*lo_b).shape, dtype=bool)
+
+    def slopes(self, vol: Volumes):
+        return raster.box_fraction(vol, self.lo, self.hi), np.zeros((vol.n, 3, 3))
 
     def relation(self, lo_b, hi_b) -> np.ndarray:
         return _combine(*[_interval_relation(lo_b[d], hi_b[d], self.lo[d], self.hi[d])
@@ -413,6 +438,9 @@ class Sphere(_Shape):
         f = raster.sphere_fraction(vol, self.center, self.radius)
         return f, _squares(vol.center - self.center), np.zeros(vol.n, dtype=bool)
 
+    def slopes(self, vol: Volumes):
+        return raster.sphere_fraction(vol, self.center, self.radius), _dyads(vol.center - self.center)
+
     def _has(self, x, y, z, margin) -> np.ndarray:            # a sphere has no flat face
         c = self.center
         return (x - c[0]) ** 2 + (y - c[1]) ** 2 + (z - c[2]) ** 2 <= self.radius ** 2
@@ -444,6 +472,10 @@ class _Extruded(_Shape):
         p, q = transverse(w)
         return _combine(self._section_relation(lo_b[p], hi_b[p], lo_b[q], hi_b[q]),
                         _interval_relation(lo_b[w], hi_b[w], self.lo_w, self.hi_w))
+
+    def sloped(self, lo_b, hi_b) -> np.ndarray:
+        p, q = transverse(self.axis)
+        return self._section_relation(lo_b[p], hi_b[p], lo_b[q], hi_b[q]) == 0
 
     def measure(self, vol: Volumes):
         w = self.axis
@@ -487,6 +519,12 @@ class _Extruded(_Shape):
         p, q = transverse(self.axis)
         f = self._fraction(vol, -np.inf, np.inf)
         return f, (1.0 - f)[:, None] * self._side_normal(vol.center[:, p], vol.center[:, q])
+
+    def slopes(self, vol: Volumes):
+        p, q = transverse(self.axis)
+        vec = np.zeros((vol.n, 3))
+        vec[:, [p, q]] = self._side_normal(vol.center[:, p], vol.center[:, q])
+        return self._fraction(vol, self.lo_w, self.hi_w), _dyads(vec)
 
     def _has(self, x, y, z, margin) -> np.ndarray:
         r = [np.asarray(c) for c in (x, y, z)]
@@ -550,6 +588,20 @@ class Cylinder(_Extruded):
         return [Box(lo, hi)]
 
 
+def _side_dyads(f, row, normal, g, count) -> np.ndarray:
+    """``(n, 3, 3)``: the mean of ``n n^T`` over the walls through every volume, each with the weight
+    that :func:`_side_directions` gives it, whose arguments these are."""
+    lo_g, hi_g = np.ones(f.size), np.zeros(f.size)
+    np.minimum.at(lo_g, row, g)
+    np.maximum.at(hi_g, row, g)
+    hollow = (count > 1) & (f > 0.5 * (lo_g + hi_g))
+    weight = np.where(count[row] == 1, 1.0, np.where(hollow[row], g, 1.0 - g)) ** 2
+    out, total = np.zeros((f.size, 3, 3)), np.zeros(f.size)
+    np.add.at(out, row, weight[:, None, None] * _dyads(normal))
+    np.add.at(total, row, weight)
+    return out / np.where(total > 0, total, 1.0)[:, None, None]
+
+
 def _side_directions(f, row, normal, g, count) -> np.ndarray:
     """The normal of the side wall in every volume times the part of the volume it cuts off,
     without signs.
@@ -590,6 +642,12 @@ class Prism(_Extruded):
             raise ValueError("a prism needs at least three (p, q) vertices")
         self._setup(axis, lo_w, hi_w, self.vertices.min(axis=0), self.vertices.max(axis=0))
 
+    def sloped(self, lo_b, hi_b) -> np.ndarray:
+        edges = np.roll(self.vertices, -1, axis=0) - self.vertices
+        if np.all(np.any(edges == 0.0, axis=1)):              # every wall runs along the grid
+            return np.zeros(np.broadcast(*lo_b).shape, dtype=bool)
+        return super().sloped(lo_b, hi_b)
+
     def _section_relation(self, lo_p, hi_p, lo_q, hi_q) -> np.ndarray:
         lo_p, hi_p, lo_q, hi_q = np.broadcast_arrays(lo_p, hi_p, lo_q, hi_q)
         # the section does not depend on the position along the extrusion axis: classify one layer
@@ -609,7 +667,9 @@ class Prism(_Extruded):
     def _fraction(self, vol, lo_w, hi_w):
         return raster.polyslab_fraction(vol, self.vertices, self.axis, lo_w, hi_w)
 
-    def _wall(self, vol: Volumes, lo_b, hi_b):
+    def _edges(self, vol: Volumes, lo_b, hi_b):
+        """The edges of the outline that pass through every volume: ``(row, normal, g, count, f)`` as in
+        :func:`_side_directions`."""
         p, q = transverse(self.axis)
         row, normal, level = raster.polygon_edges_through(self.vertices, lo_b[:, p], hi_b[:, p],
                                                           lo_b[:, q], hi_b[:, q])
@@ -627,6 +687,23 @@ class Prism(_Extruded):
         rest = np.flatnonzero(count != 1)
         if rest.size:
             f[rest] = self._fraction(vol.take(rest), -np.inf, np.inf)
+        return row, normal, g, count, f
+
+    def slopes(self, vol: Volumes):
+        p, q = transverse(self.axis)
+        lo_b, hi_b = vol.bounds()
+        row, normal, g, count, f = self._edges(vol, lo_b, hi_b)
+        vec = np.zeros((row.size, 3))
+        vec[:, [p, q]] = normal
+        out = np.flatnonzero((lo_b[:, self.axis] < self.lo_w) | (hi_b[:, self.axis] > self.hi_w))
+        whole = f.copy()
+        if out.size:
+            whole[out] = self._fraction(vol.take(out), self.lo_w, self.hi_w)
+        return whole, _side_dyads(f, row, vec, g, count)
+
+    def _wall(self, vol: Volumes, lo_b, hi_b):
+        p, q = transverse(self.axis)
+        row, normal, g, count, f = self._edges(vol, lo_b, hi_b)
         side = _side_directions(f, row, normal, g, count)
         # no edge through the volume itself (one passes its corner): the nearest edge
         lost = np.flatnonzero(~np.any(side > 0, axis=1) & (f > TOL) & (f < 1 - TOL))
@@ -686,10 +763,17 @@ class SlantedPrism(_Shape):
         within, reach = self._smallest.relation(lo_b, hi_b), self._largest.relation(lo_b, hi_b)
         return np.where(reach < 0, reach, np.maximum(within, 0))
 
-    def measure(self, vol: Volumes):
+    def sloped(self, lo_b, hi_b) -> np.ndarray:
+        p, q = transverse(self.axis)
+        section = lo_b[p], hi_b[p], lo_b[q], hi_b[q]
+        return ((self._largest._section_relation(*section) >= 0)
+                & (self._smallest._section_relation(*section) <= 0))
+
+    def _sides(self, vol: Volumes, lo_b, hi_b):
+        """The side walls that pass through every volume: ``(row, normal, g, count, f)`` as in
+        :func:`_side_directions`."""
         w = self.axis
         p, q = transverse(w)
-        lo_b, hi_b = vol.bounds()
         row, normal, level = self.walls.through(lo_b[:, p], hi_b[:, p], lo_b[:, q], hi_b[:, q],
                                                 lo_b[:, w], hi_b[:, w])
         plane = np.empty(normal.shape)
@@ -709,6 +793,21 @@ class SlantedPrism(_Shape):
         many = np.flatnonzero(count > 1)
         if many.size:
             f[many] = raster.slanted_fraction(vol.take(many), self.walls, w, -np.inf, np.inf)
+        return row, plane, g, count, f
+
+    def slopes(self, vol: Volumes):
+        lo_b, hi_b = vol.bounds()
+        row, normal, g, count, f = self._sides(vol, lo_b, hi_b)
+        dyads = _side_dyads(f, row, normal, g, count)
+        out = np.flatnonzero((lo_b[:, self.axis] < self.lo_w) | (hi_b[:, self.axis] > self.hi_w))
+        if out.size:
+            f[out] = raster.slanted_fraction(vol.take(out), self.walls, self.axis, self.lo_w, self.hi_w)
+        return f, dyads
+
+    def measure(self, vol: Volumes):
+        w = self.axis
+        lo_b, hi_b = vol.bounds()
+        row, plane, g, count, f = self._sides(vol, lo_b, hi_b)
         vec = _side_directions(f, row, plane, g, count)
         flat = 1.0 - f <= TOL
         # an end of the extrusion cuts the volume as well

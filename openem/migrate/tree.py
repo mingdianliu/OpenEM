@@ -109,6 +109,8 @@ class Node:
     lists: dict = field(default_factory=dict)             # name of a list -> {tag: Node}
     extra: list = field(default_factory=list)             # other calls: (method, arguments)
     line: int = 0
+    built: str = ""                                       # of a geometry: up to which feature it is built
+    solved: str = ""                                      # of the model: the study that is solved
 
     def all(self, name: str) -> dict:
         return self.lists.setdefault(name, {})
@@ -158,9 +160,18 @@ def grow(calls, study: int = 1) -> tuple:
     last call), how many studies were solved up to there, and the states of the geometry that selections refer
     to, the last one being that of the tree."""
     model, solved, state = Node("model"), 0, State()
+    last, of = "", {}                                        # the study at work, and the one of each solution
     for line, chain in calls:
-        if chain[0][0] in SOLVING and len(chain) == 2 and chain[-1][0] in SOLVING[chain[0][0]]:
+        (first, args), (method, more) = chain[0], chain[-1]
+        if first == "study" and len(chain) == 2 and method in ("createAutoSequences", "run"):
+            last = str(args[0])
+        elif first == "sol" and len(chain) == 2 and args:
+            of.setdefault(str(args[0]), last)
+            if method == "study":
+                of[str(args[0])] = str(more[0])
+        if first in SOLVING and len(chain) == 2 and method in SOLVING[first]:
             solved += 1
+            model.solved = of[str(args[0])] if first == "sol" else last
             if solved == study:
                 break
             continue
@@ -288,8 +299,8 @@ class State:
             )
             if kind == "geom":                               # every geometry ends with the step that joins it
                 made.all("feature")["fin"] = Node("feature", "fin", "Finalize", line=line)
-            elif kind == "feature" and "fin" in rows and args[0] != "fin":
-                rows["fin"] = rows.pop("fin")
+            elif kind == "feature":
+                self._place(owner, rows, args[0])
         elif name in ("duplicate", "copy") and rows is not None and len(args) >= 2:
             source = self._source(model, rows, args[1])
             if source is None:
@@ -299,9 +310,12 @@ class State:
             twin = copy.deepcopy(source)
             twin.tag, twin.line = args[0], line
             rows[args[0]] = twin
+            if kind == "feature":
+                self._place(owner, rows, args[0])
         elif name == "createAfter":
-            before = list(rows if rows is not None else node.all("feature"))
+            before, built = list(rows if rows is not None else node.all("feature")), owner.built
             self._act(model, node, at or (node, "feature"), "create", args[:2], line)
+            owner.built = built
             rows = (at or (node, "feature"))[0].all((at or (node, "feature"))[1])
             place = before.index(args[2]) + 1 if args[2] in before else len(before)
             self._order(rows, args[0], place)
@@ -324,6 +338,11 @@ class State:
             if rows is not None:                             # param().set(...), prop().set(...)
                 node = rows.setdefault("default", Node(kind, "default", line=line))
             self._set(node, name, args)
+        elif name in ("run", "runPre") and at is None and node.kind in ("geom", "plane"):
+            tags = list(node.all("feature"))
+            node.built = str(args[0]) if args else "fin"
+            if name == "runPre" and node.built in tags:
+                node.built = tags[max(tags.index(node.built) - 1, 0)]
         elif name == "label" and at is None:
             node.label = str(args[0])
         elif name == "active" and at is None:
@@ -344,6 +363,17 @@ class State:
                 if words[0] in kind and len(words) == 1:
                     return kind[words[0]]
         return None
+
+    def _place(self, owner: Node, rows: dict, tag: str) -> None:
+        """Where a new feature of a geometry goes: behind the one up to which it is built, and before the step
+        that ends it."""
+        if owner.kind not in ("geom", "plane") or tag == "fin":
+            return
+        others = [k for k in rows if k not in ("fin", tag)]
+        self._order(rows, tag, others.index(owner.built) + 1 if owner.built in others else len(others))
+        if "fin" in rows:
+            rows["fin"] = rows.pop("fin")
+        owner.built = tag
 
     @staticmethod
     def _order(rows: dict, tag: str, place: int) -> None:

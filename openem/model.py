@@ -955,6 +955,10 @@ class TensorEps:
         g: ``(n,)`` the implicit coupling of the poles of a dispersive halo cell
             (:class:`Dispersion`), which adds to the diagonal element of ``A``; None without
             dispersive media.
+        near: ``(n, 8)`` the coupling to each of the eight edges of the other directions around this
+            one, as elements of the inverse permittivity, in the order of
+            :func:`openem.slanted.neighbours`: cells that a slanted surface cuts. Their ``eps`` is
+            diagonal. None where there are no such cells.
     """
 
     comp: np.ndarray
@@ -962,6 +966,7 @@ class TensorEps:
     eps: np.ndarray
     sigma: np.ndarray
     g: np.ndarray | None = None
+    near: np.ndarray | None = None
 
     @property
     def n_entry(self) -> int:
@@ -983,8 +988,9 @@ class TensorEps:
         """``(n,)`` bool: the "true tensor" entries that have off-diagonal coupling (halo
         entries are False)."""
         off = ~np.eye(3, dtype=bool)
-        return (np.abs(self.eps[:, off]).max(axis=1) > 0.0) \
+        out = (np.abs(self.eps[:, off]).max(axis=1) > 0.0) \
             | (np.abs(self.sigma[:, off]).max(axis=1) > 0.0)
+        return out if self.near is None else out | np.any(self.near != 0, axis=1)
 
     def validate(self, shape: tuple[int, int, int],
                  tables: list[dict] | None = None, also: np.ndarray | None = None) -> None:
@@ -999,6 +1005,8 @@ class TensorEps:
         for name, arr in (("eps", self.eps), ("sigma", self.sigma)):
             if arr.shape != (n, 3, 3):
                 raise ValueError(f"TensorEps.{name} has shape {arr.shape}, expected ({n}, 3, 3)")
+        if self.near is not None and self.near.shape != (n, 8):
+            raise ValueError(f"TensorEps.near has shape {self.near.shape}, expected ({n}, 8)")
         key = _check_csr("TensorEps", shape, self.comp, self.cell, [])
         if n == 0 or tables is None:
             return
@@ -1011,14 +1019,18 @@ class TensorEps:
             for b in range(3):
                 if a == b:
                     continue
-                m = cpl & (self.comp == a) & (
+                whole = (self.comp == a) & (
                     (np.abs(self.eps[:, a, b]) > 0) | (np.abs(self.sigma[:, a, b]) > 0))
-                if not m.any():
-                    continue
-                c = [coords[0][m], coords[1][m], coords[2][m]]
                 # Axis a takes {0, nxt}, axis b takes {prv, 0}: same stencil as kernels/tensor.cu
                 for da in (False, True):
                     for db in (False, True):
+                        m = cpl & whole
+                        if self.near is not None:
+                            slot = 4 * (b - (b > a)) + 2 * da + db
+                            m = m | ((self.comp == a) & (self.near[:, slot] != 0))
+                        if not m.any():
+                            continue
+                        c = [coords[0][m], coords[1][m], coords[2][m]]
                         q = [c[0].copy(), c[1].copy(), c[2].copy()]
                         if da:
                             q[a] = tables[a]["nxt"][c[a]]

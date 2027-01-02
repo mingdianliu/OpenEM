@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import openem.em as em
-from openem.scene import refinement
+from openem.scene import meshing, refinement
 
 F0 = 2e14
 VACUUM = em.C_0 / F0 / 10  # the cell in vacuum, 0.15 um
@@ -266,3 +266,15 @@ def test_layers_around_structures_and_what_they_refuse():
     finder = em.CornerFinderSpec(convex_resolution=5)
     bodies = refinement._Bodies(sim, sim.structures, 2, 0.5)
     assert bodies.shortest_edge(*bodies.corners([0], finder), finder) == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize("behind", [0, 2e6])
+def test_the_facets_of_a_round_end_are_no_sides(behind):
+    """A line with a round end that is drawn as an outline of short sides, and that goes on for two metres
+    behind a port: only its two long sides and its square end get lines of the grid."""
+    turn = np.linspace(-np.pi / 2, np.pi / 2, 91)
+    end = np.column_stack([8000 + 800 * np.cos(turn), 800 * np.sin(turn)])
+    far = -10000 - behind
+    line = em.PolySlab(vertices=[(far, -800), *end.tolist(), (far, 800)], axis=2, slab_bounds=(0, 0))
+    sides = [(d, round(at, 3), side) for d, at, side, _ in meshing._sides_of(line, 2)]
+    assert sorted(sides) == [(0, far, 1), (1, -800, 1), (1, 800, -1)]

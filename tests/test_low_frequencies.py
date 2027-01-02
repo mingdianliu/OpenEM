@@ -83,9 +83,9 @@ def test_the_lowest_frequency_to_trust():
         assert note.startswith(f"below {sure / 1e9:.3g} GHz the S-parameters are not reliable")
 
 
-@pytest.mark.parametrize("load", [{"capacitance": 1e-9}, {"capacitance": 1e-8}, {"inductance": 1e-4}])
+@pytest.mark.parametrize("load", [{"capacitance": 2e-9}, {"capacitance": 1e-8}, {"inductance": 1e-4}])
 def test_a_load_slower_than_the_run(load, capsys):
-    """A capacitor of 1 nF behind 50 ohm discharges over 50 ns, and the run takes 2. That lies below the
+    """A capacitor of 2 nF behind 50 ohm discharges over 100 ns, and the run takes 2. That lies below the
     rounding at the end of the record, but the sum of the record lacks it: it is said, and never less than the
     error is."""
     band = np.geomspace(1e6, 10e9, 25)
@@ -98,6 +98,21 @@ def test_a_load_slower_than_the_run(load, capsys):
     said = capsys.readouterr().out
     assert "the S-parameters are not reliable" in said
     assert f"solve 0.001 to {data.sure['1'] / 1e9:.3g} GHz as a band of its own, with a run_time" in said
+
+
+def test_a_load_that_is_waited_for():
+    """With 1 nF the energy in the capacitor is above the level at which the run ends while the cable still
+    rings. Its electric field passes that level twice in a period, which must not end the run: S was off by
+    .15 then. Here the run goes on for all of its time and S is good from the lowest frequency on. What is
+    said of it is not looked at: the estimate depends on where in the swing the record ends and can be a
+    hundred times the error, 0.03 for 2e-4 with the solver on the processor."""
+    band = np.geomspace(1e6, 10e9, 25)
+    sim, ports = _cable("capacitor", lumped=True)
+    part = sim.lumped_elements[0].updated_copy(network=em.RLCNetwork(capacitance=1e-9))
+    data = rf.solve(sim.updated_copy(lumped_elements=[part], run_time=8e-9), ports, band)
+    off = np.abs(np.abs(data.s[:, 0, 0]) - 1)
+    assert not data.decayed["1"]
+    assert off.max() < rf.TRUNCATION_NOTE
 
 
 def test_a_resonance_does_not_move_the_frequency_to_trust():

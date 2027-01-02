@@ -177,6 +177,51 @@ def test_how_much_of_the_energy_was_left():
         assert pol.left(1600) == pytest.approx(left) and np.isnan(pol.left(1599))
 
 
+def _cavity(em, shutoff_at, pairs, *more):
+    """A wave meets a cavity between two stacks of layers, with flux planes before and behind them."""
+    flat, whole = em.Boundary.periodic(), (em.inf, em.inf, 0)
+    layers, z, last = [], 0.0, 4 * pairs
+    for k in range(last + 1):
+        index = 3.0 if k % 2 == 0 else 1.0
+        thick = (2.0 if k == last // 2 else 1.0) * 0.25 / index
+        if index > 1:
+            slab = em.Box(center=(0, 0, z + thick / 2), size=(em.inf, em.inf, thick))
+            layers.append(em.Structure(geometry=slab, medium=em.Medium(permittivity=index ** 2)))
+        z += thick
+    planes = [em.FluxMonitor(name=name, center=(0, 0, at), size=whole, freqs=[2.7e14, 2.8e14, 3.2e14])
+              for name, at in (("back", -1.5), ("behind", z + 0.5))]
+    return em.Simulation(
+        size=(0, 0, z + 5), center=(0, 0, z / 2), run_time=4e-12, shutoff=shutoff_at,
+        grid_spec=em.GridSpec.uniform(dl=0.25 / 24), structures=layers, monitors=[*planes, *more],
+        boundary_spec=em.BoundarySpec(x=flat, y=flat, z=em.Boundary.pml()),
+        sources=[em.PlaneWave(center=(0, 0, -1), size=whole, direction="+",
+                              source_time=em.GaussianPulse(freq0=3e14, fwidth=3e13))])
+
+
+@pytest.fixture
+def em_cpu(monkeypatch, tmp_path):
+    em = pytest.importorskip("openem.em")
+    pytest.importorskip("xarray")
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setenv("OPENEM_WORK_DIR", str(tmp_path))
+    return em
+
+
+def test_the_field_of_a_resonance_has_not_decayed_when_it_is_nothing_for_a_moment(em_cpu):
+    """Twice in a period all the energy of a cavity is in the magnetic field. The run ends when the energy
+    has gone, and a field that stays and is magnetic only holds it up for three checks."""
+    from openem import cpu_solver
+    from openem.scene import build
+
+    res = cpu_solver.run(build.from_simulation(_cavity(em_cpu, 1e-5, 2)), verbose=False)
+    energy = [value for _, value in res.energy_trace]
+    assert res.shutoff_triggered and energy[-1] < shutoff.SWING * 1e-5 * max(energy)
+    pol = shutoff.default_policy(1e-5)
+    left = [1.0, 0.1, 1e-6, 1e-2, 1e-6, 1e-6, 1e-6, 1e-6]
+    ended = [pol.check(400 * i, e2, 0.5 + e2, np.zeros(0)) for i, e2 in enumerate(left)]
+    assert ended == [False] * 7 + [True]
+
+
 def test_a_run_waits_for_the_wave_to_reach_the_far_monitor(monkeypatch, tmp_path):
     """Two flux monitors in empty space, one beside the source and one 150 wavelengths on."""
     em = pytest.importorskip("openem.em")
@@ -234,3 +279,57 @@ def test_a_pulse_over_before_the_first_check_does_not_keep_a_run_going(engine):
     assert end < 100 and res.shutoff_triggered and res.steps_run == 400
     peak, last = max(v for _, v in res.energy_trace), res.energy_trace[-1]
     assert last[0] == 400 and last[1] < 1e-5 * peak
+
+
+def test_a_run_that_diverged_ends_at_once():
+    """Whatever the thresholds are: at an energy that is not a number, and at a thousand times the largest one
+    that the sources gave. Nothing is known before they are off; a run without the energies has the first."""
+    def after(*energies, end=900, policy=None):
+        pol = policy or shutoff.default_policy(0.0)
+        for i, energy in enumerate(energies):
+            pol.check(400 * (i + 1), energy, energy, np.zeros(0))
+            if pol.ran_away(energy, end):
+                return 400 * (i + 1), pol.reason
+        return None, ""
+
+    assert after(1.0, 2.0, 1e-9, 1e-3, 1.0, 1999.0) == (None, "")
+    step, why = after(1.0, 2.0, 1e-9, 1e-3, 1.0, 2001.0, 1e9)
+    assert step == 2400 and why.startswith("diverged: 1.0e+03 times")
+    assert after(1e-9, 1e-5, 1e-3, 1e4, 1e9, end=5000) == (None, "")
+    assert after(1e-30, 1.0, 1.0, 1.0, 1.0, end=10) == (None, "")
+    lost = (800, "diverged: the energy of the field is not finite")
+    for bad in (np.nan, np.inf):
+        assert after(1.0, bad, end=5000) == after(1.0, bad, policy=shutoff.Policy()) == lost
+
+
+@pytest.mark.parametrize("engine", ["cpu", "gpu"])
+def test_a_medium_that_amplifies_does_not_run_to_the_end(engine):
+    """Whatever makes a field grow: here a medium with a negative conductivity in a closed box. The run ends
+    at a thousand times the energy that the source gave, and without the gain it takes all of its time."""
+    import openem.em as em
+    from openem.scene import from_simulation
+
+    if engine == "gpu":
+        pytest.importorskip("cupy")
+        from openem import solver
+        from openem.device import Kernels
+        more = {"kernels": Kernels()}
+    else:
+        from openem import cpu_solver as solver
+        more = {}
+
+    def after(conductivity):
+        sc = from_simulation(em.Simulation(
+            size=(1, 1, 1), run_time=2e-12, shutoff=0, grid_spec=em.GridSpec.uniform(dl=0.1),
+            medium=em.Medium(permittivity=2.0, conductivity=conductivity, allow_gain=True),
+            boundary_spec=em.BoundarySpec.all_sides(em.PECBoundary()), sources=[em.PointDipole(
+                polarization="Ex", source_time=em.GaussianPulse(freq0=3e14, fwidth=1.5e14))]))
+        return sc, solver.run(sc, verbose=False, **more)
+
+    sc, res = after(-3e-4)              # the energy grows as exp(t sigma / epsilon): 2e7 times in a ps
+    energy = np.array([v for _, v in res.energy_trace])
+    assert res.stop_reason.startswith("diverged") and res.steps_run < 0.9 * sc.num_time_steps
+    fed = max(v for step, v in res.energy_trace if step <= res.source_end)
+    assert np.isfinite(energy).all() and energy[-1] >= shutoff.GROWTH * fed > energy[-2]
+    sc, res = after(0.0)
+    assert res.stop_reason == "" and res.steps_run == sc.num_time_steps

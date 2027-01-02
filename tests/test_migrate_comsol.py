@@ -219,6 +219,32 @@ def test_cells_across_round_metal(tmp_path, radius, long, step):
     assert d["mesh"].get("max_step", {}).get(rod) == (step and pytest.approx(step, rel=2e-3))
 
 
+@pytest.mark.parametrize("size, step", [((6, 5, 20), None), ((1, 2, 20), [0.375, 0.375, 0.375]),
+                                        ((1, 2, 5), None)])
+def test_cells_across_a_post_with_flat_sides(tmp_path, size, step):
+    """As across a round one of its thickness; only a body that is long and thin both ways is a post."""
+    d = read(tmp_path, start(), block("blk1", (-30, -30, -30), (30, 30, 30)),
+             block("blk2", (0, 0, 0), size), material("air", "all()", relpermittivity="1"),
+             within("post", (0, 0, 0), size, 3),
+             material("copper", 'named("post")', electricconductivity="6e7[S/m]"),
+             study("range(1[GHz],1[GHz],5[GHz])")).description
+    post = named(d, "copper")["name"]
+    assert d["mesh"].get("max_step", {}).get(post) == (step and pytest.approx(step, rel=2e-3))
+
+
+@pytest.mark.parametrize("size, step", [((6, 4), [0.75, 0.5]), ((2, 1), [0.375, 0.375]), ((12, 6), None)])
+def test_cells_across_a_small_sheet(tmp_path, size, step):
+    """An eighth of it or of a usual cell, which has 3 mm here: below an eighth of the 60 mm of the wave."""
+    d = read(tmp_path, start(), block("blk1", (-30, -30, -30), (30, 30, 30)),
+             plate("wp1", "xy", 0, (0, 0), size),
+             material("air", "all()", relpermittivity="1"), within("cap", (0, 0, 0), (*size, 0)),
+             condition("pec2", "PerfectElectricConductor", 'named("cap")'),
+             study("range(1[GHz],1[GHz],5[GHz])")).description
+    cap, = (o["name"] for o in d["objects"] if o["material"] == "pec" and 0 in o["size"])
+    found = d["mesh"].get("max_step", {}).get(cap)
+    assert (found and found[:2]) == (step and pytest.approx(step, rel=2e-3))
+
+
 def test_the_width_of_a_strip_along_the_axes():
     fork = [(0, 0), (2.5, 0), (2.5, 10), (1.5, 10), (1.5, 2), (1, 2), (1, 10), (0, 10)]
     for turned in (fork, fork[::-1], [(v, u) for u, v in fork]):
@@ -571,10 +597,12 @@ def test_a_scattering_condition_is_an_open_side(tmp_path):
         ([-6, 0, 0], [8, 2, 0]), ([6, 0, 0], [8, 2, 0])]
 
 
+@pytest.mark.parametrize("port", [dict(PortType="UserDefined", ahPort=["0", "0", "1"], hPort="1", wPort="6"),
+                                  dict(PortType="Via")])
 @pytest.mark.parametrize("drawn", ["Cylinder", "Block"])
-def test_a_strip_around_a_gap_in_a_rod(tmp_path, drawn):
+def test_a_strip_around_a_gap_in_a_rod(tmp_path, drawn, port):
     """The rod is a hole in the air, all in one, and the port goes around its middle: what is fed there are two
-    rods with the gap between them."""
+    rods with the gap between them. The voltage of a via goes from one of its ends to the other."""
     parts = [(-10, 9.5), (-0.5, 1), (0.5, 9.5)]              # where each begins along z, and how long it is
     rods = [x for n, (z, h) in enumerate(parts) for x in (
         made(G, f"rod{n}", "Cylinder", r="1", h=str(h), pos=["0", "0", str(z)]) if drawn == "Cylinder" else
@@ -584,8 +612,7 @@ def test_a_strip_around_a_gap_in_a_rod(tmp_path, drawn):
         f'{G}.feature("dif1").selection("input2").set("rod0", "rod1", "rod2");']
     d = read(tmp_path, start(), block("blk1", (-15, -15, -20), (15, 15, 20)), rods, hole,
              material("air", "all()", relpermittivity="1"), within("gap", (-1, -1, -0.5), (1, 1, 0.5)),
-             condition("lport1", "LumpedPort", 'named("gap")', PortType="UserDefined", ahPort=["0", "0", "1"],
-                       hPort="1", wPort="6"), study()).description
+             condition("lport1", "LumpedPort", 'named("gap")', **port), study()).description
     rod, gap = (named(d, n) for n in ("pec", "gap"))
     assert [o["name"] for o in d["objects"]].index("gap") > [o["name"] for o in d["objects"]].index(rod["name"])
     port, = d["ports"]
@@ -599,6 +626,41 @@ def test_a_strip_around_a_gap_in_a_rod(tmp_path, drawn):
     for point in itertools.product(*([1e3 * (c + v * size) for v in (-0.49, 0, 0.49)]
                                      for c, size in zip(port["center"], port["size"]))):
         assert [s for s in bodies if s.geometry.inside(*point)][-1].medium != em.PEC
+
+
+def test_a_via_that_is_no_rod_along_an_axis(tmp_path):
+    """Two sides of a block that meet: their outline lies across no axis."""
+    with pytest.raises(migrate.NotSupported, match="the direction of its voltage is not along x, y or z"):
+        read(tmp_path, start(), block("blk1", (-15, -15, -15), (15, 15, 15)),
+             block("blk2", (-1, -1, -1), (1, 1, 1)), material("air", "all()", relpermittivity="1"),
+             within("corner", (-1, -1, -1), (1, -1, 1)), within("side", (-1, -1, -1), (-1, 1, 1)),
+             [f'{C}.selection().create("both", "Union");', f'{C}.selection("both").set("entitydim", "2");',
+              f'{C}.selection("both").set("input", new String[]{{"corner", "side"}});'],
+             condition("lport1", "LumpedPort", 'named("both")', PortType="Via"), study())
+
+
+def test_an_open_end_of_a_via_is_closed_under_its_source(tmp_path):
+    """Two plates with a via between them. The upper plate is a ring around the via, and the source inside the
+    via would end at nothing there."""
+    out = read(tmp_path, start(), block("blk1", (-15, -15, -15), (15, 15, 15)),
+               made(G, "cyl1", "Cylinder", r="2", h="10", pos=["0", "0", "-5"]),
+               plate("wp1", "xy", -5, (-6, -6), (12, 12)), plate("wp2", "xy", 5, (-6, -6), (12, 12)),
+               material("air", "all()", relpermittivity="1"),
+               within("lower", (-6, -6, -5), (6, 6, -5)), within("upper", (-6, -6, 5), (6, 6, 5)),
+               within("disc", (-2, -2, 5), (2, 2, 5)), within("rod", (-2, -2, -5), (2, 2, 5)),
+               within("foot", (-2, -2, -5), (2, 2, -5)),
+               [f'{C}.selection().create("{new}", "Difference");' for new in ("ring", "side")],
+               [line for new, add, less in (("ring", "upper", "disc"), ("side", "rod", 'disc", "foot'))
+                for line in (f'{C}.selection("{new}").set("entitydim", "2");',
+                             f'{C}.selection("{new}").set("add", new String[]{{"{add}"}});',
+                             f'{C}.selection("{new}").set("subtract", new String[]{{"{less}"}});')],
+               condition("pec2", "PerfectElectricConductor", 'named("lower")'),
+               condition("pec3", "PerfectElectricConductor", 'named("ring")'),
+               condition("lport1", "LumpedPort", 'named("side")', PortType="Via"), study())
+    assert "closed here" in str(out.report)
+    built = spec.build(out.description)
+    assert out.description["ports"][0]["voltage_axis"] == "z"
+    assert not any("does not touch a conductor" in w for w in built.warnings)
 
 
 def test_a_drawing_in_metres_is_the_same_model(tmp_path):
@@ -749,6 +811,24 @@ def test_an_absorbing_layer_ends_the_domain_where_it_begins(tmp_path):
     assert d["domain"]["size"] == [40, 40, 40]
 
 
+@pytest.mark.parametrize("names", [("one", "two"), ("two", "one")])
+def test_a_corner_that_is_an_absorbing_layer_goes_on_as_what_it_touches_most(tmp_path, names):
+    """It touches two bodies in one face each, and the face to the first one is the larger."""
+    wide, short = names
+    parts = (start(), block("blk1", (0, 0, 0), (30, 20, 17)), block("blk2", (30, 0, 0), (40, 5, 17)),
+             block("blk3", (30, 5, 0), (40, 20, 17)), within("first", (0, 0, 0), (30, 20, 17), 3),
+             within("second", (30, 0, 0), (40, 5, 17), 3), within("corner", (30, 5, 0), (40, 20, 17), 3),
+             material("air", "all()", relpermittivity="1"),
+             material(wide, 'named("first")', relpermittivity="2"),
+             material(short, 'named("second")', relpermittivity="3"),
+             [f'{C}.coordSystem().create("pml1", "PML");',
+              f'{C}.coordSystem("pml1").selection().named("corner");'],
+             eigen(shift="6[GHz]"))
+    d = read(tmp_path, *parts).description
+    assert d["background"] == wide and [o["material"] for o in d["objects"]] == [short]
+    assert named(d, short)["size"][:2] == [10, 5]
+
+
 # -- resonances ------------------------------------------------------------------------------------
 
 def eigen(tag="std1", **settings) -> list:
@@ -833,6 +913,77 @@ def test_a_study_solves_for_the_component_whose_physics_is_on(tmp_path):
                 for n in (1, 2))
     assert one["resonances"] == two["resonances"] == {}
     assert two["domain"]["size"][0] - one["domain"]["size"][0] == pytest.approx(10)
+
+
+def test_what_a_study_switches_off(tmp_path):
+    """Single features, where every step of the study that solves for the wave leaves them out, and a step
+    that solves for something else."""
+    def step(name, **settings):
+        return [f'model.study("std1").feature("{name}").set("{k}", {java(v)});' for k, v in settings.items()]
+
+    off = dict(disabledphysics=["emw/lport2", "emw/away1"])
+    other = ['model.study("std1").create("time", "Transient");']
+    idle = ['model.study("std1").feature("time").setSolveFor("/physics/emw", false);']
+    second = ['model.study("std1").create("freq2", "Frequency");', *step("freq2", plist="2[GHz]")]
+
+    def model(*more) -> tuple:
+        return read(tmp_path, *line(), *more)
+
+    both, one = model(), model(step("freq", useadvanceddisable="on", **off))
+    assert len(both.description["ports"]) == 2 and len(one.description["ports"]) == 1
+    assert str(one.report).count("the study switches it off") == 1
+    assert model(step("freq", **off)).description == both.description           # listed, but not in use
+    assert len(model(second, step("freq", useadvanceddisable="on", **off)).description["ports"]) == 2
+    assert "it does not solve for the electromagnetic wave" in str(model(other, idle).report)
+    with pytest.raises(migrate.NotSupported, match="a study of the type Transient"):
+        model(other)
+
+
+def test_a_copy_of_the_first_wave_equation_takes_its_place(tmp_path):
+    own = [f'{E}.feature("wee1").set("epsilonr_mat", "userdef");',
+           f'{E}.feature("wee1").set("epsilonr", "2");']
+    copy = [f'{E}.feature().duplicate("wee2", "wee1");', f'{E}.feature("wee2").set("epsilonr", "3");']
+
+    def made(*more) -> dict:
+        d = read(tmp_path, *cavity((30, 23, 17), eigen(shift="6[GHz]"))[:-1], own, *more,
+                 eigen(shift="6[GHz]")).description
+        return d["materials"][d["background"]]["permittivity"]
+
+    assert made() == 2 and made(copy) == 3
+    assert made(copy, [f'{E}.feature("wee2").active(false);']) == 2
+
+
+@pytest.mark.parametrize("tie", [
+    'study("std{0}").createAutoSequences("all")', 'sol("sol{0}").study("std{0}")'])
+def test_the_study_that_is_solved_and_not_the_last_one(tmp_path, tie):
+    """Both are made before the first one is solved."""
+    solved = [[f"model.{tie.format(n)};", f'model.sol("sol{n}").runAll();'] for n in (1, 2)]
+    studies = eigen("std1", shift="6[GHz]") + eigen("std2", shift="9[GHz]")
+    parts = (*cavity((30, 23, 17))[:-1], studies, *solved)
+    for n, middle in ((1, 6), (2, 9)):
+        band = read(tmp_path, *parts, study=n).description["frequency"]
+        assert band["min"] < middle < band["max"] and not band["min"] < 15 - middle < band["max"]
+    other = ['model.study().create("std3");',
+             'model.study("std3").create("uq", "UncertaintyQuantification");',
+             f"model.{tie.format(3)};", 'model.sol("sol3").runAll();']
+    assert read(tmp_path, *parts, other, study=2).description
+    with pytest.raises(migrate.NotSupported, match="std3, uq: a study of the type UncertaintyQuantification"):
+        read(tmp_path, *parts, other, study=3)
+
+
+@pytest.mark.parametrize("whole", [1, 0])
+def test_a_feature_goes_behind_the_one_that_was_built_last(tmp_path, whole):
+    """The mirror is made while the sequence stands at the If, so that it lies between that and its end."""
+    half = ['model.param().set("whole", "%d");' % whole, *block("blk1", (0, 0, 0), (30, 23, 17)),
+            f'{G}.run("blk1");', f'{G}.runPre("fin");', f'{G}.create("if1", "If");',
+            f'{G}.feature().createAfter("endif1", "EndIf", "if1");',
+            f'{G}.feature("if1").set("condition", "whole");',
+            *made(G, "mir1", "Mirror", keep=True, axis=[1, 0, 0]),
+            f'{G}.feature("mir1").selection("input").set("blk1");', f'{G}.run("fin");',
+            *block("blk2", (0, 23, 0), (30, 30, 17))]
+    first, _, *rest = cavity((30, 23, 17), eigen(shift="8[GHz]"))
+    size = read(tmp_path, first, half, *rest).description["domain"]["size"]      # with the walls around it
+    assert size[0] - size[1] == pytest.approx(30 if whole else 0, abs=0.01)
 
 
 def test_the_band_of_a_study_for_eigenfrequencies(tmp_path):
@@ -1383,10 +1534,24 @@ def test_a_thin_layer_is_a_film(tmp_path):
     assert d["materials"][film["material"]] == pytest.approx(
         {"sheet_resistance": 1000 / 3, "sheet_inductance": 5e-8 / 3}, rel=1e-6)
     spec.build(d)
-    with pytest.raises(migrate.NotSupported, match="thin layer of a dielectric"):
-        _layer(tmp_path, d="0.1[mm]", epsilonr="4", **own)
     empty = _layer(tmp_path, d="0.1[mm]", epsilonr="1", **own)
     assert "a layer of nothing" in str(empty.report)
+
+
+def test_a_layer_that_is_no_film_is_a_body_of_its_thickness(tmp_path):
+    own = dict(epsilonr_mat="userdef", murbnd_mat="userdef", sigmabnd_mat="userdef")
+    out = _layer(tmp_path, d="0.4[mm]", epsilonr="4-0.04*j", **own)
+    plate, = (o for o in out.description["objects"] if o["material"] == "trans1")
+    assert plate["shape"] == "box" and plate["center"] == [0, 0, 10] and plate["size"] == [8, 8, 0.4]
+    assert out.description["materials"]["trans1"] == {"permittivity": 4, "loss_tangent": 0.01}
+    assert "a body 0.4 mm thick" in str(out.report)
+    spec.build(out.description)
+
+
+def test_a_line_with_a_thickness():
+    """The same distance on both sides of each part of the line, also at its corner."""
+    out = bodies.ribbon(np.array([(0.0, 0.0), (4.0, 0.0), (4.0, 3.0)]), 0.2)
+    assert np.allclose(out, [(0, 0.1), (3.9, 0.1), (3.9, 3), (4.1, 3), (4.1, -0.1), (0, -0.1)])
 
 
 @pytest.mark.parametrize("outline, width", [
@@ -1689,12 +1854,81 @@ def test_a_field_all_over_a_side_is_a_plane_wave_and_a_port_that_listens_a_monit
     spec.build(d)
 
 
+def _bell(at="120[mm]", waist="50[mm]", field="exp(-((y-{})/{})^2)") -> list:
+    """A port on the left side that gives its field itself."""
+    return condition("port1", "Port", 'named("left")', 1, E0=["0", "0", field.format(at, waist)])
+
+
+def test_a_port_with_a_field_of_its_own_is_a_beam(tmp_path):
+    """As the beam of an open side with the same waist in its middle; a field that is even is a plane wave."""
+    rest = ("right", "below", "above")
+    d = read(tmp_path, *open_box(_bell(), sides=rest)).description
+    assert d["sources"] == read(tmp_path, *open_box(enters(
+        "sctr0", "GaussianBeam", w0="50[mm]", Eg0=("0", "0", "1")))).description["sources"]
+    d = read(tmp_path, *open_box(_bell("80.3[mm]", "31[mm]"), sides=rest)).description
+    beam, = d["sources"]
+    assert beam["waist"] == pytest.approx(31) and beam["center"][1] == pytest.approx(80.3)
+    assert "ports" not in d and {m["name"] for m in d["monitors"]} >= {"reflected", "through x+"}
+    even = read(tmp_path, *open_box(_bell(field="2"), sides=rest)).description
+    assert even["sources"][0]["type"] == "plane_wave"
+    for field in ("exp(-abs(y-{})/{})", "sin(pi*y/(2*{}))"):
+        with pytest.raises(migrate.NotSupported, match="neither even nor that of a Gaussian beam"):
+            read(tmp_path, *open_box(_bell(field=field), sides=rest))
+    read(tmp_path, *open_box(_bell() + [f'{E}.feature("port1").set("beta", "emw.k");'], sides=rest))
+    with pytest.raises(migrate.NotSupported, match="its propagation constant is not that of a wave straight"):
+        read(tmp_path, *open_box(_bell() + [f'{E}.feature("port1").set("beta", "0.9*emw.k");'], sides=rest))
+    off = [f'{E}.feature("port1").set("PortExcitation", "off");']
+    with pytest.raises(migrate.NotSupported, match="a field of its own that only listens"):
+        read(tmp_path, *open_box(_bell() + off, sides=rest))
+
+
+def test_a_beam_through_a_slanted_layer(tmp_path, monkeypatch):
+    """A layer of 3 mm on a line at 45 degrees through the model, against the formula for a plate, taken over
+    the directions in the beam: a waist of 40 mm with a wave of 30 mm."""
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path)
+    size, eps, thick = 180, 6.0, 3.0
+    ends = {"left": ((0, 0), (0, size)), "right": ((size, 0), (size, size)), "below": ((0, 0), (size, 0)),
+            "above": ((0, size), (size, size))}
+    parts = [drawing(rectangle("r1", (0, 0), (size, size)), made(
+        G, "pol1", "Polygon", source="vectors", x=f"0 {size} {size}", y=f"0 0 {size}"), field="outofplane"),
+        *(edges(name, *at) for name, at in ends.items()),
+        edges("whole", (0, 0), (size, size)), material("air", "all()", relpermittivity="1"),
+        [f'{C}.selection().create("slant", "Difference");', f'{C}.selection("slant").set("entitydim", "1");',
+         f'{C}.selection("slant").set("add", "whole");',
+         f'{C}.selection("slant").set("subtract", {java(["left", "right", "below", "above"])});'],
+        *(condition(f"sctr{k}", "Scattering", f'named("{on}")', 1) for k, on in enumerate([*ends][1:])),
+        condition("trans1", "TransitionBoundaryCondition", 'named("slant")', 1, d=f"{thick}[mm]",
+                  epsilonr_mat="userdef", murbnd_mat="userdef", sigmabnd_mat="userdef", epsilonr=f"{eps}"),
+        _bell("90[mm]", "40[mm]"), study("10[GHz]")]
+    d = read(tmp_path, *parts).description
+    layer, = (o for o in d["objects"] if o["material"] == "trans1")
+    there = np.array(layer["vertices"])
+    assert np.ptp(there @ [-1, 1]) / np.sqrt(2) == pytest.approx(thick, rel=1e-6)
+    assert there.min() < 0 and there.max() > size                        # on into the absorber
+    data = backend.run(spec.build(d).sim, task_name="slanted", verbose=False)
+    power = {m["name"]: float(data[m["name"]].flux.values[0]) for m in d["monitors"] if m["type"] == "flux"}
+
+    k = 2 * np.pi * 10e9 / 299792458e3
+    lean = np.linspace(-0.5, 0.5, 1001)
+    strength = np.exp(-(k * np.sin(lean) * 40 / 2) ** 2 * 2) * np.cos(lean)
+    along = k * np.sin(lean + np.pi / 4)
+    out, in_it = np.sqrt(k**2 - along**2), np.sqrt(eps * k**2 - along**2)
+    r, turn = (out - in_it) / (out + in_it), np.exp(-2j * in_it * thick)
+    back = np.abs(r * (1 - turn) / (1 - r**2 * turn)) ** 2
+    back = float((back * strength).sum() / strength.sum())
+    assert 0.2 < back < 0.8
+    assert power["through x+"] == pytest.approx(1 - back, abs=0.01)
+    assert abs(power["through y-"] + power["through y+"]) == pytest.approx(back, abs=0.01)
+
+
 @pytest.mark.parametrize("more, why", [
     ([enters(f"sctr{k}", "EField", E0i=("0", "0", "1")) for k in (0, 1)], "beside another source"),
     ([enters("sctr0", "EField", E0i=("0", "0", "1"), kdir=("cos(0.3)", "sin(0.3)", "0"))], "at an angle"),
     ([enters("sctr0", "EField", E0i=("0", "0", "1"), kdir=("-1", "0", "0"))], "from another side"),
     ([enters("sctr0", "EField", E0i=("0", "1", "1"))], "not along one of the axes"),
-    ([enters("sctr0", "EField", E0i=("0", "0", "exp(-(y/10[mm])^2)"))], "unknown name 'y'"),
+    ([enters("sctr0", "EField", E0i=("0", "0", "exp(-(y/10[mm])^2)"))], "the side cut off"),
+    ([enters("sctr0", "EField", E0i=("0", "0", "sin(pi*y/240[mm])"))], "neither even nor that of a Gaussian"),
     ([enters("sctr0", "HField", H0i=("0", "0", "1"))], "by its electric field"),
     ([enters("sctr0", "GaussianBeam", Eg0=("0", "0", "1"))], "without a waist")])
 def test_fields_from_an_open_side_that_are_refused(tmp_path, more, why):

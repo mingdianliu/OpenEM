@@ -1,7 +1,7 @@
 {
  "notebook": "Autograd21GaPLightExtractor",
  "category": "Inverse Design",
- "verdict": "agree",
+ "verdict": "trajectory divergence",
  "reference_source": "official archived output",
  "cells": {
   "reference": 24,

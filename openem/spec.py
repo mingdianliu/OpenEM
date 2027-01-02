@@ -1215,17 +1215,20 @@ def _for_elements(out: dict, msh: dict, run: dict) -> None:
 
 def for_solver(spec: dict, solver: str) -> tuple[dict, dict]:
     """A description for the other solver, ``"fdtd"`` or ``"fem"``, and the entries left out of it, as in a
-    description: those that only the cells of FDTD, or only finite elements, have."""
+    description: those that only the cells of FDTD, or only finite elements, have, and ``mesh.max_step``. Both
+    have that one, but not with the same lengths: a few elements do where the field needs ten cells, and
+    elements as small as cells can be fifty times as many as it takes."""
     if solver not in SOLVERS:
         raise SpecError(f"solver must be one of {sorted(SOLVERS)}")
     out, left = copy.deepcopy(spec), {}
+    other = spec.get("solver", "fdtd") != solver
     out.pop("solver", None)
     if solver != "fdtd":
         out["solver"] = solver
     for path, keys in (ELEMENTS if solver == "fdtd" else OF_CELLS).items():
         part = out.get(path)
-        for key in keys if isinstance(part, dict) else ():
-            if key in part:
+        for key in (*keys, *(("max_step",) if other and path == "mesh" else ())):
+            if isinstance(part, dict) and key in part:
                 left.setdefault(path, {})[key] = part.pop(key)
     return out, left
 
@@ -2585,6 +2588,22 @@ def _further_mesh(o: dict, d: int, out: float, at: float, by: float, tol: float)
             "faces": np.concatenate([faces, walls]).tolist()}
 
 
+def _where_it_leaves(o: dict, d: int, side: int, d_lo, d_hi) -> list:
+    """An object at one side of the domain: ``[(its box there, how much thinner it is than that along each
+    axis)]``. A polygon whose sides are slanted has one for each part of it that the side cuts."""
+    low, high = bounds(o)
+    if o["shape"] != "polygon" or o["axis"] == "xyz"[d]:
+        return [((low, high), (1.0, 1.0, 1.0))]
+    w = "xyz".index(o["axis"])
+    level = (d_lo[d], d_hi[d])[side] + (1, -1)[side] * 1e-6 * float(np.max(np.asarray(d_hi) - d_lo))
+    across, out = 3 - w - d, []
+    for a, b, slant in films.cuts([o["vertices"], *o.get("holes", [])], int(d > across), level):
+        box = low.copy(), high.copy()
+        box[0][across], box[1][across] = a, b
+        out.append((box, tuple(slant if e == across else 1.0 for e in range(3))))
+    return out
+
+
 def _films_that_leave(spec: dict, d_lo, d_hi, band: tuple, k: float, called) -> tuple[list, dict]:
     """``(warnings, {axis: [low side, high side]})`` for the films of metal that leave the domain from ``d_lo``
     to ``d_hi`` through a perfectly matched layer and are thin enough to carry a wave that grows in it
@@ -2593,13 +2612,16 @@ def _films_that_leave(spec: dict, d_lo, d_hi, band: tuple, k: float, called) -> 
     for i, o in enumerate(spec["objects"]):
         if properties(o["material"], spec).get("permittivity", 1.0) < 0:
             depth[i] = films.skin_depth(_medium(o["material"], spec, band).eps_model(f0), f0) / k
-    which, boxes = list(depth), [bounds(spec["objects"][i]) for i in depth]
     walls = tuple((d, side) for d, a in enumerate("xyz") for side in (0, 1) if sides[a][side] in ("pec", "pmc"))
     for d, a in enumerate("xyz"):
         for side in (0, 1):
             if sides[a][side] not in ("pml", "absorber"):
                 continue
-            for j, wide in films.thickness(boxes, d_lo, d_hi, d, side, walls).items():
+            which, boxes, slants = [], [], []
+            for i in depth:
+                for box, slant in _where_it_leaves(spec["objects"][i], d, side, d_lo, d_hi):
+                    which.append(i), boxes.append(box), slants.append(slant)
+            for j, wide in films.thickness(boxes, d_lo, d_hi, d, side, walls, slants).items():
                 if wide < films.THIN * depth[which[j]]:
                     names, at = found.setdefault(f"{wide:.4g} {spec['unit']} thick, {wide / depth[which[j]]:.2g}",
                                                  ({}, {}))
@@ -2902,10 +2924,21 @@ def _about_elements(spec: dict, sim, ports: list) -> str:
             f"starts; {which}. Losses follow the frequency")
 
 
+def _through_the_middle(sim, names: list) -> list:
+    """Regions of the mesh that put a line into the middle of every round conductor (a cylinder along an axis,
+    a ball) which has no edge of the grid in it: the lines at its ends are outside of it all around."""
+    from openem.scene import thin
+
+    return [mesh.Region(*sim.structures[t.index].geometry.bounds, cells=t.cure[1], name=names[t.index])
+            for t in thin.lost(sim) if t.cure[:1] == ("min_cells",)
+            and type(sim.structures[t.index].geometry).__name__ in ("Cylinder", "Sphere")]
+
+
 def _unresolved(sim, names: list, unit: str, k: float) -> list:
     """A warning for every object that ends within two cells of an absorbing layer or is thinner than the
-    cells across it, for every conductor that has no edge of the grid in it, and for every slanted wall of a
-    conductor that the field gets through; ``names`` are those of the structures of ``sim``."""
+    cells across it, for every conductor that has no edge of the grid in it or is in several pieces there, and
+    for every slanted wall of a conductor that the field gets through; ``names`` are those of the structures
+    of ``sim``."""
     from openem.scene import ends, thin
 
     out = [f"{names[t.index]}: {ends.how(t, unit, k)}" for t in ends.near(sim)]
@@ -2918,24 +2951,36 @@ def _unresolved(sim, names: list, unit: str, k: float) -> list:
             f"{thin.effect(sim)}. Give it a cell of its own with \"mesh\": {{\"min_cells\": {{\"{name}\": "
             f"{cells}}}}}, which takes a shorter time step; a resistive film can be a sheet of a material "
             "with \"sheet_resistance\"")
+
+    def down(size: float) -> float:
+        """A size in um in the unit of the description, rounded down to two digits."""
+        digits = 10.0 ** (math.floor(math.log10(size / k)) - 1)
+        return float(f"{math.floor(size / k / digits * (1 + 1e-9)) * digits:.2g}")
+
+    def setting(key: str, name: str, per_axis) -> str:
+        cells = [down(v) for v in per_axis] if key == "max_step" else list(per_axis)
+        return f'"mesh": {json.dumps({key: {name: cells}})}'
+
     walls = thin.walls(sim)
-    for t in thin.lost(sim):
-        if any(t.index == w.index for w in walls):
-            continue
+    leaky = {w.index for w in walls}
+    gone = [t for t in thin.lost(sim) if t.index not in leaky]
+    for t in gone:
         cure = "Draw it thicker, or give it smaller cells with \"mesh\": {\"max_step\": ...}"
         if t.cure:
-            key, per_axis = t.cure
-            cells = [float(f"{v / k:.2g}") for v in per_axis] if key == "max_step" else list(per_axis)
-            cure = f'Give it cells of its own with "mesh": {json.dumps({key: {names[t.index]: cells}})}'
+            cure = "Give it cells of its own with " + setting(t.cure[0], names[t.index], t.cure[1])
         out.append(f"{names[t.index]}: {thin.nowhere(t, unit, k)}. On the grid it carries no current there, and "
                    f"what it joins is not joined. {cure}")
+    for t in thin.broken(sim):
+        if t.index not in leaky | {g.index for g in gone}:
+            out.append(f"{names[t.index]}: on the grid it is not in one piece. It is "
+                       f"{thin.apart(t, unit, k)}. No current passes there, nor to what it touches there. "
+                       "Give it " + setting("max_step", names[t.index], t.step))
     for w in walls:
-        name, digits = names[w.index], 10.0 ** (math.floor(math.log10(w.step / k)) - 1)
-        step = float(f"{math.floor(w.step / k / digits) * digits:.2g}")
+        name = names[w.index]
         out.append(
             f"{name}: its wall is {w.thickness / k:.3g} {unit} thick, which is {w.cells:.2g} cells, and a wall "
             f"with this slant has to be {w.need:.2g} cells thick: thinner, it has openings on the grid that the "
-            f"field gets through. Give it \"mesh\": {{\"max_step\": {{\"{name}\": {[step] * 3}}}}}, or draw "
+            f"field gets through. Give it {setting('max_step', name, [w.step] * 3)}, or draw "
             f"the wall thicker, at least {w.need * w.thickness / w.cells / k:.3g} {unit} on this grid")
     return out
 
@@ -3459,21 +3504,32 @@ def build(spec: dict) -> Built:
             regions.append(mesh.Region((o_lo - beside) * k, (o_hi + beside) * k, snap=False,
                                        name=o.get("name", f"objects[{i}]"), step=step * k))
     gap_cells = None if msh["gap_cells"] == "auto" else msh["gap_cells"]
+
+    def gridded():
+        try:
+            return meshing.auto_grid(sim, msh["cells_per_wavelength"], freq_max=f_hi,
+                                     grading=msh["grading"], min_cells=msh["min_cells"],
+                                     # the cells along an axis that gets one of them count below
+                                     extra_regions=regions, max_cells=msh["max_cells"] * 10 ** (
+                                         4 if "one_cell" in msh else 0),
+                                     edge_correction=msh["edge_correction"], gap_cells=gap_cells)
+        except mesh.MeshError as exc:
+            raise SpecError(f"mesh: {exc}") from exc
+
+    on_grid = gridded()
+    if more := _through_the_middle(on_grid, [called(i) for i in order]):
+        regions += more
+        on_grid = gridded()
+        notes.append("mesh: two cells across " + ", ".join(region.name for region in more) + ": a round "
+                     "conductor that is a single cell across has nothing of the grid in it and would carry "
+                     "no current")
     gaps = meshing.gaps_of(sim, f_hi, msh["cells_per_wavelength"], msh["min_cells"], gap_cells,
                            msh["grading"], regions) if msh["edge_correction"] else []
     crowded = meshing.crowded_edges_of(
         sim, msh["cells_per_wavelength"], freq_max=f_hi, grading=msh["grading"],
         min_cells=msh["min_cells"], extra_regions=regions,
         gap_cells=gap_cells) if msh["edge_correction"] else []
-    try:
-        sim = meshing.auto_grid(sim, msh["cells_per_wavelength"], freq_max=f_hi,
-                                grading=msh["grading"], min_cells=msh["min_cells"],
-                                # the cells along an axis that gets one of them count below
-                                extra_regions=regions, max_cells=msh["max_cells"] * 10 ** (
-                                    4 if "one_cell" in msh else 0),
-                                edge_correction=msh["edge_correction"], gap_cells=gap_cells)
-    except mesh.MeshError as exc:
-        raise SpecError(f"mesh: {exc}") from exc
+    sim = on_grid
     if "modes" in spec:
         sim = _equal_cells(sim, spec["modes"]["axis"], center, size, k, 4)
         cells = [n for a, n in zip("xyz", sim.grid.num_cells) if a != spec["modes"]["axis"]]

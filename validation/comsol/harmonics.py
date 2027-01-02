@@ -20,6 +20,7 @@ PUBLISHED = {
     "second_harmonic_generation": {"values": {
         "nonlinearity, F/V": 1e-17,
         "highest field after 61 fs, kV/m": 30.6, "highest field after 90 fs, kV/m": 29.4,
+        "lowest field after 61 fs, kV/m": -28.5, "lowest field after 90 fs, kV/m": -24.0,
         "second harmonic over the first": 0.146, "third over the first": 0.036,
         "fourth over the first": 0.011}},
     # photons per area and time at the two ends of the nonlinear part, 1e25 / (m^2 s)
@@ -33,12 +34,17 @@ PUBLISHED = {
 def second_harmonic_generation(out, fine: float = 1.0, d33: float = 1e-17) -> dict:
     """"Second Harmonic Generation of a Gaussian Beam": a pulse of 10 fs of a beam of 1.06 um of wavelength,
     with a waist of 2 um and 30 kV/m in it, runs 20 um through a medium with ``P = d33 Ez^2`` and no
-    dispersion. With the ``d33`` of the page, in F/V, such a wave breaks after ``eps0 / (k d33 E)`` = 5 um,
-    since nothing slows the harmonics down. Cells of 20 nm do not get through that; from 10 nm on the numbers
-    settle, but not at those of the page, whose figures show a wave that does not break. They do not belong
-    to the ``d33`` it states: -1.13e-18 comes close to them, which is found from them and proves nothing."""
+    dispersion. With the ``d33`` of the page and of its file, in F/V, such a wave breaks after
+    ``eps0 / (k d33 E)`` = 5 um, since nothing slows the harmonics down. Until then, up to 38 fs, the field
+    is that of a second solver, with finite elements, that was written for this check: to 1 %, which is as
+    near as the two are without ``d33``. From then on the equations have no smooth solution. At the front
+    stand spikes that no cells resolve, which are the lowest field here; the highest lies away from them. The
+    figures of the page show a wave that does not break. With its own elements and steps the second solver
+    has one that does, so the figures do not belong to the ``d33`` that the page states: they fit -1.13e-18,
+    which is found from them and proves nothing."""
     started, wl, waist, top, step = time.time(), 1.06, 2.0, 0.03, 0.01 / fine
     f0, lasts = C0 / wl, 10e-15
+    crests = 2.22                           # where the page has them in the pulse, by a run without ``d33``
     wide = np.sqrt(2) / (2 * np.pi * lasts)                                 # exp(-(t / lasts)^2)
     power = top ** 2 / (2 * em.ETA_0) * waist * np.sqrt(np.pi / 2)            # W per um along z
     crystal = em.Medium(nonlinear_spec=em.NonlinearSpec(models=[
@@ -55,7 +61,8 @@ def second_harmonic_generation(out, fine: float = 1.0, d33: float = 1e-17) -> di
         sources=[em.GaussianBeam(
             center=(-10, 0, 0), size=(0, 13, em.inf), direction="+", waist_radius=waist, waist_distance=-10,
             pol_angle=np.pi / 2, source_time=em.GaussianPulse(
-                freq0=f0, fwidth=wide, offset=25e-15 * 2 * np.pi * wide, amplitude=np.sqrt(power)))],
+                freq0=f0, fwidth=wide, offset=25e-15 * 2 * np.pi * wide, amplitude=np.sqrt(power),
+                phase=crests))],
         monitors=[em.FieldTimeMonitor(name="end", center=(10, 0, 0), size=(0, 0, 0), fields=["Ez"],
                                       start=60e-15, stop=120e-15, interval=1),
                   picture("at61", 61e-15), picture("at90", 90e-15)])
@@ -69,6 +76,8 @@ def second_harmonic_generation(out, fine: float = 1.0, d33: float = 1e-17) -> di
         "nonlinearity, F/V": d33,
         "highest field after 61 fs, kV/m": float(1e3 * shots["at61"].max()),
         "highest field after 90 fs, kV/m": float(1e3 * shots["at90"].max()),
+        "lowest field after 61 fs, kV/m": float(1e3 * shots["at61"].min()),
+        "lowest field after 90 fs, kV/m": float(1e3 * shots["at90"].min()),
         **{f"{name} over the first": float(p / peak[0])
            for name, p in zip(("second harmonic", "third", "fourth"), peak[1:])},
         "lowest frequencies over the first": float(size[f < 0.3 * f0].max() / peak[0])},

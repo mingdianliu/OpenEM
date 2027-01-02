@@ -19,6 +19,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from openem.raster import GOLDEN_3D
 from openem.scene.poles import is_pec_like
 
 #: A layer this much thinner than its cell counts as thinner: lines are placed with rounding.
@@ -117,6 +118,9 @@ def say(sim) -> str:
     if found := lost(sim):
         said.append(f"conductors that carry no current on the grid: {names(found, nowhere)}. Put a line of "
                     "the grid into each, or what they join is not joined")
+    if found := broken(sim):
+        said.append(f"conductors that break up on the grid: {names(found, apart)}. No current passes there: "
+                    "give them cells that are no larger than that")
     return ". ".join(said)
 
 
@@ -402,7 +406,7 @@ def lost(sim) -> list[Lost]:
         size = np.array([parts[j].high[d] - parts[j].low[d] for d in range(3)], dtype=float)
         solid = [d for d in range(3) if size[d] > 5 * margins[d]]                      # not across a sheet
         # no lattice: a thin slanted body can pass between the points of one
-        at = np.arange(1, LOOK + 1)[:, None] * 1.2207440846057596 ** -np.arange(1.0, 4.0) % 1
+        at = np.arange(1, LOOK + 1)[:, None] * GOLDEN_3D ** -np.arange(1.0, 4.0) % 1
         at = np.array(low) + at * (np.array(high) - low)
         at = at[np.asarray(parts[j].inside(*at.T), dtype=bool)]
         seen = at[conformal._last_at(parts, *at.T) == j]
@@ -489,3 +493,236 @@ def _holds_edge(parts: list, j: int, edges: list, margins, axis: int, low: list,
     if number > SOME and held(np.unique((np.arange(SOME) * 0.6180339887 % 1 * number).astype(np.int64))):
         return True
     return any(held(np.arange(first, min(first + CHUNK, number))) for first in range(0, number, CHUNK))
+
+
+#: So much smaller than a round wire is thick are cells on which it cannot break. Around each place of its
+#: middle line there is a node of a cubic grid within half a diagonal of the cell, and two such nodes that
+#: follow each other are neighbours: both, and the edge between them, are in the wire if its radius is that.
+WHOLE = 1 / np.sqrt(3.0)
+#: What is further than this from the largest piece of a body, in cells, is not in that piece, and it counts
+#: where it is longer than this: less is an edge of a body that runs out between the lines of the grid.
+OFF, LONG = 1.75, 2.0
+#: So many steps of half a cell are made from a body into the conductors that it touches, and so many places
+#: of a body are looked at, from so many places on.
+INTO, MOST, SEEDS = 5, 8_000, 30
+
+
+class Broken(NamedTuple):
+    """A conductor in one piece that is in several on the grid: its structure, a place where it is broken, its
+    thickness around there, the largest cell there, and the largest ones per axis that keep it whole, in um
+    (across a sheet that of now)."""
+    index: int
+    place: tuple
+    thickness: float
+    cell: float
+    step: tuple
+
+
+def apart(t: Broken, unit: str = "um", k: float = 1.0) -> str:
+    """Where and why a conductor breaks up on the grid, with its sizes in ``unit`` of ``k`` um."""
+    place = ", ".join(f"{v / k:.4g}" for v in t.place)
+    return (f"broken near ({place}) {unit}, where it is {t.thickness / k:.3g} {unit} thick in cells of "
+            f"{t.cell / k:.3g} {unit}; whole in cells of {WHOLE * t.thickness / k:.3g} {unit}")
+
+
+#: What the last answer of :func:`broken` depends on, and the answer.
+_LAST = (None, [])
+
+
+def _given(sim) -> tuple:
+    """What the answer of :func:`broken` depends on: the grid, and the shape and the medium of every
+    structure, with the order in which one covers another. Shapes and media are constant, so they are told
+    apart as objects; a simulation with other sources or monitors has the same ones."""
+    place = {id(s): i for i, s in enumerate(sim.structures)}
+    return ([np.asarray(sim.grid.boundaries.to_dict[a], dtype=float).tobytes() for a in "xyz"],
+            [place[id(s)] for s in sim.scene.sorted_structures],
+            [v for s in sim.structures for v in (s.geometry, s.medium)])
+
+
+def broken(sim) -> list[Broken]:
+    """:func:`_broken`, which is asked when a description is built and for every run of it: the answer for the
+    last grid and structures is kept."""
+    global _LAST
+    if not any(is_pec_like(s.medium) for s in sim.structures):
+        return []
+    given, (last, found) = _given(sim), _LAST
+    if last is None or given[:2] != last[:2] or len(given[2]) != len(last[2]) or any(
+            a is not b for a, b in zip(given[2], last[2])):
+        found = _broken(sim)
+        _LAST = given, found
+    return list(found)
+
+
+def _broken(sim) -> list[Broken]:
+    """The conductors of ``sim`` that are in one piece as they are drawn and not on the grid, or that do not
+    reach there what they touch.
+
+    On the grid a conductor is the edges whose middles are in it, and a current passes from one to the next
+    at a common node. In a wire or a strip that slants through the grid and is not much thicker than a cell
+    there are edges along every axis, but some of them have no neighbour.
+
+    From places in the body one goes in steps of half a cell, never leaving the conductors, to all there are
+    (:data:`MOST` at most). The body is broken when some of a part of it are far from the largest piece of
+    edges there. So a few edges at its surface that stand alone do not count, nor does a body that is drawn
+    in several parts."""
+    from openem.scene import conformal, media
+    from openem.scene.kinds import name_of
+
+    edges = [np.asarray(sim.grid.boundaries.to_dict[a], dtype=float) for a in "xyz"]
+    if min(len(e) for e in edges) < 3:
+        return []
+    margins = media.surface_margins(sim)
+    bodies = [s for s in sim.scene.sorted_structures if name_of(s.medium) != "Medium2D"]
+    parts = conformal.conductors(sim, margins)
+    place = {id(s): i for i, s in enumerate(sim.structures)}
+    boxes = np.array([[p.low, p.high] for p in parts]).reshape(-1, 2, 3)
+    touch = ((boxes[:, None, 0] <= boxes[None, :, 1]) & (boxes[None, :, 0] <= boxes[:, None, 1])).all(axis=2)
+    free = np.array([p.kind == conformal.FREE for p in parts], dtype=bool)
+    ends, found = np.array([e.size - 1 for e in edges]), []
+    for j, body in enumerate(bodies):
+        # a whole box, round plate or ball has all of its edges beside each other
+        cut = (touch[j] & free)[j + 1:].any()
+        whole = name_of(body.geometry) in ("Box", "Cylinder", "Sphere") and not cut
+        if whole or not is_pec_like(body.medium):
+            continue
+        group = [parts[i] for i in np.flatnonzero(touch[j])]
+        kinds = np.array([*(p.kind for p in group), 0])
+
+        def held(q):
+            there = ((q >= 0) & (q <= ends)).all(axis=-1)         # a body may go on beyond the domain
+            return there & (kinds[conformal._last_at(
+                group, *(_um(q[..., d], e) for d, e in enumerate(edges)))] > 0)
+
+        low, high = (np.array([np.clip(v[d], e[0], e[-1]) for d, e in enumerate(edges)])
+                     for v in (parts[j].low, parts[j].high))
+        at = np.arange(1, LOOK + 1)[:, None] * GOLDEN_3D ** -np.arange(1.0, 4.0) % 1
+        at = low + at * (high - low)
+        seeds = at[np.asarray(parts[j].inside(*at.T), dtype=bool)]
+        seeds = np.stack([np.interp(seeds[:, d], e, np.arange(e.size)) for d, e in enumerate(edges)], axis=1)
+        places, inner = _walk(seeds[held(seeds)][:SEEDS], held, lambda q: np.asarray(parts[j].inside(
+            *(_um(q[..., d], e) for d, e in enumerate(edges))), dtype=bool))
+        if not inner.any():
+            continue
+        middles, piece = _pieces(places, held, edges, margins)
+        # as if it were one part, then the parts that it has, then with an eye for narrow gaps between them
+        away = _away(places, np.zeros(len(places), dtype=int), inner, middles, piece)
+        for points in (1, 7):
+            if away is not None:
+                away = _away(places, _joined(places, held, points), inner, middles, piece)
+        if away is None:
+            continue
+        near = places[inner & (np.abs(places - away).max(axis=1) < 3)]
+        near = near if len(near) else places[inner]
+        size = [float(np.diff(e)[min(max(int(away[d]), 0), e.size - 2)]) for d, e in enumerate(edges)]
+        solid = [d for d in range(3) if parts[j].high[d] - parts[j].low[d] > 5 * margins[d]]
+        thick = _width(parts[j], np.stack([_um(near[:, d], e) for d, e in enumerate(edges)], axis=1), solid)
+        found.append(Broken(place[id(body)], tuple(float(_um(away[d], e)) for d, e in enumerate(edges)),
+                            thick, max(size[d] for d in solid),
+                            tuple(thick * WHOLE if d in solid else size[d] for d in range(3))))
+    return found
+
+
+def _number(rows: np.ndarray) -> np.ndarray:
+    """One number for each row of three whole ones, which may be negative; :func:`_rows` takes it back."""
+    return ((rows[..., 0] + 2**20 << 42) + (rows[..., 1] + 2**20 << 21) + rows[..., 2] + 2**20).ravel()
+
+
+def _rows(number: np.ndarray) -> np.ndarray:
+    return np.stack([number >> 42, number >> 21 & 2**21 - 1, number & 2**21 - 1], axis=1) - 2**20
+
+
+def _walk(seeds: np.ndarray, held, within) -> tuple[np.ndarray, np.ndarray]:
+    """The places in conductors that steps of half a cell lead to from ``seeds``, in cells, at most
+    :data:`INTO` steps outside of a body, and which of them are in it."""
+    step = np.array(np.meshgrid(*[(-1, 0, 1)] * 3)).reshape(3, -1).T
+    if not len(seeds):
+        return seeds, np.zeros(0, dtype=bool)
+    start = seeds[0]
+    known = np.unique(_number(np.round(2 * (seeds - start)).astype(np.int64)[:, None] + step))
+    at = start + 0.5 * _rows(known)
+    known = known[held(at) & within(at)]
+    depth, front = np.zeros(len(known), dtype=int), np.arange(len(known))
+    while front.size and len(known) < MOST:
+        new, back = np.unique(_number(_rows(known[front])[:, None] + step), return_inverse=True)
+        out = np.full(len(new), INTO + 1)
+        np.minimum.at(out, back.ravel(), np.repeat(depth[front] + 1, len(step)))
+        fresh = ~np.isin(new, known)
+        new, out = new[fresh], out[fresh]
+        at = start + 0.5 * _rows(new)
+        out[within(at)] = 0
+        on = out <= INTO
+        on[on] = held(at[on])
+        front = len(known) + np.arange(np.count_nonzero(on))
+        known, depth = np.concatenate([known, new[on]]), np.concatenate([depth, out[on]])
+    return start + 0.5 * _rows(known), depth == 0
+
+
+def _away(places: np.ndarray, part: np.ndarray, inner: np.ndarray, middles: np.ndarray, piece: np.ndarray):
+    """Of the places in a part of a body that are off the largest piece of edges in that part the nearest one,
+    or None. ``part`` and ``piece`` number the parts of the places and the pieces of the edges."""
+    from scipy.spatial import cKDTree
+
+    if not len(middles):
+        return None
+    beside = part[cKDTree(places).query(middles)[1]]
+    both, count = np.unique(np.stack([beside, piece]), axis=1, return_counts=True)
+    largest = np.full(part.max() + 1, -1)
+    order = np.argsort(count)                                         # the largest of each part comes last
+    largest[both[0][order]] = both[1][order]
+    main = piece == largest[beside]
+    # the number of the part as a fourth coordinate keeps the parts apart
+    far = cKDTree(np.column_stack([middles[main], 1e6 * beside[main]])).query(
+        np.column_stack([places, 1e6 * part]))[0]
+    off = (far > OFF) & (largest[part] >= 0)
+    for n in np.intersect1d(part[off], part[inner]):
+        mine = off & (part == n)
+        if np.linalg.norm(np.ptp(places[mine], axis=0)) > LONG:
+            return places[mine][np.argmin(far[mine])]
+    return None
+
+
+def _joined(places: np.ndarray, held, points: int) -> np.ndarray:
+    """For each of the places the number of the part that it is in: two next to each other are in one when
+    ``points`` places between them are in conductors as well."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+
+    one, two = cKDTree(places).query_pairs(0.9, output_type="ndarray").T
+    way = (np.arange(1, points + 1) / (points + 1))[:, None]
+    on = held(places[one][:, None] + way * (places[two] - places[one])[:, None]).all(axis=1)
+    return connected_components(coo_matrix((np.ones(on.sum()), (one[on], two[on])), shape=(len(places),) * 2),
+                                directed=False)[1]
+
+
+def _pieces(places: np.ndarray, held, edges: list, margins) -> tuple[np.ndarray, np.ndarray]:
+    """The middles of the edges of the grid in the conductors around ``places``, all in cells, and for each of
+    them the number of the piece that it belongs to."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+
+    near, signs = cKDTree(places), np.array(np.meshgrid(*[(-1, 1)] * 3)).reshape(3, -1).T
+    around = np.array(np.meshgrid(*[(-1, 0, 1, 2)] * 3)).reshape(3, -1).T
+    cells = _rows(np.unique(_number(np.floor(places).astype(np.int64))))
+    nodes = _rows(np.unique(_number(cells[:, None] + around)))
+    size = np.array([e.size for e in edges])
+    ends, middles = [], []
+    for d in range(3):
+        one = nodes[((nodes >= 0) & (nodes < size - (np.arange(3) == d))).all(axis=1)]
+        mid = one + 0.5 * (np.arange(3) == d)
+        beside = near.query(mid, distance_upper_bound=1.0)[0] < 1.0
+        one, mid = one[beside], mid[beside]
+        cell = np.stack([np.diff(e)[np.clip(one[:, a], 0, e.size - 2)] for a, e in enumerate(edges)], axis=1)
+        on = np.zeros(len(one), dtype=bool)
+        for sign in signs:
+            on[~on] = held(mid[~on] + sign * margins / cell[~on])
+        ends.append(np.stack([np.ravel_multi_index((one[on] + far).T, size)
+                              for far in (0, np.arange(3) == d)]))
+        middles.append(mid[on])
+    ends = np.concatenate(ends, axis=1)
+    name, number = np.unique(ends, return_inverse=True)
+    number = number.reshape(2, -1)
+    _, piece = connected_components(coo_matrix((np.ones(number.shape[1]), number), shape=(name.size,) * 2),
+                                    directed=False)
+    return np.concatenate(middles), piece[number[0]]

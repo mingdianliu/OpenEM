@@ -208,8 +208,9 @@ def notch_filter_srr(fine: float = 1.0) -> dict:
          sheet("ring", ring, h), box("slit", (-13, 13), (16.3, 16.4), (h, h + 0.5), "air")],
         [wave("1", (-30, 18, 8), (0, 24, 16), "+"), wave("2", (30, 18, 8), (0, 24, 16), "-")],
         2.1, 2.7, 241, [(-30, 30), (-35, 35), (0, 25)], fine=fine, z_top="pml", sides="pml", drive="all",
-        min_cells={"substrate": (0, 0, 5), "line": (0, 8, 0), "slit": (0, 2, 0)}, run={"time": 1.5e-7})
-    out["mesh"]["max_step"] = {"ring": [1 / fine, 1 / fine, 100]}
+        min_cells={"substrate": (0, 0, 10), "line": (0, 8, 0), "slit": (0, 2, 0)}, run={"time": 1.5e-7})
+    # the slit and the corners of the ring set its resonance: with cells twice as large it is 3 % lower
+    out["mesh"]["max_step"] = {"ring": [0.5 / fine, 0.5 / fine, 100]}
     return out
 
 

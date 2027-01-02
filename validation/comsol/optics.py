@@ -293,13 +293,14 @@ def drude_lorentz_media(out, fine: float = 1.0) -> dict:
 
 # --------------------------------------------------------------------------------- guides in a plane
 
-def optical_ring_resonator(out, fine: float = 1.0) -> dict:
+def optical_ring_resonator(out, fine: float = 1.0, ends: float | None = 1.0) -> dict:
     """"Optical Ring Resonator Notch Filter": a ring of 6.2 um of radius next to a straight guide, both 0.2 um
     wide with an index of 2.5 in 1.5, their middles 0.717 um apart. The transmission around the resonance
-    at 1.56 um. Here the medium around the guides has no end. On the page it ends 1 um from their middles in
-    a boundary that takes up what arrives: the ring then keeps 90.8 % of its power in one turn and not
-    99.6 %, as the modes of a bent guide give, and as much is lost as the guide supplies, so that nothing
-    passes in the resonance."""
+    at 1.56 um. On the page the medium around the guides ends 1 um from their middles, in a boundary that
+    takes up what arrives. Here it goes on so far (``ends``, um), and then into one with the same wave
+    impedance and losses, in which a wave is gone after a few cells. The ring keeps 90.8 % of its power in one
+    turn, as the modes of a bent guide give, and as much is lost as the guide supplies, so that nothing passes
+    in the resonance. With None the medium has no end: 99.6 % stay, and 85 % pass."""
     started, r, wide, apart, step = time.time(), 6.2, 0.2, 0.71666, 0.02 / fine
     wavelengths = np.linspace(1.550, 1.572, 1101)
     f0 = C0 / 1.56
@@ -309,10 +310,22 @@ def optical_ring_resonator(out, fine: float = 1.0) -> dict:
     discs = [em.Structure(geometry=em.Cylinder(center=middle, radius=a, length=em.inf, axis=2), medium=m)
              for a, m in ((r + wide / 2, core), (r - wide / 2, clad))]
     guide = em.Structure(geometry=em.Box(size=(wide, em.inf, em.inf)), medium=core)
+    if ends is not None:
+        loss = 2 * np.pi * f0 * 8.8541878128e-18 * clad.permittivity * 5
+        dark = em.Medium(permittivity=clad.permittivity, conductivity=loss,
+                         magnetic_conductivity=loss * em.ETA_0 ** 2 / clad.permittivity)
+        x, y = r + apart - 1, r + ends + 0.1
+        discs = [em.Structure(geometry=em.Box(center=(x, 0, 0), size=(2 * r + 4.4, 2 * y, em.inf)),
+                              medium=dark),
+                 em.Structure(geometry=em.Box(size=(2 * ends, em.inf, em.inf)), medium=clad),
+                 em.Structure(geometry=em.Cylinder(center=middle, radius=r + ends, length=em.inf, axis=2),
+                              medium=clad), *discs,
+                 em.Structure(geometry=em.Cylinder(center=middle, radius=r - ends, length=em.inf, axis=2),
+                              medium=dark)]
     across = {"size": (4, 0, em.inf), "mode_spec": em.ModeSpec(num_modes=1, target_neff=2.0)}
     data, cells = _run(
         out, "ring", center=(r + apart - 1, 0, 0), size=(2 * r + 5, 2 * r + 5, 0), medium=clad,
-        structures=[guide, *discs], run_time=4e-11, shutoff=1e-7, grid_spec=em.GridSpec.uniform(dl=step),
+        structures=[*discs, guide], run_time=4e-11, shutoff=1e-7, grid_spec=em.GridSpec.uniform(dl=step),
         sources=[em.ModeSource(center=(0, -8, 0), direction="+", mode_index=0, source_time=pulse, **across)],
         monitors=[em.ModeMonitor(name="on", center=(0, 8, 0), freqs=list(C0 / wavelengths), **across)],
         boundary_spec=em.BoundarySpec(x=em.Boundary.pml(), y=em.Boundary.pml(), z=em.Boundary.periodic()))

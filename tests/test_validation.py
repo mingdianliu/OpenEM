@@ -162,15 +162,17 @@ def test_the_loss_integral_of_a_strip_over_a_ground_plane():
         conductors.strip_on_lines(x, z + 0.1, width, height)
 
 
-def test_a_case_keeps_the_stricter_end_of_its_run():
-    """The runs whose attenuation is a difference end late; a line that asks for less still gets what it asks."""
+def test_the_runs_of_a_difference_take_their_whole_time():
+    """The two runs whose difference is an attenuation end at the same step only so; what a case asks for
+    itself is never loosened."""
     from validation import run
 
     assert "run" not in run.describe("microstrip")
-    assert run.describe("microstrip", end=run.SETTLED)["run"]["shutoff"] == run.SETTLED
+    for case in ("microstrip", "coplanar", "stripline"):
+        assert run.describe(case, end=run.SETTLED)["run"]["shutoff"] == 0
     for case in ("coplanar", "stripline"):
         asked = run.describe(case)["run"]
-        assert asked["shutoff"] < run.SETTLED and run.describe(case, end=run.SETTLED)["run"] == asked
+        assert 0 < asked["shutoff"] < 1e-6 and run.describe(case, end=1e-6)["run"] == asked
 
 
 def test_the_rims_of_a_foil_in_the_loss_integral_of_a_strip():

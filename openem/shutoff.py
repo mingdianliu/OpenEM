@@ -172,6 +172,15 @@ class PhasorConvergence:
         return self.streak >= self.patience
 
 
+#: With this many times the largest energy that it had while the sources were on, a run has diverged: without
+#: a source the energy can only fall, and what the layers send back is a ten-thousandth of it.
+GROWTH = 1e3
+
+#: A field has not decayed while the energy, and the field at one of the last checks, are this many times what
+#: the shutoff asks for.
+SWING = 3.0
+
+
 @dataclass
 class Policy:
     """The three tests combined: any one of them firing stops the run, and ``reason`` records
@@ -188,6 +197,8 @@ class Policy:
     reason: str = ""
     #: The energy that still moves over the peak of the energy, at every check
     moving: list[float] = field(default_factory=list)
+    #: The largest energy while the sources were on, once they are off
+    fed: float | None = None
 
     def look(self, step: int, e2_weighted: float, energy: float) -> None:
         """Take the energies at a step between two checks into the maxima, and decide nothing."""
@@ -209,10 +220,11 @@ class Policy:
         the field and energy tests.
         """
         fired = []
-        if self.field_decay is not None and self.field_decay.update(step, e2_weighted):
-            fired.append(f"field_decay<{self.field_decay.threshold:g}")
+        gone = self.field_decay is not None and self.field_decay.update(step, e2_weighted)
         if self.energy_decay is not None and self.energy_decay.update(step, energy):
             fired.append(f"energy_decay<{self.energy_decay.threshold:g}")
+        if gone and not self._swings():
+            fired.insert(0, f"field_decay<{self.field_decay.threshold:g}")
         tau, left = None, 0.0
         if self.energy_decay is not None:
             tau, left = self.energy_decay.tau, self.energy_decay.ratio
@@ -229,6 +241,32 @@ class Policy:
             self.reason = " + ".join(fired)
             return True
         return False
+
+    def _swings(self) -> bool:
+        """Whether the electric field is small only for the moment: that of a resonance is nothing twice in
+        a period, when all its energy is in the magnetic field. Then the energy is still there, and the
+        electric field was larger at one of the last checks."""
+        if self.energy_decay is None:
+            return False
+        much = SWING * self.field_decay.threshold
+        return self.energy_decay.ratio > much and max(r for _, r in self.field_decay.history[-4:]) > much
+
+    def ran_away(self, energy: float, source_end: int) -> bool:
+        """Return whether the run has diverged by the check just made, and say so in ``reason``: ``energy`` is
+        not a number any more, or :data:`GROWTH` times its largest while the sources were on. Steps after that
+        give no result, so the run ends at once, whatever waits for its end."""
+        seen = [] if self.energy_decay is None else self.energy_decay.abs_history
+        if self.fed is None and len(seen) > 3 and seen[-1][0] > source_end:
+            # The first values are of a field that has hardly begun: three of them are taken in any case
+            first = max(sum(step <= source_end for step, _ in seen), 3)
+            self.fed = max(value for _, value in seen[:first])
+        if not np.isfinite(energy):
+            self.reason = "diverged: the energy of the field is not finite"
+        elif self.fed and energy >= GROWTH * self.fed:
+            self.reason = f"diverged: {energy / self.fed:.1e} times the largest energy of the time with a source"
+        else:
+            return False
+        return True
 
     def left(self, source_end: int) -> float:
         """How much of its largest energy still moved when the run ended: the most of the last four checks,
@@ -309,6 +347,13 @@ def unfinished_note(left: float, entry: str = "run_time") -> str:
 SOURCE_TAIL = 1e-3
 
 
+def waveforms(sc) -> list[np.ndarray]:
+    """What every source of the scene sends out at the whole steps."""
+    return [np.asarray(w) for w in (
+        [s.waveform.amp_int for s in sc.sources] + [d.waveform.amp_int for d in sc.dipoles]
+        + [t.waveform.amp_int for t in sc.tfsf_sources] + [m.amp_e for m in sc.mode_sources])]
+
+
 def source_end_step(sc) -> int:
     """The step by which every source in the scene has finished injecting. **Early shutoff must
     never fire before this.**
@@ -325,10 +370,8 @@ def source_end_step(sc) -> int:
     cannot disagree with what is actually injected.
     """
     end = 0
-    waves = ([s.waveform.amp_int for s in sc.sources] + [d.waveform.amp_int for d in sc.dipoles]
-             + [t.waveform.amp_int for t in sc.tfsf_sources] + [m.amp_e for m in sc.mode_sources])
-    for w in waves:
-        a = np.abs(np.asarray(w))
+    for w in waveforms(sc):
+        a = np.abs(w)
         peak = float(a.max())
         if peak <= 0:
             continue

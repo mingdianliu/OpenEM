@@ -224,6 +224,8 @@ def _e_coeff_tables(sc: Scene, tabs, d: Dims) -> dict:
             other = m2_t * (cpml.EPSILON_0 / sc.dt)
             other[np.arange(tt.n_entry), tt.comp] = 0.0
             ten["m2_hist"] = _f32(other)
+        if tt.near is not None:
+            ten["near"] = _f32(tt.near * (sc.dt / cpml.EPSILON_0))
 
     # PEC cells: E is identically 0 (staircasing). ``ca=cb=0`` makes update_e write E back to
     # 0 on every step; the edges on the rim of a foil keep a small cb, their resistance

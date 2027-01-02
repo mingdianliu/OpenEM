@@ -50,7 +50,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from openem import mixing
+from openem import mixing, slanted
 from openem.em.triangles import TriangleMesh
 from openem.facets import Facets
 from openem.scene import balls
@@ -62,7 +62,7 @@ if TYPE_CHECKING:
     import tidy3d as td
 
 #: Bump when the averaging changes, so that mode profiles kept on disk are not reused.
-VERSION = "native-14"
+VERSION = "native-15"
 
 #: The name of a structure that stands for a lumped element starts with this.
 ELEMENT = "__openem_element_"
@@ -193,6 +193,11 @@ def _ways(sim: td.Simulation) -> tuple[int, int]:
     return tuple(ways)
 
 
+def is_polarized(sim: td.Simulation) -> bool:
+    """Whether ``sim.subpixel`` asks for dielectrics to be averaged by the direction of the field."""
+    return _ways(sim)[0] == mixing.POLARIZED
+
+
 def _is_metal(medium, axis: int, freq: float | None) -> bool:
     """Whether ``medium`` is averaged as a metal when the permittivity is asked for at ``freq``
     (None: at infinite frequency)."""
@@ -280,6 +285,11 @@ def of_elements(sim: td.Simulation) -> list[bool]:
 def _build(sim: td.Simulation, axis: int, index: list[int], ways: tuple, dual: bool = False) -> mixing.Mix:
     """The mix of one component of E, or of H with ``dual``. ``index`` is the medium index of every
     volumetric structure and ``ways`` says, per medium index, how that medium is averaged."""
+    return mixing.mix(*_stack(sim, axis, index, dual), n_media=len(ways), ways=ways)
+
+
+def _stack(sim: td.Simulation, axis: int, index: list[int], dual: bool = False) -> tuple:
+    """``(lattice, layers)``: the averaging volumes of one component and the shapes to fill them."""
     layers = []
     for st, m, stays in zip(sim.volumetric_structures, index, of_elements(sim)):
         layers.extend(mixing.Layer(shape, m, stays) for shape in shapes_of(st.geometry))
@@ -287,8 +297,7 @@ def _build(sim: td.Simulation, axis: int, index: list[int], ways: tuple, dual: b
     periodic = tuple(type(sim.boundary_spec[a].plus).__name__ in ("Periodic", "BlochBoundary")
                      for a in "xyz")
     magnetic = tuple(type(sim.boundary_spec[a].minus).__name__ == "PMCBoundary" for a in "xyz")
-    lat = mixing.Lattice(edges, axis, periodic, clip_lines(sim), magnetic, dual)
-    return mixing.mix(lat, layers, n_media=len(ways), ways=ways)
+    return mixing.Lattice(edges, axis, periodic, clip_lines(sim), magnetic, dual), layers
 
 
 def _kept(store: OrderedDict, slot, make):
@@ -346,6 +355,27 @@ def mix_of_h(sim: td.Simulation, axis: int, key: str) -> tuple:
         media, index = _kept(_MEDIA, key, lambda: _media(sim))
         return _kept(_MIXES_OF_H, (key, axis, way),
                      lambda: _build(sim, axis, index, (way,) * len(media), dual=True)), media
+
+
+def _is_simple(medium) -> bool:
+    """Whether ``medium`` is a lossless dielectric, the same in every direction, at every place, time and
+    frequency, and however strong the field is."""
+    if is_pec_like(medium) or _is_rough(medium) or _is_sheet(medium) or not medium.is_spatially_uniform:
+        return False
+    if any(getattr(medium, name, None) is not None for name in ("modulation_spec", "nonlinear_spec")):
+        return False
+    eps = np.array([medium.eps_comp(a, a, f) for a in range(3) for f in (1e6, 1e14, None)])
+    return name_of(medium) != "FullyAnisotropicMedium" and bool(np.all(eps == eps[0]) and eps[0].real > 0
+                                                                and np.all(eps.imag == 0))
+
+
+def rows_of(sim: td.Simulation, axis: int, key: str) -> slanted.Rows:
+    """The row of the inverse permittivity tensor for one component of E, in the cells that a slanted
+    surface between lossless dielectrics cuts (:mod:`openem.slanted`)."""
+    with _LOCK:
+        media, index = _kept(_MEDIA, key, lambda: _media(sim))
+    eps = [float(np.real(med.eps_comp(axis, axis, None))) if _is_simple(med) else np.nan for med in media]
+    return slanted.inverse_rows(*_stack(sim, axis, index), eps)
 
 
 def epsilon(sim: td.Simulation, coord_key: str, freq: float | None, key: str) -> np.ndarray:

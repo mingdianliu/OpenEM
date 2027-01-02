@@ -246,14 +246,26 @@ def _groups(rows: dict) -> list:
     return out
 
 
-def sheets(shape: Shape, faces, axis: int, near: float) -> list:
-    """Flat faces across an axis as sheets: one for each part that hangs together."""
+def sheets(shape: Shape, faces, axis: int, near: float, thick: float = 0.0) -> list:
+    """Flat faces across an axis as sheets, or as plates of a thickness with the faces in their middle: one
+    for each part that hangs together."""
     out = []
     for group in clusters(shape, faces):
         rows = sorted(loops(shape, group), key=lambda p: -abs(area(p[:, _others(axis)])))
         height = float(np.mean([p[:, axis].mean() for p in rows]))
-        out.append(prism(rows, axis, height, height, near))
+        out.append(prism(rows, axis, height - thick / 2, height + thick / 2, near))
     return out
+
+
+def ribbon(line, thick: float) -> np.ndarray:
+    """The outline of a line of points in a plane that gets a thickness, one half of it on each side."""
+    along = np.diff(line, axis=0)
+    along /= np.linalg.norm(along, axis=1)[:, None]
+    along = np.concatenate([along[:1], along, along[-1:]])
+    both = along[1:] + along[:-1]                            # at a corner the way between its two sides, and
+    both *= 2 / (both**2).sum(axis=1)[:, None]               # as much longer as the corner is farther away
+    out = thick / 2 * np.column_stack([-both[:, 1], both[:, 0]])
+    return np.concatenate([line + out, (line - out)[::-1]])
 
 
 def _one_way(rows) -> tuple:

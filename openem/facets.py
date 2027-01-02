@@ -16,7 +16,7 @@ import numpy as np
 
 from openem import raster
 from openem.em.triangles import TriangleMesh, by_square, counted
-from openem.mixing import Sampled, _squares
+from openem.mixing import Sampled, _dyads, _squares
 from openem.raster import Volumes
 
 #: Facets whose normals differ by less than this (and that lie as close to each other at the cell, in
@@ -75,7 +75,8 @@ class Facets(Sampled):
             out[np.ravel_multi_index((i[cut], j[cut], m[cut]), shape)] = 0
         return out.reshape(shape)
 
-    def measure(self, vol: Volumes):
+    def _cut(self, vol: Volumes) -> tuple[np.ndarray, np.ndarray]:
+        """The fraction of every volume inside and ``(n, 3)`` a vector across the surface there."""
         cell, triangle = self._touching(*vol.bounds())
         f, normal = np.zeros(vol.n), np.zeros((vol.n, 3))
         cells, first = np.unique(cell, return_index=True)
@@ -93,7 +94,15 @@ class Facets(Sampled):
             many = np.isin(cells, cell[other])
             f[cells[~many]], normal[cells[~many]] = self._one_side(vol.take(cells[~many]), lead[cells[~many]])
             f[cells[many]], normal[cells[many]] = raster.sampled_fraction(vol.take(cells[many]), self.inside)
+        return f, normal
+
+    def measure(self, vol: Volumes):
+        f, normal = self._cut(vol)
         return f, _squares(normal), np.zeros(vol.n, dtype=bool)
+
+    def slopes(self, vol: Volumes):
+        f, normal = self._cut(vol)
+        return f, _dyads(normal)
 
     def _has(self, x, y, z, margin) -> np.ndarray:
         x, y, z = np.broadcast_arrays(x, y, z)
@@ -200,10 +209,10 @@ class _Endless(Facets):
                                [b if o is None else o for b, o in zip(hi_b, one)])
         return np.broadcast_to(out, np.broadcast(*lo_b).shape)
 
-    def measure(self, vol: Volumes):
+    def _cut(self, vol: Volumes):
         center = vol.center.copy()
         center[:, list(self._axes)] = 0.0
-        return super().measure(replace(vol, center=center))
+        return super()._cut(replace(vol, center=center))
 
 
 def _meet(corners: np.ndarray, normals: np.ndarray, half: np.ndarray) -> np.ndarray:

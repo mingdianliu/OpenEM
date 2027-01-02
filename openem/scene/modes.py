@@ -1413,6 +1413,8 @@ def _mode_profile_at(ctx: _SolveCtx, pl: _Plane,
     if ctx.cut is not None:
         prof, n_eff = guided.source_profile(ctx.cut, src.mode_spec, int(src.mode_index), f_inj,
                                             src.direction)
+        if getattr(src, "closed_rim", False):
+            prof = guided.with_closed_rim(ctx.cut, prof)
     else:
         prof, n_eff = _tidy3d_profile(ctx, pl, f_inj)
     beta = 2 * np.pi * f_inj / C_0 * n_eff.real         # 1/m (the β the transverse operator sees)

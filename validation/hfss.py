@@ -73,9 +73,10 @@ PUBLISHED = {
     "screen": {"values": {"lowest S11 GHz": 18.01, "phase of zero GHz": 18.05}},
     # the text has the third one at 15.2 GHz, the two plots at 14.83
     "band_stop": {"lowest_reflection_hz": 8.75e9, "s21_minima_hz": [12.46e9, 14.83e9]},
-    # plot and table; the text of the guide has the lowest point at 2.1 GHz. OpenEM has it at 2.27 GHz, and
-    # none of eight places of the wall that absorbs brings it to 1.63: open. 17 to 21 % of the power is gone
-    # below 2 GHz; the wall above the strips draws about as much
+    # plot and table; the text of the guide has the lowest point at 2.1 GHz. OpenEM has it at 2.24 to 2.28 GHz
+    # on three meshes, openem.fem at 2.24 on three of its own, and none of eight places of the wall that
+    # absorbs brings it to 1.63: open. 17 to 21 % of the power is gone below 2 GHz, within 0.01 as much as in
+    # the table; the wall above the strips draws about that
     "low_pass": {"lowest_reflection_hz": 1.632e9,
                  "s11": {"1.6": 0.011629, "1.7": 0.016838, "1.8": 0.035079, "1.9": 0.052364},
                  "s21": {"1.6": 0.91317, "1.7": 0.90566, "1.8": 0.89734, "1.9": 0.88829}},
@@ -593,7 +594,8 @@ def cavity_filter(fine: float = 1.0) -> dict:
     """From "Bandpass Filter", in inches: a box of 2 by 3.4 by 0.625 with eight bars that stand on the wall x
     = -1 or x = 1; the first and the last stand on none and hold the pins of two coaxial lines, radii
     0.06 and 0.14. The ports are the cross-sections of the lines at x = 1.75 (port 1) and x = -1.75
-    (port 2), for 50 ohm; the lines have 50.8."""
+    (port 2), for 50 ohm; the lines have 50.8. The run goes on until 1e-8 of the energy is left: at the usual
+    1e-6 the S-parameters are off by up to 0.006, and with this by 0.0013."""
     metal = {"conductivity": 3.8e7}
     bars, lines = [], []
     for k, (x0, x1, y) in enumerate(((-0.85, 0.85, -0.9625), (-1, 0.818, -0.75),
@@ -611,7 +613,7 @@ def cavity_filter(fine: float = 1.0) -> dict:
             "ports": [_wave("1", (1.75, -0.9, 0), (0, 0.3, 0.3), "-"),
                       _wave("2", (-1.75, 0.9, 0), (0, 0.3, 0.3), "+")],
             "drive": "all", "domain": {"center": [0, 0, 0], "size": [3.5, 3.4, 0.625]},
-            "boundaries": {"x": "pml", "y": "pec", "z": "pec"},
+            "boundaries": {"x": "pml", "y": "pec", "z": "pec"}, "run": {"shutoff": 1e-8},
             "mesh": {"cells_per_wavelength": 20 * fine,
                      "max_step": {name: [BIG, 0.02 / fine, 0.02 / fine] for name in ("line1", "line2")},
                      "min_cells": {bar["name"]: many((0, 6, 3), fine) for bar in bars}}}
@@ -1213,8 +1215,9 @@ def _measure_line(which: str, out, name: str, times: float, exact: float, strip,
                   options: dict) -> dict:
     """The impedance of a strip along y, from its voltage to the plane below and the current around it on
     the middle half of the line, for the wave that runs forward. At 5 GHz it is kept as ``name``, with the
-    factor ``times``. ``exact`` is that of the static fields of the same cross-section on a fine grid, with
-    the copper, which is smooth here, set back by half a skin depth for the inductance."""
+    factor ``times``. ``exact`` is that of the static fields of the same cross-section on fine grids,
+    carried on to cells of no size, with the copper of the model, which is smooth here, set back by half a
+    skin depth for the inductance. The planes of the stripline are perfect conductors in the model."""
     from openem import em
     from validation import lines
     from validation import run as cases
@@ -1241,14 +1244,14 @@ def _measure_line(which: str, out, name: str, times: float, exact: float, strip,
 
 def measure_coplanar_waveguide(out, **options) -> dict:
     """The impedance of the strip."""
-    return _measure_line("coplanar_waveguide", out, "Z0 ohm", 1.0, 57.98, (-75, 75), 50, 200, options)
+    return _measure_line("coplanar_waveguide", out, "Z0 ohm", 1.0, 57.90, (-75, 75), 50, 200, options)
 
 
 def measure_stripline(out, **options) -> dict:
     """The common impedance of the pair, half of that of one strip in the even mode, or the differential
     one, twice that of a strip in the odd mode."""
     name, times, exact = (("differential Z0 ohm", 2.0, 82.35) if options.get("mode") == "odd"
-                          else ("common Z0 ohm", 0.5, 24.41))
+                          else ("common Z0 ohm", 0.5, 24.43))
     return _measure_line("stripline", out, name, times, exact, (75, 225), 0, 150, options)
 
 

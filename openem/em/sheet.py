@@ -6,6 +6,11 @@ A sheet is described by what it adds to the space around it: a surface conductiv
 ``(eps - 1) t``, the permittivity of a thin layer times its thickness. On the grid it fills one
 layer of cells: the field components that lie in the sheet get the permittivity of the media on
 either side of it, each for its half cell, plus ``(eps - 1) t`` over the thickness of the layer.
+
+A sheet in a wall that is given as a boundary, :class:`openem.em.PMCBoundary`, has its full strength, as it
+has one cell further in, and so has a lumped element there. In a plane of ``symmetry`` of the simulation,
+where the whole structure is given, one half of its strength counts on either side, as the other half belongs
+to the image.
 """
 
 from __future__ import annotations
@@ -218,7 +223,7 @@ class SheetPart(Geometry):
                 & (self.topmost(points, -1) == self.below) & (self.topmost(points, 1) == self.above))
 
 
-def on_the_grid(structures: list, background, lines: list, periodic: list) -> list:
+def on_the_grid(structures: list, background, lines: list, periodic: list, walls: list) -> list:
     """The structures with every sheet replaced by what stands for it on the grid: moved to the
     nearest grid line across its normal, with a medium for the layer of cells around it. Where the
     media next to it change along the sheet, it is taken apart. What lies on or in a conductor is
@@ -230,6 +235,8 @@ def on_the_grid(structures: list, background, lines: list, periodic: list) -> li
         background: The medium around the structures.
         lines: The grid lines along x, y and z.
         periodic: Whether each axis repeats itself.
+        walls: Whether each axis begins with a magnetic wall. A sheet on it has the half cell above it to
+            itself.
     """
     from openem.scene.media import is_pec_like, moved    # made for these objects as well
     out = []
@@ -238,7 +245,7 @@ def on_the_grid(structures: list, background, lines: list, periodic: list) -> li
             out.append(st)
             continue
         axis = sheet_axis(st.geometry)
-        found = _layer(lines[axis], st.geometry.bounds[0][axis], periodic[axis], "xyz"[axis])
+        found = _layer(lines[axis], st.geometry.bounds[0][axis], periodic[axis], walls[axis], "xyz"[axis])
         if found is None:
             continue
         position, cells = found
@@ -264,7 +271,7 @@ def on_the_grid(structures: list, background, lines: list, periodic: list) -> li
     return out
 
 
-def _layer(b: np.ndarray, position: float, periodic: bool, name: str) -> tuple | None:
+def _layer(b: np.ndarray, position: float, periodic: bool, wall: bool, name: str) -> tuple | None:
     """The grid line nearest to ``position`` and the thickness of the cells below and above it;
     None for a position outside the grid."""
     if not b[0] <= position <= b[-1]:
@@ -278,7 +285,7 @@ def _layer(b: np.ndarray, position: float, periodic: bool, name: str) -> tuple |
         raise ValueError(f"a sheet on the upper end of the grid along {name} has no field on it: "
                          "move it into the simulation")
     i %= len(cells)
-    below = cells[i - 1] if i or periodic else cells[i]
+    below = cells[i - 1] if i or periodic else 0.0 if wall else cells[i]
     return float(b[i]), (float(below), float(cells[i]))
 
 

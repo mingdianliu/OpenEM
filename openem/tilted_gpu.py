@@ -46,7 +46,7 @@ def run(sc, num_steps, use_shutoff, kernels, verbose, return_fields, policy):
     P.mons, P.fmons, P.tmons, P.ftmons, P.dftab = sv._monitor_buffers(
         sc, P.dims, n_total, batch_cap=sv._dft_batch_cap(use_shutoff))
     P.update(_dual_volumes_eps(sc, P.dims, gpu=False))                          # vols eps_dev
-    P.absb = P.disp = P.mix = P.ten = P.tmon_batch = None
+    P.absb = P.disp = P.mix = P.ten = P.tmon_batch = P.nl = None
     stop = sv._shutoff_setup(P, policy, P.mons, P.vols, P.eps_dev)
     P.g3, P.b3 = sv.grid_3d(P.nx, P.ny, P.nz)
     P.g2, P.b2 = sv.grid_2d(P.nx, P.ny)

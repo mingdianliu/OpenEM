@@ -281,24 +281,44 @@ def test_a_gap_under_thick_cells_says_what_it_needs():
     assert meshing.gaps_of(board, F_MAX, min_cells=cells, gap_cells=0) == []
 
 
-def test_what_a_gap_needs_counts_the_largest_cells_that_another_region_allows_beside_it():
+def test_a_gap_counts_the_largest_cells_that_another_region_allows_beside_it():
     """Cells of 0.1 mm on both sides of the plane of two lines, asked for by a region far from the gap (a
-    grid line goes through the whole domain), are thin enough for a gap of 0.2 mm. On one side alone they
-    bring the other side down by the grading; where they stop short of the plane nothing changes."""
+    grid line goes through the whole domain): the gap is laid out for them. On one side alone they bring
+    the other side down by the grading; where they stop short of the plane nothing changes."""
     board = _lines(("a", -2.1, -0.1), ("b", 0.1, 2.1))
     plane, cells = board.structures[-1].geometry.center[2], {"a": (6, 0, 0), "b": (6, 0, 0)}
 
     def gap(*heights):
-        (found,) = meshing.gaps_of(board, F_MAX, min_cells=cells, limits=[
-            mesh.Region((3 * MM, 3 * MM, plane + a), (4 * MM, 4 * MM, plane + b), snap=False,
-                        step=(np.inf, np.inf, 0.1 * MM)) for a, b in heights])
-        return found
+        limits = [mesh.Region((3 * MM, 3 * MM, plane + a), (4 * MM, 4 * MM, plane + b), snap=False,
+                              step=(np.inf, np.inf, 0.1 * MM)) for a, b in heights]
+        (found,) = meshing.gaps_of(board, F_MAX, min_cells=cells, limits=limits)
+        sim = meshing.auto_grid(board, freq_max=F_MAX, min_cells=cells, extra_regions=limits)
+        return found, meshing.domain_lines(sim)[0]
 
-    alone, both = gap(), gap((-MM, MM))
-    assert alone["limited"] and alone["normal"] > alone["needs"]
-    assert not both["limited"] and both["normal"] == pytest.approx(0.1 * MM)
-    assert 0.1 * MM < gap((0.0, MM))["normal"] <= 0.14 * MM
-    assert gap((0.01 * MM, MM))["normal"] == alone["normal"]
+    alone, _ = gap()
+    both, x = gap((-MM, MM))
+    assert alone["limited"] and not both["limited"] and both["normal"] == pytest.approx(0.1 * MM)
+    want = -0.1 * MM - both["inset"] + both["cell"] * np.arange(both["cells"] + 1)
+    np.testing.assert_allclose(x[(x > want[0] - 1e-6) & (x < want[-1] + 1e-6)], want, atol=1e-6)
+    above, _ = gap((0.0, MM))
+    assert 0.1 * MM < above["normal"] <= 0.14 * MM
+    assert gap((0.01 * MM, MM))[0]["normal"] == alone["normal"]
+
+
+def test_a_gap_gets_no_longer_cells_than_another_region_allows_across_it():
+    """Cells of 0.05 mm normal to two lines let a gap of 0.2 mm take four cells, but the lines ask for no more
+    than two. Cells of 0.05 mm across an edge, asked for anywhere along it, bring four; still shorter ones
+    make the gap a wide one, whose edges keep a rule of their own."""
+    board, cells = _lines(("a", -2.1, -0.1), ("b", 0.1, 2.1)), {"a": (6, 0, 0), "b": (6, 0, 0)}
+    plane = board.structures[-1].geometry.center[2]
+
+    def gaps(across):
+        return meshing.gaps_of(board, F_MAX, min_cells=cells, limits=[
+            mesh.Region((-0.3 * MM, 3 * MM, plane - MM), (0.3 * MM, 4 * MM, plane + MM), snap=False,
+                        step=(across, np.inf, 0.05 * MM))])
+
+    assert [g["cells"] for g in gaps(np.inf)] == [2] and [g["cells"] for g in gaps(0.05 * MM)] == [4]
+    assert gaps(0.03 * MM) == []
 
 
 def test_the_gap_rule_can_be_switched_off_and_leaves_a_wide_gap_alone():

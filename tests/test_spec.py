@@ -10,7 +10,7 @@ import warnings
 import numpy as np
 import pytest
 
-from openem import spec as sp
+from openem import mesh, spec as sp
 from openem.nb import backend
 from openem.scene import waves
 
@@ -613,7 +613,12 @@ def test_the_mesh_advice_names_the_cells_beside_a_strip_in_open_space():
     after = sp.build(d)
     assert not [w for w in after.warnings if "along y" in w]
     old, new = before.sim.grid.boundaries, after.sim.grid.boundaries
-    assert np.array_equal(old.x, new.x) and np.array_equal(old.z, new.z) and len(new.y) > len(old.y)
+    assert np.array_equal(old.x, new.x) and len(new.y) > len(old.y)
+    # the gap is laid out for the cells beside it: each arm ends where its edge acts in them
+    z = np.asarray(new.z)
+    cell = z[np.searchsorted(z, 1.0)]                            # two cells, with a line in the middle
+    beside = mesh.edge_reach(cell, 1000.0)
+    assert cell - beside == pytest.approx(1000.0) and beside < mesh.INSET_MAX * cell
     # a gap between the arms that needs cells thinner than half the width: still one sentence, with those cells
     del d["mesh"]["max_step"]
     for o, s in zip(d["objects"], (1, -1)):
@@ -1267,12 +1272,14 @@ def test_a_description_for_the_other_solver():
                       "material": "pec"}],
          "ports": [{"name": "a", "center": [0, 0, 4], "size": [0, 1, 2], "voltage_axis": "z"}]}
     made, left = sp.for_solver(d, "fem")
-    assert left == {"mesh": {"cells_per_wavelength": 30}}
-    assert made["mesh"] == {"max_step": {"ball": [1, 1, 1]}}
+    assert left == {"mesh": d["mesh"]} and made["mesh"] == {}    # the size of a cell is none for an element
     assert sp.normalize(made)["solver"] == "fem" and "solver" not in d
-    made["run"] = {"sweep": 0.01}
+    made |= {"run": {"sweep": 0.01}, "mesh": {"max_step": {"ball": 2}}}
+    assert sp.for_solver(made, "fem") == (made, {})              # its own stays where it is
     back, left = sp.for_solver(made, "fdtd")
-    assert left == {"run": {"sweep": 0.01}} and back["run"] == {} and "solver" not in back
+    assert left == {"run": {"sweep": 0.01}, "mesh": {"max_step": {"ball": 2}}}
+    assert back["run"] == back["mesh"] == {} and "solver" not in back
+    made["mesh"] = {}
     assert sp.for_solver(sp.normalize(made), "fdtd")[1] == {
         "mesh": {"order": 2, "density": 1.0, "max_elements": 3_000_000}, "run": {"sweep": 0.01}}
     with pytest.raises(sp.SpecError, match="solver"):

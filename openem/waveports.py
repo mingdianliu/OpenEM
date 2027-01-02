@@ -20,6 +20,16 @@ back: the plane has to lie :data:`ROOM` cells or more inside the domain. What th
 reflect, a part in a thousand or so, is taken out when every port is driven
 (:func:`openem.rf.collect`).
 
+**On an open line**, a strip over its ground or between two sheets, the field reaches the rim of the window,
+and the walls that the mode has there are not in the structure. The currents of the source run on along the
+rim to the conductors that cross it (:func:`openem.scene.guided.with_closed_rim`): if they ended there, they
+would leave charges, whose field is read as a reflection that grows as 1 / f and with shorter cells along the
+line. A straight strip of 3 mm on a board of 1.5 mm, in a window of 9 by 5 mm, then sends back up to 0.27 from
+1 to 10 GHz, and 0.003 as it is. The port still refers to the line between the walls of its window: its
+impedance is that of this line, and behind the port the field turns into that of the open one. So S21 of the
+straight line is 1 % low, 0.5 % in a window of 15 by 8 mm and 0.2 % in one of 24 by 12, though all the power
+arrives. In a closed guide or cable nothing reaches the rim.
+
 **A guide rings on at its cut-off**, where a wave hardly moves along it: what the pulse has left there stays
 for long, the longer the guide the longer. Sums that stop with the run spread it over the whole band: a
 straight guide of 100 mm passes 0.963 of the power at 1.02 times its cut-off after 20 ns, and a finer grid
@@ -61,7 +71,8 @@ ROOM = 5
 CLOSED_ABSORBER, CLOSED_SOURCE, CLOSED_AT = 1, 3, 6
 #: The mode of a closed port is let out over the band where that is wider than this part of its middle.
 CLOSED_BAND = 0.02
-#: Above this number of frequencies the modes are solved at ``SOLVED_AT`` of them and interpolated.
+#: Above this number of frequencies the modes are solved at ``SOLVED_AT`` of them and interpolated, or at more
+#: where these do not tell the index in between (:func:`openem.scene.guided.over_frequencies`).
 SOLVED_AT = 11
 #: Frequencies at which the source has the profile of the mode.
 SOURCE_FREQS = 3
@@ -71,6 +82,11 @@ SAMPLES = 12
 SAME_STOP = 0.05
 #: The logarithm by which the power that a recorded mode stands for may differ between two frequencies.
 SAME_MODE = 0.5
+#: How fast the value over frequency turns from one sum to the other where they are equally good
+#: (:func:`settled`). The smallest power with which none of twelve runs, of filters, a horn and an oven, is
+#: farther from a longer one than with the better sum at each frequency (root of the mean square over
+#: frequency): with 2 nine of them are, by up to 16 %, with 4 two, by 2 %.
+TURN = 6
 
 
 @dataclass(frozen=True)
@@ -267,6 +283,8 @@ def objects(sim, port: WavePort, freqs, source_time, lib, weak: bool = False) ->
     The amplitudes of its mode are recorded over time as well. Where the pulse is ``weak`` in the band,
     :func:`rest` takes the record, of every step and of the mode at the frequency of the pulse. Elsewhere it
     is for :func:`sums`, with the mode at the highest frequency and as few samples as its waves need."""
+    from openem.scene.kinds import is_own
+
     read = {}
     if len(freqs) > SOLVED_AT:
         read["interp_spec"] = lib.ModeInterpSpec.cheb(SOLVED_AT)
@@ -276,7 +294,7 @@ def objects(sim, port: WavePort, freqs, source_time, lib, weak: bool = False) ->
         sources.append(lib.ModeSource(
             center=_moved(port, behind), size=port.size, direction=port.direction, source_time=source_time,
             mode_spec=port.mode_spec(lib), mode_index=int(port.mode_index), num_freqs=SOURCE_FREQS,
-            name=source_name(port.name)))
+            name=source_name(port.name), **({"closed_rim": True} if is_own(sim) else {})))
     at = read_at(sim, port)
     inner = _inner(sim, replace(port, center=at))
     monitors = [
@@ -292,20 +310,34 @@ def objects(sim, port: WavePort, freqs, source_time, lib, weak: bool = False) ->
     return sources, monitors
 
 
-def settled(sums: np.ndarray, size=1.0, after=(1.0, np.inf)) -> tuple[np.ndarray, np.ndarray]:
-    """``(faded, error)`` over frequency, from a quantity ``(3, nf, ...)`` by three sums, the one to the end
-    and the two that fade out (:func:`openem.cutoff.sums`): whether the one that fades early is the better
-    one, and how far off the better one may be, as a part of ``size``.
+def settled(sums: np.ndarray, size=1.0, after=(1.0, np.inf), least=0.0,
+            early=None) -> tuple[np.ndarray, np.ndarray]:
+    """``(early, error)`` over frequency, from a quantity ``(3, nf, ...)`` by three sums, the one to the end
+    and the two that fade out (:func:`openem.cutoff.sums`): the share, from 0 to 1, that the one that fades
+    early has in the best value (:func:`mixed`), and how far off that may be, as a part of ``size``.
 
     What is still missing at the end of a run changes a sum with the place where it stops. Where the sum to
     the end differs more from the late one than the late one from the early one, what the others take out is a
     field at other frequencies, and the early one is as good as the two agree. Where it differs less, the
     field was running down there, and the sum to the end is the best of the three. :func:`after` says what
-    part of its last difference it may still miss, and how much at most."""
+    part of its last difference it may still miss, and how much at most; that is no less than ``least``. With
+    the two differences ``a`` and ``b`` the share is ``a^n / (a^n + b^n)``, ``n`` being :data:`TURN`: one half
+    where they are equal, so that the value does not jump from one sum to the other. ``early`` is the share
+    where something else has given it."""
     last, between = (np.nanmax(np.abs(a - b).reshape(a.shape[0], -1), axis=1) / size
                      for a, b in zip(sums, sums[1:]))
-    faded = last > between
-    return faded, np.where(faded, between, np.minimum(last * after[0], after[1]))
+    if early is None:
+        most = np.maximum(last, between)
+        a, b = (np.divide(d, most, out=np.zeros_like(d), where=most > 0) ** TURN for d in (last, between))
+        early = np.divide(a, a + b, out=np.zeros_like(a), where=most > 0)
+    missed = np.maximum(np.minimum(last * after[0], after[1]), least)
+    return early, early * between + (1.0 - early) * missed
+
+
+def mixed(sums: np.ndarray, early: np.ndarray) -> np.ndarray:
+    """The best value of a quantity ``(3, nf, ...)`` by three sums, with the share ``early`` of
+    :func:`settled`: ``(nf, ...)``."""
+    return sums[0] + early.reshape(-1, *[1] * (sums.ndim - 2)) * (sums[2] - sums[0])
 
 
 def after(sim_data, ports, stops) -> tuple[float, np.ndarray, float]:

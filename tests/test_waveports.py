@@ -120,9 +120,8 @@ def test_a_round_guide_near_its_cut_off(conformal):
         assert np.max(np.abs(np.angle(through * np.exp(1j * beta * 24e-3)))) < 0.05
 
 
-def test_a_cable_with_a_lumped_port_at_its_end():
-    """A square coaxial line, 1 mm in 3 mm, from a wave port to a resistor in the gap of a cell at its end:
-    the two kinds of ports see each other alike both ways, and no power is lost."""
+def _cable_with_a_load():
+    """A square coaxial line, 1 mm in 3 mm, from a wave port to a resistor in the gap of a cell at its end."""
     metal = em.PECMedium()
     line = em.Structure(geometry=em.Box.from_bounds((-500, -500, -30000), (500, 500, 11750)), medium=metal)
     d = 250.0
@@ -135,12 +134,194 @@ def test_a_cable_with_a_lumped_port_at_its_end():
     ports = [rf.WavePort(name="cable", center=(0, 0, -9000), size=(3000, 3000, 0), direction="+"),
              rf.LumpedPort(name="load", center=(0, 0, 11875), size=(1000, 1000, 250), voltage_axis=2,
                            impedance=60.0)]
-    freqs = np.linspace(2e9, 10e9, 9)
+    return sim, ports, np.linspace(2e9, 10e9, 9)
+
+
+def test_a_cable_with_a_lumped_port_at_its_end(monkeypatch):
+    """The two kinds of ports see each other alike both ways, and no power is lost. The lumped port beside the
+    driven wave port stores its voltage every few steps when that of every step would take too much."""
+    from openem.scene import boundaries, monitors
+    sim, ports, freqs = _cable_with_a_load()
     data = rf.solve(sim, ports, freqs, verbose=False)
     assert np.max(np.abs(data.s_param("cable", "load") - data.s_param("load", "cable"))) < 5e-3
     assert np.max(np.abs(np.sum(np.abs(data.s) ** 2, axis=1) - 1)) < 5e-3
     assert np.min(np.abs(data.s_param("load", "cable"))) > 0.9
     assert waveports.cutoffs(data.sim_data["cable"], ports[:1]) == []                  # a cable has none
+    run = data.sim_data["cable"].simulation
+    load, = (m for m in run.monitors if m.name.endswith("load_voltage"))
+    assert load.interval == 1
+    monkeypatch.setattr(monitors, "TIME_BUFFER_LIMIT_BYTES",
+                        monitors.time_buffer_bytes(run, load, boundaries.build_grid(run), 4))
+    pulse = rf.default_source_time(freqs, None, ports)
+    thin = rf.solve(sim, ports, freqs, drive=["cable"], source_time=pulse, verbose=False)
+    load, = (m for m in thin.sim_data["cable"].simulation.monitors if m.name.endswith("load_voltage"))
+    assert load.interval == 4
+    assert np.max(np.abs(thin.s_param("load", "cable") - data.s_param("load", "cable"))) < 1e-4
+
+
+def _open_line(kind, along, half=None):
+    """A strip on a board: with its ground below, or between two sheets with the walls of the domain far away
+    (coplanar). In mm, straight from one end to the other, with cells ``along`` it; ``half``: the side of it
+    that a magnetic wall through its middle leaves."""
+    def block(name, x, y, z, material="pec"):
+        return {"name": name, "shape": "box", "center": [sum(v) / 2 for v in (x, y, z)],
+                "size": [v[1] - v[0] for v in (x, y, z)], "material": material}
+    wide, high, top = (9.0, 5.0, 1.5) if kind == "microstrip" else (13.0, 8.0, 1.5)
+    low = 0.0 if kind == "microstrip" else -12.0
+    window = (0.0, high) if kind == "microstrip" else (top - high / 2, top + high / 2)
+    y = {None: (-10, 10), "upper": (0, 10), "lower": (-10, 0)}[half]
+    port = [max(y[0], -wide / 2), min(y[1], wide / 2)]
+    strip = 1.5 if kind == "microstrip" else 1.2
+    objects = [block("board", (0, 20), (-10, 10), (0, top), "board"),
+               block("strip", (0, 20), (-strip, strip), (top, top))]
+    if kind == "coplanar":
+        objects += [block(f"ground {s}", (0, 20), sorted((s * 1.5, s * 10)), (top, top)) for s in (-1, 1)]
+    return {"unit": "mm", "frequency": {"min": 1, "max": 10, "unit": "GHz", "points": 10}, "objects": objects,
+            "materials": {"board": {"permittivity": 4.3}}, "drive": "1",
+            "ports": [{"name": name, "type": "wave", "center": [x, sum(port) / 2, sum(window) / 2],
+                       "size": [0, port[1] - port[0], high], "direction": d}
+                      for name, x, d in (("1", 4, "+"), ("2", 16, "-"))],
+            "domain": {"center": [10, sum(y) / 2, (low + 12) / 2], "size": [20, y[1] - y[0], 12 - low]},
+            "boundaries": {"x": "pml", "y": ["pmc" if half == side else "pml" for side in ("upper", "lower")],
+                           "z": ["pec" if kind == "microstrip" else "pml", "pml"]},
+            "mesh": {"cells_per_wavelength": 15, "max_step": {"board": [along, 0.75, 100]}}}
+
+
+@pytest.mark.parametrize("along", [1.0, 0.5])
+@pytest.mark.parametrize("kind", ["microstrip", "coplanar"])
+def test_a_straight_open_line_sends_nothing_back(kind, along):
+    """The source of its port ends at the rim of the window, where the line is open: without charges there,
+    which would show as a reflection that grows as 1 / f and with shorter cells along the line."""
+    _sends_nothing_back(_open_line(kind, along, "upper"))
+
+
+def _sends_nothing_back(d):
+    built = spec.build(d)
+    data = rf.solve(built.sim, built.ports, built.freqs, drive=built.drive, verbose=False)
+    back, through = (np.abs(data.s_param(name, "1")) for name in "12")
+    assert np.max(back) < 0.01 and np.min(through) > 0.98
+    assert np.max(back ** 2 + through ** 2) < 1.001
+
+
+def test_an_open_line_between_absorbing_layers():
+    """The window ends where the layers begin, at the side and on top; one that goes further is refused."""
+    d = _open_line("microstrip", 0.5, "upper")
+    d["domain"].update(center=[10, 2.25, 2.5], size=[20, 4.5, 5])
+    _sends_nothing_back(d)
+    d["domain"].update(center=[10, 2, 2.5], size=[20, 4, 5])
+    with pytest.raises(spec.SpecError, match="outside the domain"):
+        spec.build(d)
+
+
+def _sent(d, **change):
+    """What the source of the first port of a description has across the guide, on the crossings of the grid:
+    the cross-section, its fields and the sum of the currents that flow into a crossing."""
+    from openem.scene import boundaries, guided, modes
+    built = spec.build(d)
+    sim = built.sim.updated_copy(**change)
+    pulse = rf.default_source_time(built.freqs, em, built.ports)
+    (source,), _ = waveports.objects(sim, built.ports[0], built.freqs, pulse, em)
+    grid = boundaries.build_grid(sim)
+    this = guided.cut(sim, grid, source)
+    got = {closed: modes.mode_source(sim, source.updated_copy(closed_rim=closed), grid)
+           for closed in (True, False)}
+    u, v = (grid.axes[a] for a in this.section.axes)
+    along_u, along_v = -got[True].hz_inc * v.dl_inside, got[True].hy_inc * u.dl_inside[:, None]
+    into = -along_u - along_v
+    into[1:] += along_u[:-1]
+    into[:, 1:] += along_v[:, :-1]
+    if u.is_periodic:
+        into[0] += along_u[-1]
+    return this, got, into / np.abs(along_v).max()
+
+
+@pytest.mark.parametrize("half", [None, "upper", "lower"])
+def test_the_currents_of_a_port_close_along_its_rim(half):
+    this, got, into = _sent(_open_line("microstrip", 1.0, half))
+    (u0, u1), (_, v1) = this.section.whole
+    sides = [u for u, wall in ((u0, half == "upper"), (u1, half == "lower")) if not wall]
+    rim = np.zeros(into.shape, dtype=bool)                        # above the ground, which takes any current
+    rim[sides, 1:v1 + 1] = rim[u0:u1 + 1, v1] = True
+    assert not this.metal[rim].any() and np.abs(into[rim]).max() < 1e-12
+    within = np.zeros(into.shape, dtype=bool)
+    within[u0 + 1:u1, 1:v1] = True
+    for name in ("ey_inc", "ez_inc", "hy_inc", "hz_inc"):
+        new, old = getattr(got[True], name), getattr(got[False], name)
+        assert np.array_equal(new[within], old[within])
+        change = np.abs(new - old).max() / np.abs(old).max()
+        assert change == 0 if name[0] == "e" else change > 0.1
+
+
+def test_the_rim_of_half_a_port_is_that_of_the_whole():
+    """A magnetic wall through the middle of a line takes no current: what it leaves of the line has half the
+    power, and the same currents but for that."""
+    whole, mirrored, part = (_sent(_open_line("microstrip", 1.0, half), symmetry=(0, sign, 0))[1][True]
+                             for half, sign in ((None, 0), (None, 1), ("upper", 0)))
+    for name in ("hy_inc", "hz_inc"):
+        full, here = getattr(whole, name), getattr(part, name) / np.sqrt(2)
+        assert np.allclose(full[-len(here):], here, rtol=0, atol=1e-9 * np.abs(full).max())
+        assert np.allclose(full, getattr(mirrored, name), rtol=0, atol=1e-9 * np.abs(full).max())
+
+
+def test_a_closed_guide_keeps_the_source_it_had():
+    """To the last digit: a cable in a block, one whose window ends in its shield, and a hollow guide."""
+    def rod(name, radius, material):
+        return {"name": name, "shape": "cylinder", "axis": "x", "center": [10, 0, 0], "radius": radius,
+                "length": 20, "material": material}
+    guides = [_described()]
+    for window in (7.0, 8.5):
+        cable = {**_open_line("coplanar", 1.0), "objects": [
+            rod("shield", 4.5, "pec"), rod("hole", 3.5, "air"), rod("wire", 1.5, "pec")]}
+        cable["mesh"] = {"cells_per_wavelength": 15, "max_step": {"hole": 0.7}}
+        for p in cable["ports"]:
+            p["center"][1:], p["size"] = [0, 0], [0, window, window]
+        guides.append(cable)
+    for d in guides:
+        _, got, _ = _sent(d)
+        assert all(np.array_equal(getattr(got[True], name), getattr(got[False], name))
+                   for name in ("ey_inc", "ez_inc", "hy_inc", "hz_inc"))
+
+
+def _periodic_line(cells):
+    """The open microstrip once in every 12 mm, or one without an end to the side, in a cell of one grid cell;
+    the window goes over the whole cell."""
+    d = _open_line("microstrip", 1.0)
+    d["domain"].update(center=[10, 0, 4], size=[20, 12, 8])
+    d["boundaries"]["y"] = "periodic"
+    for p in d["ports"]:
+        p["center"][1], p["size"][1] = 0, 12
+    if cells == 1:
+        for o in d["objects"]:
+            o["size"][1] = 30
+        d["mesh"] = {"cells_per_wavelength": 15, "one_cell": "y"}
+    return d
+
+
+@pytest.mark.parametrize("phase", [0, 0.1])
+@pytest.mark.parametrize("cells", [1, "several"])
+def test_the_rim_of_a_port_over_a_whole_period(cells, phase):
+    """Nothing changes along an axis of one cell: the line where its period ends is no rim. Along several
+    cells the mode has walls there, which the structure has not, and the currents close. With a phase
+    between the periods the source stays as it was."""
+    d, change = _periodic_line(cells), {}
+    if phase:
+        bounds = spec.build(d).sim.boundary_spec
+        change["boundary_spec"] = bounds.updated_copy(y=em.Boundary.bloch(bloch_vec=phase))
+    this, got, into = _sent(d, **change)
+    (_, n), (_, top) = this.section.whole
+    assert n == len(into) and (n == 1) == (cells == 1)
+    if cells == 1 or phase:
+        assert all(np.array_equal(getattr(got[True], name), getattr(got[False], name))
+                   for name in ("ey_inc", "ez_inc", "hy_inc", "hz_inc"))
+    else:
+        assert not this.metal[0, 1:].any()
+        assert np.abs(into[0, 1:top + 1]).max() < 1e-12 and np.abs(into[:, top]).max() < 1e-12
+
+
+def test_a_line_in_a_periodic_cell_sends_nothing_back():
+    """Its window goes over the whole period, where the mode has walls and the structure has none. They stand
+    far enough from the strip: in a cell of 6 mm the line between them is not that of the structure."""
+    _sends_nothing_back(_periodic_line("several"))
 
 
 def test_what_is_refused():

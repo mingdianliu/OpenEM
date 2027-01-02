@@ -297,6 +297,15 @@ def _matched_loss(sim: td.Simulation, grid: Grid, eps_normal: np.ndarray, magnet
             "H_across": top * centre / n, "H_along": top * edge / n}
 
 
+def lossy_layers(sim: td.Simulation, grid: Grid) -> list[tuple[int, int, int]]:
+    """The layers that damp the fields by a conductivity, as ``(axis, first cell, last cell + 1)``: every
+    ``Absorber``, and a perfectly matched layer with a ``loss``."""
+    found = [*_faces(sim, grid, "absorber"),
+             *(f for f in _faces(sim, grid, "psi") if getattr(_boundary(sim, *f[:2]), "loss", 0.0))]
+    return [(ax, 0, int(p.num_layers)) if side == "lo" else
+            (ax, grid.axes[ax].n - int(p.num_layers), grid.axes[ax].n) for ax, side, p, _dl in found]
+
+
 def fold_absorber_sigma(sim: td.Simulation, grid: Grid, sigma: dict, eps: dict, magnets=None) -> dict:
     """Add the electric loss of the layers (:func:`_absorber_loss`, :func:`_matched_loss`) to the
     conductivity arrays of the three E components, in S/m, and return the same dict.

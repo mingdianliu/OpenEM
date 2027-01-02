@@ -303,12 +303,12 @@ supported, got ...
 ```
 
 为什么这么设计：静默降级会让后面所有的偏差都归不到因——你分不清一个 8% 的差异是求解器的问题，
-还是某处悄悄换了个近似。宁可停下。README 的「支持范围」表列了全部支持项，表外的都会这样停。
+还是某处悄悄换了个近似。宁可停下。[功能](features.zh-CN.md)页的「支持范围」表列了全部支持项，表外的都会这样停。
 
 有两种情况会**降级但打印出来**，不是报错：界面平均用不上的材料组合（比如非线性或时变的介质，正好在
 色散介质的斜界面上）退回阶梯化（`[openem] the builder does not support subpixel
 with this medium combination ...; rebuilding with subpixel=False`），以及 `LossyMetalMedium`：它在网格上
-按理想导体阶梯化处理，表面的损耗按频段中点的表面电阻算（不随频率变，见 README 的「已知的限制」）。
+按理想导体阶梯化处理，表面的损耗按频段中点的表面电阻算（不随频率变，见[限制](limitations.zh-CN.md)）。
 前一条会在 stdout 上说明。
 
 `install()` 默认还有一道闸门：超过 8000 万格的仿真直接拒绝，防止误提巨型场景。真要跑大的，
@@ -457,5 +457,5 @@ print(found.freq, found.q, found.amplitude, found.error)
 
 ### 还想看什么
 
-- 122 本官方 notebook 的逐本对照结果：[validation.md](validation.md)
+- 124 本官方 notebook 的逐本对照结果：[validation.md](validation.md)
 - 代码结构与模块职责：[architecture.md](architecture.md)

@@ -20,8 +20,8 @@ from openem.grid import unravel_cells
 from openem.model import Scene
 from openem.scene import (
     boundaries, conformal, dispersion, ends, gyrotropy, magnetic, media, mirror, modulation,
-    monitors, nonlinear, oneway, permeability, ports, sources, surface, thin, unread, wavespeed,
-    wideband,
+    monitors, nonlinear, oneway, permeability, ports, sources, surface, tensors, thin, unread,
+    wavespeed, wideband,
 )
 from openem.scene._util import E_KEYS
 from openem.scene.kinds import is_own
@@ -120,7 +120,8 @@ def _check_tensor_placement(tensor, shape, srcs) -> None:
       curl that a pass-through cell holds before the second tensor pass (kernels/tensor.cu).
     - **TFSF**: the tensor cells (halo included) all have to sit at least 2 cells inside the box,
       since the face correction is multiplied by cb as well and the 1D incident background assumes
-      the box shell is a scalar medium.
+      the box shell is a scalar medium. The cells that a slanted surface cuts (``tensor.near``) may come
+      up to the faces: what couples to each other only has to hold the same field, the total one.
     """
     ii, jj, kk = unravel_cells(tensor.cell, shape)
     coords = (ii, jj, kk)
@@ -130,6 +131,15 @@ def _check_tensor_placement(tensor, shape, srcs) -> None:
                 f"the injection plane {'xyz'[src.axis]}={src.plane_index} of a plane-wave source "
                 "crosses tensor cells; the convention is not settled")
     for t in srcs.tfsf_srcs:
+        if tensor.near is not None:
+            inside = np.ones(tensor.n_entry, dtype=bool)
+            for q, at in enumerate(coords):
+                if q not in t.open_axes:
+                    inside &= (at >= t.box_lo[q]) & (at <= t.box_hi[q] - (tensor.comp == q))
+            if not inside.all():
+                raise NotImplementedError(f"{int((~inside).sum())} cells at a slanted surface are not "
+                                          "inside the TFSF box")
+            continue
         inside = _inside_tfsf_box(ii, jj, kk, t)
         if not bool(inside.all()):
             raise NotImplementedError(
@@ -204,6 +214,9 @@ def _materials(sim: td.Simulation, grid) -> Materials:
         # are unaffected by the modulation, and stay as they are.
         mod = modulation.build(sim, grid, eps, sigma, pec)
         _check_modulated_cells(mod, disp_mix, tensor, conf)
+    if tensors.wanted(sim):
+        cut_edges = None if conf is None else SimpleNamespace(comp=conf.edge_comp, cell=conf.edge_cell)
+        tensor = tensors.entries(sim, grid, eps, sigma, [disp, disp_mix, mod, cut_edges], pec)
     return Materials(eps, sigma, pec, disp, disp_mix, mod, tensor, conf, cut)
 
 

@@ -77,6 +77,10 @@ DENSE = 100
 SYMMETRIC = {"permc_spec": "MMD_AT_PLUS_A",
              "options": {"SymmetricMode": True, "DiagPivotThresh": 0.01}}
 BY_COLUMNS = {"permc_spec": "COLAMD"}
+#: From this number of unknowns on the first is told not to treat neighbouring columns as one (``relax``):
+#: joined, a few of them can grow so long that the factorization takes fifteen times as long. The factors
+#: have the same size either way, and the indices differ in the last digit.
+LARGE = 50_000
 
 
 @dataclass(frozen=True)
@@ -709,7 +713,8 @@ def _eigenmodes(plane: _Plane, num_modes: int, target: float,
         matrix = sp.bmat([[-1j * op.ee, op.eh], [op.he, -1j * op.hh]], "csr")
         closest = _nearest(matrix, np.concatenate([op.alive, np.ones(half)]), sign * shift, BY_COLUMNS)
     else:
-        closest = _nearest(op.eh_he, op.alive, shift ** 2, SYMMETRIC)
+        closest = _nearest(op.eh_he, op.alive, shift ** 2,
+                           {**SYMMETRIC, "relax": 1} if op.alive.size >= LARGE else SYMMETRIC)
     absorber = plane.u.absorbs or plane.v.absorbs
     most = int(np.count_nonzero(op.alive))
     for more in ((1, 4, 16) if absorber else (1,)):

@@ -3,11 +3,14 @@
 """Wave ports near the cut-off of a guide. A straight guide sends nothing back and passes all the power, also
 where it rings on for longer than the run, and the run says how far off it may be. What rings in the band
 keeps the whole run."""
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 from openem import em, rf, spec, waveports
 from openem.cpml import C_0
+from openem.scene import guided
 
 WIDE, TALL = 15.0, 7.5                                        # mm
 CUTOFF = C_0 / (2e-3 * WIDE)
@@ -46,6 +49,57 @@ def test_a_straight_guide_sends_nothing_back():
     back, passed = np.abs(data.s[:, 0, 0]), np.abs(data.s[:, 1, 0]) ** 2
     print("BACK", back, "PASSED - 1", passed - 1)
     assert np.max(back) < 2e-4 and np.max(np.abs(passed - 1)) < 1e-4
+
+
+def test_many_frequencies_near_the_cutoff():
+    """The modes of many frequencies are interpolated, and the index of a guide goes with the square root of
+    the distance from its cut-off. With the modes of no more than 11 this guide sends back 2.2e-3."""
+    freqs = CUTOFF * np.linspace(1.02, 1.5, 41)
+    sim, ports = guide(freqs, 40.0)
+    data = rf.solve(sim, ports, freqs, verbose=False)
+    back, passed = np.abs(data.s[:, 0, 0]), np.abs(data.s[:, 1, 0]) ** 2
+    print("BACK", back.max(), "PASSED - 1", np.abs(passed - 1).max())
+    assert np.max(back) < 2e-4 and np.max(np.abs(passed - 1)) < 2e-4
+
+
+def strip(freqs, ns: float):
+    """``(simulation, ports)``: a strip over a ground on a board of 0.8 mm with a wave port."""
+    built = spec.build({
+        "unit": "mm",
+        "frequency": {"min": freqs[0] / 1e9, "max": freqs[-1] / 1e9, "unit": "GHz", "points": 3},
+        "materials": {"board": {"permittivity": 4.3}},
+        "objects": [{"name": "board", "shape": "box", "center": [0, 0, 0.4], "size": [60, 60, 0.8],
+                     "material": "board"},
+                    {"name": "strip", "shape": "box", "center": [0, 0, 0.8], "size": [60, 1.5, 0],
+                     "material": "pec"}],
+        "ports": [{"name": "in", "type": "wave", "center": [-8, 0, 2], "size": [0, 9, 4], "direction": "+"}],
+        "domain": {"center": [0, 0, 4], "size": [24, 16, 8]},
+        "boundaries": {"x": "pml", "y": "pml", "z": ["pec", "pml"]}, "run": {"time": ns * 1e-9},
+        "mesh": {"cells_per_wavelength": 14}})
+    return built.sim, built.ports
+
+
+@pytest.mark.parametrize("line, low, high, times", [
+    (strip, 0.1, 1.5, 14), (guide, 1.25, 1.9, 14), (guide, 1.02, 1.5, 24), (guide, 1.002, 1.5, 44)])
+def test_the_modes_of_a_port_are_solved_as_often_as_it_takes(monkeypatch, line, low, high, times):
+    """For 61 frequencies at 11, and at 3 in between to see whether the index there is the interpolated one.
+    So it is on a line and far above a cut-off, and the modes are those of the 11. Closer to it 21 or 41 and
+    the 3 are solved."""
+    freqs = CUTOFF * np.linspace(low, high, 61)
+    sim, ports = line(freqs, 2.0)
+    asked = ports[0].mode_spec(em, interp_spec=em.ModeInterpSpec.cheb(waveports.SOLVED_AT))
+    this = replace(waveports.modes_at(sim, ports[0], [], asked)[0], dt=float(sim.dt))
+    asked_at, solve = [], guided.solve
+    monkeypatch.setattr(guided, "solve", lambda *a: asked_at.append(a[2]) or solve(*a))
+    found = guided.over_frequencies(this, asked, freqs)
+    assert len(asked_at) == times
+    off = [abs(modes.n_eff[0] / solve(this, asked, f).n_eff[0] - 1) for f, modes in zip(freqs, found)]
+    assert max(off) < 1e-5
+    monkeypatch.setattr(guided, "INDEX_RTOL", np.inf)
+    plain = guided.over_frequencies(this, asked, freqs)
+    same = max(np.max(np.abs(a.E - b.E)) / np.max(np.abs(b.E)) for a, b in zip(found, plain))
+    print("OFF", max(off), "from the modes of 11", same)
+    assert (same < 1e-13) == (times == 14)
 
 
 def test_the_phase_is_that_of_the_grid():
@@ -115,7 +169,8 @@ def test_it_rings_as_a_guide_without_an_end():
             monitors=[em.FieldTimeMonitor(center=(2e3, 0, 5e3), size=(0, 0, 0), fields=["Ey"], name="at")])
         at = rf.solve(sim, ports, freqs, drive="in", verbose=False).sim_data["in"]["at"].Ey
         field.append(np.ravel(at.values).astype(float))
-        assert abs(sim.dt / short.dt - 1) < 1e-8 and sim.grid.num_cells[2] == short.grid.num_cells[2] + 2 * more
+        assert abs(sim.dt / short.dt - 1) < 1e-8
+        assert sim.grid.num_cells[2] == short.grid.num_cells[2] + 2 * more
     t = np.asarray(at.t)
     rest = np.abs(np.stack([v[t > 3e-9] for v in field])).max(axis=1) / np.abs(field[1]).max()
     off = np.abs(field[0] - field[1])[t > 3e-9].max() / np.abs(field[1]).max()
@@ -125,7 +180,7 @@ def test_it_rings_as_a_guide_without_an_end():
 
 def test_a_resonance_keeps_the_sum_to_the_end():
     """Two plates with a window in each make a resonator. Away from its peak the sums that fade out are
-    better, on the peak the one to the end; against a run ten times as long."""
+    better, on the peak mostly the one to the end; against a run ten times as long."""
     def plate(name, z, side):
         return {"name": f"{name}{side}", "shape": "box", "material": "pec", "center": [side * 5.25, 0, z],
                 "size": [4.5, TALL, 1.5]}
@@ -144,10 +199,24 @@ def test_a_resonance_keeps_the_sum_to_the_end():
     note = rf.truncation_note(data.truncation["in"], False, where=(low, high))
     print("NOTE", note, "peak", freqs[peak])
     assert freqs[0] < low <= freqs[peak] <= high < freqs[-1] and f"between {low / 1e9:.4g} and" in note
-    assert np.array_equal(data.s[peak], usual[peak]) or np.allclose(data.s[peak], usual[peak], rtol=1e-12)
-    assert off[2][peak] > 1.1 * off[1][peak]
+    assert np.max(np.abs(data.s[peak] - usual[peak])) < 0.5 * np.max(np.abs(early[peak] - usual[peak]))
+    assert off[2][peak] > 1.1 * off[1][peak] and off[0][peak] < 1.01 * off[1][peak]
     assert np.all(off[0] < 1.5 * np.minimum(off[1], off[2]) + 2e-3)
     assert np.sum(off[0]) < 0.9 * min(np.sum(off[1]), np.sum(off[2]))
+
+
+def test_the_value_does_not_jump_from_one_sum_to_the_other():
+    """Over the frequency x the sum to the end is off by 0.01 x and the early one by 0.01 (1 - x), the one on
+    the other side of the true value. They are equally good at one half, and there the best value goes from
+    one to the other in many small steps; at the two ends it is the better one."""
+    x = np.linspace(0, 1, 101)
+    sums = np.stack([1 + 0.01 * x, np.ones(x.size), 1 - 0.01 * (1 - x)])
+    early, error = waveports.settled(sums[..., None])
+    best = waveports.mixed(sums[..., None], early)[:, 0]
+    assert np.array_equal(best[[0, -1]], sums[[0, 2], [0, -1]]) and early[50] == pytest.approx(0.5)
+    assert np.max(np.abs(np.diff(best))) < 6e-4                            # 0.01 with the better one alone
+    assert np.all(np.abs(best - 1) <= 1.0001 * np.minimum(0.01 * x, 0.01 * (1 - x)))
+    assert np.all(np.abs(best - 1) <= error + 1e-15) and error.max() == pytest.approx(0.005)
 
 
 def test_a_run_that_ends_at_its_shutoff():

@@ -59,7 +59,10 @@ class PECBoundary(BoundaryEdge):
 
 @component
 class PMCBoundary(BoundaryEdge):
-    """A wall on which the tangential magnetic field vanishes."""
+    """A wall on which the tangential magnetic field vanishes. What lies in it, a film or a lumped element,
+    acts with its full strength. Where the wall stands for a plane of symmetry, a film in that plane is given
+    with half of its conductance, because the other half belongs to the image; with ``symmetry`` of the
+    simulation it is given whole."""
 
 
 @component

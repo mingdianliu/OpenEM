@@ -3,103 +3,155 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenEM · electromagnetic simulation on your own GPU</title>
-<meta name="description" content="OpenEM is an open-source FDTD solver written in CUDA for electromagnetic simulations on one local GPU.">
+<title>OpenEM · open-source electromagnetic simulation, from antennas to photonics</title>
+<meta name="description" content="OpenEM is an open-source electromagnetic simulator for one GPU: a time-domain and a finite element solver, an assistant that builds the model from your words, and import of COMSOL and HFSS projects.">
 <link rel="stylesheet" href="assets/style.css">
 <style>
+  .lead { max-width: 46em; }
   .cta { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
-  .flow svg { width: 100%; height: auto; }
-  .flow text { font-family: system-ui, sans-serif; }
+  .sub { color: var(--ink-2); max-width: 46em; margin-top: -4px; }
+  .card p { color: var(--ink-2); font-size: 15px; margin: 0; }
+  .card p + p { margin-top: 10px; }
   .links .card { text-decoration: none; color: inherit; display: block; }
   .links .card:hover { border-color: var(--accent); }
-  .links .card p { color: var(--ink-2); font-size: 15px; margin: 0; }
+  .demo { margin: 26px 0 0; }
+  @media (min-width: 840px) { .six { grid-template-columns: repeat(3, 1fr) !important; } }   /* six cards: two full rows */
+  .demo .stage { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+  .demo .pane { position: relative; height: 330px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  .demo .pane canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  .demo .pane canvas.over { pointer-events: none; }
+  .demo .pane b { position: absolute; left: 14px; top: 10px; z-index: 2; font-size: 14px; pointer-events: none; }
+  .steps { counter-reset: step; }
+  .steps .card h3::before { counter-increment: step; content: counter(step); display: inline-block; width: 26px; height: 26px; margin-right: 10px; border-radius: 50%; background: var(--accent); color: #fff; text-align: center; font-size: 14px; line-height: 26px; }
+  .use svg { width: 100%; height: 76px; margin-bottom: 8px; stroke: var(--ink-2); fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .use svg .hot { stroke: var(--accent); }
+  .use svg .body { fill: var(--surface-2); }
+  .checked th, .checked td:nth-child(2) { white-space: nowrap; }
+  .checked td:first-child { min-width: 14em; }
+  .checked td { vertical-align: top; }
+  .legend { margin-top: 6px; }
 </style>
 </head>
 <body data-page="home">
 <main class="wrap">
   <section class="hero">
-    <h1 data-i18n="home.h1">Electromagnetic simulation, on your own GPU</h1>
-    <p class="lead" data-i18n="home.lead">OpenEM is an open-source FDTD solver written in CUDA, and one of the fastest open-source ones. Write a simulation in Python, or describe it to the chat page in your own words, and solve it on one local NVIDIA GPU. Scripts and notebooks written for Tidy3D run unchanged.</p>
+    <h1 data-i18n="home.h1">Open-source electromagnetic simulation, from antennas to photonics</h1>
+    <p class="lead" data-i18n="home.lead">Describe a device in your own words, write it in Python, or bring a COMSOL or HFSS project. OpenEM builds the mesh, solves Maxwell's equations on one GPU, and shows S-parameters, fields and radiation patterns.</p>
     <div class="cta">
-      <a class="btn primary" href="build.html" data-i18n="home.cta.build">Build a simulation</a>
-      <a class="btn" href="learn.html" data-i18n="home.cta.learn">How FDTD works</a>
+      <a class="btn primary" href="#start" data-i18n="home.cta.start">Get started</a>
+      <a class="btn" href="#checked" data-i18n="home.cta.checked">See how it was checked</a>
       <a class="btn" href="https://github.com/mingdianliu/OpenEM" data-i18n="home.cta.code">Source code</a>
     </div>
   </section>
 
-  <div class="grid cols-4" id="tiles" style="margin-top:20px"></div>
+  <figure class="demo" id="demo">
+    <div class="stage">
+      <div class="pane"><b data-i18n="home.demo.model">The model</b><canvas id="model"></canvas><canvas id="model-over" class="over"></canvas></div>
+      <div class="pane"><b data-i18n="home.demo.pattern">Where it radiates</b><canvas id="pattern"></canvas></div>
+    </div>
+    <figcaption id="demo-caption"></figcaption>
+  </figure>
 
-  <h2 data-i18n="home.three.h">A few lines</h2>
+  <h2 data-i18n="home.steps.h">From an idea to a result</h2>
+  <div class="grid cols-4 steps">
+    <div class="card"><h3 data-i18n="home.steps.1">Describe</h3><p data-i18n="home.steps.1p">Tell the assistant what you need, write Python, or import a project. A patch antenna takes one sentence.</p></div>
+    <div class="card"><h3 data-i18n="home.steps.2">Check the mesh</h3><p data-i18n="home.steps.2p">OpenEM makes the grid and draws it in 3D. It warns where the grid is too coarse, and says how to fix it.</p></div>
+    <div class="card"><h3 data-i18n="home.steps.3">Solve</h3><p data-i18n="home.steps.3p">Choose the time-domain solver or finite elements. Both take the same model.</p></div>
+    <div class="card"><h3 data-i18n="home.steps.4">Read and improve</h3><p data-i18n="home.steps.4p">See curves, fields and patterns. Ask questions about them, or have the design tuned to your target.</p></div>
+  </div>
+
+  <h2 data-i18n="home.why.h">What is special about it</h2>
+  <div class="grid cols-3 six">
+    <div class="card"><h3 data-i18n="home.why.two">Two solvers, one model</h3><p data-i18n="home.why.two.p">FDTD, the time-domain method, covers a wide band in one run. Finite elements suit curved metal, fine details and sharp resonances. One click switches between them, so you can check one against the other.</p></div>
+    <div class="card"><h3 data-i18n="home.why.ai">An assistant that builds the model</h3><p data-i18n="home.why.ai.p">It asks for missing facts, sets up sources, ports and mesh, explains the results and tunes the design. In our test of 30 tasks, two language models each solved 180 of 180 runs.</p></div>
+    <div class="card"><h3 data-i18n="home.why.import">Brings your projects along</h3><p data-i18n="home.why.import.p">It reads COMSOL and HFSS project files and reports what became of every feature. 70 of COMSOL's 181 public RF and wave optics models convert completely. Run on the mesh that OpenEM chooses, 54 of them agree with the published page and 14 come near it. Tidy3D scripts run without an edit.</p></div>
+    <div class="card"><h3 data-i18n="home.why.fast">Fast on a single GPU</h3><p data-i18n="home.why.fast.p">19 to 28 billion cell updates per second on one NVIDIA H800. That makes it one of the fastest open-source FDTD solvers.</p></div>
+    <div class="card"><h3 data-i18n="home.why.grad">Designs by gradients</h3><p data-i18n="home.why.grad.p">One extra run tells how a result changes with all dimensions and materials of the device, so that they can be optimized automatically.</p></div>
+    <div class="card"><h3 data-i18n="home.why.open">Open, and clear about its limits</h3><p data-i18n="home.why.open.p">All code, test cases and results are public under GPL-3.0. What OpenEM cannot simulate stops with an error. It is never quietly approximated.</p></div>
+  </div>
+
+  <h2 data-i18n="home.use.h">What you can simulate</h2>
+  <div class="grid cols-3 six use">
+    <div class="card"><svg viewBox="0 0 200 76"><path class="body" d="M30 58 L70 40 L170 40 L130 58 Z"/><path class="body" d="M74 52 L90 45 L126 45 L110 52 Z"/><path class="hot" d="M84 32 Q100 16 116 32 M74 24 Q100 0 126 24"/></svg><h3 data-i18n="home.use.ant">Antennas and arrays</h3><p data-i18n="home.use.ant.p">Impedance, gain, efficiency, radiation pattern, and the power absorbed in tissue. Arrays of up to 256 elements in one run.</p></div>
+    <div class="card"><svg viewBox="0 0 200 76"><path class="body" d="M20 60 L60 34 L184 34 L144 60 Z"/><path class="hot" d="M40 54 L82 54 L100 42 L164 42"/><circle class="body" cx="104" cy="52" r="4"/><circle class="body" cx="128" cy="52" r="4"/></svg><h3 data-i18n="home.use.cir">Circuits and interconnects</h3><p data-i18n="home.use.cir.p">S-parameters of lines, filters, couplers, vias and connectors, with the losses of boards and real metals.</p></div>
+    <div class="card"><svg viewBox="0 0 200 76"><path class="body" d="M30 26 L130 26 L130 62 L30 62 Z M130 26 L160 12 L160 48 L130 62 M30 26 L60 12 L160 12"/><path class="hot" d="M40 44 Q52 30 64 44 T88 44 T112 44"/></svg><h3 data-i18n="home.use.wg">Waveguides and cavities</h3><p data-i18n="home.use.wg.p">Modes, cut-off, loss, resonance frequencies and quality factors, also with ferrites.</p></div>
+    <div class="card"><svg viewBox="0 0 200 76"><path class="body" d="M16 56 L184 56 L184 64 L16 64 Z"/><path class="hot" d="M20 48 L70 48"/><circle class="hot" cx="104" cy="28" r="18"/><path class="hot" d="M70 48 L184 48"/></svg><h3 data-i18n="home.use.pho">Photonic devices</h3><p data-i18n="home.use.pho.p">Waveguides, couplers, rings, gratings, photonic crystals and metalenses, with dispersive and nonlinear materials.</p></div>
+    <div class="card"><svg viewBox="0 0 200 76"><g class="body"><path d="M30 46h24v16h-24z M66 46h24v16h-24z M102 46h24v16h-24z M138 46h24v16h-24z"/></g><path class="hot" d="M60 6 L90 36 M84 36 L90 36 L90 30 M96 36 L126 6 M120 6 L126 6 L126 12"/></svg><h3 data-i18n="home.use.per">Periodic surfaces</h3><p data-i18n="home.use.per.p">Metasurfaces, filters for waves and array cells, under waves from any angle, with every order of diffraction.</p></div>
+    <div class="card"><svg viewBox="0 0 200 76"><circle class="body" cx="100" cy="38" r="18"/><path class="hot" d="M24 20v36 M36 20v36 M48 20v36 M130 20 Q142 38 130 56 M142 14 Q158 38 142 62"/></svg><h3 data-i18n="home.use.sca">Scattering</h3><p data-i18n="home.use.sca.p">Radar cross-section and far fields of bodies of metal and dielectric, in free space or on layers.</p></div>
+  </div>
+
+  <h2 id="checked" data-i18n="home.ok.h">How we know the results are right</h2>
+  <p class="sub" data-i18n="home.ok.p">Every result is set beside something independent: a formula, a measurement, another solver or a published example.</p>
+  <div class="tablewrap"><table class="checked">
+    <thead><tr><th data-i18n="home.ok.c1">Compared with</th><th data-i18n="home.ok.c2">Number</th><th data-i18n="home.ok.c3">What came out</th></tr></thead>
+    <tbody>
+      <tr><td data-i18n="home.ok.1">Formulas, a measurement and a second solver</td><td>285</td><td data-i18n="home.ok.1r">The impedance of a 50 Ω line is 0.26 % from the formula on a fine mesh. Antenna resonances agree with openEMS within 0.01 % on the same grid.</td></tr>
+      <tr><td data-i18n="home.ok.2">Example pages of COMSOL and HFSS</td><td>194</td><td data-i18n="home.ok.2r">97 agree, 87 are near, 8 do not agree yet, and 2 pages show only pictures.</td></tr>
+      <tr><td data-i18n="home.ok.3">Example notebooks of Tidy3D</td><td>124</td><td data-i18n="home.ok.3r">83 agree and 19 agree within a wider band. 22 differ only in the path that an optimizer takes.</td></tr>
+    </tbody></table></div>
+  <figure style="margin:18px 0 0"><div id="bars"></div><div id="bars-legend"></div></figure>
+  <p class="small muted" style="margin-top:12px"><a href="results.html" data-i18n="home.ok.more1">Every number of the 124 notebooks</a> · <a href="https://github.com/mingdianliu/OpenEM/blob/main/validation/README.md" data-i18n="home.ok.more2">All other comparisons, with the open cases</a> · <a href="scaling.html" data-i18n="home.ok.more3">How fast the results converge</a></p>
+
+  <h2 id="start" data-i18n="home.start.h">Get started</h2>
   <div class="grid cols-2">
-    <pre><code>import openem
-from openem import em
-
-sim = em.Simulation(...)  # shapes, sources ...
-data = openem.run(sim)    # solves on this GPU
-data["flux"].flux         # an xarray.DataArray</code></pre>
     <div>
-      <p data-i18n-html="home.three.p1"><code>openem.run</code> solves one simulation, a list or a dict on the local GPU. For a script written for Tidy3D, <code>openem.install()</code> redirects <code>td.web.run</code>, <code>web.Batch</code> and the gradients of its autograd interface to the same solver.</p>
-      <p data-i18n-html="home.three.p2">Install from a clone: <code>pip install -e ".[gpu]"</code>, or <code>".[gpu,tidy3d]"</code> to run Tidy3D scripts as well. You need Python 3.10 or newer, an NVIDIA GPU with CUDA 12 and <code>cupy</code>; the kernels compile on first use, so there is no build step.</p>
+      <h3 style="margin-top:0" data-i18n="home.start.chat">In the browser, without code</h3>
+      <pre><code>git clone https://github.com/mingdianliu/OpenEM
+cd OpenEM
+pip install -e ".[gpu]"
+openem serve        # opens on 127.0.0.1:8765</code></pre>
+      <p style="margin-top:12px" data-i18n-html="home.start.chat.p">Open <b>Chat</b> and load the built-in example, or say what you want to simulate. The assistant needs access to a language model; everything else works without one.</p>
+    </div>
+    <div>
+      <h3 style="margin-top:0" data-i18n="home.start.py">In Python</h3>
+      <pre><code>from openem import antennas, rf, spec
+
+patch = antennas.patch_antenna(2.45e9, 4.3, 1.6e-3)
+b = spec.build(patch["description"])   # mesh and port
+data = rf.solve(b.sim, b.ports, b.freqs)
+data.to_touchstone("patch.s1p")</code></pre>
+      <p style="margin-top:12px" data-i18n-html="home.start.py.p">You need Python 3.10 or newer and an NVIDIA GPU with CUDA 12. Without a GPU, <code>OPENEM_ENGINE=cpu</code> solves small models on the processor.</p>
     </div>
   </div>
 
-  <h2 data-i18n="home.flow.h">What runs where</h2>
-  <figure class="flow">
-    <svg viewBox="0 0 900 150" role="img" aria-label="workflow">
-      <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--ink-2)"/></marker></defs>
-      <g font-size="14" text-anchor="middle">
-        <rect x="10" y="40" width="160" height="70" rx="10" style="fill:var(--surface);stroke:var(--axis)"/>
-        <text x="90" y="70" style="fill:var(--ink)" font-weight="600" data-i18n="home.flow.a">Your simulation</text>
-        <text x="90" y="92" font-size="12" style="fill:var(--muted)" data-i18n="home.flow.a2">Python, JSON or chat</text>
-        <rect x="230" y="40" width="190" height="70" rx="10" style="fill:var(--surface);stroke:var(--s2)"/>
-        <text x="325" y="70" style="fill:var(--ink)" font-weight="600" data-i18n="home.flow.b">OpenEM, setup</text>
-        <text x="325" y="92" font-size="12" style="fill:var(--muted)" data-i18n="home.flow.b2">grid, materials, mode profiles</text>
-        <rect x="480" y="40" width="190" height="70" rx="10" style="fill:var(--surface);stroke:var(--s1)"/>
-        <text x="575" y="70" style="fill:var(--ink)" font-weight="600" data-i18n="home.flow.c">OpenEM on your GPU</text>
-        <text x="575" y="92" font-size="12" style="fill:var(--muted)" data-i18n="home.flow.c2">time stepping, boundaries, monitors</text>
-        <rect x="730" y="40" width="160" height="70" rx="10" style="fill:var(--surface);stroke:var(--axis)"/>
-        <text x="810" y="70" style="fill:var(--ink)" font-weight="600" data-i18n="home.flow.d">Results</text>
-        <text x="810" y="92" font-size="12" style="fill:var(--muted)" data-i18n="home.flow.d2">fields, S-parameters, far field</text>
-      </g>
-      <g style="stroke:var(--ink-2)" stroke-width="1.5" fill="none" marker-end="url(#ah)">
-        <path d="M170,75 L226,75"/><path d="M420,75 L476,75"/><path d="M670,75 L726,75"/>
-      </g>
-    </svg>
-    <figcaption data-i18n="home.flow.cap">OpenEM makes the grid, averages the materials at interfaces and solves the waveguide modes itself. For a td.Simulation the grid and the material arrays are those of the Tidy3D client, on purpose: with both solvers fed the same arrays, any difference in the results comes from the solver itself.</figcaption>
-  </figure>
-
-  <h2 data-i18n="home.more.h">Look closer</h2>
-  <div class="grid cols-2 links">
-    <a class="card" href="learn.html"><h3 data-i18n="nav.learn">How it works</h3><p data-i18n="home.more.learn">A live 2-D FDTD solver in the
-      page, the Yee grid, and why the speed is set by memory bandwidth.</p></a>
-    <a class="card" href="results.html"><h3 data-i18n="nav.results">Validation</h3><p data-i18n="home.more.results">122 notebooks from the Tidy3D
-      example library checked number by number against the results of Tidy3D, and the time of each simulation.</p></a>
-    <a class="card" href="scaling.html"><h3 data-i18n="nav.scaling">Scaling</h3><p data-i18n="home.more.scaling">How the cost grows with the domain
-      and with the grid, and how fast the results converge to the exact answer.</p></a>
-    <a class="card" href="build.html"><h3 data-i18n="nav.build">Build</h3><p data-i18n="home.more.build">Set up a slab, a waveguide or a
-      scattering sphere and get a script to run, or run it here through openem serve.</p></a>
-  </div>
-
-  <h2 data-i18n="home.lim.h">Good to know</h2>
+  <h2 data-i18n="home.lim.h">What it does not do yet</h2>
   <ul>
-    <li data-i18n="home.lim.1">One GPU, fp32. A simulation has to fit on one card; on an 80 GB card that is a few hundred million cells.</li>
-    <li data-i18n="home.lim.2">Unsupported physics fails with an error instead of being quietly approximated.</li>
-    <li data-i18n="home.lim.3">The gradients of OpenEM's own objects cover mode amplitudes and fields at points; an objective made of a flux is refused.</li>
-    <li data-i18n="home.lim.4">Released under GPL-3.0-or-later.</li>
+    <li data-i18n="home.lim.1">A simulation runs on one GPU and has to fit into its memory. On an 80 GB card that is a few hundred million cells.</li>
+    <li data-i18n="home.lim.2">Heat, mechanics and charge transport in semiconductors are not simulated.</li>
+    <li data-i18n="home.lim.3">In a very wide band, such as 1 MHz to 10 GHz, S-parameters at the low end can be wrong without a warning. Solve the low frequencies as a band of their own. A correction is in work.</li>
   </ul>
+
+  <h2 data-i18n="home.more.h">Learn more</h2>
+  <div class="grid cols-4 links">
+    <a class="card" href="learn.html"><h3 data-i18n="nav.learn">How it works</h3><p data-i18n="home.more.learn">A live FDTD simulation that you can paint into, and what sets the speed.</p></a>
+    <a class="card" href="https://github.com/mingdianliu/OpenEM/blob/main/docs/tutorial.md"><h3 data-i18n="home.more.tut">Tutorial</h3><p data-i18n="home.more.tut.p">Three worked steps in Python, from a slab to a gradient.</p></a>
+    <a class="card" href="https://github.com/mingdianliu/OpenEM/blob/main/docs/finite_elements.md"><h3 data-i18n="home.more.fem">Finite elements</h3><p data-i18n="home.more.fem.p">When to use them, what they support and how they work.</p></a>
+    <a class="card" href="build.html"><h3 data-i18n="nav.build">Build</h3><p data-i18n="home.more.build">Set up a slab, a waveguide or a sphere and take the script with you.</p></a>
+  </div>
 </main>
 <script src="assets/common.js"></script>
 <script type="module">
+  import { View3D } from "./assets/view3d.js";
+  import { Pattern3D } from "./assets/pattern3d.js";
+  import { stackedBars, legend } from "./assets/charts.js";
   await OE.ready;
-  const t = OE.t;
-  const rows = await OE.load("data/comparisons.json");
-  const ok = rows.filter((r) => r.verdict === "agree" || r.verdict === "close").length;
-  document.getElementById("tiles").innerHTML = [
-    [`${ok} / ${rows.length}`, t("home.tile.agree")],
-    ["179", t("home.tile.micro")],
-    ["22", t("home.tile.golden")],
-    ["1", t("home.tile.gpu")],
-  ].map(([v, l]) => `<div class="card stat"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
+  const t = OE.t, $ = (id) => document.getElementById(id);
+  const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+  const parts = (agree, near, path, open, held) => [
+    { value: agree, colorVar: "--s1", name: t("home.bar.agree") }, { value: near, colorVar: "--s3", name: t("home.bar.near") },
+    { value: path, colorVar: "--s4", name: t("home.bar.path") }, { value: open, colorVar: "--s2", name: t("home.bar.open") }, { value: held, colorVar: "--muted", name: t("home.bar.held") }];
+  $("bars").append(stackedBars([
+    { label: t("home.bar.com"), parts: parts(97, 87, 0, 8, 0) },
+    { label: t("home.bar.t3d"), parts: parts(83, 19, 22, 0, 15) }], { labelWidth: 150 }));
+  $("bars-legend").append(legend([[t("home.bar.agree"), "--s1"], [t("home.bar.near"), "--s3"], [t("home.bar.path"), "--s4"], [t("home.bar.open"), "--s2"], [t("home.bar.held"), "--muted"]]));
+
+  // the patch antenna at the top: its model and its pattern, from a stored run
+  const data = await OE.load("assets/patch_antenna.json");
+  $("demo-caption").textContent = t("home.demo.cap", data.numbers);
+  new Pattern3D($("pattern"), { css, onHover: () => {} }).set(data.sphere.theta_deg, data.sphere.phi_deg, data.sphere.dbi, data.top);
+  const view = new View3D($("model"), $("model-over"), { css, element: css("--s2"), cutObject: () => [], onHover: () => {} });
+  if (view.ok) { view.set(data.model, () => css("--s3")); view.cam.dist *= 0.62; view.draw(); }
 </script>
 </body>
 </html>

@@ -67,6 +67,7 @@ from openem.device_tables import (
     _surface_loss_table,
     _surface_wide_tables,
 )
+from openem.fronts import Front
 from openem.grid import cyclic_axes
 from openem.fusion import (
     DispPlan,
@@ -231,6 +232,7 @@ def _shutoff_check(S: SimpleNamespace, step: int, e, h) -> bool:
     # test_all_pml_scene_actually_absorbs: 6e-3 turned into 1.4e-2).
     stop = (pol.check(step, m_e2, m_u, fl, m_h) and step > S.source_end
             and step >= S.time_mon_guard)
+    stop = pol.ran_away(m_u, S.source_end) or stop
     S.trace.append((step,
                     pol.field_decay.ratio if pol.field_decay else float("nan")))
     if S.verbose and len(S.trace) % 25 == 0:
@@ -280,7 +282,7 @@ def _held_by_poles(S: SimpleNamespace) -> float:
         S.held = poles, cp.asarray(shutoff_mod.pole_weights(
             am1, b, np.repeat(volume, np.diff(ofs)), S.n_total))
     poles, weight = S.held
-    parts = getattr(S.plan, "disp_parts", None)            # a state for each part of a complex field
+    parts = S.plan.disp_parts                              # a state for each part of a complex field
     states = [p[:2] for p in parts] if parts else [(disp["p_re"], disp["p_im"])]
     return sum(float(cp.sum(weight * (re[poles] ** 2 + im[poles] ** 2), dtype=cp.float64))
                for re, im in states)
@@ -501,7 +503,15 @@ class StepPlan(SimpleNamespace):
     sources / monitors, the kernel handles, the argument tuples and the launch geometry. The
     setup functions fill it in (``P.xxx = ...`` or ``P.update(table)``), and the stepping body
     (:func:`_step_body` and the phase functions) only reads it. These are exactly the local
-    variables ``run`` used to hold, name for name."""
+    variables ``run`` used to hold, name for name.
+
+    What a check on the way reads (``S.plan``) has its "there is none" here, so that a setup that
+    knows nothing of it can leave it out."""
+
+    permeability = ()                          # the H in media with a permeability
+    gyrotropy = None                           # the magnetization of ferrites
+    disp = None                                # the poles of dispersive media
+    disp_parts = None                          # their states, one for each part of a complex field
 
     def update(self, table: dict) -> None:
         self.__dict__.update(table)
@@ -716,7 +726,7 @@ def _bind_kernels(P: StepPlan) -> None:
     P.kdpre, P.kdpost = k["dispersion_pre"], k["dispersion_post"]
     P.kmpre, P.kmpost = k["mix_pre"], k["mix_post"]
     P.kmod = k["modulate_coeffs"]
-    P.ktdot, P.ktscat = k["tensor_dot"], k["tensor_scatter"]
+    P.ktdot, P.ktscat, P.ktnear = k["tensor_dot"], k["tensor_scatter"], k["tensor_near"]
     P.knpre, P.knpost = k["nonlinear_pre"], k["nonlinear_post"]
     P.kdft = k["accumulate_dft"]
     P.kadv = k["step_advance"]
@@ -1210,6 +1220,27 @@ def _launch_nonlinear(P: StepPlan, kernel, fields) -> None:
         kernel(t["launch"][0], t["launch"][1], args)
 
 
+def _look_at_fronts(P: StepPlan, step: int, fields) -> None:
+    """At every check of a run with nonlinear cells, whether a front in them has become too steep
+    (:class:`openem.fronts.Front`), from the field before the E update, which the step has kept."""
+    t = P.nl
+    if t is None or step % SHUTOFF_INTERVAL:
+        return
+    if "front" not in t:
+        t["front"], t["index"] = Front(P.sc), cp.sqrt(t["a0"])
+    change = slowed = size = 0.0
+    for e3, (before, _) in zip(fields, t["state"]):
+        for c in range(3):
+            at = cp.flatnonzero(t["comp"] == c)
+            if at.size:
+                now = t["scale"] * e3[c].ravel()[t["cell"][at]]
+                size = max(size, float(cp.abs(now).max()))
+                by = cp.abs(now - before[at])
+                change = max(change, float(by.max()))
+                slowed = max(slowed, float((t["index"][at] * by).max()))
+    t["front"].look(step, change, slowed, size)
+
+
 def _launch_disp_post(P: StepPlan, last: bool) -> None:
     """The post half step of the dispersion: the ade / lean / fused single pass / two-pass paths
     each launch their own version; on the last step (``last``) all of them fall back to a plain
@@ -1292,6 +1323,10 @@ def _launch_post_e(P: StepPlan, last: bool) -> None:
                 (ten["enew"], ten["rhs"], np.float32(1.0), P.ex, P.ey, P.ez,
                  ten["m2"], ten["comp"], ten["cell"], *P.ten_tables,
                  *P.n32_yz, ten["n"]))
+        if "near" in ten:
+            P.ktnear(ten["launch"][0], ten["launch"][1],
+                     (ten["enew"], P.ex, P.ey, P.ez, ten["near"], ten["comp"], ten["cell"],
+                      *P.ten_tables, *P.n32_yz, ten["n"]))
         P.ktscat(ten["launch"][0], ten["launch"][1],
                  (P.ex, P.ey, P.ez, ten["enew"], ten["comp"], ten["cell"],
                   *P.pec, *P.n32_yz, ten["n"]))
@@ -1459,6 +1494,7 @@ def _time_loop(P: StepPlan, S: SimpleNamespace, use_shutoff: bool) -> tuple[int,
         else:
             _step_body(P, n + 1 >= n_total)
         plane_time.sample(n + 1, P.ftmons, P.e_arr, P.h_arr)
+        _look_at_fronts(P, n + 1, (P.e_arr,))
         if use_shutoff and _early_stop(S, n + 1, P.e_arr, P.h_arr):
             triggered = True
             break
@@ -1540,7 +1576,6 @@ def _run_bloch(
     k = kernels or Kernels()
     n_total = int(num_steps if num_steps is not None else sc.num_time_steps)
     P = StepPlan(sc=sc, k=k, n_total=n_total, verbose=verbose)
-    P.gyrotropy = None                         # refused above
 
     P.update(_alloc_fields_c(sc))
     P.tabs = [a.index_tables(bloch_k=kv)
@@ -1614,6 +1649,7 @@ def _run_bloch(
     for n in range(n_total):
         _step_body_c(P, n)
         plane_time.sample(n + 1, P.ftmons, *flux_fields)
+        _look_at_fronts(P, n + 1, (P.er3, P.ei3))
         # Bloch fields are complex, so every component is passed as (real, imaginary)
         if use_shutoff and _early_stop(S, n + 1, P.e3c, P.h3c):
             triggered = True
@@ -1688,7 +1724,7 @@ def _bind_kernels_c(P: StepPlan) -> None:
     P.kmod, P.kconformal = k["modulate_coeffs"], k["conformal_h"]
     P.kpermeability, P.kpermeability_poles = k["permeability_h"], k["permeability_poles_h"]
     P.kone_way = [k["oneway_h"], k["oneway_e"], k["oneway_keep"]]
-    P.ktdot, P.ktscat = k["tensor_dot_c"], k["tensor_scatter"]
+    P.ktdot, P.ktscat, P.ktnear = k["tensor_dot_c"], k["tensor_scatter"], k["tensor_near_c"]
 
 
 def _plan_update_args_c(P: StepPlan) -> None:
@@ -1748,6 +1784,8 @@ def _launch_tensor_c(P: StepPlan, stage: str) -> None:
                  ten["m2_hist"], *P.ten_tables))
     P.ktdot(ten["launch"][0], ten["launch"][1],
             (*out, *rhs, np.float32(1.0), *P.e6, ten["m2"], *P.ten_tables))
+    if "near" in ten:
+        P.ktnear(ten["launch"][0], ten["launch"][1], (*out, *P.e6, ten["near"], *P.ten_tables))
     for e3, new in zip((P.er3, P.ei3), out):
         P.ktscat(ten["launch"][0], ten["launch"][1],
                  (*e3, new, ten["comp"], ten["cell"], *P.pec, np.int32(P.ny), np.int32(P.nzp),

@@ -100,6 +100,34 @@ def test_how_thick_is_what_leaves():
     assert thick(((-1, -1, -1), (11, 9, 7))) == {}
 
 
+def test_how_thick_is_a_slanted_film():
+    """One of thickness 1 at 30 degrees to the x axis, that leaves through both sides across it."""
+    way, off = np.array([np.sqrt(3) / 2, 0.5]), np.array([-0.25, np.sqrt(3) / 4])
+    strip = np.array([-20 * way + off, 20 * way + off, 20 * way - off, -20 * way - off])
+    (low, high, slant), = films.cuts([strip], 0, 3.0)
+    assert (low + high) / 2 == pytest.approx(np.sqrt(3)) and high - low == pytest.approx(2 / np.sqrt(3))
+    assert (high - low) * slant == pytest.approx(1)
+    assert len(films.cuts([strip, strip / [1, 2]], 0, 3.0)) == 2                 # one with a hole: two parts
+
+
+def test_a_slanted_film_that_leaves_is_told():
+    """The film of this model turned into a strip across it that leaves through one side only."""
+    d = _film(side="pml")
+    size, h = d["domain"]["size"], 6.0
+    d.update(ports=[], sources=[{"type": "dipole", "center": [0, 30, 0], "polarization": "y"}])
+    del d["drive"]
+    film = d["objects"][0]
+    way = np.array([size[0], size[1] / 2]) / np.hypot(size[0], size[1] / 2)
+    off, far = h * np.array([-way[1], way[0]]), -2 * size[0] * way           # from the middle on
+    film.pop("center"), film.pop("size")
+    film.update(shape="polygon", axis="z", range=[-1e3, 1e3],
+                vertices=[p.tolist() for p in (far + off, off, -off, far - off)])
+    built = spec.build(d)
+    told, = (w for w in built.warnings if "film of metal" in w)
+    assert "12 nm thick, 0.87 of its skin depth, leaves the domain at x-." in told
+    assert built.side_asks == {"x": ["slow_absorber", "pml"]}
+
+
 def test_a_thin_film_that_leaves_is_told():
     built = spec.build(_film(side=["pml", "absorber"]))
     told, = (w for w in built.warnings if "film of metal" in w)

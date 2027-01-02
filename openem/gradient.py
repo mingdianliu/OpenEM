@@ -582,6 +582,11 @@ def _has_tensor(sim) -> bool:
 
 def _refuse_unsupported(sim) -> None:
     """Fail where the time stepping is not linear and the same at all times, or has no transpose."""
+    from openem.scene import tensors
+
+    if tensors.wanted(sim):
+        raise NotImplementedError("gradients are not offered with OPENEM_AVERAGING=tensor: what the "
+                                  "couplings between the cells do to the objective is not worked out")
     parts = [sim.medium, *(st.medium for st in sim.structures)]
     for spec, what in (("modulation_spec", "vary in time"), ("nonlinear_spec", "are nonlinear")):
         if any(getattr(m, spec, None) is not None for m in parts):

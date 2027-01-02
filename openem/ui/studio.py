@@ -575,8 +575,12 @@ def _diverged(sim) -> str:
     """What to tell the user of a run whose field grew instead of dying away."""
     text = ("the run diverged: the field grew by itself, which a structure without gain cannot "
             "do, so there are no results")
+    from openem.nb import backend
+
     sides = [getattr(sim.boundary_spec, axis).minus for axis in "xyz"]
-    if any(type(side).__name__ in ("Periodic", "BlochBoundary") for side in sides):
+    if told := backend.advice_on_layers(sim):
+        text += ". T" + told[1:]
+    elif any(type(side).__name__ in ("Periodic", "BlochBoundary") for side in sides):
         text += (". With periodic sides this happens at a frequency where a diffraction order "
                  "starts to travel: its wave runs along the absorber, which does not take it up. "
                  "Keep that frequency well outside the band, and leave half a wavelength of air "

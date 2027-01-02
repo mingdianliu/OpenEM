@@ -264,11 +264,15 @@ class PECFrame(Component):
 @component
 class ModeSource(PlanarSource):
     """A guided mode sent along a waveguide: the ``mode_index``-th of those that ``mode_spec``
-    asks for on the plane; ``frame`` puts conducting walls around it."""
+    asks for on the plane; ``frame`` puts conducting walls around it. ``closed_rim`` is for a line that is
+    open at the sides: the currents of the source that reach the rim of its plane run on along it to the
+    conductors there, where they would leave charges otherwise
+    (:func:`openem.scene.guided.with_closed_rim`)."""
 
     mode_spec: ModeSpec = entry(instance("ModeSpec"), ModeSpec())
     mode_index: int = entry(integer(0), 0)
     frame: PECFrame | None = entry(optional(instance("PECFrame")), None)
+    closed_rim: bool = entry(flag, False)
 
     def _check(self) -> None:
         super()._check()

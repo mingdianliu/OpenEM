@@ -637,3 +637,58 @@ extern "C" __global__ void tensor_dot_c(
     out_r[e] = re;
     out_i[e] = im;
 }
+
+// tensor_near of kernels/tensor.cu with the complex masks.
+extern "C" __global__ void tensor_near_c(
+    float* __restrict__ out_r, float* __restrict__ out_i,
+    const float* __restrict__ Fxr, const float* __restrict__ Fxi,
+    const float* __restrict__ Fyr, const float* __restrict__ Fyi,
+    const float* __restrict__ Fzr, const float* __restrict__ Fzi,
+    const float* __restrict__ near,          // (n_entry, 8) row-major
+    const int* __restrict__ comp, const int* __restrict__ cell,
+    const int* __restrict__ nxt_x, const int* __restrict__ nxt_y,
+    const int* __restrict__ nxt_z,
+    const int* __restrict__ prv_x, const int* __restrict__ prv_y,
+    const int* __restrict__ prv_z,
+    const float* __restrict__ mnxr_x, const float* __restrict__ mnxi_x,
+    const float* __restrict__ mnxr_y, const float* __restrict__ mnxi_y,
+    const float* __restrict__ mnxr_z, const float* __restrict__ mnxi_z,
+    const float* __restrict__ mpvr_x, const float* __restrict__ mpvi_x,
+    const float* __restrict__ mpvr_y, const float* __restrict__ mpvi_y,
+    const float* __restrict__ mpvr_z, const float* __restrict__ mpvi_z,
+    const int ny, const int nz, const int n_entry)
+{
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= n_entry) return;
+
+    const int a = comp[e];
+    const int id = cell[e];
+    const int at[3] = {id / (nz * ny), (id / nz) % ny, id % nz};
+    const int step[3] = {ny * nz, nz, 1};
+    const int* nxt[3] = {nxt_x, nxt_y, nxt_z};
+    const int* prv[3] = {prv_x, prv_y, prv_z};
+    const float* mnxr[3] = {mnxr_x, mnxr_y, mnxr_z};
+    const float* mnxi[3] = {mnxi_x, mnxi_y, mnxi_z};
+    const float* mpvr[3] = {mpvr_x, mpvr_y, mpvr_z};
+    const float* mpvi[3] = {mpvi_x, mpvi_y, mpvi_z};
+    const float* Fr[3] = {Fxr, Fyr, Fzr};
+    const float* Fi[3] = {Fxi, Fyi, Fzi};
+
+    const int up = (nxt[a][at[a]] - at[a]) * step[a];
+    const float ur = mnxr[a][at[a]], ui = mnxi[a][at[a]];
+    const float* w = near + e * 8;
+    float re = out_r[e], im = out_i[e];
+    for (int b = 0; b < 3; ++b) {
+        if (b == a) continue;
+        const int dn = (prv[b][at[b]] - at[b]) * step[b];
+        const float dr = mpvr[b][at[b]], di = mpvi[b][at[b]];
+        add_c(re, im, w[0], 0.0f, Fr[b][id], Fi[b][id]);
+        add_c(re, im, w[1] * dr, w[1] * di, Fr[b][id + dn], Fi[b][id + dn]);
+        add_c(re, im, w[2] * ur, w[2] * ui, Fr[b][id + up], Fi[b][id + up]);
+        add_c(re, im, w[3] * (ur * dr - ui * di), w[3] * (ur * di + ui * dr),
+              Fr[b][id + up + dn], Fi[b][id + up + dn]);
+        w += 4;
+    }
+    out_r[e] = re;
+    out_i[e] = im;
+}

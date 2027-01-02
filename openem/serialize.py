@@ -49,11 +49,12 @@ from openem.model import (
 #: elements hold energy; from 16 on, the second order of nonlinear media; from 17 on, the part
 #: outside the conductor of the faces of a SurfaceLoss; from 18 on, media with a permeability; from
 #: 19 on, ferrites; from 20 on, the oscillators with loss of the planes that let waves out; from 21
-#: on, the perfect conductors in the column of cells of an incident wave.
-#: Reading accepts 1..21, writing is always the newest version. The bloch_k of an old npz
+#: on, the perfect conductors in the column of cells of an incident wave; from 22 on, the couplings of
+#: the cells that a slanted surface cuts.
+#: Reading accepts 1..22, writing is always the newest version. The bloch_k of an old npz
 #: reads as all zeros: those could only ever be k=0 scenes (k≠0 already failed closed on the
 #: extraction side in v8 and earlier).
-FORMAT_VERSION = 21
+FORMAT_VERSION = 22
 
 _PML_FIELDS = ("a_E", "b_E", "inv_kappa_E", "a_H", "b_H", "inv_kappa_H")
 _DMIX_FIELDS = ("comp", "cell", "p_ofs", "pa", "pb", "q_ofs", "qa", "qb",
@@ -475,7 +476,7 @@ def _save_media(d: dict, sc: Scene) -> None:
     if sc.tensor is not None and sc.tensor.n_entry > 0:
         for f in ("comp", "cell", "eps", "sigma"):
             d[f"tensor_{f}"] = getattr(sc.tensor, f)
-        _put_optional(d, "tensor", sc.tensor, ("g",))
+        _put_optional(d, "tensor", sc.tensor, ("g", "near"))
 
     if sc.any_nonlinear:
         for f in _NONLINEAR_FIELDS:
@@ -519,7 +520,7 @@ def _load_media(z) -> dict:
     if "tensor_comp" in z:
         tensor = TensorEps(comp=z["tensor_comp"], cell=z["tensor_cell"],
                            eps=z["tensor_eps"], sigma=z["tensor_sigma"],
-                           **_get_optional(z, "tensor", ("g",)))
+                           **_get_optional(z, "tensor", ("g", "near")))
 
     dispersion_mix = None
     if "dmix_comp" in z:

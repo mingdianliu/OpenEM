@@ -8,8 +8,17 @@ Without the archive those tests simply cannot run, and an explicit skip carrying
 reason reflects the real state far better than forty red crosses. Patched at module level rather
 than through a fixture, so module-scoped fixtures go through it too.
 """
+import atexit
 import os
+import shutil
+import tempfile
+
 import pytest
+
+# The folder that runs work in is read when openem is imported, and runs without a name share one below it:
+# two test processes in the same folder would write over each other's files.
+os.environ["OPENEM_WORK_DIR"] = tempfile.mkdtemp(prefix="openem-tests-")
+atexit.register(shutil.rmtree, os.environ["OPENEM_WORK_DIR"], ignore_errors=True)
 
 _TABLEA = os.environ.get("OPENEM_TABLEA", "/nonexistent")  # external reference archive; without
 #                                                           OPENEM_TABLEA these cases skip

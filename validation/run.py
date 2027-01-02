@@ -39,11 +39,12 @@ def describe(case: str, **options) -> dict:
     return description if loss is None else {**description, "loss": loss}
 
 
-#: Where the runs of a line end whose small attenuation is the difference of two runs. At the usual
-#: 1e-6 what still rings moves the attenuation of a run by as much as the metal causes. That drops out
-#: only when all runs end at the same step, and a lossy one may end a check earlier: one pair of lines
-#: had four times its attenuation at the lowest frequency. At 1e-8 it is .3 % of it.
-SETTLED = 1e-8
+#: Where the runs of a line end whose small attenuation is the difference of two runs: they take their
+#: whole time. What still rings at the end of a run moves its attenuation by as much as the metal causes,
+#: and that drops out only when both runs end at the same step. Ended at 1e-10 of the energy, which the
+#: two reach at different checks, a ground plane had 1 % of noise over frequency in its part of the loss;
+#: over the whole time it has .02 %.
+SETTLED = 0.0
 
 
 def _describe(case: str, o: dict) -> dict:

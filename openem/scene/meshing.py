@@ -122,7 +122,7 @@ def _without_joints(faces: tuple, lo, hi, odd: list) -> tuple:
     """The result of :func:`_sheet_faces` for the sheet ``[lo, hi]`` without the faces beyond which
     one of the sheets of another outline ``odd`` carries on (a line that runs into a taper)."""
     n = next(d for d in range(3) if hi[d] == lo[d])
-    near = 1e-6 * max(hi[d] - lo[d] for d in range(3))
+    near = 1e-6 * min(hi[d] - lo[d] for d in range(3) if d != n)
     shapes = [(shape, True) for shape in odd if shape is not None]
     out = []
     for part in faces:
@@ -161,8 +161,8 @@ def _sides_of(geometry, n: int) -> list:
     ``d``, ``side`` is +1 when the shape lies above it, and ``points`` are three points along the
     side, a little beyond it."""
     lo, hi = geometry.bounds
-    near = 1e-6 * max(hi[d] - lo[d] for d in range(3))
     axes = [d for d in range(3) if d != n]
+    near = 1e-6 * min(hi[d] - lo[d] for d in axes)       # a line that goes on behind a port is metres long
     out = []
     for outline in _outlines(geometry):
         for p, q in zip(outline, np.roll(outline, -1, axis=0)):
@@ -297,11 +297,13 @@ def _normal_cell(regions: list, index: list, n: int, lo, hi, air: tuple, grading
                             eps_below, eps_above)
 
 
-def _edge_step(regions: list, d: int, edges: tuple, lo, hi, largest: float) -> float:
+def _edge_step(regions: list, d: int, edges: tuple, lo, hi, largest: float, limits: list = ()) -> float:
     """Largest cell along axis ``d`` that the regions allow at the two ``edges`` of the gap
     ``[lo, hi]``: the smallest step among the regions that hold one of the edges and touch the
-    gap along the other two axes; ``largest`` where none asks for anything."""
-    found = [largest]
+    gap along the other two axes, and among the ``limits`` that hold one of the edges, wherever they
+    lie along the other two; ``largest`` where none asks for anything."""
+    found = [largest] + [r.step[d] for r in limits if r.step is not None
+                         and any(r.lo[d] <= e <= r.hi[d] for e in edges)]
     for r in regions:
         if any(r.hi[t] < lo[t] or r.lo[t] > hi[t] for t in range(3) if t != d):
             continue
@@ -316,7 +318,8 @@ def _edge_step(regions: list, d: int, edges: tuple, lo, hi, largest: float) -> f
 
 def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float = 20.0,
                min_cells: dict | None = None, edge_correction: bool = True,
-               gap_cells: int | None = None, grading: float = 1.4) -> list[mesh.Region]:
+               gap_cells: int | None = None, grading: float = 1.4,
+               limits: list = ()) -> list[mesh.Region]:
     """One mesh region per structure of ``sim``, in the order of the structures, followed by one
     per gap between conducting sheets.
 
@@ -333,6 +336,8 @@ def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float 
             sheets are too thick for that many. By default :func:`openem.mesh.gap_cells`
             chooses. 0 leaves the gaps to the other rules. Needs ``edge_correction``.
         grading: the grading target of the grid, which limits the cells beside a thin layer.
+        limits: regions that the grid gets besides these. Their largest cells count where the cells
+            at a gap, normal to it and across it, decide how its edges are held.
     """
     if gap_cells and gap_cells < 2:
         raise ValueError(f"gap_cells is {gap_cells}; a gap takes 2 cells or more (the two that "
@@ -385,7 +390,7 @@ def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float 
     n_bg = _index(sim.medium, freq_max) or 1.0
     air = (C_UM / (freq_max * n_bg * cells_per_wavelength), n_bg * n_bg)
     for gap in _gap_plans(out, index, _gaps(boxes, sheets) if gap_cells != 0 else [], air,
-                          gap_cells, grading):
+                          gap_cells, grading, limits):
         # equal cells from inside one sheet to inside the other, the outer two holding the edges
         step = [float("inf")] * 3
         step[gap["axis"]] = gap["cell"]
@@ -404,7 +409,7 @@ def _gap_plans(regions: list, index: list, gaps: list, air: tuple, gap_cells: in
         width = high - low
         thick = _normal_cell(regions, index, n, lo, hi, air, grading, limits=limits)
         asked = gap_cells or mesh.gap_cells(width, thick,
-                                            _edge_step(regions, d, (low, high), lo, hi, air[0]))
+                                            _edge_step(regions, d, (low, high), lo, hi, air[0], limits))
         if not asked:
             continue          # wide against the cells at its edges: they keep their own rule
         count, cell, inset = mesh.gap_cell(width, asked, thick)
@@ -449,9 +454,7 @@ def gaps_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float = 2
     sheets are too thick for the edges to be placed where they act as drawn) and ``layer``:
     ``(name, cells)`` of the dielectric beside the gap and the number of cells across it that
     lifts the limit or makes room for the cells asked for, None when nothing is in the way.
-
-    ``limits``: regions that the grid gets besides those of the structures. Their largest cells count
-    among the cells normal to the sheets.
+    ``limits`` as in :func:`regions_of`.
     """
     index = [_index(st.medium, freq_max) for st in sim.structures]
     boxes = [tuple(np.asarray(b, dtype=np.float64) for b in st.geometry.bounds)
@@ -476,7 +479,7 @@ def _grid_request(sim: td.Simulation, cells_per_wavelength: float, freq_max: flo
     n_bg = _index(sim.medium, freq) or 1.0
     max_step = C_UM / (freq * n_bg * cells_per_wavelength)
     regions = regions_of(sim, freq, cells_per_wavelength, min_cells, edge_correction,
-                         gap_cells, grading) + list(extra_regions)
+                         gap_cells, grading, extra_regions) + list(extra_regions)
     lo, hi = sim.bounds
     if min_step is None:
         asked = [max_step]

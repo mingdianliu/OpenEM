@@ -2,33 +2,33 @@
  "case": "example",
  "s": {
   "S11": {
-   "max_difference": 0.029888607142859507,
-   "rms_difference": 0.008789132065979465,
+   "max_difference": 0.029888564746375152,
+   "rms_difference": 0.008789132381962873,
    "dip_hz": [
-    14243565781.464928,
+    14243565697.260778,
     14258375827.695038
    ],
    "dip_db": [
-    -60.83273519011054,
+    -60.83265416827218,
     -58.79093911787992
    ],
-   "dip_relative_difference": 0.0010397709714924375
+   "dip_relative_difference": 0.0010397768893717352
   },
   "S21": {
-   "max_difference": 0.01952464981821365,
-   "rms_difference": 0.007897273055419788,
-   "through_db_difference": 0.6341279584593593,
-   "delay_difference_s": 2.1043848876708796e-14,
-   "max_difference_without_delay": 0.02066219206681885,
+   "max_difference": 0.019524649085500393,
+   "rms_difference": 0.007897274955819449,
+   "through_db_difference": 0.6341267836449447,
+   "delay_difference_s": 2.1043843400445978e-14,
+   "max_difference_without_delay": 0.02066220574026147,
    "dip_hz": [
-    71655860757.99976,
+    71655860899.92758,
     71584855585.22908
    ],
    "dip_db": [
-    -30.367680559230195,
+    -30.367682150486942,
     -30.01391652154652
    ],
-   "dip_relative_difference": -0.0009909192635404462
+   "dip_relative_difference": -0.0009909212422646307
   }
  },
  "resonance": {},
@@ -37,7 +37,7 @@
   "openems": 935424
  },
  "seconds": {
-  "openem": 13.99,
+  "openem": 16.4,
   "openems": 214.88
  }
 }

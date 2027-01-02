@@ -5,6 +5,7 @@ third harmonic grow along the way, two-photon absorption takes ``1 / (1 + beta I
 it leaves behind. All with plane waves in a column one cell wide."""
 
 import dataclasses
+import re
 
 import numpy as np
 import pytest
@@ -182,6 +183,33 @@ def test_the_carriers_over_time(engine, monkeypatch, tmp_path):
     assert again.carrier_time_monitors == scene.carrier_time_monitors
     assert np.array_equal(again.nonlinear.cell, scene.nonlinear.cell)
     assert np.array_equal(again.nonlinear.table, scene.nonlinear.table)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_a_front_that_becomes_a_jump_is_told(sign, capsys):
+    """The field E travels at ``c / sqrt(eps + 2 chi2 E)``, so a wave of the amplitude A breaks after
+    ``c n / (w |chi2| A)``. Half that way says nothing, and twice the way does, while the crest of the pulse
+    is in the medium: what runs ahead of it is weaker and breaks later."""
+    amplitude, length = 0.2, 6.0
+    _, plain = _run(None, length=length, dl=0.01)
+    top = abs(plain.top)
+    for ways in (0.5, 2.0):
+        chi2 = sign * ways * C_UM * N0 / (2 * np.pi * F0 * top * length)
+        capsys.readouterr()
+        openem.run(_column(_spec(em.SecondOrderSusceptibility(chi2=chi2)), amplitude, length, 0.01))
+        told = re.findall(r"after step (\d+) .* a front has become", capsys.readouterr().out)
+        if ways < 1:
+            assert not told
+            continue
+        leaves = plain.crest * plain.dt
+        assert len(told) == 1
+        assert leaves - length * N0 / C_UM < int(told[0]) * plain.dt < leaves
+
+
+def test_a_smooth_wave_on_coarse_cells_is_not_told(capsys):
+    """With 15 cells in a wavelength the field of any wave changes by 0.4 of its largest from cell to cell."""
+    openem.run(_column(_spec(em.SecondOrderSusceptibility(chi2=5e-5)), dl=0.05))
+    assert "a front has become" not in capsys.readouterr().out
 
 
 def test_which_cells_are_nonlinear():

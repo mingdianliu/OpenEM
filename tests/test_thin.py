@@ -9,6 +9,8 @@ import warnings
 
 import numpy as np
 import pytest
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 
 import openem.em as em
 from openem import spec
@@ -160,24 +162,141 @@ def test_which_conductors_are_named():
         build.from_simulation(simulation(em.Structure(geometry=plate, medium=em.PECMedium(), name="body")))
 
 
-@pytest.mark.parametrize("wire", (
-    {"shape": "cylinder", "axis": "z", "center": [-7.37, 5.21, 9], "radius": 1, "length": 10},
-    {"shape": "sphere", "center": [-7.37, 5.21, 9.3], "radius": 1.5},
-    {"shape": "polygon", "axis": "z", "range": [9.3, 9.3],
-     "vertices": [[0, 0], [9, 9], [8.8, 9.2], [-0.2, 0.2]]}), ids=("wire", "ball", "strip"))
-def test_a_description_says_that_a_wire_is_not_held(wire):
-    """The mesh puts lines at the ends of a body. A round one that is a single cell across has nothing of the
-    grid in it then, and the entry of the mesh that the warning names cures it."""
-    def built(**mesh):
-        return spec.build({
-            "title": "wire", "unit": "mm", "frequency": {"min": 2, "max": 4, "unit": "GHz", "points": 3},
-            "objects": [{"name": "board", "shape": "box", "center": [0, 0, 0], "size": [40, 40, 2],
-                         "material": "pec"}, {**wire, "name": "wire", "material": "pec"}],
-            "ports": [{"name": "in", "center": [10.3, 0, 3], "size": [0, 0, 4], "voltage_axis": "z"}],
-            "domain": {"center": [0, 0, 0], "size": [80, 80, 80]},
-            "mesh": {"cells_per_wavelength": 20, **mesh}})
+def _with(body: dict, **mesh):
+    """A board and another conductor above it."""
+    return spec.build({
+        "title": "wire", "unit": "mm", "frequency": {"min": 2, "max": 4, "unit": "GHz", "points": 3},
+        "objects": [{"name": "board", "shape": "box", "center": [0, 0, 0], "size": [40, 40, 2],
+                     "material": "pec"}, {**body, "material": "pec"}],
+        "ports": [{"name": "in", "center": [10.3, 0, 3], "size": [0, 0, 4], "voltage_axis": "z"}],
+        "domain": {"center": [0, 0, 0], "size": [80, 80, 80]},
+        "mesh": {"cells_per_wavelength": 20, **mesh}})
 
-    said, = [w for w in built().warnings if "no current" in w]
-    assert said.startswith("wire: no edge of the grid along ")
-    advice = json.loads(said.split('"mesh": ')[1])
-    assert not [w for w in built(**advice).warnings if "no current" in w]
+
+@pytest.mark.parametrize("body", (
+    {"shape": "cylinder", "axis": "z", "center": [-7.37, 5.21, 9], "radius": 1, "length": 10},
+    {"shape": "sphere", "center": [-7.37, 5.21, 9.3], "radius": 1.5}), ids=("wire", "ball"))
+def test_a_round_conductor_has_a_line_in_its_middle(body):
+    """The mesh puts lines at the ends of a body, and a round one that is a single cell across has nothing of
+    the grid in it then: it gets two cells. One that is given three keeps them, and the grid is that of a
+    description that asks for the two."""
+    built = _with({**body, "name": "wire"})
+    assert [n for n in built.notes if n.startswith("mesh: two cells across wire: ")]
+    assert not [w for w in built.warnings if "no current" in w.lower()]
+    assert [n for n in _with(body).notes if "two cells across objects[1]" in n]          # without a name
+    along = body["shape"] == "cylinder"
+    for cells in ([2, 2, 0 if along else 2], [3, 3, 3]):
+        asked = _with({**body, "name": "wire"}, min_cells={"wire": cells})
+        assert not [n for n in asked.notes if "two cells across" in n]
+        assert (asked.sim.grid.num_cells == built.sim.grid.num_cells) == (cells[0] == 2)
+
+
+@pytest.mark.parametrize("ends, said", (
+    ([[0, 0], [9, 9], [8.8, 9.2], [-0.2, 0.2]], "wire: no edge of the grid along "),
+    ([[-16, -10], [-15, -12], [15, 1], [14, 3]], "wire: on the grid it is not in one piece")),
+    ids=("narrow", "wide"))
+def test_a_description_says_that_a_strip_is_not_held(ends, said):
+    """A slanted strip that is far narrower than a cell, and one of two thirds of a cell: the entry of the
+    mesh that the warning names cures it."""
+    strip = {"name": "wire", "shape": "polygon", "axis": "z", "range": [9.3, 9.3], "vertices": ends}
+    warning, = [w for w in _with(strip).warnings if "no current" in w.lower()]
+    assert warning.startswith(said)
+    advice = json.loads(warning.split('"mesh": ')[1])
+    assert not [w for w in _with(strip, **advice).warnings if "no current" in w.lower()]
+
+
+def _all_pieces(sim) -> np.ndarray:
+    """For every node of the grid the piece that it belongs to, by the masks of the solver."""
+    size, ends = [len(getattr(sim.grid.boundaries, a)) for a in "xyz"], []
+    for axis, a in enumerate("xyz"):
+        at = np.unravel_index(np.asarray(getattr(scene(sim), f"pec_e{a}")), sim.grid.num_cells)
+        ends.append([np.ravel_multi_index([v + far * (d == axis) for d, v in enumerate(at)], size)
+                     for far in (0, 1)])
+    one, two = np.concatenate(ends, axis=1)
+    links = coo_matrix((np.ones(one.size), (one, two)), shape=(np.prod(size),) * 2)
+    return connected_components(links, directed=False)[1].reshape(size)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_a_wire_that_breaks_up_is_named(seed):
+    """A slanted wire, or a strip with and without a thickness, of .6 to 2 cells, from one plate to another:
+    it is named where the solver has no way along conducting edges from plate to plate, and only there. In
+    cells of the size that the finding gives there is one."""
+    rng = np.random.default_rng(seed)
+    thick, low, high = rng.uniform(0.6, 2.0), np.append(rng.uniform(-4, 4, 2), -6), np.append(
+        rng.uniform(-4, 4, 2), 6)
+    if seed % 2:
+        way = high - low
+        long = np.linalg.norm(way)
+        shape = em.Cylinder(axis=2, radius=thick / 2 * DL, length=(long + 1) * DL).rotated(
+            np.arccos(way[2] / long), 1).rotated(np.arctan2(way[1], way[0]), 2).translated(
+            *(DL * (low + high) / 2))
+    else:
+        way = (high - low)[1:]
+        side = np.array([-way[1], way[0]]) / np.linalg.norm(way) * thick / 2
+        ends = low[1:] - 0.05 * way, high[1:] + 0.05 * way
+        shape = em.PolySlab(axis=0, slab_bounds=(0, thick * DL * (seed % 4 > 0)), vertices=[
+            tuple(DL * (ends[n] + s * side)) for n, s in ((0, 1), (0, -1), (1, -1), (1, 1))])
+    plates = [em.Box(center=(0, 0, s * 7 * DL), size=(14 * DL, 14 * DL, 2 * DL)) for s in (-1, 1)]
+
+    def on(cell):
+        sim = em.Simulation(
+            size=(16 * DL,) * 3, grid_spec=em.GridSpec.uniform(dl=cell), run_time=1e-13,
+            structures=[em.Structure(geometry=g, medium=em.PECMedium()) for g in (*plates, shape)],
+            sources=[em.PointDipole(center=(0, 0, 0), polarization="Ex",
+                                    source_time=em.GaussianPulse(freq0=1e12, fwidth=1e11))],
+            boundary_spec=em.BoundarySpec.pec(x=True, y=True, z=True))
+        piece, middle = _all_pieces(sim), len(sim.grid.boundaries.x) // 2
+        last = int(np.searchsorted(sim.grid.boundaries.z, 6.5 * DL))
+        first = int(np.searchsorted(sim.grid.boundaries.z, -6.5 * DL))
+        return piece[middle, middle, first] == piece[middle, middle, last], thin.broken(sim)
+
+    joined, found = on(DL)
+    assert [t.index for t in found] == ([] if joined else [2])
+    if found:
+        assert found[0].cell == pytest.approx(DL) and found[0].thickness == pytest.approx(thick * DL, rel=0.1)
+        assert on(DL / np.ceil(DL / min(found[0].step))) == (True, [])          # with a line at every old one
+
+
+def test_the_answer_is_kept_for_the_run(monkeypatch):
+    """A description is looked at when it is built, and its runs, with other sources and monitors, take the
+    answer from there. Another grid, shape or medium is looked at anew."""
+    def strip(shift=0.0, medium=em.PECMedium()):
+        return em.Structure(medium=medium, geometry=em.PolySlab(axis=2, slab_bounds=(0, 0), vertices=[
+            (DL * (x + shift), DL * y) for x, y in ((-4, -4), (4, 3.2), (4, 4), (-4, -3.2))]))
+
+    looked, look = [], thin._broken
+    monkeypatch.setattr(thin, "_broken", lambda sim: looked.append(sim) or look(sim))
+    first = simulation(strip())
+    found = thin.broken(first)
+    assert found and thin.broken(first.updated_copy(sources=[], run_time=2e-12)) == found and len(looked) == 1
+    finer = first.updated_copy(grid_spec=em.GridSpec.uniform(dl=DL / 4))
+    for n, other in enumerate((finer, simulation(strip(0.1)), first)):
+        assert thin.broken(other) == look(other) and len(looked) == 2 + n
+    assert thin.broken(simulation(strip(0.1, em.Medium()))) == [] and len(looked) == 4
+
+
+def test_what_does_not_break_up():
+    """Two patches that are one structure, with a narrow gap between them, are two pieces as drawn. A sharp
+    end that runs out between the lines of the grid is a piece of its own and too short to matter."""
+    def found(*shapes):
+        return thin.broken(simulation(*(em.Structure(geometry=g, medium=m, name="body") for g, m in shapes)))
+
+    def slab(*corners):
+        return em.PolySlab(axis=2, slab_bounds=(0, 0.5 * DL), vertices=[(DL * x, DL * y) for x, y in corners])
+
+    pec = em.PECMedium()
+    pair = em.GeometryGroup(geometries=(slab((-4, -4), (4, -4), (4, 0.2), (-4, -1.2)),
+                                        slab((-4, -1.05), (4, 0.35), (4, 4), (-4, 4))))
+    assert found((pair, pec)) == []
+    assert found((slab((-4, -2.1), (4, 0.3), (-4, 2.4)), pec)) == []
+    ring = [(em.Cylinder(axis=2, radius=r * DL, length=3 * DL), m)
+            for r, m in ((4.0, pec), (3.3, em.Medium()))]
+    assert len(found(*ring)) == 1 and found(ring[0]) == []
+    beyond = slab((-9, -4), (9, -3), (9, 3), (-9, 4))                          # the domain ends at 5
+    assert found((beyond, pec)) == []
+    strip = slab((-4, -4), (4, 3.2), (3.2, 4), (-4.8, -3.2))
+    assert found((strip, em.Medium(permittivity=3.0))) == []
+    with pytest.warns(UserWarning, match=r"break up on the grid: body \(broken near \(.*\) um, where it is "
+                                         r".* um thick in cells of 100 um; whole in cells of .* um\)"):
+        build.from_simulation(simulation(*(em.Structure(geometry=g, medium=m, name="body") for g, m in ring)))

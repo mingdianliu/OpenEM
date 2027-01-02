@@ -473,6 +473,16 @@ def test_phase_and_repeatability():
         assert peak.imag == pytest.approx(0.0, abs=1e-12 * abs(peak)) and peak.real > 0.0
 
 
+def test_a_large_plane_is_solved_the_same_way(monkeypatch):
+    """Only the time depends on how the columns of a large matrix are taken together."""
+    u, v, eps = strip()
+    usual = solve(u, v, eps, FREQ, num_modes=3)
+    monkeypatch.setattr("openem.waveguide.LARGE", 0)
+    large = solve(u, v, eps, FREQ, num_modes=3)
+    np.testing.assert_allclose(large.n_eff, usual.n_eff, rtol=1e-12)
+    np.testing.assert_allclose(large.E, usual.E, atol=1e-9 * abs(usual.E).max())
+
+
 @pytest.mark.parametrize("options", [{}, {"direction": "-"}, {"bend_radius": 3e-6, "bend_axis": 1},
                                      {"angle_theta": 0.3, "angle_phi": 0.4}, {"pml": (5, 4)}])
 def test_group_index(options):

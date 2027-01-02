@@ -137,6 +137,16 @@ def test_what_can_grow_in_a_layer_is_named(name, own, capsys, monkeypatch):
     assert said is None or said.rstrip(":") in out
 
 
+def test_the_page_names_the_film_in_the_layer():
+    """The error of a run from a description says the same, and not where nothing of the kind is there."""
+    from openem.ui import studio
+
+    told = studio._diverged(_waves(_metal))
+    assert '. These structures run into a PML: "sheet" (a metal) along x and y' in told
+    assert "slow_absorber" in told
+    assert "run into a PML" not in studio._diverged(_waves(_glass))
+
+
 @pytest.mark.parametrize("medium, said",
                          [(_metal, '"sheet" (a metal)'), (_glass, "just below their cut-off")])
 def test_energy_that_rises_again_is_told(medium, said, capsys, monkeypatch):
@@ -182,6 +192,16 @@ def test_a_source_shorter_than_three_samples():
     nbmod._refuse_energy_growth(_traced(step, still, 294))
     with pytest.raises(nbmod.DivergenceError, match="the source finished injecting at step 294"):
         nbmod._refuse_energy_growth(_traced(step, still + 1e-12 * np.exp(step / 300.0), 294))
+
+
+@pytest.mark.parametrize("end", [294, -1])
+def test_an_energy_that_is_not_a_number_is_refused(end):
+    """A run without any monitor has nothing else to show that its field was lost."""
+    step = np.arange(0, 12000, 400)
+    lost = np.where(step < 8000, 1.0, np.nan)
+    for bad in (lost, np.where(step < 8000, 1.0, np.inf)):
+        with pytest.raises(nbmod.DivergenceError, match="at step 8000 it was not finite any more"):
+            nbmod._refuse_energy_growth(_traced(step, bad, end))
 
 
 def test_a_run_that_really_grows_is_refused():

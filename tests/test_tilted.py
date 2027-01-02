@@ -241,6 +241,30 @@ def test_the_gpu_solver_gives_the_same_fields(axis, direction):
         assert size > 0 and np.linalg.norm(got - want) < 2e-4 * size
 
 
+@pytest.mark.parametrize("level, run_time, decays", [(1e-3, 6e-13, True), (1e-12, 6e-14, False)])
+def test_the_gpu_solver_ends_a_run_at_the_same_step(level, run_time, decays):
+    """Both solvers look at the energy on the way, whether the run ends by its decay or by its time."""
+    pytest.importorskip("cupy")
+    from openem import cpu_solver, solver
+    from openem.scene import from_simulation
+    sc = from_simulation(_grating(2, "+").updated_copy(shutoff=level, run_time=run_time))
+    gpu, cpu = (s.run(sc, verbose=False) for s in (solver, cpu_solver))
+    assert gpu.shutoff_triggered == cpu.shutoff_triggered == decays
+    assert gpu.steps_run == cpu.steps_run and (gpu.steps_run < sc.num_time_steps) == decays
+
+
+def test_what_a_check_reads_of_a_plan_has_a_default():
+    """A setup that does not know of an entry, as that of these waves, must not fail at the first look."""
+    import ast
+    from pathlib import Path
+    tree = ast.parse((Path(openem.__file__).parent / "solver.py").read_text())
+    plan = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "StepPlan")
+    given = {t.id for n in plan.body if isinstance(n, ast.Assign) for t in n.targets}
+    read = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+            and isinstance(n.value, ast.Attribute) and n.value.attr == "plan"}
+    assert read and read <= given
+
+
 def test_the_scene_file_keeps_the_time_of_the_wave(tmp_path):
     from openem import serialize
     from openem.scene import from_simulation

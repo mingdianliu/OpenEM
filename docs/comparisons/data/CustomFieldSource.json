@@ -1,7 +1,7 @@
 {
  "notebook": "CustomFieldSource",
  "category": "Tutorial",
- "verdict": "agree",
+ "verdict": "close",
  "reference_source": "reference rerun",
  "cells": {
   "reference": 16,
