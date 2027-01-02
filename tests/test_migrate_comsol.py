@@ -487,6 +487,77 @@ def test_a_list_of_numbers_from_comsol_goes_before_the_rule(tmp_path):
     assert "faces" in str(e.value)
 
 
+# -- single steps of the geometry -----------------------------------------------------------------
+
+def built(*parts, **options):
+    """The finished geometry of a model."""
+    from openem.migrate.comsol_geometry import build
+    from openem.migrate.expressions import Names
+    from openem.migrate.java import calls
+    from openem.migrate.tree import grow
+    model, _, _ = grow(calls(wrap(*(x for part in parts for x in part))))
+    return build(model.all("component")["comp1"].all("geom")["geom1"], model, Names(), **options)
+
+
+def test_the_outline_of_a_rectangle_on_a_work_plane():
+    """Four edges and no face, in the place of the plane."""
+    shape = built(start(), plate("wp1", "zx", 3, (1, 2), (4, 5)),
+                  [f'{G}.feature("wp1").geom().feature("r1").set("type", "curve");']).shape
+    assert (len(shape.domains), len(shape.faces), len(shape.edges)) == (0, 0, 4)
+    assert shape.corners.min(axis=0).tolist() == pytest.approx([2, 3, 1])
+    assert shape.corners.max(axis=0).tolist() == pytest.approx([7, 3, 5])
+
+
+def test_a_curve_with_a_formula_goes_through_its_points():
+    """A turn and a half of a spiral r = 1 + s: its length, and the area inside a closed turn of a circle."""
+    def curve(x, y, high):
+        plane = f'{G}.feature("wp1").geom()'
+        return [*made(G, "wp1", "WorkPlane"), *made(plane, "pc1", "ParametricCurve"),
+                f'{plane}.feature("pc1").set("parmax", "{high}");',
+                f'{plane}.feature("pc1").set("coord", new String[]{{"{x}", "{y}"}});']
+
+    shape = built(start(), curve("(1+s)*cos(s)", "(1+s)*sin(s)", "3*pi")).shape
+    u, v = 1, 1 + 3 * math.pi
+    length = [(r * math.sqrt(1 + r * r) + math.asinh(r)) / 2 for r in (u, v)]
+    assert sum(row["measure"] for row in shape.edges) == pytest.approx(length[1] - length[0], rel=1e-6)
+    shape = built(start(), curve("2*cos(s)", "2*sin(s)", "2*pi"),
+                  made(f'{G}.feature("wp1").geom()', "csol1", "ConvertToSolid"),
+                  [f'{G}.feature("wp1").geom().feature("csol1").selection("input").set("pc1");']).shape
+    assert [row["measure"] for row in shape.faces] == pytest.approx([4 * math.pi], rel=1e-6)
+
+
+def test_a_body_with_a_sheet_in_it_is_cut():
+    """A block with a sheet through its middle, without the corner that another block covers."""
+    shape = built(
+        start(), block("blk1", (0, 0, 0), (4, 4, 4)), plate("wp1", "xy", 2, (1, 1), (2, 2)),
+        made(G, "uni1", "Union"), [f'{G}.feature("uni1").selection("input").set("blk1", "wp1");'],
+        block("blk2", (2, 2, 1), (5, 5, 5)), made(G, "dif1", "Difference"),
+        [f'{G}.feature("dif1").selection("input").set("uni1");',
+         f'{G}.feature("dif1").selection("input2").set("blk2");']).shape
+    assert [row["measure"] for row in shape.domains] == pytest.approx([64 - 12])
+    sheet = [row["measure"] for row in shape.faces
+             if min(row["low"][2], row["high"][2]) == pytest.approx(2) == max(row["low"][2], row["high"][2])]
+    assert sheet == pytest.approx([3])
+
+
+def test_ignored_corners_leave_the_numbers_of_the_faces(tmp_path):
+    """The edges and corners get other numbers then, which are not guessed."""
+    less = [f'{G}.create("igv1", "IgnoreVertices");',
+            f'{G}.feature("igv1").selection("input").set("fin(1)", 3);']
+    parts = list(line(condition("pec3", "PerfectElectricConductor", "set(new int[]{5})")))
+    parts.insert(len(parts) - 1, less)
+    with_numbers = built(*parts)
+    assert list(with_numbers.numbers[2]) == list(built(*(p for p in parts if p is not less)).numbers[2])
+    assert set(with_numbers.numbers[0]) == set(with_numbers.numbers[1]) == {None}
+    from openem.migrate.comsol_selections import SelectionError, Selections
+    from openem.migrate.expressions import Names
+    from openem.migrate.tree import Node
+    chosen = Selections(with_numbers, Node("component"), Names())
+    assert len(chosen.numbers([1, 2], 2)) == 2
+    with pytest.raises(SelectionError, match="which part of dimension 1 has the number 2 is not known"):
+        chosen.numbers([2], 1)
+
+
 # -- bodies from files ----------------------------------------------------------------------------
 
 def in_file(path, *boxes, mm=1.0) -> None:
@@ -1242,9 +1313,104 @@ def test_a_metal_at_optical_frequencies(tmp_path):
                material("silver", film, relpermittivity="-16-0.5*i"), study("500[THz]"))
     assert out.description["materials"]["silver"] == {"permittivity": -16.0, "permittivity_imag": 0.5}
     assert "those of free charges" not in str(out.report)           # one frequency: nothing to add
-    with pytest.raises(migrate.NotSupported, match="a relative permittivity of -16"):
-        read(tmp_path, *parts, within("film", (0, 0, 180), (200, 200, 210), 3),
-             material("silver", film, relpermittivity="-16"), study("500[THz]"))
+    parts += (within("film", (0, 0, 180), (200, 200, 210), 3),)
+    out = read(tmp_path, *parts, material("silver", film, relpermittivity="-16"), study("500[THz]"))
+    assert out.description["materials"]["silver"] == {"permittivity": -16.0, "permittivity_imag": 0.0}
+    with pytest.raises(migrate.NotSupported, match=r"a relative permittivity of -16\+0.5j; .* a loss or without"):
+        read(tmp_path, *parts, material("silver", film, relpermittivity="-16+0.5*i"), study("500[THz]"))
+
+
+def over_a_band(*more, band="range(20[GHz],5[GHz],40[GHz])") -> tuple:
+    return tuple(part if part != study("30[GHz]") else study(band) for part in cell(*more))
+
+
+def equation(**settings) -> list:
+    """The wave equation of the glass."""
+    own = made(E, "wee2", "WaveEquationElectric", **settings)
+    return [own[0].replace('");', '", 3);'), *own[1:], f'{E}.feature("wee2").selection().named("below");']
+
+
+OPEN = condition("sctr1", "Scattering", "all()")
+
+
+def test_a_permittivity_that_changes_over_the_band_is_a_table(tmp_path):
+    """One that hardly does keeps its value at the middle, and a loss tangent that stays is one."""
+    def glass(eps, tan="0.01") -> tuple:
+        out = read(tmp_path, *over_a_band(equation(
+            DisplacementFieldModel="LossTangentDF", epsilonPrimDF_mat="userdef", epsilonPrimDF=eps,
+            tanDelta_mat="userdef", tanDelta=tan), OPEN))
+        spec.build({**out.description, "resonances": {}})
+        return out.description["materials"]["glass"], str(out.report)
+
+    found, told = glass("2+freq/30[GHz]")
+    f, real, imag = np.array(found["permittivity_table"]).T
+    assert len(f) == 21 and f[0] == 20 and f[-1] == 40
+    assert np.allclose(real, 2 + f / 30) and np.allclose(imag, 0.01 * (2 + f / 30))
+    assert "a table of its permittivity at 21 frequencies of the band, from 2.6667+0.0267i at 20 GHz" in told
+    found, told = glass("2+0.001*freq/30[GHz]")
+    assert found == {"permittivity": pytest.approx(2.001), "loss_tangent": pytest.approx(0.01)}
+    assert "its values at the middle of the band" in told
+    found, _ = glass("2", "0.01*freq/30[GHz]")
+    f, real, imag = np.array(found["permittivity_table"]).T
+    assert np.allclose(real, 2) and np.allclose(imag, 0.02 * f / 30)
+    assert glass("2")[0] == {"permittivity": 2.0, "loss_tangent": 0.01}
+
+
+def test_charges_that_are_free_or_bound(tmp_path):
+    """Rows of the wave equation in a model over the frequency, and features below it in one over time."""
+    f = 30e9 * np.array([2 / 3, 1, 4 / 3])
+    w, wp, w1, rate = 2 * np.pi * f, 2 * np.pi * 50e9, 2 * np.pi * 90e9, 2 * np.pi * 4e9
+    d = read(tmp_path, *cell(equation(DisplacementFieldModel="DrudeLorentzDispersionModel", omegap="2*pi*50[GHz]")
+                             + [f'{E}.feature("wee2").setIndex("f", 1, 0, 0);'], OPEN)).description
+    assert d["materials"]["glass"] == {"permittivity": pytest.approx(1 - 25 / 9), "permittivity_imag": 0}
+    rows = [x for n, (f1, own, damp) in enumerate([(1, "0", "2*pi[rad]*4[GHz]"), (0.5, "2*pi*90[GHz]", "0")])
+            for x in (f'{E}.feature("wee2").create("dlp{n}", "DrudeLorentzPolarization", 3);',
+                      f'{E}.feature("wee2").feature("dlp{n}").set("item.f", {f1});',
+                      f'{E}.feature("wee2").feature("dlp{n}").set("item.omega0", "{own}");',
+                      f'{E}.feature("wee2").feature("dlp{n}").set("item.damp", "{damp}");')]
+    d = read(tmp_path, *over_a_band(equation(
+        DisplacementFieldModel="DrudeLorentzDispersionModel", omegap="2*pi*50[GHz]",
+        epsilonInf=["3", "0", "0", "0", "3", "0", "0", "0", "3"]) + rows, OPEN)).description
+    table = np.array(d["materials"]["glass"]["permittivity_table"])
+    want = 3 - wp**2 / (w**2 + 1j * w * rate) + 0.5 * wp**2 / (w1**2 - w**2)
+    got = [np.interp(f * 1e-9, table[:, 0], table[:, i]) for i in (1, 2)]
+    assert np.allclose(got[0], want.real) and np.allclose(got[1], want.imag)
+    with pytest.raises(migrate.NotSupported, match="a feature of the type SomethingElse"):
+        read(tmp_path, *cell(equation(DisplacementFieldModel="DrudeLorentzDispersionModel", omegap="1[GHz]") + [
+            f'{E}.feature("wee2").create("more", "SomethingElse", 3);'], OPEN))
+
+
+def test_a_function_with_its_values_in_a_file(tmp_path):
+    """It is asked for only where the function is used."""
+    def given(name):
+        return ['model.func().create("int1", "Interpolation");', 'model.func("int1").set("source", "file");',
+                f'model.func("int1").set("filename", "C:\\\\data\\\\{name}");',
+                'model.func("int1").set("funcname", "eps_of");', 'model.func("int1").setIndex("argunit", "Hz", 0);']
+
+    own = equation(DisplacementFieldModel="RelativePermittivity", epsilonr_mat="userdef",
+                   epsilonr="eps_of(emw.freq)-0.1*i")
+    (tmp_path / "eps.txt").write_text("% f, eps\n20e9 2\n30e9, 3\n\n40e9\t5 % the last\n", encoding="utf-8")
+    (tmp_path / "three.txt").write_text("20e9 2 1\n30e9 3 1\n", encoding="utf-8")
+    d = read(tmp_path, *cell(given("eps.txt"), own, OPEN)).description
+    assert d["materials"]["glass"] == {"permittivity": 3.0, "loss_tangent": pytest.approx(0.1 / 3)}
+    with pytest.raises(migrate.NotSupported, match=r"eps_of\(\) are in the file 'none.txt', which is not beside"):
+        read(tmp_path, *cell(given("none.txt"), own, OPEN))
+    with pytest.raises(migrate.NotSupported, match="'three.txt', which does not hold two columns"):
+        read(tmp_path, *cell(given("three.txt"), own, OPEN))
+    assert "glass" in read(tmp_path, *cell(given("none.txt"), OPEN)).description["materials"]
+
+
+def test_a_material_by_a_variable_of_its_domains(tmp_path):
+    def variable(on) -> list:
+        return [f'{C}.variable().create("var1");', f'{C}.variable("var1").selection().geom("geom1", 3);',
+                f'{C}.variable("var1").selection().named("{on}");', f'{C}.variable("var1").set("dense", "1+2");']
+
+    own = equation(DisplacementFieldModel="RelativePermittivity", epsilonr_mat="userdef", epsilonr="dense")
+    above = within("above", (0, 0, 0), (4, 4, 6), 3)
+    d = read(tmp_path, *cell(above, variable("below"), own, OPEN)).description
+    assert d["materials"]["glass"] == {"permittivity": 3.0}
+    with pytest.raises(migrate.NotSupported, match="unknown name 'dense'"):
+        read(tmp_path, *cell(above, variable("above"), own, OPEN))
 
 
 def test_a_field_that_comes_in_through_an_open_side_is_not_left_out_in_silence(tmp_path):

@@ -208,6 +208,18 @@ def test_edge_rule_puts_a_sheet_edge_at_a_third_of_its_cell():
     assert 18.6 in x0 and -18.6 in x0
 
 
+@pytest.mark.parametrize("off", [0.0, 1e-13, -1e-13, 1e-9])
+def test_the_cells_of_a_port_reach_to_the_edge_of_its_strip(off):
+    """A port as wide as the strip it feeds asks for two cells across it. They hold at the edges of the strip
+    too, also where the same width, worked out in two ways, differs in the last digits."""
+    strip = mesh.Region((-20, -0.565, 0), (20, 0.565, 0), conductor=True, edge=True, name="strip")
+    port = mesh.Region((-20, -0.565 + off, -0.5), (-20, 0.565 - off, 0), cells=(0, 2, 1), name="port")
+    y = mesh.grid_lines((-30, -30, -10), (30, 30, 10), [strip, port], max_step=3.0)[1]
+    for edge in (-0.565, 0.565):
+        a, b, _ = _edge_cell(y, edge)
+        assert b - a == pytest.approx(0.565)
+
+
 def test_edge_rule_gives_up_a_line_that_can_be_given_up():
     """The face of a dielectric that ends where the sheet ends goes; two sheets with the same
     outline share one edge cell."""

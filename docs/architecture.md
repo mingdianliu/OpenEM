@@ -169,6 +169,8 @@ openem/
 │   ├── aedt.py            读 HFSS 保存的工程文件（.aedt、.aedtz）
 │   ├── solids.py          用 Gmsh 做实体的布尔运算，读 STEP 文件；用到时才加载
 │   ├── mesh_file.py       从 COMSOL 导出的网格（.mphtxt）还原几何，不需要 Gmsh
+│   ├── geometry_file.py   读 COMSOL 自己格式的几何文件（.mphbin、.mphtxt）：曲线、曲面和它们怎么相连
+│   ├── boundaries.py      几何文件里的面 → 实体，按文件算出的面积和体积核对
 │   ├── bodies.py          实体 → 描述里的长方体、圆柱、球、多边形或三角网格
 │   └── report.py          每个特征的处理结果
 │

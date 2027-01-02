@@ -19,12 +19,12 @@ import numpy as np
 from openem.cpml import ETA_0
 from openem.em.constants import C_0, EPSILON_0
 from openem.em.data import (DiffractionData, DiffractionDataArray, FieldData, FluxData, FluxDataArray,
-                            ModeAmpsDataArray, ModeData, ModeIndexDataArray, ScalarFieldDataArray,
-                            SimulationData)
+                            ModeAmpsDataArray, ModeData, ModeIndexDataArray, PermittivityData,
+                            ScalarFieldDataArray, SimulationData)
 from openem.em.grid import GridSpec
 from openem.em.mode import ModeSpec
 from openem.em.monitor import (AbstractFieldProjectionMonitor, DiffractionMonitor, FieldMonitor,
-                               FluxMonitor, ModeMonitor)
+                               FluxMonitor, ModeMonitor, PermittivityMonitor)
 from openem.em.source import TFSF, FixedInPlaneKSpec, ModeSource, PlaneWave
 from openem.em.lumped import CoaxialLumpedResistor, LinearLumpedElement
 from openem.fem import mesh as meshing
@@ -99,21 +99,59 @@ def _edges(sim) -> tuple[np.ndarray, np.ndarray]:
     return tuple(np.array(b) for b in sim.bounds)
 
 
-def _field_plan(sim, mon, samples: _Samples):
-    """What a field monitor needs, and the function that makes its data from the fields: on the grid
-    of the simulation, without what lies beyond its domain."""
+def _on_grid(sim, mon, comps) -> tuple:
+    """The part of the grid of the simulation that a monitor covers, and ``{component: [x, y, z]}``: where
+    that grid has each component, without what lies beyond the domain."""
     from openem.nb.backend import _apply_interval_space, _comp_coords
     grid, where = sim.discretize_monitor(mon), {}
     low, high = _edges(sim)
-    for comp in mon.fields:
+    for comp in comps:
         axes = _apply_interval_space(mon, *_comp_coords(grid, comp, colocate=mon.colocate))
         # the points of the grid beyond the domain lie in its absorbing cells, which are not those here
-        axes = [a if len(a) == 1 else a[(a >= lo - 1e-9) & (a <= hi + 1e-9)]
-                for a, lo, hi in zip(axes, low, high)]
-        where[comp] = (samples.grid(*axes), axes)
-        if mon.colocate:
-            where = dict.fromkeys(mon.fields, where[comp])
-            break
+        where[comp] = [a if len(a) == 1 else a[(a >= lo - 1e-9) & (a <= hi + 1e-9)]
+                       for a, lo, hi in zip(axes, low, high)]
+    return grid, where
+
+
+def _permittivity_plan(sim, mon):
+    """The function that makes the data of a permittivity monitor: what was drawn at the places of the
+    electric field on the grid. On a face between two media that is their mean, as the field along the face
+    belongs to both, and at a conductor -1e8."""
+    grid, where = _on_grid(sim, mon, COMPONENTS[:3])
+
+    bodies = [s for s in sim.scene.sorted_structures if meshing.kind(s.medium) != "film"]
+
+    def holding(points) -> np.ndarray:
+        """Which of ``bodies`` holds each point, from 1 on, or 0: those below a plane of symmetry mirrored."""
+        points = np.meshgrid(*(np.where(bool(sign) & (x < c), 2 * c - x, x)
+                               for x, c, sign in zip(points, sim.center, sim.symmetry)), indexing="ij")
+        found = np.zeros(points[0].shape, dtype=np.int64)
+        for n, body in enumerate(bodies, 1):
+            found[np.asarray(body.geometry.inside(*points))] = n
+        return found
+
+    def data(_):
+        made, near = [], 1e-7 * max(sim.size)
+        of = np.array([[np.diag(_permittivity(what, sim)(f)) if meshing.kind(what) == "solid" else [-1e8] * 3
+                        for what in (sim.medium, *(body.medium for body in bodies))] for f in mon.freqs])
+        for a, axes in enumerate(where.values()):
+            around = np.array([holding([x + near * ((a + 1) % 3 == k) * i + near * ((a + 2) % 3 == k) * j
+                                        for k, x in enumerate(axes)]) for i in (-1, 1) for j in (-1, 1)])
+            each = [part[around] for part in of[:, :, a]]
+            values = [np.where((e.real == -1e8).any(axis=0), -1e8, e.mean(axis=0)) for e in each]
+            made.append(ScalarFieldDataArray(np.stack(values, axis=-1), coords=dict(
+                zip("xyzf", (*axes, list(mon.freqs))))))
+        return PermittivityData(mon, *made, grid_expanded=grid)
+    return data
+
+
+def _field_plan(sim, mon, samples: _Samples):
+    """What a field monitor needs, and the function that makes its data from the fields: on the grid
+    of the simulation, without what lies beyond its domain."""
+    grid, where = _on_grid(sim, mon, mon.fields[:1] if mon.colocate else mon.fields)
+    where = {comp: (samples.grid(*axes), axes) for comp, axes in where.items()}
+    if mon.colocate:
+        where = dict.fromkeys(mon.fields, where[mon.fields[0]])
 
     def data(fields, freqs=mon.freqs):
         made = {}
@@ -250,9 +288,13 @@ def _plans(sim, samples: _Samples, freqs, wave=None) -> list:
         if isinstance(mon, FieldMonitor):
             plans.append((mon, _field_plan(sim, mon, samples)))
             continue
+        if isinstance(mon, PermittivityMonitor):
+            plans.append((mon, _permittivity_plan(sim, mon)))
+            continue
         if not isinstance(mon, (FluxMonitor, AbstractFieldProjectionMonitor, DiffractionMonitor)):
             raise NotImplementedError(f"openem.fem has no {type(mon).__name__} (monitor {mon.name!r}): "
-                                      "it takes field, flux, diffraction and field projection monitors")
+                                      "it takes field, flux, diffraction, field projection and "
+                                      "permittivity monitors")
         medium = sim.medium
         try:
             medium = sim.monitor_medium(mon)
@@ -984,7 +1026,7 @@ def _describe(m: meshing.Mesh, problem: equations.Problem) -> str:
 def run(sim, ports=None, freqs=None, drive=None, *, feeds: dict | None = None, delays: dict | None = None,
         sweep: float | None = None, progress=None, info: dict | None = None, order: int | None = None,
         density: float | None = None,
-        per_wavelength: float | None = None, edges: float = meshing.AT_EDGES, finest: float = 0.0,
+        per_wavelength: float | None = None, edges: float | None = None, finest: float | None = None,
         sizes: dict | None = None, shell: float | None = None, max_elements: float | None = None):
     """Solve a simulation with finite elements, one frequency after the other.
 
@@ -1043,7 +1085,8 @@ def run(sim, ports=None, freqs=None, drive=None, *, feeds: dict | None = None, d
         :class:`openem.em.SimulationData`.
     """
     from openem import spec
-    chosen = dict(order=2, density=1.0, sizes=None, max_elements=3e6, sweep=0.0)
+    chosen = dict(order=2, density=1.0, sizes=None, max_elements=3e6, sweep=0.0, edges=meshing.AT_EDGES,
+                  finest=0.0)
     if isinstance(sim, dict):
         sim = spec.build(sim)
     if isinstance(sim, spec.Built):
@@ -1055,10 +1098,10 @@ def run(sim, ports=None, freqs=None, drive=None, *, feeds: dict | None = None, d
         freqs = sim.freqs if freqs is None else freqs
         chosen.update(sim.fem)
         sim = sim.sim
-    order, density, sizes, max_elements, sweep = (
+    order, density, sizes, max_elements, sweep, edges, finest = (
         chosen[name] if value is None else value for name, value in (
             ("order", order), ("density", density), ("sizes", sizes), ("max_elements", max_elements),
-            ("sweep", sweep)))
+            ("sweep", sweep), ("edges", edges), ("finest", finest)))
     ports, guide = list(ports or []), None
     asked = np.unique(np.atleast_1d(np.asarray([] if freqs is None else freqs, dtype=np.float64)))
     if not ports and any(isinstance(s, ModeSource) for s in getattr(sim, "sources", ())):
@@ -1338,8 +1381,8 @@ def _strengths(found, electric, band) -> np.ndarray:
 
 def modes(sim, near=None, count: int = 1, *, ports=None, at=None, weakest: float = 1e-4,
           info: dict | None = None, order: int | None = None, density: float | None = None,
-          per_wavelength: float | None = None, edges: float = meshing.AT_EDGES, sizes: dict | None = None,
-          shell: float | None = None, max_elements: float | None = None) -> Modes:
+          per_wavelength: float | None = None, edges: float | None = None, finest: float | None = None,
+          sizes: dict | None = None, shell: float | None = None, max_elements: float | None = None) -> Modes:
     """The resonances of a structure: the ``count`` nearest to a frequency, or all in a band.
 
     Losses in the media, in walls of a :class:`openem.em.LossyMetalMedium` and by radiation into
@@ -1369,10 +1412,10 @@ def modes(sim, near=None, count: int = 1, *, ports=None, at=None, weakest: float
             belongs to the layers that absorb, which shows in a field that changes with the layers.
         info: Is filled with the numbers of ``cells`` (tetrahedra), ``unknowns`` and ``solutions``, which are
             the resonances found.
-        order, density, per_wavelength, edges, sizes, shell, max_elements: See :func:`run`.
+        order, density, per_wavelength, edges, finest, sizes, shell, max_elements: See :func:`run`.
     """
     from openem import resonance, spec
-    chosen = dict(order=2, density=1.0, sizes=None, max_elements=3e6)
+    chosen = dict(order=2, density=1.0, sizes=None, max_elements=3e6, edges=meshing.AT_EDGES, finest=0.0)
     if isinstance(sim, dict):
         sim = spec.build(sim)
     if isinstance(sim, spec.Built):
@@ -1385,7 +1428,8 @@ def modes(sim, near=None, count: int = 1, *, ports=None, at=None, weakest: float
         chosen.update((name, sim.fem[name]) for name in chosen if name in sim.fem)
         sim = sim.sim
     chosen.update((name, value) for name, value in (("order", order), ("density", density), ("sizes", sizes),
-                                                    ("max_elements", max_elements)) if value is not None)
+                                                    ("max_elements", max_elements), ("edges", edges),
+                                                    ("finest", finest)) if value is not None)
     if near is None:
         raise ValueError("give near: a frequency in Hz, or the lowest and the highest one of a band")
     band = None if np.ndim(near) == 0 else tuple(float(f) for f in near)
@@ -1410,8 +1454,7 @@ def modes(sim, near=None, count: int = 1, *, ports=None, at=None, weakest: float
         except ValueError as problem:
             raise ValueError(f"{problem} (at)") from problem
         heard = [samples.grid(*p[:, None])[0].start for p in at]
-    m = meshing.make(sim, (low, high), ports=ports, per_wavelength=per_wavelength, edges=edges, shell=shell,
-                     **chosen)
+    m = meshing.make(sim, (low, high), ports=ports, per_wavelength=per_wavelength, shell=shell, **chosen)
     problem = _problem(sim, m, ports, chosen["order"], [low, high])
     if problem.turns:
         raise NotImplementedError("modes takes no phase between periodic sides: give them a bloch_vec of 0")

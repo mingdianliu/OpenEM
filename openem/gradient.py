@@ -857,7 +857,12 @@ def _answer(made, shape: tuple, dt: float, freq: float, cut: bool) -> dict:
         d = made.disp
         answer = 2.0 * poles(d.am1, d.b, d.pole_ofs, d.n_entry)
         for c, eps in enumerate(out):
-            eps.reshape(-1)[d.cell[d.comp == c]] += answer[d.comp == c]
+            part = np.ones(eps.size)        # of an edge outside conductors: the poles see the stored field
+            if cut and made.conformal is not None:
+                edges = made.conformal.edge_comp == c
+                part[made.conformal.edge_cell[edges]] = made.conformal.edge_part[edges]
+            cells = d.cell[d.comp == c]
+            eps.reshape(-1)[cells] += answer[d.comp == c] * part[cells]
     if made.disp_mix is not None and made.disp_mix.n_entry:
         d = made.disp_mix
         along = d.eps_inf + 2.0 * poles(d.pa, d.pb, d.p_ofs, d.n_entry)

@@ -4,8 +4,10 @@
 that the description and the report of the conversion arrive. The project is a small one written here."""
 from __future__ import annotations
 
+import base64
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -32,6 +34,13 @@ def test_what_each_file_is_to_the_project(tmp_path):
     assert sort_out([files["mesh.mphtxt"], project]) == (project, {"geometry": str(files["mesh.mphtxt"])})
     assert sort_out([project, files["imp1.step"]])[1] == {"imp1": str(files["imp1.step"])}
     assert sort_out([project, files["body.step"]])[1] == {}                # the importer finds it by its name
+    project.write_text(MODEL.replace("body.mphbin", "C:\\\\parts\\\\mesh.mphtxt"))
+    assert sort_out([files["mesh.mphtxt"], project])[1] == {}
+    project.write_text(MODEL)
+    for name in ("body.mphbin", "other.mphbin"):
+        (tmp_path / name).write_bytes(b"")
+    assert sort_out([project, tmp_path / "body.mphbin"])[1] == {}
+    assert sort_out([project, tmp_path / "other.mphbin"])[1] == {"geometry": str(tmp_path / "other.mphbin")}
     assert sort_out([project, files["all.STP"]])[1] == {"geometry": str(files["all.STP"])}
     with pytest.raises(ValueError, match="whole geometry: all.STP, more.stp"):
         sort_out([project, files["all.STP"], files["more.stp"]])
@@ -52,6 +61,21 @@ def test_what_a_request_may_hold():
                 request(("a.java", "x"), band_ghz=[0, 1]), request(("a.java", "x"), band_ghz=[2, 1])):
         with pytest.raises(importing.ImportFailed):
             importing.received(bad)
+
+
+def test_a_binary_file_comes_in_base64(monkeypatch):
+    """Byte for byte, and not at all where it is not one."""
+    data, seen = bytes(range(256)) * 3, {}
+    sent = {"name": "body.mphbin", "data": base64.b64encode(data).decode()}
+    files, _ = importing.received({"files": [{"name": "slab.java", "text": "x\r\n"}, sent]})
+    assert files == {"slab.java": "x\r\n", "body.mphbin": data}
+    monkeypatch.setattr(importing.apart, "call", lambda what, seconds, folder, options: seen.update(
+        {p.name: p.read_bytes() for p in Path(folder).iterdir()}))
+    importing.convert(files, {})
+    assert seen == {"slab.java": b"x\r\n", "body.mphbin": data}
+    for bad in ({"data": "a$b="}, {"data": "abc"}, {"data": 3}, {"data": "", "text": ""}, {"data": "é"}):
+        with pytest.raises(importing.ImportFailed):
+            importing.received({"files": [{"name": "body.mphbin", **bad}]})
 
 
 def test_a_project_becomes_the_description_and_its_report_a_message(tmp_path):

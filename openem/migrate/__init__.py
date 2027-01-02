@@ -17,11 +17,14 @@ A study over frequencies becomes a run that is driven through the ports, and a s
 that asks for the resonances, which the ports only load.
 
 A project does not hold the bodies that it imports or takes from a library, and some features are not drawn
-here. ``shapes`` brings them as STEP files, one for what a feature leaves or one for
-the whole finished geometry. An imported file is also looked for beside the project, under its own name.
+here. ``shapes`` brings them, one file for what a feature leaves or one for the whole finished geometry, in
+COMSOL's own format (``.mphbin``, or ``.mphtxt`` as text) or as STEP files. An imported file is also looked
+for beside the project, under its own name.
 
-The whole geometry can also come as the mesh that COMSOL exports as text (``.mphtxt``). Any COMSOL writes that
-file, it holds COMSOL's own numbers of the faces and, if exported with them, the selections, and it needs no Gmsh.
+Any COMSOL exports the whole finished geometry in its own format. That file has the exact surfaces and
+COMSOL's own numbers of the domains and faces, and says nothing of its unit, which is the one of the geometry
+in the project. The mesh that COMSOL exports as text (``.mphtxt``) will do too: it has the same numbers and,
+if exported with them, the selections, and takes no Gmsh, but bent surfaces are as fine as the mesh.
 
 Finding faces and domains otherwise takes Gmsh (``pip install gmsh``).
 
@@ -55,11 +58,11 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None,
     its model after the first belongs to the next. ``band``: ``(low, high)`` or ``(low, high, points)`` in Hz,
     for a project that does not say its frequencies, or to use others. ``numbers``: a list of the faces and
     domains by COMSOL's own numbers, which ``comsol_numbers.java`` beside this file writes there; without it
-    they are found by a rule. ``shapes``: STEP files by the tag of a feature of the geometry, each with
-    what that feature leaves, for bodies that the project does not hold (imported ones, parts of a library) or
-    that are not drawn here; ``{"geometry": file}`` brings the whole finished geometry, as a
-    STEP file or as the exported mesh (``.mphtxt``). ``work``: the cells times time steps that the runs of
-    the model may take for the sake of finer cells than usual, where it is small; 0 leaves the usual ones.
+    they are found by a rule. ``shapes``: files by the tag of a feature of the geometry, each with what that
+    feature leaves, for bodies that the project does not hold (imported ones, parts of a library) or that are
+    not drawn here; ``{"geometry": file}`` brings the whole finished geometry. ``work``: the cells times time
+    steps that the runs of the model may take for the sake of finer cells than usual, where it is small; 0
+    leaves the usual ones.
 
     Of an HFSS design ``study`` counts the solution setups, and ``materials`` gives the properties of
     materials that it only names, as ``{"FR408": {"permittivity": 3.7, "loss_tangent": 0.012}}``.

@@ -241,12 +241,12 @@ def mri_implant_heating(out, fine: float = 1.0, capacitance: float = 29.5) -> di
     description = _birdcage(
         "mri_implant_heating", 420, 975, capacitance, (6, 4), 7 / fine, 2200, fine=fine, body=[brick],
         drive={"together": [{"port": "1"}, {"port": "2", "phase": 90}]},
-        materials={"jelly": {"permittivity": 80, "conductivity": sigma}}, max_step={"brick": 7 / fine})
+        materials={"jelly": {"permittivity": 80, "conductivity": sigma}}, max_step={"brick": 7 / fine},
+        run={"time": 12e-6})       # one of its resonances rings on: after 4 us S is still off by up to 0.13
     built = sp.build(description)
     cut = em.FieldMonitor(center=(0, 0, 0), size=(5e5, 5e5, 0), freqs=[f0], name="cut")
     backend.WORK_DIR, started = pathlib.Path(out) / "work", time.time()
-    data = rf.solve_together(built.sim.updated_copy(monitors=[cut]), built.ports, built.freqs,
-                             verbose=False, **built.feeds)
+    data = rf.solve_together(built.sim.updated_copy(monitors=[cut]), built.ports, built.freqs, **built.feeds)
     # an incident wave of 540 V at each of the two ports of 50 ohm
     power = data.power_available()[int(np.argmin(np.abs(data.freqs - f0)))]
     field, volts = data.sim_data["cut"], 1e6 * np.sqrt(2 * 540 ** 2 / 100 / power)

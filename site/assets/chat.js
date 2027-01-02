@@ -901,6 +901,15 @@ async function startFrom(path, body, note) {
   } catch (e) { note.textContent = e.message; note.classList.add("bad"); }
 }
 
+/** A file as it goes to the server: a binary one in base64, any other as text. */
+async function sent(f) {
+  if (!/\.mphbin$/i.test(f.name)) return { name: f.name, text: await f.text() };
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  let all = "";
+  for (let i = 0; i < bytes.length; i += 32768) all += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  return { name: f.name, data: btoa(all) };
+}
+
 /** The files of a project of another program. The server converts them in the background, as it answers a
  *  message, and the report becomes a part of the chat. */
 $("import-go").addEventListener("click", async () => {
@@ -917,7 +926,7 @@ $("import-go").addEventListener("click", async () => {
     const before = S.state.chat.length;
     const body = { study: +$("import-study").value || 1, partial: $("import-partial").checked, band_ghz: lo && hi ? [lo, hi] : [],
                    design: $("import-design").value, materials: $("import-materials").value,
-                   files: await Promise.all(files.map(async (f) => ({ name: f.name, text: await f.text() }))) };
+                   files: await Promise.all(files.map(sent)) };
     const state = await api("POST", `api/projects/${project}/import`, body);
     if (S.project === project) {
       S.state = state;

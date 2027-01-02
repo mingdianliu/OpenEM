@@ -117,6 +117,8 @@ def _frequency(crossings, per_unit, shift, eps=12.0, thick=0.5, along=2 * np.pi 
     return float(np.sqrt(found[0]) / exact - 1), coupled
 
 
+# The last case is 6.0e-4 off. Its walls cut cells at the edge of the period, which are held in two halves and
+# put together as layers; 3.5e-4 came out while a half that no wall cuts counted as empty, which was wrong.
 @pytest.mark.parametrize("crossings, worst", [((2, 1), 4e-4), ((1, 1), 2e-3), ((3, 1), 7e-4)])
 def test_guided_wave_in_turned_plates(crossings, worst):
     """Against the exact frequency, with the plates at four places on the grid: below a third of what the

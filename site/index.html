@@ -86,7 +86,7 @@
     <thead><tr><th data-i18n="home.ok.c1">Compared with</th><th data-i18n="home.ok.c2">Number</th><th data-i18n="home.ok.c3">What came out</th></tr></thead>
     <tbody>
       <tr><td data-i18n="home.ok.1">Formulas, a measurement and a second solver</td><td>285</td><td data-i18n="home.ok.1r">The impedance of a 50 Ω line is 0.25 % from the formula on a fine mesh. On the same grid the resonances of strip dipoles, strip monopoles and patch antennas agree with openEMS within 0.05 %.</td></tr>
-      <tr><td data-i18n="home.ok.2">Example pages of COMSOL and HFSS</td><td>195</td><td data-i18n="home.ok.2r">99 agree, 85 are near, 9 do not agree yet, and 2 pages show only pictures.</td></tr>
+      <tr><td data-i18n="home.ok.2">Example pages of COMSOL and HFSS</td><td>196</td><td data-i18n="home.ok.2r">100 agree, 85 are near, 9 do not agree yet, and 2 pages show only pictures.</td></tr>
       <tr><td data-i18n="home.ok.3">Example notebooks of Tidy3D</td><td>128</td><td data-i18n="home.ok.3r">81 agree and 23 agree within a wider band. 24 differ only in the path that an optimizer takes. Another 12 are held back, with the reasons.</td></tr>
     </tbody></table></div>
   <figure style="margin:18px 0 0"><div id="bars"></div><div id="bars-legend"></div></figure>
@@ -142,7 +142,7 @@ data.to_touchstone("patch.s1p")</code></pre>
     { value: agree, colorVar: "--s1", name: t("home.bar.agree") }, { value: near, colorVar: "--s3", name: t("home.bar.near") },
     { value: path, colorVar: "--s4", name: t("home.bar.path") }, { value: open, colorVar: "--s2", name: t("home.bar.open") }, { value: held, colorVar: "--muted", name: t("home.bar.held") }];
   $("bars").append(stackedBars([
-    { label: t("home.bar.com"), parts: parts(99, 85, 0, 9, 0) },
+    { label: t("home.bar.com"), parts: parts(100, 85, 0, 9, 0) },
     { label: t("home.bar.t3d"), parts: parts(81, 23, 24, 0, 12) }], { labelWidth: 150 }));
   $("bars-legend").append(legend([[t("home.bar.agree"), "--s1"], [t("home.bar.near"), "--s3"], [t("home.bar.path"), "--s4"], [t("home.bar.open"), "--s2"], [t("home.bar.held"), "--muted"]]));
 

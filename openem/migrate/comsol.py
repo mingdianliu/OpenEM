@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import cmath
 import copy
+import itertools
 import json
 import math
 import os
@@ -111,6 +112,9 @@ PERIODS = 1000
 FINER = (2.0, 1.5)
 #: The gap behind a coaxial port, as a part of the space between its conductors, and the wall behind it.
 PORT_GAP = 0.35
+#: The rows of a table for a permittivity that changes over the band, and from which share of it on a change
+#: counts: with half of that a resonance moves. For its loss it is ten times as much of itself.
+TABLE_ROWS, TABLE_FROM = 21, 5e-3
 #: The types of a lumped port whose faces go around a rod.
 ROUND_PORTS = ("UserDefined", "Via")
 SIDES = ("x-", "x+", "y-", "y+", "z-", "z+")
@@ -230,6 +234,24 @@ def _table(rows, method: str):
     return at
 
 
+def _rows_of_a_file(folder, name: str, function: str) -> list:
+    """The two columns of numbers of a text file beside the project, which a function has its values from."""
+    path = os.path.join(folder or "", name)
+    if not name or not os.path.isfile(path):
+        raise ExpressionError(f"the values of {function}() are in the file {name!r}, which is not beside the "
+                              "project: put it there")
+    with open(path, encoding="utf-8", errors="replace") as f:
+        lines = [line.split("%")[0].replace(",", " ").replace(";", " ").split() for line in f]
+    try:
+        rows = [[float(v) for v in line] for line in lines if line]
+    except ValueError:
+        rows = []
+    if not rows or any(len(row) != 2 for row in rows):
+        raise ExpressionError(f"the values of {function}() are in the file {name!r}, which does not hold two "
+                              "columns of numbers")
+    return rows
+
+
 class _Model:
     """One component with its physics, on the way to a description."""
 
@@ -250,7 +272,7 @@ class _Model:
         self.geometries = geometries
         self.names = Names({k: v for p in model.all("param").values() for k, v in p.settings.items()})
         for node in (*model.all("func").values(), *component.all("func").values()):
-            self._function(self.names, node)
+            self._function(self.names, node, folder)
         self.on, self.objects, self.materials, self.ports, self.elements = {}, [], {}, [], []
         self.monitors, self.finer, self.across, self.notes = [], {}, {}, []
         self.guides = {}
@@ -267,9 +289,10 @@ class _Model:
     # -- values -------------------------------------------------------------------------------
 
     @staticmethod
-    def _function(names: Names, node: Node) -> None:
+    def _function(names: Names, node: Node, folder=None) -> None:
         """Put a function of the model into the names. Its rule is one between numbers: the units that the
-        file gives say in which unit an argument goes in and the result comes out."""
+        file gives say in which unit an argument goes in and the result comes out. ``folder`` is where the
+        file lies that a function may have its values from."""
         name = str(node.get("funcname", node.tag))
         units = [str(u) for u in _list(node.get("argunit", []))]
         given = str(next(iter(_list(node.get("fununit", []))), ""))
@@ -281,7 +304,16 @@ class _Model:
             factor, dim = unit(given or "1")
             return Value(x * factor, dim)
 
-        if node.type == "Interpolation" and isinstance(node.get("table"), list):
+        if node.type == "Interpolation" and node.get("source") == "file":
+            path = str(node.get("filename", "")).replace("\\", "/").rsplit("/", 1)[-1]
+
+            def read_first(v):
+                """The file is asked for only where the function is used."""
+                at = _table(_rows_of_a_file(folder, path, name), node.get("extrap", "const"))
+                names.functions[name] = lambda v: result(at(number(v, 0)))
+                return names.functions[name](v)
+            names.functions[name] = read_first
+        elif node.type == "Interpolation" and isinstance(node.get("table"), list):
             at = _table([[float(c) for c in row] for row in node.get("table")], node.get("extrap", "const"))
             names.functions[name] = lambda v: result(at(number(v, 0)))
         elif node.type == "Analytic" and "expr" in node.settings:
@@ -877,6 +909,50 @@ class _Model:
             if i not in self.medium:
                 raise ComsolError(f"{self._told(3, [i])} has no material")
 
+    def _variables_on(self, domains) -> dict:
+        """The variables that the model has in these domains, and not everywhere."""
+        out, domains = {}, {i for i in domains if i is not None}
+        for node in self.component.all("variable").values():
+            chosen = node.selections.get("")
+            if node.active and domains and chosen and (chosen.items or chosen.named):
+                try:
+                    if domains <= self.chosen.of(chosen, 3, set()):
+                        out.update(node.settings)
+                except SelectionError:                       # variables on faces or edges
+                    continue
+        return out
+
+    def _rows(self, p: dict, at) -> list | None:
+        """The rows [GHz, real, imaginary] of a permittivity that changes over the band by more than the
+        description ``p`` of its middle says. None where that will do, or where a table cannot say it: with
+        one value for each axis, with a magnetic material and with a good conductor. ``at`` gives the
+        description at a frequency."""
+        def whole(p: dict, f: float, f0: float) -> complex:
+            """What ``p`` stands for at ``f`` if it holds at ``f0``, for exp(-i w t)."""
+            eps = complex(p["permittivity"], p.get("permittivity_imag", 0.0))
+            if eps.real < 1:                                 # free charges
+                rate = f0 * eps.imag / (1 - eps.real)
+                return 1 - (1 - eps.real) * (f0**2 + rate**2) / (f**2 + 1j * f * rate)
+            lost = p.get("conductivity", 0.0) / (2 * math.pi * f * EPS0)
+            return eps + 1j * (lost + p.get("loss_tangent", 0.0) * eps.real)
+
+        low, high = self.band["min"], self.band["max"]
+        ghz = (np.geomspace if high > 4 * low else np.linspace)(low, high, TABLE_ROWS)
+        ghz = [low, *(_round(x) for x in ghz[1:-1]), high]
+        each = [at(x * 1e9) for x in ghz]
+        if any(isinstance(q["permittivity"], list) or "permeability" in q
+               or q.get("conductivity", 0.0) >= METAL for q in (p, *each)):
+            return None
+        rows = [(x, whole(q, x * 1e9, x * 1e9)) for x, q in zip(ghz, each)]
+        for x, eps in rows:
+            off = whole(p, x * 1e9, self.middle) - eps
+            if abs(off.real) > TABLE_FROM * abs(eps) or abs(off.imag) > max(
+                    10 * TABLE_FROM * eps.imag, 1e-5 * abs(eps)):
+                break
+        else:
+            return None
+        return [[x, _round(eps.real), _round(eps.imag)] for x, eps in rows]
+
     def _metal(self, name) -> bool:
         m = self.materials.get(name, {})
         return name == "pec" or m.get("conductivity", 0.0) >= METAL
@@ -950,10 +1026,13 @@ class _Model:
                     self.report.converted(what, self._told(3, found))
         return {i: out.get(i, first) for i in (*every, None)}
 
-    def _properties(self, source: Node, freq: float, equation: Node | None = None) -> dict:
+    def _properties(self, source: Node, freq: float, equation: Node | None = None, own=None) -> dict:
         """What :meth:`_medium_along` gives for a material, with a permittivity for each axis if they
-        differ."""
-        each = [self._medium_along(d, source, freq, equation) for d in range(3)]
+        differ. ``own``: the variables of its domains."""
+        kind = self._property("components", "components", "") if self.flat and not self.turned else ""
+        # in a plane, what the material is along an axis that the electric field does not have says nothing
+        axes = {"inplane": (0, 1, 0), "outofplane": (2, 2, 2)}.get(kind, (0, 1, 2))
+        each = [self._medium_along(d, source, freq, equation, own or {}) for d in axes]
         eps = [p.pop("permittivity") for p in each]
         if len(set(eps)) == 1 and each[0] == each[1] == each[2]:
             return {"permittivity": eps[0], **each[0]}
@@ -969,21 +1048,21 @@ class _Model:
                                   "with a loss that is the same for all of them")
         return {"permittivity": eps, **each[0]}
 
-    def _medium_along(self, axis: int, source: Node, freq: float, equation: Node | None) -> dict:
+    def _medium_along(self, axis: int, source: Node, freq: float, equation: Node | None, own: dict) -> dict:
         """Permittivity, loss and conductivity of a material at a frequency along an axis. ``equation`` is the
         feature that says by what the material is described, and holds the values that are not those of the
         material."""
         kind = str(equation.get("DisplacementFieldModel", "")) if equation else ""
         needed = kind or ("RefractiveIndex" if self.physics.type in OPTICAL else "RelativePermittivity")
         if needed not in ("RelativePermittivity", "RefractiveIndex", "LossTangentDF", "LossTangent",
-                          "DielectricLoss"):
+                          "DielectricLoss", "DrudeLorentzDispersionModel"):
             raise ExpressionError(f"a permittivity by the model {needed}")
-        names = self.at(freq, T="293.15[K]", pA="1[atm]")
+        names = self.at(freq, **{"T": "293.15[K]", "pA": "1[atm]", **own})
         names.functions = dict(names.functions)
         groups = source.all("propertyGroup")
         for g in groups.values():
             for f in g.all("func").values():
-                self._function(names, f)
+                self._function(names, f, self.folder)
         get = lambda group, key: groups[group].get(key) if group in groups else None  # noqa: E731
 
         def one(group, key, own):
@@ -1015,7 +1094,9 @@ class _Model:
             magnetic = {"permeability": _round(mu.real)}
             if mu.imag < -1e-12 * mu.real:
                 magnetic["magnetic_loss_tangent"] = _round(-mu.imag / mu.real)
-        if needed in ("LossTangent", "DielectricLoss"):
+        if needed == "DrudeLorentzDispersionModel":
+            value = self._resonances(names, equation, freq, axis)
+        elif needed in ("LossTangent", "DielectricLoss"):
             real = one(needed, "epsilonPrim", "epsilonPrim")
             if real is None:
                 raise ExpressionError("no permittivity is given")
@@ -1033,10 +1114,9 @@ class _Model:
             value = 1 + 0j
         else:
             raise ExpressionError("neither a permittivity nor a refractive index is given")
-        if value.imag > 1e-12 or value.real < 1 and not value.imag:
-            raise ExpressionError(
-                f"a relative permittivity of {value:.4g}; OpenEM's descriptions take one with a loss, or a "
-                "real one of 1 or more")
+        if value.imag > 1e-12 or not value:
+            raise ExpressionError(f"a relative permittivity of {value:.4g}; OpenEM's descriptions take one "
+                                  "with a loss or without, which is not 0")
         if value.real < 1:
             if magnetic:
                 raise ExpressionError("a magnetic material with a relative permittivity below 1")
@@ -1052,6 +1132,27 @@ class _Model:
         if value.imag:
             return {**out, "loss_tangent": _round(-value.imag / value.real)}
         return {**out, "conductivity": _round(conductivity)} if conductivity else out
+
+    def _resonances(self, names: Names, equation: Node, freq: float, axis: int) -> complex:
+        """The permittivity of charges that are free or bound, for exp(+j w t):
+        ``eps_inf + sum f wp^2 / (w0^2 - w^2 + j w G)``. The terms are rows of the wave equation, or features
+        below it."""
+        rows = [[_list(equation.get(k, "0")) for k in ("f", "omega0", "damp")]] + [
+            [_list(f.get(f"item.{k}", "0")) for k in ("f", "omega0", "damp")]
+            for f in equation.features("DrudeLorentzPolarization")]
+        others = [f.type for f in equation.features() if f.type not in ("DrudeLorentzPolarization", "")]
+        if others:
+            raise ExpressionError(f"a permittivity with a feature of the type {others[0]}")
+
+        def number(v) -> float:
+            """In SI units, where an angular frequency may count radians or not."""
+            return float(np.real(names(v[0] if isinstance(v, list) else v).number))
+
+        wp, w = number(equation.get("omegap", "0")), 2 * math.pi * freq
+        value = complex(self._same(names, equation.get("epsilonInf", "1"), "epsilonInf", axis).number)
+        for f, w0, rate in (one for row in rows for one in itertools.zip_longest(*row, fillvalue="0")):
+            value += number(f) * wp**2 / (number(w0)**2 - w**2 + 1j * w * number(rate))
+        return value
 
     @staticmethod
     def _same(names, v, what, axis: int | None = None) -> Value:
@@ -1070,10 +1171,13 @@ class _Model:
 
     def _material(self, n: Node, source: Node, equation: Node | None, domains) -> str:
         """Put a material into the description and give its name."""
-        what = f"material {n.name}"
+        what, rows = f"material {n.name}", None
         try:
-            p, *ends = (self._properties(source, f, equation) for f in (
+            own = self._variables_on(domains)
+            p, *ends = (self._properties(source, f, equation, own) for f in (
                 self.middle, self.band["min"] * 1e9, self.band["max"] * 1e9))
+            if ends[0] != ends[1]:
+                rows = self._rows(p, lambda f: self._properties(source, f, equation, own))
         except ExpressionError as e:
             self.report.refused(what, str(e))
             p, ends = {"permittivity": 1.0}, []
@@ -1083,9 +1187,17 @@ class _Model:
         if p == {"permittivity": 1.0}:
             self.report.converted(what, f"air; {told}")
             return "air"
-        if name == "air" or self.materials.get(name, p) != p:
+        given = p
+        if rows:
+            given = {"permittivity_table": rows}
+        if name == "air" or self.materials.get(name, given) != given:
             name = f"{name} ({n.tag})"
-        self.materials[name] = p
+        self.materials[name] = given
+        if rows:
+            ends = (f"{real:.5g}{imag:+.3g}i at {ghz:.6g} GHz" for ghz, real, imag in (rows[0], rows[-1]))
+            self.report.converted(what, f"a table of its permittivity at {len(rows)} frequencies of the "
+                                  f"band, from {' to '.join(ends)}; {told}")
+            return name
         said = ", ".join(f"{k.replace('_', ' ')} " + (
             f"{', '.join(f'{x:g}' for x in v)} along x, y, z" if isinstance(v, list) else f"{v:g}"
         ) for k, v in p.items())
@@ -1274,6 +1386,9 @@ class _Model:
             elif kind == "RelativePermittivity":
                 eps = one("epsilonr", "def", "relpermittivity", "1")
                 sigma = one("sigmabnd", "def", "electricconductivity", "0")
+            elif kind == "LossTangentDF":
+                lost, sigma = one("tanDelta", kind, "tanDelta", "0"), 0.0
+                eps = one("epsilonPrimDF", kind, "epsilonPrim", "1") * (1 - 1j * lost)
             else:
                 raise ExpressionError(f"a thin layer whose permittivity is given by the model {kind}")
             if abs(one("murbnd", "def", "relpermeability", "1") - 1) > 1e-6:
@@ -1765,7 +1880,7 @@ class _Model:
             more.update({f"{tag}.n{a}": str(out if d == axis else 0) for d, a in enumerate("xyz")})
         media = {self.kind[j] for j in beside}
         if len(media) == 1 and not self._by_axis(*media):
-            eps = self.materials.get(media.pop(), {}).get("permittivity", 1.0)
+            eps = self._densest(media.pop())
             more[f"{tag}.k"] = f"{2 * math.pi * self.middle / C0 * math.sqrt(max(eps, 1e-12))!r}[1/m]"
         return self.at(self.middle, **more)
 
@@ -3057,8 +3172,9 @@ class _Model:
         return isinstance(self.materials.get(name, {}).get("permittivity"), list)
 
     def _densest(self, name: str) -> float:
-        """The permittivity of a material, the largest one where it has one for each axis."""
-        return max(_list(self.materials.get(name, {}).get("permittivity", 1.0)))
+        """The permittivity of a material, the largest one where it has one for each axis, or a table."""
+        p = self.materials.get(name, {})
+        return max([row[1] for row in p.get("permittivity_table", ())] or _list(p.get("permittivity", 1.0)))
 
     def _first_mesh(self) -> None:
         """Cells across what is thin against the wavelength."""

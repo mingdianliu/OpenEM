@@ -751,14 +751,15 @@ def in_conductor(sim_mask: td.Simulation, points: list) -> np.ndarray:
     out = np.zeros(points[0].size, dtype=bool)
     if not out.size:
         return out
-    order = list(sim_mask.scene.sorted_structures)
+    asked = [(balls.inside(st.geometry) if balls.many(st.geometry) else st.geometry.inside,
+              is_pec_like(st.medium)) for st in reversed(sim_mask.scene.sorted_structures)]
     for signs in itertools.product((-1.0, 1.0), repeat=3):
         moved = [p + sign * m for p, sign, m in zip(points, signs, surface_margins(sim_mask))]
         left = ~out
-        for st in reversed(order):
-            here = left & np.asarray(st.geometry.inside(*moved), dtype=bool)
+        for inside, conducts in asked:
+            here = left & np.asarray(inside(*moved), dtype=bool)
             left &= ~here
-            if is_pec_like(st.medium):
+            if conducts:
                 out |= here
     return out
 

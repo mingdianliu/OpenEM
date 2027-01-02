@@ -18,6 +18,7 @@ import glob
 import os
 import site
 import sys
+from contextlib import contextmanager
 from functools import lru_cache
 
 import cupy as cp
@@ -34,6 +35,9 @@ HOST_THREADS = 14
 THREADS = 8
 FAILURES = ("", "it was not initialized", "the memory of the GPU does not suffice", "an argument is wrong",
             "this is not supported", "the execution failed", "an internal error", "the refinement failed")
+#: What helps where the memory of the GPU does not suffice
+LESS = ('Use fewer elements (a smaller "edges" or a "finest" takes them from the sharp edges of metals, '
+        "where most of them are), a lower order, or a GPU with more memory")
 
 
 def _version_1(lib: ctypes.CDLL, place: str) -> ctypes.CDLL:
@@ -87,7 +91,16 @@ def _call(name: str, *args) -> None:
     if status:
         reason = FAILURES[status] if status < len(FAILURES) else "an unknown error"
         raise RuntimeError(f"cuDSS: {reason} ({name}, status {status})" + (
-            ". Use fewer elements, a lower order, or a GPU with more memory" if status == 2 else ""))
+            f". {LESS}" if status == 2 else ""))
+
+
+@contextmanager
+def _says_what_helps():
+    """Where CuPy finds no memory on the GPU, say so as for cuDSS."""
+    try:
+        yield
+    except cp.cuda.memory.OutOfMemoryError as error:
+        raise RuntimeError(f"the memory of the GPU does not suffice ({error}). {LESS}") from error
 
 
 class _Factors:
@@ -177,6 +190,7 @@ class CuDSS:
         self.pattern, self.single, self.factors = pattern, single, None
         self.residual, self.solves = 0.0, 0
 
+    @_says_what_helps()
     def factor(self, values) -> None:
         # rows and columns scaled to entries of about 1, which single precision needs most
         self.scale, self.values = self.pattern.scaled(values)
@@ -185,6 +199,7 @@ class CuDSS:
             self.factors = _Factors(self.pattern, self.single)
         self.factors.factor(self.values)
 
+    @_says_what_helps()
     def solve(self, sides, more: tuple | None = None, aim: float = AIM) -> np.ndarray:
         scale, how = self.scale[:, None], (self.factors.solve, self.times)
         if more is not None:

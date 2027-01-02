@@ -83,8 +83,8 @@ def estimate(description, *, gpu: bool = True) -> Cost:
     from openem.fem import mesh, solve
     built = spec.build(description) if isinstance(description, dict) else description
     sim, ports = solve._with_widths(built.sim, built.ports)
-    options = {name: built.fem[name] for name in ("order", "density", "sizes", "max_elements")
-               if name in built.fem}
+    options = {name: built.fem[name] for name in (
+        "order", "density", "sizes", "max_elements", "edges", "finest") if name in built.fem}
     band = [float(built.freqs.min()), float(built.freqs.max())]
     cells, unknowns, drawn = mesh.count(sim, band, ports=ports, **options)
     shown = np.unique(np.concatenate([np.empty(0), *(np.asarray(m.freqs, float) for m in built.sim.monitors

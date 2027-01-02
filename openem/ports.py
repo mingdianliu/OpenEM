@@ -447,8 +447,8 @@ def check_cells(grid: Grid, port: LumpedPort, cells: PortCells, pec: dict | None
     Args:
         pec: The PEC masks of the scene (flat cell indices per component), or None.
         special: ``{description: flat cell indices}`` of cells on the voltage component whose
-            update does not go through the plain ``ca``/``cb`` coefficients (dispersive poles,
-            tensor cells, modulated cells).
+            update does not go through the plain ``ca``/``cb`` coefficients (interface cells of
+            dispersive media, tensor cells, modulated cells).
     """
     flat = ravel_cells(*cells.indices().T.astype(np.int64), grid.shape)
     key = _E_KEYS[cells.axis]
@@ -460,8 +460,7 @@ def check_cells(grid: Grid, port: LumpedPort, cells: PortCells, pec: dict | None
     for what, idx in special.items():
         if idx is not None and np.intersect1d(flat, np.asarray(idx)).size:
             raise NotImplementedError(
-                f"port '{port.name}' overlaps {what}; a lumped port is only supported in a "
-                "non-dispersive, isotropic or diagonally anisotropic medium")
+                f"port '{port.name}' overlaps {what}; a lumped port is not supported there")
 
 
 def terminal_report(grid: Grid, cells: PortCells, pec: dict | None) -> tuple[int, int]:

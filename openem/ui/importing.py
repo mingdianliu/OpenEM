@@ -6,6 +6,8 @@ The conversion (:mod:`openem.migrate`) runs in a process of its own (:mod:`opene
 
 from __future__ import annotations
 
+import base64
+import binascii
 import os
 import tempfile
 from pathlib import Path
@@ -24,19 +26,23 @@ class ImportFailed(ValueError):
 
 
 def received(body: dict) -> tuple[dict, dict]:
-    """``(files, options)`` of a request: the files by name, and the arguments of
+    """``(files, options)`` of a request: the files by name, as text or as bytes, and the arguments of
     :func:`openem.migrate.read`. Nothing of a name but its last part counts."""
     files = {}
     for one in body.get("files") or []:
-        name, text = (one.get("name"), one.get("text")) if isinstance(one, dict) else (None, None)
-        if not isinstance(name, str) or not isinstance(text, str):
-            raise ImportFailed("a file has a name and a text")
+        one = one if isinstance(one, dict) else {}
+        name, text, data = one.get("name"), one.get("text"), one.get("data")
+        if not isinstance(name, str) or isinstance(text, str) == isinstance(data, str):
+            raise ImportFailed("a file has a name, and a text or data in base64")
         name = name.replace("\\", "/").rsplit("/", 1)[-1].strip()
         if name in ("", ".", "..") or "\0" in name or len(name.encode()) > 200:
             raise ImportFailed("a file has a name that cannot be used")
         if name in files:
             raise ImportFailed(f"two files have the name {name}")
-        files[name] = text
+        try:
+            files[name] = text if data is None else base64.b64decode(data, validate=True)
+        except (ValueError, binascii.Error):
+            raise ImportFailed(f"the data of {name} is not in base64") from None
     if not files:
         raise ImportFailed("there is no file to import")
     options = {"partial": bool(body.get("partial"))}
@@ -65,8 +71,9 @@ def convert(files: dict, options: dict, seconds: float = SECONDS) -> dict:
     """``{"description", "report"}`` of a project, with the report as Markdown. Without a description, its
     ``"error"`` says why there is none."""
     with tempfile.TemporaryDirectory(prefix="openem-import-") as folder:
-        for name, text in files.items():
-            (Path(folder) / name).write_text(text, encoding="utf-8")
+        for name, content in files.items():
+            data = content if isinstance(content, bytes) else content.encode("utf-8")
+            (Path(folder) / name).write_bytes(data)
         try:
             return apart.call("openem.ui.importing:_read", seconds, folder=folder, options=options)
         except apart.Stopped as e:

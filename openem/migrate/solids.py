@@ -17,6 +17,7 @@ import os
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy.interpolate import make_interp_spline
 
 
 class SolidsError(ValueError):
@@ -99,8 +100,15 @@ class Solids:
         pairs = list(zip(ids, ids[1:] + (ids[:1] if closed else [])))
         return [(1, self.occ.addLine(a, b)) for a, b in pairs]
 
-    def spline(self, points) -> list:
-        return [(1, self.occ.addBSpline([self._pt(p) for p in points]))]
+    def spline(self, points, knots=(), times=()) -> list:
+        """A curve of the third order that these points control. ``times``: how often each knot counts."""
+        return [(1, self.occ.addBSpline([self._pt(p) for p in points], knots=list(map(float, knots)),
+                                        multiplicities=list(map(int, times))))]
+
+    def through(self, t, points) -> list:
+        """The curve of the third order that is at these points for the parameters ``t``."""
+        fit = make_interp_spline(t, points, k=3)
+        return self.spline(fit.c, *np.unique(fit.t, return_counts=True))
 
     def conic(self, points, weights) -> list:
         """A curve of the second order with weights, such as a part of a circle: it runs from the first of
@@ -442,8 +450,8 @@ class Solids:
         if not os.path.isfile(path):
             raise SolidsError(f"there is no file {path}")
         if not str(path).lower().endswith((".step", ".stp")):
-            raise SolidsError(f"{os.path.basename(path)}: bodies are read from STEP files (.step, .stp), and the "
-                              "finished geometry of a COMSOL model also from its mesh, exported as text (.mphtxt)")
+            raise SolidsError(f"{os.path.basename(path)}: bodies are read from STEP files (.step, .stp), and "
+                              "those of a COMSOL model also from COMSOL's own (.mphbin, .mphtxt)")
         # a scale of its own after reading would turn every plane and cylinder into a surface of splines
         self.gmsh.option.setNumber("Geometry.OCCScaling", self.scale * millimetre)
         try:
@@ -564,10 +572,14 @@ class Solids:
     def cut(self, body, tool, keep_tool=False) -> list:
         """A body without what the tool covers."""
         out = []
-        for dim in sorted({d for d, _ in body}, reverse=True):
-            part = [d for d in body if d[0] == dim]
-            made, _ = self.occ.cut(part, tool, removeObject=True, removeTool=False)
-            out += made
+        if min((d for d, _ in tool), default=0) >= max((d for d, _ in body), default=0):
+            # the sheets in a solid are cut with it
+            out, _ = self.occ.cut(body, tool, removeObject=True, removeTool=False)
+        else:
+            for dim in sorted({d for d, _ in body}, reverse=True):
+                part = [d for d in body if d[0] == dim]
+                made, _ = self.occ.cut(part, tool, removeObject=True, removeTool=False)
+                out += made
         if not keep_tool:
             self.occ.remove(tool, recursive=True)
         return out

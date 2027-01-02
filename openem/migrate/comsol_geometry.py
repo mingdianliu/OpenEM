@@ -26,16 +26,17 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy.interpolate import make_interp_spline
 
-from . import mesh_file
+from . import boundaries, geometry_file, mesh_file
 from .expressions import ExpressionError, Names
 from .solids import Shape, Solids, SolidsError
 from .tree import Node
 
 #: How the name of a file with finished bodies ends.
 FILES = (".step", ".stp")
-#: How the name of a mesh ends that COMSOL exported as text.
-MESH = ".mphtxt"
+#: And how the name of one in COMSOL's own format, binary or as text. The text may also be that of a mesh.
+OWN = (".mphbin", ".mphtxt")
 #: The name that stands for the whole finished geometry among the ``shapes`` that a user brings.
 WHOLE = "geometry"
 #: Corners closer together than this part of the size of a shape count as having the same coordinate.
@@ -164,14 +165,13 @@ def building(geom: Node, model: Node, names: Names, shapes=None, folder=None, de
     along z that one of two dimensions gets, where it has no axis."""
     unit = (geom.called("lengthUnit") or ["m"])[0]
     whole = (shapes or {}).get(WHOLE, "")
-    if str(whole).lower().endswith(MESH):
+    if str(whole).lower().endswith(".mphtxt") and not geometry_file.holds_one(whole):
         if geom.dimension == 2:
             raise GeometryError("the mesh of a geometry goes with one of three dimensions")
         yield _from_mesh(whole, unit)
         return
     try:
-        scale = {"m": 1e3, "cm": 10.0, "km": 1e6, "dm": 100.0}.get(unit, 1.0)
-        with Solids(scale) as solids:
+        with Solids(_scale(geom, unit, shapes or {}, folder)) as solids:
             g = _Sequence(solids, geom, model, names.within(unit, "deg"), unit, plane=geom.dimension == 2)
             g.brought, g.folder = dict(shapes or {}), folder
             unknown = sorted(set(g.brought) - {WHOLE, *geom.all("feature")})
@@ -188,6 +188,33 @@ def building(geom: Node, model: Node, names: Names, shapes=None, folder=None, de
             yield built, solids
     except (SolidsError, ExpressionError) as e:
         raise GeometryError(str(e)) from None
+
+
+def _scale(geom: Node, unit: str, shapes: dict, folder) -> float:
+    """How many lengths of the kernel one unit of the geometry is. The kernel joins what is 1e-7 apart, and a
+    file in COMSOL's own format has curves and surfaces that meet to some 1e-9 of its size: the largest one is
+    then between 30 and 300 long."""
+    files = {**{f.tag: _beside(f, folder) for f in geom.all("feature").values()
+                if f.active and f.type.startswith("Import")},
+             **shapes}
+    corners = [g.corners for path in files.values() if str(path).lower().endswith(OWN)
+               for g in geometry_file.read(path) if len(g.corners)]
+    size = max((float(np.ptp(c, axis=0).max()) for c in corners), default=0.0)
+    if size > 0:
+        return 10.0 ** round(math.log10(100 / size))
+    return {"m": 1e3, "cm": 10.0, "km": 1e6, "dm": 100.0}.get(unit, 1.0)
+
+
+def _beside(f: Node, folder) -> str | None:
+    """The file of an import that lies beside the project, under the name that it has there: the one that
+    COMSOL read, or the same body as a STEP file."""
+    plain, end = os.path.splitext(str(f.get("filename", "")).replace("\\", "/").rsplit("/", 1)[-1])
+    ends = [*([end] if end.lower() in (*FILES, *OWN) else []), *FILES]
+    for end in ends if plain and folder is not None else ():
+        path = os.path.join(folder, plain + end)
+        if os.path.isfile(path):
+            return path
+    return None
 
 
 def _from_mesh(path, unit: str) -> tuple:
@@ -258,7 +285,7 @@ def lifted(flat: Built, s: Solids, depth: float | None) -> Built:
                       for name, rows in parts.items()} for parts in (flat.objects, flat.used))
     return Built(
         solid, flat.unit, {d: numbered(solid, d) for d in range(4)}, objects, used, flat.tags, flat.groups,
-        flat.frames, flat.notes, flat.steps, plane=Plane(flat, up, caps))
+        flat.frames, flat.notes, flat.steps, told=flat.told, plane=Plane(flat, up, caps))
 
 
 def _meets_itself(points) -> bool:
@@ -295,6 +322,8 @@ class _Sequence:
         #: empty list where no selection can name it, the objects it went into)
         self.used = {}
         self.brought, self.folder = {}, None                 # files of the user, for features by their tag
+        self.whole = None                                    # the one object of a file with all of it
+        self.lost = set()                                    # dimensions whose numbers are not known any more
 
     # -- values -------------------------------------------------------------------------------
 
@@ -501,10 +530,10 @@ class _Sequence:
         if not all_:
             other = self.node.called("insertFile")
             raise GeometryError(f"it comes from another model, {other[0]!r}, which is not in this file. Export "
-                                "the finished geometry from COMSOL as a STEP file and give it with --geometry FILE"
+                                "the finished geometry from COMSOL (.mphbin) and give it with --geometry FILE"
                                 if other else "the geometry is empty")
         body, owners = [d for _, d in all_], {}
-        if len(body) > 1:
+        if len(body) > 1 and self.whole is None:
             out, maps = s.occ.fragment(body[:1], body[1:])
             for (name, _), made in zip(all_, maps):
                 owners.setdefault(name, []).extend(made)
@@ -517,10 +546,17 @@ class _Sequence:
         used = {n: self._became(n, objects, shape) for n, (copy, _) in self.used.items() if copy != []}
         for copy, _ in self.used.values():
             s.remove(copy or [])
+        numbers = {d: numbered(shape, d) for d in range(4)}
+        if self.whole is not None:                           # the order in the file is the one of the numbers
+            top = 2 if self.plane else 3
+            numbers[top] = [index[d] for body in self.whole.domains for d in body]
+            if not self.plane:
+                numbers[2] = [index[d] for d in self.whole.faces]
+        numbers |= {d: [None] * len(numbers[d]) for d in self.lost}
         return Built(
             shape,
             self.unit,
-            {d: numbered(shape, d) for d in range(4)},
+            numbers,
             objects,
             used,
             self.tags,
@@ -528,6 +564,7 @@ class _Sequence:
             self.frames,
             self.notes,
             self.steps,
+            told=self.whole is not None,
         )
 
     # -- bodies -------------------------------------------------------------------------------
@@ -694,7 +731,8 @@ class _Sequence:
             self.s.rotated(body, (0, 0, 0), (0, 0, 1), turn)
         self.s.moved(body, [*self.vector(f, "pos", [0, 0]), 0.0])
         if f.get("type", "solid") == "curve":
-            body = self.s.parts(body, 1)
+            face, body = body, self.s.parts(body, 1)
+            self.s.occ.remove(face)                          # else its edges could not be moved
         self.make(f, [("", body)])
 
     def do_Circle(self, f):
@@ -755,11 +793,22 @@ class _Sequence:
         else:
             low, high = (v.to("1") for v in ends)
         texts = f.get("coord", ["s", "0"])
-        points = []
-        for t in np.linspace(low, high, 201):
-            inner = self.names.within(**{name: repr(float(t))})
-            points.append([inner(x).to(self.unit) for x in texts])
-        body = self.s.spline(points)
+
+        def at(times) -> np.ndarray:
+            inside = [self.names.within(**{name: repr(float(t))}) for t in times]
+            return np.array([[inner(x).to(self.unit) for x in texts] for inner in inside])
+
+        t = np.linspace(low, high, 201)
+        points = at(t)
+        while True:                                          # until it is as close between the points
+            between = (t[1:] + t[:-1]) / 2
+            more = at(between)
+            off = np.abs(make_interp_spline(t, points, k=3)(between) - more).max()
+            if off <= 1e-6 * np.ptp(points, axis=0).max() or len(t) > 3000:
+                break
+            t = np.insert(t, np.arange(1, len(t)), between)
+            points = np.insert(points, np.arange(1, len(points)), more, axis=0)
+        body = self.s.through(t, points)
         if self.plane:
             self._flat(f, body)
         else:
@@ -944,19 +993,42 @@ class _Sequence:
 
     def _way_out(self, f) -> str:
         """What the user can do about a feature of the main sequence that is not carried out here."""
-        if self.plane or self.node.all("feature").get(f.tag) is not f or self.folder is None:
+        if self.node.all("feature").get(f.tag) is not f or self.folder is None:
             return ""
-        return (f". Export what it leaves from COMSOL as a STEP file and give it with --shape {f.tag}=FILE, or "
-                "the whole finished geometry, as a STEP file or as the exported mesh, with --geometry FILE")
+        return (". In COMSOL, export the entire finalized geometry as a COMSOL file (.mphbin) and give it "
+                "with --geometry FILE, or what this feature leaves, as such a file "
+                + ("" if self.plane else "or as a STEP file, ") + f"with --shape {f.tag}=FILE")
 
     def _read(self, path) -> list:
+        """The objects in a file, each a list of bodies. A file in COMSOL's own format says nothing of its
+        unit: it is the one of the geometry that takes it in."""
+        if str(path).lower().endswith(OWN):
+            return [[d for body in made.domains + made.sheets + made.loose for d in body]
+                    for made in self._from_comsol(path)]
         if self.plane:
-            raise GeometryError("a file with a body goes with a geometry of three dimensions")
-        return self.s.read(path, self.length("1[mm]"))
+            raise GeometryError("a STEP file goes with a geometry of three dimensions")
+        return [[d] for d in self.s.read(path, self.length("1[mm]"))]
+
+    def _from_comsol(self, path) -> list:
+        """The objects in a file of COMSOL's own format."""
+        out, name, here = [], os.path.basename(path), 2 if self.plane else 3
+        for geometry in geometry_file.read(path):
+            if geometry.dimension != here:
+                raise GeometryError(f"{name} holds a geometry of {geometry.dimension} dimensions, and it goes "
+                                    f"into one of {here}")
+            out.append(boundaries.bodies(self.s, geometry))
+            self.notes += [f"{name}: {note}" for note in out[-1].notes]
+        return out
 
     def read_whole(self, path) -> None:
-        """The finished geometry from a file, in place of the whole sequence."""
-        self.objects = {WHOLE: self._read(path)}
+        """The finished geometry from a file, in place of the whole sequence. In COMSOL's own format it is one
+        object, and has the numbers of its domains and faces."""
+        made = self._from_comsol(path) if str(path).lower().endswith(OWN) else []
+        if len(made) == 1 and not made[0].loose:
+            made, = made
+            self.objects, self.whole = {WHOLE: [d for body in made.domains + made.sheets for d in body]}, made
+        else:
+            self.objects = {WHOLE: [d for body in self._read(path) for d in body]}
         self.notes.append(
             f"the geometry is the finished one from {os.path.basename(path)}. Selections that the features of the "
             "geometry made are not known in it, those by number, by a box or by other selections are")
@@ -973,21 +1045,16 @@ class _Sequence:
 
     def _import(self, f, path) -> None:
         bodies = self._read(path)
-        self.make(f, [(str(i + 1) if len(bodies) > 1 else "", [b]) for i, b in enumerate(bodies)])
+        self.make(f, [(str(i + 1) if len(bodies) > 1 else "", b) for i, b in enumerate(bodies)])
         self.notes.append(f"geometry {f.name}: what it leaves is from {os.path.basename(path)}")
 
     def do_Import(self, f):
-        """A file that lies beside the project, under the name that it has there: the one that COMSOL read, or
-        the same body exported as a STEP file."""
-        name = f.get("filename", "")
-        plain = os.path.splitext(str(name).replace("\\", "/").rsplit("/", 1)[-1])
-        ends = [plain[1]] if plain[1].lower() in FILES else []
-        for end in [*ends, *FILES] if plain[0] and self.folder is not None else ():
-            path = os.path.join(self.folder, plain[0] + end)
-            if os.path.isfile(path):
-                return self._import(f, path)
-        raise GeometryError(f"its geometry comes from the file {name!r}, which is not beside the project as a "
-                            "STEP file" + self._way_out(f))
+        path, name = _beside(f, self.folder), f.get("filename", "")
+        if path is not None:
+            return self._import(f, path)
+        raise GeometryError(
+            f"its geometry comes from the file {name!r}, which is not beside the project"
+            + ("" if str(name).lower().endswith((*FILES, *OWN)) else " as a STEP file") + self._way_out(f))
 
     do_Import3D = do_Import
 
@@ -1201,6 +1268,11 @@ class _Sequence:
                 u, v = ((e - p) / np.linalg.norm(e - p) for e in ends)
                 body = self.s.corner(body, p, u, v, size, arc)
             self.make(f, [("", body)])
+
+    def do_IgnoreVertices(self, f):
+        """Corners that COMSOL's mesh need not have, on edges that go on behind them. The geometry stays as it
+        is, and so do the numbers of its faces and domains; those of the edges and corners change."""
+        self.lost |= {0, 1}
 
     def do_Chamfer(self, f):
         self._corners_cut(f, arc=False)

@@ -1348,7 +1348,7 @@ def test_a_metal_at_optical_frequencies(monkeypatch, tmp_path):
     assert found["up"] == pytest.approx(abs(back) ** 2, abs=0.002)
     assert found["down"] == pytest.approx(abs(on) ** 2, rel=0.01)      # 0.03 of the power
     for wrong, words in (({"permittivity": -16}, "also needs permittivity_imag"),
-                         ({"permittivity": -16, "permittivity_imag": 0}, "greater than 0"),
+                         ({"permittivity": -16, "permittivity_imag": -1}, "at least 0"),
                          ({"permittivity": -16, "permittivity_imag": 1, "conductivity": 5}, "alone"),
                          ({"permittivity": -16, "permittivity_imag": 1, "permeability": 2}, "alone")):
         with pytest.raises(sp.SpecError, match=words):
@@ -1368,7 +1368,11 @@ def test_a_description_for_finite_elements():
          "run": {"sweep": 0}}
     built = sp.build(d)
     assert built.fem == {"order": 3, "density": 1.0, "max_elements": 3_000_000, "sizes": {"board": 1000.0},
-                         "sweep": 0.0}
+                         "edges": 2.0, "finest": 0.0, "sweep": 0.0}
+    rough = sp.build({**d, "mesh": {"edges": 0, "finest": 0.1}})
+    assert rough.fem["edges"] == 0 and rough.fem["finest"] == pytest.approx(100.0)         # um
+    assert any("mesh.edges is 0" in text for text in rough.warnings)
+    assert not any("mesh.edges" in text for text in built.warnings)
     assert not built.sim.sources and built.sim.structures[0].medium.conductivity > 0
     assert any("finite elements" in text for text in built.notes)
     assert not any("modelled as" in text or "on the grid" in text for text in built.notes + built.warnings)
@@ -1401,7 +1405,8 @@ def test_a_description_for_the_other_solver():
     assert back["run"] == back["mesh"] == {} and "solver" not in back
     made["mesh"] = {}
     assert sp.for_solver(sp.normalize(made), "fdtd")[1] == {
-        "mesh": {"order": 2, "density": 1.0, "max_elements": 3_000_000}, "run": {"sweep": 0.01}}
+        "mesh": {"order": 2, "density": 1.0, "edges": 2.0, "finest": 0.0, "max_elements": 3_000_000},
+        "run": {"sweep": 0.01}}
     with pytest.raises(sp.SpecError, match="solver"):
         sp.for_solver(d, "mom")
 
@@ -1410,6 +1415,8 @@ def test_a_description_for_the_other_solver():
     ({"solver": "fdtd"}, "mesh.order is for finite elements"),
     ({"solver": "mom"}, "solver"),
     ({"mesh": {"order": 4}}, "mesh.order"),
+    ({"mesh": {"edges": -1}}, "mesh.edges"),
+    ({"mesh": {"finest": -0.1}}, "mesh.finest"),
     ({"mesh": {"conformal": True}}, "mesh.conformal"),
     ({"mesh": {"cells_per_wavelength": 30}}, "mesh.cells_per_wavelength"),
     ({"run": {"time": 1e-9}}, "run.time"),

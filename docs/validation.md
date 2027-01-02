@@ -201,7 +201,9 @@ OpenEM 的正确性判据不是「看起来合理」，而是**把 Tidy3D 官方
 - [AdvancedGaussianSources](https://www.flexcompute.com/tidy3d/examples/notebooks/AdvancedGaussianSources/)：前 28 个单元两侧一致。第 29 个单元的仿真有 4.9 亿格，要 85 GB 以上的显存，一张显卡放不下；没有为了跑完而改粗网格；
 - [MetasurfaceHologram](https://www.flexcompute.com/tidy3d/examples/notebooks/MetasurfaceHologram/)：前 15 个单元打印的四个结论数字都相同。最后的整块全息图有 10.9 亿格，一张显卡放不下；没有为了跑完而改粗网格；
 - [AndersonLocalization](https://www.flexcompute.com/tidy3d/examples/notebooks/AndersonLocalization/)：一块板里随机放着几万个小球。绝缘小球的透射谱和衰减都对得上；金属小球的透射大小和衰减也对得上，
-  但谱上每个尖峰的位置不同：这些峰来自只有一两格宽的缝隙，金属边界在网格上处理得稍有不同，峰就会移动；
+  但谱上每个尖峰的位置不同：这些峰来自只有一两格宽的缝隙，金属边界在网格上处理得稍有不同，峰就会移动。
+  第三块板（36.7 万个金属小球）的光斑不对：参考结果里光一直聚在光源后面的一小块，OpenEM 里铺满了整个面。原因是
+  OpenEM 把沿 z 轴垂直入射的小块平面波铺满了整个截面，正在改正；
 - [MetalOxideSunscreen](https://www.flexcompute.com/tidy3d/examples/notebooks/MetalOxideSunscreen/)：参考值的透射在 0.35～0.8 µm 低了 0.06～0.08，相当于参考结果里有 6%～8% 的功率被吸收。按小球的吸收公式，
   这些氧化物小球在那里只吸收约 0.04%，OpenEM 是 0.1%～0.2%；
 - [RadiativeCoolingGlass](https://www.flexcompute.com/tidy3d/examples/notebooks/RadiativeCoolingGlass/)：透射的峰值是 0.384，参考值是 0.319；波长 18 µm 处的反射是 0.085，参考值是 0.011。差别来自网格：小球的直径只有 2.5 格。

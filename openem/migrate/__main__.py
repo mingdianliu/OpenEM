@@ -21,8 +21,9 @@ def main(argv=None) -> int:
     )
     p.add_argument("files", nargs="+", metavar="file", help="a COMSOL model saved as \"Model File for "
                    "Java\", a PyAEDT script or an HFSS project (.aedt). What goes with a COMSOL model follows "
-                   "it: its exported mesh (.mphtxt) or STEP files, where imp1.step holds what the feature imp1 "
-                   "leaves and a name that the project does not have is the finished geometry")
+                   "it: geometry that COMSOL exported (.mphbin), its mesh as text (.mphtxt) or STEP "
+                   "files. imp1.mphbin holds what the feature imp1 leaves, and a name that the project does "
+                   "not have is the finished geometry")
     p.add_argument("--design", help="the design that is meant, where an HFSS project has several")
     p.add_argument("-o", "--out", help="where the description goes; without it only the report is printed")
     p.add_argument("--study", type=int, default=1, help="the solution whose model is meant, counted from 1")
@@ -38,11 +39,11 @@ def main(argv=None) -> int:
     p.add_argument("--numbers", help="the list of faces and domains that comsol_numbers.java, which is in "
                    f"{os.path.dirname(os.path.abspath(__file__))}, writes in COMSOL")
     p.add_argument("--geometry", metavar="FILE", help="the finished geometry, exported from the other "
-                   "program, in place of the steps in the project that draw it: a STEP file, or a COMSOL mesh "
-                   "as text (.mphtxt), best with its selections")
+                   "program, in place of the steps in the project that draw it: a COMSOL file (.mphbin, "
+                   "or .mphtxt as text), a STEP file, or a COMSOL mesh as text, best with its selections")
     p.add_argument("--shape", action="append", default=[], metavar="FEATURE=FILE", help="what one feature of the "
-                   "geometry leaves, as a STEP file: for an imported body, a part of a library, or a feature that "
-                   "is not supported; may be given more than once")
+                   "geometry leaves, as such a file: for an imported body, a part of a library, or a feature "
+                   "that is not supported; may be given more than once")
     p.add_argument("--material", action="append", default=[], metavar="NAME=PERMITTIVITY[,LOSS_TANGENT]",
                    help="a material that an HFSS design only names; may be given more than once")
     p.add_argument("--quick", action="store_true", help="for a first quick run: leave the usual cells to a small "

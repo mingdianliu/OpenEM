@@ -69,7 +69,10 @@ def test_the_conducting_components_are_the_same(name, monkeypatch):
     owner = media.conductors_at(sim, {k: np.flatnonzero(v) for k, v in
                                       zip(media.E_KEYS, quick.values())})
     cut = conformal.Cut(sim)
+    edges = media.conducting_edges(copy)
     monkeypatch.setattr(balls, "MANY", 10 ** 9)
+    for value, slow in zip(edges, media.conducting_edges(copy)):
+        np.testing.assert_array_equal(value, slow)
     for key, value in quick.items():
         slow = media.conducting(copy, key)
         assert 0.05 < slow.mean() < 0.9

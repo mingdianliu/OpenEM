@@ -13,6 +13,7 @@ slanted interface cells, the weighted sum of an arithmetic and a harmonic branch
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -580,6 +581,46 @@ def _rows(mix: DispersionMix, keep: np.ndarray) -> DispersionMix:
     return DispersionMix(comp=mix.comp[keep], cell=mix.cell[keep], p_ofs=p_ofs, pa=pa, pb=pb,
                          q_ofs=q_ofs, qa=qa, qb=qb, beta=mix.beta[keep],
                          eps_inf=mix.eps_inf[keep], zeta_inf=mix.zeta_inf[keep])
+
+
+def beside_conductors(disp: Dispersion | None, mix: DispersionMix | None, conf, slower: dict) -> tuple:
+    """``(disp, mix)`` for a grid whose edges the surfaces of conductors cut
+    (:class:`openem.model.Conformal`).
+
+    The E of a cut edge is stored as its mean over the whole edge: a part ``w`` of the field outside. Its
+    update takes ``w`` of the curl of H, and of the polarization current ``w`` as well. The poles see the
+    stored field, which is smaller by ``w`` already, so their strength is divided by ``w``. In a cell of
+    ``mix`` the curl makes a D, from which all the rest follows in proportion, and nothing has to be done.
+
+    ``slower``: per component the cells whose permittivity is raised, and by how much
+    (:attr:`openem.scene.conformal.Cut.slower`). That of the solver's own arrays is raised by the caller,
+    that of ``mix`` here. The poles of ``disp`` stay, which only add to it."""
+    def places(table, comp, cell) -> tuple:
+        """Which of the edges are in ``table``, and the entry of each of those."""
+        size = 1 + max(int(table.cell.max()), int(cell.max()))
+        known, asked = (c.astype(np.int64) * size + i for c, i in ((table.comp, table.cell), (comp, cell)))
+        order = np.argsort(known)
+        at = order[np.minimum(np.searchsorted(known, asked, sorter=order), known.size - 1)]
+        here = known[at] == asked
+        return here, at[here]
+
+    if disp is not None and disp.n_entry and conf is not None and conf.n_edge:
+        here, at = places(disp, conf.edge_comp, conf.edge_cell)
+        by = np.ones(disp.n_entry)
+        by[at] = 1.0 / conf.edge_part[here]
+        if at.size:
+            disp = replace(disp, b=disp.b * np.repeat(by, np.diff(disp.pole_ofs)).astype(disp.b.real.dtype))
+    if mix is not None and mix.n_entry and any(cells.size for cells, _ in slower.values()):
+        by = np.ones(mix.n_entry)
+        for c, key in enumerate(E_KEYS):
+            if key in slower and slower[key][0].size:
+                cells, factor = slower[key]
+                here, at = places(mix, np.full(cells.size, c), cells)
+                by[at] = factor[here]
+        of_p, of_q = (np.repeat(by, np.diff(ofs)).astype(mix.pb.real.dtype) for ofs in (mix.p_ofs, mix.q_ofs))
+        mix = replace(mix, eps_inf=mix.eps_inf * by, zeta_inf=mix.zeta_inf / by, pb=mix.pb * of_p,
+                      qb=mix.qb / of_q)
+    return disp, mix
 
 
 def settled(eps: dict, mix: DispersionMix | None) -> DispersionMix | None:

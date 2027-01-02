@@ -215,10 +215,10 @@ def cells(grid: Grid, the_plan: PortPlan) -> dict[int, np.ndarray]:
 
 def _special_cells(mats, comp: int) -> dict[str, np.ndarray]:
     """Flat indices of the cells on component ``comp`` whose E update is not the plain
-    ``ca``/``cb`` form, keyed by a description for the error message."""
+    ``ca``/``cb`` form, keyed by a description for the error message. That of a dispersive medium is: its
+    poles add a current to the curl, and the resistor of a port is a conductivity beside them."""
     out: dict[str, np.ndarray] = {}
-    for what, table in (("a dispersive medium", mats.disp),
-                        ("a dispersive interface cell", mats.disp_mix),
+    for what, table in (("an interface cell of a dispersive medium", mats.disp_mix),
                         ("a time-varying medium", mats.mod),
                         ("a fully anisotropic medium", mats.tensor)):
         if table is None:

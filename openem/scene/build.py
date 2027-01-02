@@ -200,7 +200,7 @@ def _materials(sim: td.Simulation, grid) -> Materials:
     if cut is not None:
         disp_mix = dispersion.settled(eps, disp_mix)
         conf = cut.table(sim, eps)
-        _check_cut_edges(conf, cut.slower, disp, disp_mix)
+        disp, disp_mix = dispersion.beside_conductors(disp, disp_mix, conf, cut.slower)
         for key, (cells, factor) in cut.slower.items():
             for values in (eps[key], sigma[key]):
                 if values is not None:
@@ -226,26 +226,6 @@ def _stores(sim) -> bool:
     # a network given by its admittance has neither of the two fields, and may hold energy
     return any(getattr(n, "inductance", 0) is not None or getattr(n, "capacitance", 0) is not None
                for n in networks)
-
-
-def _check_cut_edges(conf, slower, disp, disp_mix) -> None:
-    """Fail closed where the surface of a conductor cuts an edge that lies in a dispersive medium:
-    the update of such an edge is scaled as a whole, its polarization current with it. The same where
-    an edge beside it is made ``slower`` (:attr:`openem.scene.conformal.Cut.slower`)."""
-    if conf is None or not conf.n_edge:
-        return
-    comp = np.concatenate([conf.edge_comp]
-                          + [np.full(c.size, E_KEYS.index(k)) for k, (c, _) in slower.items()])
-    cell = np.concatenate([conf.edge_cell, *(c for c, _ in slower.values())])
-    size = 1 + max([int(cell.max())]
-                   + [int(t.cell.max()) for t in (disp, disp_mix) if t is not None and t.n_entry])
-    cut = comp.astype(np.int64) * size + cell
-    held = [t.comp.astype(np.int64) * size + t.cell for t in (disp, disp_mix) if t is not None]
-    if held and np.isin(cut, np.concatenate(held)).any():
-        raise NotImplementedError(
-            "a conductor with the conformal treatment touches a dispersive medium: not supported "
-            "yet. Set the conductors to staircases: Staircasing in SubpixelSpec.pec, and a "
-            "SurfaceImpedance without a timestep_reduction in SubpixelSpec.lossy_metal")
 
 
 def _check_modulated_cells(mod, disp_mix, tensor, conf) -> None:

@@ -323,6 +323,29 @@ def test_a_body_that_the_kernel_loses_is_named():
     assert made * m.unit ** 3 == pytest.approx(exact, rel=6e-4)
 
 
+@pytest.mark.parametrize("symmetry", [(0, 0, 0), (1, 0, 0), (1, -1, 0)])
+def test_a_body_that_the_kernel_loses_in_pieces_is_drawn_as_one(symmetry):
+    """A flat hollow up to the lid on it: with planes of symmetry through the tip, Gmsh loses the lower one of
+    the two pieces. It does not when they are one body."""
+    _gmsh()
+    deep, tip = 0.03, 0.2
+    hollow = em.ClipOperation(
+        operation="difference", geometry_a=em.Cylinder(radius=1, length=deep, axis=2),
+        geometry_b=em.Cylinder(radius=0.25, length=deep, axis=2, sidewall_angle=math.atan(0.5 / deep)),
+        ).translated(0, 0, tip - deep / 2)
+    lid = em.Cylinder(radius=1, length=0.5, axis=2, center=(0, 0, tip + 0.25))
+    for whole in (em.GeometryGroup(geometries=[hollow, lid]),
+                  em.ClipOperation(operation="union", geometry_a=lid, geometry_b=hollow)):
+        sim = _sim((4, 4, 4), [em.Structure(geometry=whole, medium=BOARD)], symmetry=symmetry,
+                   boundary_spec=PEC_WALLS)
+        m = mesh.make(sim, em.C_0 / 3)
+        made = mesh._extents(m.nodes, m.cells)[m.bodies == list(m.volumes).index((BOARD, False))].sum()
+        # twelve curved sides to a turn leave the volume of a round body by 3e-4 of it
+        exact = math.pi * (0.5 + deep - 0.25 * deep / 3) / 2 ** sum(map(bool, symmetry))
+        assert made * m.unit ** 3 == pytest.approx(exact, rel=6e-4)
+        assert mesh.count(sim, em.C_0 / 3)[0] == pytest.approx(len(m.cells), rel=0.5)
+
+
 def test_every_shape_is_looked_for():
     """Without one of the shapes, a part of a body, a round one, one of metal or a sheet, it is named."""
     _gmsh()
@@ -383,22 +406,64 @@ def test_elements_fill_what_was_drawn(monkeypatch):
 
 def test_a_cone_ends_at_its_tip():
     """A cone that is a millionth longer, as where one body runs a little into the next, is the same cone. The
-    corners lie on its wall: between n of them on a turn flat sides miss (2 pi / n)^2 / 6 of the volume."""
+    corners lie on its wall: between n of them on a turn flat sides miss (2 pi / n)^2 / 6 of the volume. The
+    elements at the tip are no smaller than :data:`AT_TIPS` says, else some would be folded over."""
     _gmsh()
-    short = (2 * math.pi / mesh.PER_TURN) ** 2 / 6
-    for length in (1.0, 1 + 1e-6):
-        cone = em.Cylinder(radius=0.5, length=length, axis=2, sidewall_angle=math.pi / 4)
-        try:
-            _, volumes, _ = _solid([em.Structure(geometry=cone, medium=BOARD)])
-        except RuntimeError as err:
-            # Gmsh makes another mesh with another number of threads, and in some of them curved elements at the
-            # tip stay folded over; such a mesh is refused (docs/finite_elements.md)
-            if "folded over" not in str(err):
-                raise
-            pytest.skip(str(err))
-        assert math.pi / 3 * (1 - 1.1 * short) < volumes[BOARD, False] < math.pi / 3
+    for density in (1.0, 1.5):
+        short = (2 * math.pi / mesh.PER_TURN / density) ** 2 / 6
+        for length in (1.0, 1 + 1e-6):
+            cone = em.Cylinder(radius=0.5, length=length, axis=2, sidewall_angle=math.pi / 4)
+            _, volumes, _ = _solid([em.Structure(geometry=cone, medium=BOARD)], density=density)
+            assert math.pi / 3 * (1 - 1.1 * short) < volumes[BOARD, False] < math.pi / 3
     with pytest.raises(NotImplementedError, match="ends in a tip"):
         _solid([em.Structure(geometry=cone.updated_copy(length=1.1), medium=BOARD)])
+
+
+@pytest.mark.parametrize("radii", [(1.17, 1.06, 1.13, 0.75, 1.08, 1.29),
+                                   (1.27, 1.11, 0.82, 1.03, 1.26, 1.17)])
+def test_elements_that_fold_are_made_smaller(radii, monkeypatch):
+    """A body of revolution out of five cones. Between rings that meet at a flat angle some curved elements
+    are folded over, and no moving of their nodes helps: the mesh is made again with smaller ones there.
+    Without that there is an error, if this release of Gmsh folds them too."""
+    _gmsh()
+    z = np.linspace(-0.5, 0.5, len(radii))
+    body = em.GeometryGroup(geometries=[em.Cylinder(
+        radius=(a + b) / 2, length=0.2, axis=2, center=(0, 0, (low + high) / 2),
+        sidewall_angle=math.atan2(a - b, 0.2)) for a, b, low, high in zip(radii, radii[1:], z, z[1:])])
+    exact = sum(math.pi * 0.2 / 3 * (a * a + a * b + b * b) for a, b in zip(radii, radii[1:])) / 4
+    made, halve = [], mesh._halve
+
+    def solid():
+        made.clear()
+        return _solid([em.Structure(geometry=body, medium=BOARD)], size=(3.2, 3.2, 2), symmetry=(1, 1, 0),
+                      freq=em.C_0 / 8, boundary_spec=em.BoundarySpec.all_sides(em.PML()))[1]
+    monkeypatch.setattr(mesh, "_halve", lambda model, cells: made.append(len(cells)) or halve(model, cells))
+    # the corners lie on the walls: between n of them on a turn flat sides miss (2 pi / n)^2 / 6
+    assert solid()[BOARD, False] == pytest.approx(exact, rel=(2 * math.pi / mesh.PER_TURN) ** 2 / 6)
+    assert len(made) <= mesh.AGAIN
+    if made:
+        monkeypatch.setattr(mesh, "AGAIN", 0)
+        with pytest.raises(RuntimeError, match="folded over"):
+            solid()
+
+
+def test_the_field_at_the_tip_of_a_cone():
+    """A round cavity with a cone of metal up to its centre. At the distance r from the tip the field goes as
+    r^(n - 1), n = 0.463 being the degree of the Legendre function that is zero on the cone. Elements of h
+    radii there move the resonance by about h^(2 n + 1), so that the tip needs small ones: with the size that
+    does for the ball alone it is off by 1 %."""
+    from scipy.optimize import brentq
+    from scipy.special import eval_legendre, jv, jvp
+    _gmsh()
+    n = brentq(lambda n: eval_legendre(n, math.cos(0.75 * math.pi)), 0.3, 0.6)
+    ka = brentq(lambda x: jv(n + 0.5, x) / 2 + x * jvp(n + 0.5, x), 1.5, 2.5)
+    cone = em.Cylinder(radius=0.75, length=1.5, axis=2, center=(0, 0, -0.75), sidewall_angle=math.pi / 4)
+    sim = _sim((3.2, 3.2, 3.2), [em.Structure(geometry=em.Box(size=(em.inf,) * 3), medium=em.PEC),
+                                 em.Structure(geometry=em.Sphere(radius=1), medium=em.Medium()),
+                                 em.Structure(geometry=cone, medium=em.PEC)], boundary_spec=PEC_WALLS)
+    exact = ka * em.C_0 / (2 * math.pi)
+    found = fem.modes(sim, near=exact)
+    assert found.freqs[0] == pytest.approx(exact, rel=1e-3)
 
 
 def test_the_later_structure_holds_and_metals_are_left_out():
@@ -503,18 +568,59 @@ def test_elements_shrink_at_the_edges_of_metals():
         _solid(structures, sizes={"strap": 0.2})
     with pytest.raises(ValueError, match="more than max_elements"):
         mesh.make(_sim((4, 4, 4)), em.C_0 / 0.01)
+    sim = _sim((4, 4, 4), structures, boundary_spec=PEC_WALLS)
+    limit = (len(plain.cells) + len(fine.cells)) // 2    # enough for the wavelength, too few for the edges
+    assert len(mesh.make(sim, em.C_0 / 8, edges=0, max_elements=limit).cells) == len(plain.cells)
+    with pytest.raises(ValueError, match=r'more than max_elements .* smaller "edges" \(now 4\)'):
+        mesh.make(sim, em.C_0 / 8, edges=4, max_elements=limit)
+    with pytest.raises(ValueError, match="small details"):
+        mesh.make(sim, em.C_0 / 8, edges=0, sizes={"strip": 0.2}, max_elements=len(plain.cells) + 1)
 
 
-def test_a_mesh_too_coarse_for_a_round_layer_says_what_helps():
-    """Large elements cannot follow both circles of a coat of 0.1 um around a rod of 1 um. Gmsh itself says
-    only that its optimization failed."""
+def test_a_description_sets_the_elements_at_edges(monkeypatch):
+    """They reach the mesh of a run, of the search for resonances and of the estimate, in um."""
+    _gmsh()
+    class Asked(Exception):
+        pass
+
+    def make(sim, freqs, **options):
+        raise Asked({name: options[name] for name in ("edges", "finest")})
+    strip = {"name": "strip", "shape": "box", "center": [0, 0, 0], "size": [10, 4, 0], "material": "pec"}
+    board = {"name": "board", "shape": "box", "center": [0, 0, -5], "size": [20, 20, 10], "material": "board"}
+    d = {"unit": "mm", "solver": "fem", "frequency": {"min": 5, "max": 6, "points": 2},
+         "materials": {"board": {"permittivity": 2}}, "objects": [board, strip],
+         "domain": {"center": [0, 0, 0], "size": [20, 20, 20]},
+         "ports": [{"name": "a", "center": [0, 0, -5], "size": [0, 4, 10], "voltage_axis": "z"}],
+         "boundaries": dict.fromkeys("xyz", "pec")}
+    chosen = {"edges": 1, "finest": 0.5}
+    counted = [fem.estimate({**d, "mesh": m}).cells for m in ({"edges": 0}, chosen, {})]
+    assert counted[0] < counted[1] < counted[2]
+    monkeypatch.setattr(mesh, "make", make)
+    for more, solved in (({}, fem.run), ({"resonances": {}}, fem.modes)):
+        for asked, got in (({}, {"edges": 2.0, "finest": 0.0}), (chosen, {"edges": 1.0, "finest": 500.0})):
+            with pytest.raises(Asked) as seen:
+                solved({**d, **more, "mesh": asked})
+            assert seen.value.args[0] == got
+        with pytest.raises(Asked) as seen:                     # what is given beside it goes before
+            solved({**d, **more, "mesh": chosen}, edges=3, finest=0)
+        assert seen.value.args[0] == {"edges": 3, "finest": 0}
+
+
+def test_a_mesh_too_coarse_for_a_round_layer_says_what_helps(monkeypatch):
+    """Large elements cannot follow both circles of a coat of 0.1 um around a rod of 1 um: smaller ones are
+    made there. When the tries are used up, the error says what helps; Gmsh itself says only that its
+    optimization failed."""
     _gmsh()
     rods = [em.Structure(geometry=em.Cylinder(radius=r, length=0.5, axis=2), medium=medium)
             for r, medium in ((1.1, em.Medium(permittivity=4.0)), (1.0, em.PECMedium()))]
     sim = _sim((4, 4, 2), rods, boundary_spec=PEC_WALLS)
+    for density in (0.25, 0.5):
+        m = mesh.make(sim, em.C_0 / 8, density=density)
+        coat = _volumes(m.nodes, m.cells)[m.bodies == list(m.volumes).index((rods[0].medium, False))]
+        assert coat.sum() * m.unit ** 3 == pytest.approx(math.pi * (1.1 ** 2 - 1) / 2, rel=0.01)
+    monkeypatch.setattr(mesh, "AGAIN", 0)
     with pytest.raises(RuntimeError, match="folded over: raise the density"):
         mesh.make(sim, em.C_0 / 8, density=0.25)
-    assert len(mesh.make(sim, em.C_0 / 8, density=0.5).cells) > 500
 
 
 def test_a_mesh_that_fails_does_not_spoil_the_next_one():
@@ -756,6 +862,33 @@ def test_a_slab_in_a_guide_between_wave_ports():
         fem.run(sim, ports, [5e9], order=1)
 
 
+@pytest.mark.parametrize("symmetry", [(0, 0, 0), (1, -1, 0)])
+def test_what_a_lossy_block_takes(symmetry):
+    """The fields and the permittivity on the grid give the power that a block loses, as they do after a run
+    in time: what goes in at the ports and does not come back. Its faces lie on the lines of the grid, where
+    the field along them belongs to half a cell of the block. The sum over cells of the length d is off by up
+    to (2 k d)^2 / 12 of it, as the power of a standing wave has half its period: here 4e-3."""
+    from openem import sar
+    _gmsh()
+    a, b, f = 22860.0, 10160.0, 10e9
+    block = em.Structure(geometry=em.Box(size=(a / 2, b / 2, 8e3)), medium=em.Medium(
+        permittivity=4, conductivity=2 * math.pi * f * em.EPSILON_0 * 2))
+    where = dict(size=(a * 0.75, b, 12e3), freqs=[f])
+    sim = _sim((a, b, 40e3), [block], symmetry=symmetry, monitors=[
+        em.FieldMonitor(name="e", fields=("Ex", "Ey", "Ez"), colocate=False, **where),
+        em.PermittivityMonitor(name="eps", **where)], grid_spec=em.GridSpec(
+            grid_x=em.UniformGrid(dl=a / 32), grid_y=em.UniformGrid(dl=b / 16),
+            grid_z=em.UniformGrid(dl=250.0)),
+        boundary_spec=em.BoundarySpec(x=em.Boundary.pec(), y=em.Boundary.pec(), z=em.Boundary.pml()))
+    ports = [WavePort("in", (0, 0, -12e3), (a, b, 0)), WavePort("out", (0, 0, 12e3), (a, b, 0), "-")]
+    got = fem.run(sim, ports, [f], drive="in")
+    data = got.sim_data["in"]
+    assert data["eps"].eps_yy.sel(x=0, y=0, z=0, method="nearest").values == pytest.approx(4 + 2j)
+    density, edges = sar.absorbed(data["e"], data["eps"], data.simulation.grid)
+    lost = np.einsum("ijk,i,j,k", density, *(1e-6 * np.diff(e) for e in edges))
+    assert lost == pytest.approx(1 - np.sum(np.abs(got.s[0, :, 0]) ** 2), rel=0.01)
+
+
 def test_a_mode_source_is_a_wave_port():
     """A wave of 1 W in a guide with a step in its height, from a source with an absorber and a plate behind
     it: what mode monitors in front and behind it read, and the same from a wave port."""
@@ -799,18 +932,19 @@ def test_a_mode_source_is_a_wave_port():
 
 @pytest.mark.parametrize("how", ["port", "source"])
 def test_what_is_outside_a_cable_that_ends_at_its_port(how):
-    """A cone of 200 mm over a disk, fed from below by 100 mm of cable that ends in the open: the current on the
-    disk runs down the outside of the cable and has to stop at its end. The reflections are those of the body
-    of revolution, solved for the field around the axis in a half plane, with triangles of second order that
-    shrink towards every edge; they hold to 2e-4. Metal behind the port as far as the wall moves the first by
-    0.05."""
+    """A cone of 200 mm over a disk, fed from below by 100 mm of cable that ends in the open: the current on
+    the disk runs down the outside of the cable and has to stop at its end. The reflections are those of the
+    body of revolution, solved for the field around the axis in a half plane, with triangles of second order
+    that shrink towards every edge; they hold to 2e-4. Metal behind the port as far as the wall moves the
+    first by 0.05."""
     _gmsh()
     exact, freqs = np.array([0.0499 + 0.6465j, 0.3501 - 0.2224j]), [0.2e9, 0.3e9]
     metal, mm = em.PEC, 1e3
 
     def rod(radius, low, high, medium, **more):
         return em.Structure(medium=medium, geometry=em.Cylinder(
-            radius=radius * mm, center=(0, 0, (low + high) / 2 * mm), length=(high - low) * mm, axis=2, **more))
+            radius=radius * mm, center=(0, 0, (low + high) / 2 * mm), length=(high - low) * mm, axis=2,
+            **more))
     b, a, ends = 4.916, 1.5, -100.0
     structures = [rod(282, -10, 0, metal), rod(b + 3, ends, 0, metal),
                   rod(b, ends, 0, em.Medium(permittivity=2.07)), rod(a, ends, a, metal),

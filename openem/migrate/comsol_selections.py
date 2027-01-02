@@ -110,7 +110,8 @@ class Selections:
         self.by_number += bool(items)
         unsure = [i for i in items if order[i - 1] is None]
         if unsure:
-            raise SelectionError(f"number {unsure[0]} of dimension {dimension} fits more than one place")
+            raise SelectionError(f"which part of dimension {dimension} has the number {unsure[0]} is not "
+                                 "known")
         return {int(order[i - 1]) for i in items}
 
     def named(self, name: str, dimension: int) -> set:

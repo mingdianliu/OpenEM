@@ -423,10 +423,11 @@ class Region:
             raise MeshError(f"region {self.name!r} asks for a non-positive step")
 
 
-def _step_at(pos: float, intervals: list, max_step: float) -> float:
+def _step_at(pos: float, intervals: list, max_step: float, tol: float) -> float:
     """Largest cell allowed at ``pos``: the smallest step among the intervals that contain it,
-    their ends included."""
-    return min([max_step] + [s for a, b, s in intervals if a <= pos <= b])
+    their ends and what lies within ``tol`` of these included. A face at the end of an interval may
+    differ from it in the last digit."""
+    return min([max_step] + [s for a, b, s in intervals if a - tol <= pos <= b + tol])
 
 
 def _edge_lines(edges: list, intervals: list, lines: list, lo: float, hi: float, max_step: float,
@@ -478,7 +479,7 @@ def _edge_lines(edges: list, intervals: list, lines: list, lo: float, hi: float,
         if given:
             d, inset = min(given)
         else:
-            d = max(_step_at(e, intervals, max_step), min_step)
+            d = max(_step_at(e, intervals, max_step, 1e-9 * (hi - lo)), min_step)
             inset = d / 3.0
         inner = e + side * inset
         outer = inner - side * d

@@ -130,14 +130,16 @@ The pieces behind the page also work on their own from Python:
   a gain or an S-parameter within about 0.3 dB, or a whole curve within 0.03 on average), 14 show the same
   behaviour with a larger difference, and for two the page has no number to compare with. Of a sweep or an
   optimization the converted model has the first or the starting design. Finding faces needs `pip install
-  gmsh`. Bodies that the file does not hold (imported ones, parts of a library) or that the importer does
-  not draw come from STEP files: `--shape imp1=body.step` for what one feature leaves, `--geometry all.step`
-  for the whole geometry. COMSOL writes STEP files with its CAD Import Module, its Design Module or a
-  LiveLink for a CAD program. Without those, `--geometry mesh.mphtxt` takes the mesh that COMSOL exports as
-  text (Mesh > Export, with "Export selections"): it holds COMSOL's own numbers of the faces, so neither
-  Gmsh nor a list of numbers is needed. Flat, round, conical and spherical faces come back as what they are;
-  others are as fine as the mesh. The files can also simply follow the project on the command line, or be
-  sent together to the page of `openem serve`, which puts the report in its chat.
+  gmsh`. Geometry files that the project imports (`.mphbin`, `.mphtxt`) are read when they lie beside it.
+  Other bodies that the file does not hold, such as parts of a library, or that the importer does not draw
+  come with `--geometry all.mphbin`: every COMSOL exports the entire finalized geometry in this format (Geometry
+  > Export), with its exact surfaces and its own numbers of the domains and faces. `--shape imp1=body.mphbin`
+  brings what one feature leaves, and both take STEP files too. Without Gmsh, `--geometry mesh.mphtxt` takes the
+  mesh that COMSOL exports as text (Mesh > Export, with "Export selections"): flat, round, conical and spherical
+  faces come back as what they are, others are as fine as the mesh. The files can also simply follow the project
+  on the command line, or be sent together to the page of `openem serve`, which puts the report in its chat.
+  A permittivity that follows a formula, a function or a Drude-Lorentz model over the band becomes a table of
+  it; a function that has its values in a text file finds them where that file lies beside the model.
 - **Import of HFSS designs**: the PyAEDT script that draws a design, `python -m openem.migrate design.py`, becomes
   a description with its bodies, sheets, lumped and wave ports, boundary conditions, setups and sweeps, for driven
   and eigenmode solutions. A layout that the script draws layer by layer with PyEDB comes along, with the ports
@@ -147,6 +149,10 @@ The pieces behind the page also work on their own from Python:
   which its ports and conditions lie. Imported bodies, 3D components, lines with arcs or splines and finite arrays
   are refused, and so are designs that are not solved here, such as SBR+ or Q3D. The page of `openem serve` takes
   scripts and `.aedt` files.
+- **Materials that change over the band** (`"permittivity_table"` in a description): rows of frequency or
+  wavelength, real and imaginary part, as measured or from a formula. Both solvers take the same sum of a few
+  damped resonances in its place, none of which can give power back at any frequency, and the notes of the build
+  say how close it comes to the table.
 - **Modes of a cross-section** (`"modes": {"axis": "z"}` in a description): effective index, group index, loss
   per metre, effective area and line impedance of what travels along a fibre, a guide or a cable, without a run
   in time.
@@ -180,7 +186,8 @@ The pieces behind the page also work on their own from Python:
   a conducting sphere is then off by 0.6 % instead of 8.7 % (rms over ka = 0.8 to 7.7), for 43 % more
   time steps. A metal with a loss loses what its true surface does (`openem.scene.cut_loss`): with 24
   cells across, the quality factors of a cylinder and of a hollow sphere are within 1 %, and the loss of a
-  coaxial line is off by 0.7 % (rms over its place on the grid, 1.9 % at worst). It is off by default.
+  coaxial line is off by 0.7 % (rms over its place on the grid, 1.9 % at worst). The medium beside the surface
+  may be dispersive. It is off by default.
 - **Outer edges of conductors** (`openem.scene.corners`): with `"corners": true` beside
   `"conformal": true`, the field at the edges of metal boxes and polygons is taken as it is there, singular,
   instead of uniform over a cell. The capacitance of a strip ten times as wide as thick between two planes is

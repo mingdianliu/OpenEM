@@ -95,7 +95,7 @@ The full list of media, shapes, sources, ports and monitors is in [`docs/feature
 | Compared with | Number | What came out |
 |---|---|---|
 | Formulas, a measurement and a second solver | 285 | The impedance of a 50 Ω line is 0.25 % from the formula on a fine mesh. On the same grid the resonances of strip dipoles, strip monopoles and patch antennas agree with openEMS within 0.05 %. |
-| Example pages of COMSOL and HFSS | 195 | 99 agree, 85 are near, 9 do not agree yet, and 2 pages show only pictures. |
+| Example pages of COMSOL and HFSS | 196 | 100 agree, 85 are near, 9 do not agree yet, and 2 pages show only pictures. |
 | Example notebooks of Tidy3D | 128 | 81 agree and 23 agree within a wider band. 24 differ only in the path that an optimizer takes. Another 12 are [held back, with the reasons](docs/validation.md). |
 
 [`docs/checks.md`](docs/checks.md) explains each comparison, and [`validation/`](validation/README.md) has the

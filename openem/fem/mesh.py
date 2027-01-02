@@ -88,6 +88,10 @@ TIP = 1e-5
 #: The thickness of the plate on which a guide ends inside the domain, as a part of the shorter side of its
 #: port
 PLATE = 0.05
+#: No element at such a tip is smaller than the smallest one elsewhere by more than this
+AT_TIPS = 16
+#: How many more times a mesh is made, with half the size where elements are folded over
+AGAIN = 3
 #: Gmsh's numbers of the two kinds of elements, (tetrahedra, triangles), by their order
 KINDS = {1: (4, 2), 2: (11, 9)}
 
@@ -294,11 +298,12 @@ class Frame:
 class Draw:
     """Draws the shapes of :mod:`openem.em` with the kernel OpenCASCADE of Gmsh.
 
-    Calling it with a shape gives ``[(dimension, number), ...]``, 3 for solids and 2 for surfaces.
+    Calling it with a shape gives ``[(dimension, number), ...]``, 3 for solids and 2 for surfaces. With
+    ``joined`` the solids that a body is put together from are made one before it is cut with the others.
     """
 
-    def __init__(self, gmsh, frame: Frame):
-        self.occ, self.frame = gmsh.model.occ, frame
+    def __init__(self, gmsh, frame: Frame, joined: bool = False):
+        self.occ, self.frame, self.joined = gmsh.model.occ, frame, joined
         self.free = False                  # inside a Transformed: in its own frame, not stretched
 
     def __call__(self, shape) -> list:
@@ -412,7 +417,13 @@ class Draw:
         return [d for d in made if d[0] == 3]
 
     def _group(self, group) -> list:
-        return [d for part in group.geometries for d in self(part)]
+        return self._one([d for part in group.geometries for d in self(part)])
+
+    def _one(self, parts: list) -> list:
+        solids = [d for d in parts if d[0] == 3]
+        if not self.joined or len(solids) < 2:
+            return parts
+        return [d for d in parts if d[0] == 2] + self.occ.fuse(solids[:1], solids[1:])[0]
 
     def _array(self, array) -> list:
         return self._group(array._geometry_group)
@@ -420,7 +431,7 @@ class Draw:
     def _clip(self, clip) -> list:
         a, b = self(clip.geometry_a), self(clip.geometry_b)
         if clip.operation == "union":
-            return a + b
+            return self._one(a + b)
         if clip.operation == "intersection":
             return self.occ.intersect(a, b)[0]
         if clip.operation == "difference":
@@ -495,10 +506,10 @@ class _Pieces:
     sharp: list | None = None     # what _sharp_edges found
 
 
-def _cut(gmsh, sim, frame: Frame, ports) -> _Pieces:
-    """Draw everything, cut it, and remove what is not meshed."""
+def _cut(gmsh, sim, frame: Frame, ports, joined: bool) -> _Pieces:
+    """Draw everything, cut it, and remove what is not meshed. ``joined``: see :class:`Draw`."""
     occ, model = gmsh.model.occ, gmsh.model
-    draw = Draw(gmsh, frame)
+    draw = Draw(gmsh, frame, joined)
     structures = [s for s in sim.scene.sorted_structures]
     inner = (3, occ.addBox(*frame.low, *(frame.high - frame.low)))
     inputs, owner = [inner], ["inner"]
@@ -889,20 +900,21 @@ def _set_sizes(gmsh, frame: Frame, pieces: _Pieces, freqs, per_wavelength, throu
     for v, key in pieces.volumes.items():
         groups.setdefault(key, []).append(v)
     expected = 0.0
-    largest = 0.0
+    largest, smallest = 0.0, math.inf
     for (medium, shell), volumes in groups.items():
         index = max(index_of(medium, f) for f in freqs)
         size = frame.length(C_0 / max(freqs) / max(index, 1e-3)) / per_wavelength / density
         if shell:
             size = min(size, frame.depth / through / density)
         size = min(size, frame.period / PER_PERIOD)
-        largest = max(largest, size)
+        largest, smallest = max(largest, size), min(smallest, size)
         constant(size, volumes)
         expected += sum(model.occ.getMass(3, v) for v in volumes) / size ** 3 * 8.5
     for name, value in (sizes or {}).items():
         if name not in pieces.of:
             raise ValueError(f"sizes names {name!r}, but no structure is called that")
         value = frame.length(value) / density
+        smallest = min(smallest, value)
         solids = [n for d, n in pieces.of[name] if d == 3 and n in pieces.volumes]
         constant(value, solids, [n for d, n in pieces.of[name] if d == 2])
         expected += sum(model.occ.getMass(3, v) for v in solids) / value ** 3 * 8.5
@@ -950,8 +962,29 @@ def _set_sizes(gmsh, frame: Frame, pieces: _Pieces, freqs, per_wavelength, throu
     # how exactly the sizes are added up along a curve to divide it: with the usual 1e-9 that takes minutes
     gmsh.option.setNumber("Mesh.LcIntegrationPrecision", 1e-3)
     gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", PER_TURN * density)
+    gmsh.option.setNumber("Mesh.MeshSizeMin", _size_at_tips(
+        model, min([smallest, *wanted.values()]), PER_TURN * density))
     gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
     return expected
+
+
+def _size_at_tips(model, smallest: float, per_turn: float) -> float:
+    """The size that no element may fall below, 0 without a limit. At the tip of a cone the radius goes to
+    zero, and elements of which ``per_turn`` go around would do so too: Gmsh then makes some next to it that
+    are folded over, or none at all. ``smallest`` is what the fields ask for."""
+    tip = False
+    for d in (1, 2):
+        for _, n in model.getEntities(d):
+            if model.getType(d, n) in ("Line", "Plane"):
+                continue
+            ends = np.array(model.getParametrizationBounds(d, n))
+            at = np.stack(np.meshgrid(*np.linspace(*ends, 5).T, indexing="ij"), axis=-1)
+            bent = np.asarray(model.getCurvature(d, n, at.ravel()))
+            if model.getType(d, n) == "Cone" and not bent.max() < 1e6 * bent.min():
+                tip = True
+            elif bent.max() > 0:
+                smallest = min(smallest, 2 * math.pi / per_turn / bent.max())
+    return smallest / AT_TIPS if tip else 0.0
 
 
 # --- the mesh itself -----------------------------------------------------------------------------
@@ -1110,30 +1143,56 @@ def make(sim, freqs, *, ports=(), order: int = 2, per_wavelength: float | None =
         sizes: ``{name of a structure: largest element in um}``.
         shell: Thickness of the matched layers in um, instead of half a wavelength at the middle of
             the band.
-        max_elements: Refuse a mesh with more tetrahedra than about this.
+        max_elements: Refuse a mesh with more tetrahedra than about this: before it is made, if the wavelength
+            alone asks for more, and else when it is there.
 
     Returns:
         A :class:`Mesh`.
     """
     freqs = _band(freqs)
-    with _drawn(sim, freqs, ports, shell) as (gmsh, frame, pieces):
-        _set_sizes(gmsh, frame, pieces, freqs, per_wavelength or PER_WAVELENGTH[order], THROUGH[order],
-                   density, sizes, edges, frame.length(finest), max_elements)
-        curved = any(gmsh.model.getType(d, n) not in ("Plane", "Line") for d in (1, 2)
-                     for _, n in gmsh.model.getEntities(d))
-        gmsh.option.setNumber("Mesh.ElementOrder", 2 if curved else 1)
-        repeats = any("periodic" in row for row in frame.sides)
-        gmsh.option.setNumber("Mesh.HighOrderOptimize", 1 if curved and not repeats else 0)
-        _generate(gmsh)
-        if curved and repeats:
-            _bent_alike(gmsh, frame)
-        elif curved and _folded(gmsh.model):     # rare, and several times as long as all before it
-            gmsh.model.mesh.optimize("HighOrderElastic")
-            gmsh.model.mesh.optimize("HighOrder")
-        # with elements of first order the field is constant along an edge, and no longer so if that is bent
-        mesh = _collect(gmsh, frame, pieces, 2 if curved else 1, order > 1)
-    _look_for(sim, mesh)
-    return mesh
+
+    def made(joined):
+        with _drawn(sim, freqs, ports, shell, joined) as (gmsh, frame, pieces):
+            expected = _set_sizes(gmsh, frame, pieces, freqs, per_wavelength or PER_WAVELENGTH[order],
+                                  THROUGH[order], density, sizes, edges, frame.length(finest), max_elements)
+            curved = any(gmsh.model.getType(d, n) not in ("Plane", "Line") for d in (1, 2)
+                         for _, n in gmsh.model.getEntities(d))
+            gmsh.option.setNumber("Mesh.ElementOrder", 2 if curved else 1)
+            repeats = any("periodic" in row for row in frame.sides)
+            gmsh.option.setNumber("Mesh.HighOrderOptimize", 1 if curved and not repeats else 0)
+            for left in reversed(range(AGAIN + 1)):
+                _generate(gmsh)
+                _refuse_more(len(gmsh.model.mesh.getElementsByType(KINDS[2 if curved else 1][0])[0]),
+                             max_elements, expected, edges)
+                if curved and repeats:
+                    _bent_alike(gmsh, frame)
+                elif curved and len(_folded(gmsh.model)):  # rare, and several times as long as all before it
+                    gmsh.model.mesh.optimize("HighOrderElastic")
+                    gmsh.model.mesh.optimize("HighOrder")
+                folded = _folded(gmsh.model) if curved and left else ()
+                if not len(folded):
+                    break
+                _halve(gmsh.model, folded)
+            # with elements of first order the field is constant along an edge, no longer if that is bent
+            mesh = _collect(gmsh, frame, pieces, 2 if curved else 1, order > 1)
+        _look_for(sim, mesh)
+        return mesh
+
+    return _or_joined(sim, made)
+
+
+def _or_joined(sim, work):
+    """What ``work(False)`` gives, or where that fails ``work(True)``, which draws every body as one piece:
+    the kernel cuts one body more surely than the several that it was put together from."""
+    try:
+        return work(False)
+    except (LostBody, RuntimeError) as failed:
+        if all(len(_shapes(s.geometry)) < 2 for s in sim.structures):
+            raise
+        try:
+            return work(True)
+        except (LostBody, RuntimeError):
+            raise failed from None
 
 
 def index_of(medium, freq: float) -> float:
@@ -1149,7 +1208,7 @@ def _band(freqs) -> np.ndarray:
 
 
 @contextmanager
-def _drawn(sim, freqs, ports, shell):
+def _drawn(sim, freqs, ports, shell, joined=False):
     """Gmsh with the geometry of a simulation: ``(gmsh, frame, pieces)``. There is one Gmsh in a process, so
     that others wait."""
     frame = Frame(sim, depth_of_layers(sim, freqs) if shell is None else shell)
@@ -1166,7 +1225,7 @@ def _drawn(sim, freqs, ports, shell):
         gmsh.model.add("openem")
         try:
             ports = [*(on[0] for on in planes(ports)), *sim.lumped_elements]
-            pieces = _cut(gmsh, sim, frame, ports)
+            pieces = _cut(gmsh, sim, frame, ports, joined)
             _check_ports(gmsh.model, pieces, ports, frame)
             _repeat(gmsh.model, pieces, frame)
             yield gmsh, frame, pieces
@@ -1177,34 +1236,49 @@ def _drawn(sim, freqs, ports, shell):
                 gmsh.model.remove()
 
 
+def _refuse_more(cells: int, limit: float, expected: float, edges: float) -> None:
+    """Say what helps where a mesh has more tetrahedra than it may, though the wavelength asks for fewer."""
+    if cells > limit:
+        raise ValueError(
+            f"the mesh has {cells:.2g} tetrahedra, more than max_elements ({limit:.2g}); the wavelength and "
+            f"the sizes given ask for about {expected:.2g} of them. " + (
+                'Most of the others are at the sharp edges of metals: take a smaller "edges" (now '
+                f'{edges:g}) or a "finest", the smallest length there, and solve with two values to see how '
+                "far the result still moves" if edges else
+                "The others follow small details and round surfaces: leave details out, or lower the density"))
+
+
 def count(sim, freqs, *, ports=(), order: int = 2, density: float = 1.0, sizes: dict | None = None,
-          max_elements: float = 3e6) -> tuple[int, int, float]:
+          max_elements: float = 3e6, edges: float = AT_EDGES, finest: float = 0.0) -> tuple[int, int, float]:
     """About how many tetrahedra a mesh of :func:`make` has, how many unknowns the elements on it, and how
     many seconds go by here before the first tetrahedron. A large one is counted on a coarser one, of about
     :data:`COUNTED` tetrahedra. What the arguments mean: see there."""
     freqs, start = _band(freqs), time.perf_counter()
-    with _drawn(sim, freqs, ports, None) as (gmsh, frame, pieces):
-        def draw(density, limit):
-            return _set_sizes(gmsh, frame, pieces, freqs, PER_WAVELENGTH[order], THROUGH[order], density,
-                              sizes, AT_EDGES, 0.0, limit)
-        coarser = max(1.0, (draw(density, max_elements) / COUNTED) ** (1 / 3))
-        drawn = time.perf_counter() - start
-        if coarser > 1:
-            draw(density / coarser, math.inf)
-        gmsh.option.setNumber("Mesh.ElementOrder", 1)
-        _generate(gmsh)
-        mesh = gmsh.model.mesh
 
-        def triangles(faces) -> int:
-            return sum(len(mesh.getElementsByType(KINDS[1][1], f)[0]) for f in faces)
-        cells = len(mesh.getElementsByType(KINDS[1][0])[0])
-        outside = triangles(f for f in pieces.faces if len(gmsh.model.getAdjacencies(2, f)[0]) == 1)
-        fixed = triangles(f for f, k in pieces.faces.items() if k in ("pec", "wall", "behind"))
-        faces = (4 * cells + outside) / 2
-        edges = len(mesh.getNodes()[0]) + faces - cells - 1                         # Euler's formula
-    free = np.array([edges - 1.5 * fixed, faces - fixed, cells]) @ [
-        order, order * (order - 1), order * (order - 1) * (order - 2) / 2]
-    return round(cells * coarser ** 3), round(free * coarser ** 3), drawn
+    def counted(joined):
+        with _drawn(sim, freqs, ports, None, joined) as (gmsh, frame, pieces):
+            def draw(density, limit):
+                return _set_sizes(gmsh, frame, pieces, freqs, PER_WAVELENGTH[order], THROUGH[order], density,
+                                  sizes, edges, frame.length(finest), limit)
+            coarser = max(1.0, (draw(density, max_elements) / COUNTED) ** (1 / 3))
+            drawn = time.perf_counter() - start
+            if coarser > 1:
+                draw(density / coarser, math.inf)
+            gmsh.option.setNumber("Mesh.ElementOrder", 1)
+            _generate(gmsh)
+            mesh = gmsh.model.mesh
+
+            def triangles(faces) -> int:
+                return sum(len(mesh.getElementsByType(KINDS[1][1], f)[0]) for f in faces)
+            cells = len(mesh.getElementsByType(KINDS[1][0])[0])
+            outside = triangles(f for f in pieces.faces if len(gmsh.model.getAdjacencies(2, f)[0]) == 1)
+            fixed = triangles(f for f, k in pieces.faces.items() if k in ("pec", "wall", "behind"))
+            faces = (4 * cells + outside) / 2
+            lines = len(mesh.getNodes()[0]) + faces - cells - 1                         # Euler's formula
+        free = np.array([lines - 1.5 * fixed, faces - fixed, cells]) @ [
+            order, order * (order - 1), order * (order - 1) * (order - 2) / 2]
+        return round(cells * coarser ** 3), round(free * coarser ** 3), drawn
+    return _or_joined(sim, counted)
 
 
 def _repeat(model, pieces: _Pieces, frame: Frame) -> None:
@@ -1304,16 +1378,41 @@ def _bent_alike(gmsh, frame: Frame) -> None:
                     place = now[here].copy()
                     place[a] = frame.high[a]
                     mesh.setNode(there, list(place), [])
-            if not _folded(gmsh.model):
+            if not len(_folded(gmsh.model)):
                 break
     finally:
         gmsh.option.setNumber("Mesh.HighOrderFixBoundaryNodes", 0)
 
 
-def _folded(model) -> int:
-    """How many of the curved tetrahedra are folded over."""
-    tags = model.mesh.getElementsByType(KINDS[2][0])[0]
-    return int(np.sum(np.array(model.mesh.getElementQualities(tags, "minSJ")) <= 0))
+def _folded(model) -> np.ndarray:
+    """The curved tetrahedra that are folded over."""
+    tags = np.array(model.mesh.getElementsByType(KINDS[2][0])[0], dtype=np.int64)
+    return tags[np.array(model.mesh.getElementQualities(tags, "minSJ")) <= 0]
+
+
+def _halve(model, cells) -> None:
+    """Take the mesh away and ask for half the size around these tetrahedra. Most of those that no moving of
+    their nodes unfolds have all corners on one round surface, or on two that meet at a flat angle."""
+    found = []
+    for cell in cells:
+        corners = np.array([model.mesh.getNode(n)[0] for n in model.mesh.getElement(cell)[1][:4]])
+        edges = corners[:, None] - corners
+        found.append((*corners.mean(axis=0), np.sqrt(np.sum(edges ** 2, axis=-1)).max()))
+    left, add = np.array(found), model.mesh.field
+    fields = [max(add.list())]                           # the one that held until now
+    while len(left):
+        *centre, longest = left[0]
+        here = np.linalg.norm(left[:, :3] - centre, axis=1) < longest
+        ball = add.add("Ball")
+        for name, value in zip(("XCenter", "YCenter", "ZCenter", "Radius", "VIn", "VOut"),
+                               (*centre, 1.5 * longest, left[here, 3].min() / 2, 1e22)):
+            add.setNumber(ball, name, value)
+        fields.append(ball)
+        left = left[~here]
+    least = add.add("Min")
+    add.setNumbers(least, "FieldsList", fields)
+    add.setAsBackgroundMesh(least)
+    model.mesh.clear()
 
 
 def _shapes(geometry) -> list:
@@ -1405,9 +1504,13 @@ def _holding(nodes: np.ndarray, elements: np.ndarray, points: np.ndarray) -> tup
     return of[held], which[held], deep[held] > off[held]
 
 
+class LostBody(ValueError):
+    """A body is not in the mesh where it was drawn."""
+
+
 def _look_for(sim, mesh: Mesh) -> None:
-    """Raise an error if a shape is not in the mesh where it was drawn: points all over it must not lie in
-    elements of another medium, those of a metal in none, and those of a sheet must lie on a wall.
+    """Raise :class:`LostBody` if a shape is not in the mesh where it was drawn: points all over it must not
+    lie in elements of another medium, those of a metal in none, and those of a sheet must lie on a wall.
 
     The boolean operations of the kernel can go wrong without a word. A body that they take for one outside
     the domain is left out, and the field would be solved as if it were not there."""
@@ -1453,7 +1556,7 @@ def _look_for(sim, mesh: Mesh) -> None:
     for n in np.unique(part[lost]):
         i, what, *_ = found[n]
         share = 100 * np.mean(lost[part == n])
-        raise ValueError(
+        raise LostBody(
             f"{_called(sim, structures[i])} is not in the mesh as it was drawn: Gmsh lost {share:.0f} % of "
             f"a {what} of it when it cut the bodies with each other. Draw it with other shapes: a "
             "conical hollow, for one, with a small flat face in place of its tip")
@@ -1551,7 +1654,7 @@ def _collect(gmsh, frame: Frame, pieces: _Pieces, order: int, drawn: bool) -> Me
     if not len(cells):
         raise RuntimeError("Gmsh made no tetrahedra")
     if order == 2:
-        bad = _folded(model)
+        bad = len(_folded(model))
         if bad:
             raise RuntimeError(f"{bad} curved elements are folded over: raise the density, or give sizes for "
                                "the thin parts next to round surfaces")

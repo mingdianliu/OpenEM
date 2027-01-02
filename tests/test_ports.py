@@ -141,8 +141,8 @@ def test_check_cells_refuses_conductor_and_special_cells():
     ports.check_cells(g, port, c, {"ex": empty, "ey": empty, "ez": empty}, {})
     with pytest.raises(ValueError, match="inside a perfect conductor"):
         ports.check_cells(g, port, c, {"ex": empty, "ey": empty, "ez": flat[:2]}, {})
-    with pytest.raises(NotImplementedError, match="dispersive"):
-        ports.check_cells(g, port, c, None, {"a dispersive medium": flat[3:4]})
+    with pytest.raises(NotImplementedError, match="time-varying"):
+        ports.check_cells(g, port, c, None, {"a time-varying medium": flat[3:4]})
 
 
 def test_terminal_report_counts_columns_on_conductors():

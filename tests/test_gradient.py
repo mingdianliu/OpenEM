@@ -445,16 +445,22 @@ def test_the_conductivity_of_every_sample():
     (lambda p: em.Box(center=(p[1], 0.04, 0.02), size=(p[0], p[2], 0.33)), [0.4, 0.053, 0.37], {}),
     (lambda p: em.Box(center=(p[1], 0.04, 0.02), size=(p[0], p[2], 0.33)), [0.4, 0.053, 0.37],
      {"corners": True}),
-    (lambda p: em.Cylinder(center=(p[1], 0.04, 0.02), radius=p[0], length=p[2]), [0.21, 0.013, 0.33], {})])
+    (lambda p: em.Cylinder(center=(p[1], 0.04, 0.02), radius=p[0], length=p[2]), [0.21, 0.013, 0.33], {}),
+    (lambda p: em.Cylinder(center=(p[1], 0.04, 0.02), radius=p[0], length=p[2]), [0.21, 0.013, 0.33],
+     {"dispersive": True})])
 def test_a_perfect_conductor_that_moves(shape, start, asks):
     """With the conformal treatment the grid follows its surface continuously. No face lies close to
     a grid line, where the least part of a cell that a stable time step allows makes a bend. The
     runs know the place of a surface to 1/4096 of a cell, so the difference is one over percents. With the
-    field at the edges of the box its factors move with them."""
+    field at the edges of the box its factors move with them. The body beside the conductor touches it."""
+    beside = em.Medium(permittivity=2.5)
+    if asks.get("dispersive"):
+        beside, asks = em.Lorentz(eps_inf=2.0, coeffs=[(0.5, 4e14, 1e13)]), {}
+
     def design(p):
         return _block((0.4, 0.0, 2.0), attrs={"openem": {"conformal": True, **asks}}, **COARSE, structures=[
             em.Structure(geometry=em.Box(center=(0.1, 0.3, 0), size=(0.5, 0.2, 0.4)),
-                         medium=em.Medium(permittivity=2.5)),
+                         medium=beside),
             em.Structure(geometry=shape(p), medium=em.PEC)])
 
     _against_differences(design, start, _power, step=2e-3, near=1e-2)
