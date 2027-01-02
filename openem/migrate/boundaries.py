@@ -20,7 +20,7 @@ from __future__ import annotations
 import math
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.interpolate import make_interp_spline
@@ -39,12 +39,14 @@ NEAR = 1e-2
 class Bodies:
     """What a geometry became: for every domain its solid (or its face, in two dimensions), the faces that
     bound no domain or have the same one on both sides, and the edges and corners that bound nothing.
-    ``faces``: every face, in the order of the file. ``notes``: what is not quite as in the file."""
+    ``faces``: every face, in the order of the file. ``notes``: what is not quite as in the file. ``merged``:
+    the parts that count as one in COMSOL, as :class:`openem.migrate.geometry_file.Geometry` has them."""
     domains: list
     sheets: list
     loose: list
     faces: list
     notes: list
+    merged: dict = field(default_factory=dict)
 
 
 # -- the edges around a face ----------------------------------------------------------------------
@@ -423,7 +425,7 @@ def bodies(s: Solids, g: Geometry) -> Bodies:
                               f"instead of {volume:.6g}")
         solids.append([(3, made)])
     sheets = [[faces[k]] for k in range(len(faces)) if sides[k, 0] == sides[k, 1]]
-    return Bodies(solids, sheets, _loose(s, g, chains), faces, notes)
+    return Bodies(solids, sheets, _loose(s, g, chains), faces, notes, g.merged)
 
 
 def _loose(s: Solids, g: Geometry, chains) -> list:

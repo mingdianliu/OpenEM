@@ -11,13 +11,13 @@
  "summary": {
   "n_numbers_total": 16,
   "n_numbers_compared": 14,
-  "max_rel_diff": 0.018689128718083727,
+  "max_rel_diff": 0.01710976572782307,
   "n_over_5pct": 0,
   "n_over_20pct": 0,
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 4,
   "n_figures_openem": 4,
-  "max_pixel_diff": 0.265450427274269
+  "max_pixel_diff": 0.265467673460706
  },
  "numbers": [
   {
@@ -32,8 +32,8 @@
    "cell": 10,
    "label": "ScatteringCylinder_1: 38.03",
    "reference": 38.03,
-   "openem": 37.4,
-   "rel_diff": 0.016565869050749474,
+   "openem": 37.46,
+   "rel_diff": 0.01498816723639233,
    "near_zero": false
   },
   {
@@ -48,8 +48,8 @@
    "cell": 10,
    "label": "ScatteringCylinder_3: 162.07",
    "reference": 162.07,
-   "openem": 161.76,
-   "rel_diff": 0.0019127537483803437,
+   "openem": 161.78,
+   "rel_diff": 0.0017893502807428399,
    "near_zero": false
   },
   {
@@ -64,16 +64,16 @@
    "cell": 10,
    "label": "ScatteringCylinder_5: 218.03",
    "reference": 218.03,
-   "openem": 217.38,
-   "rel_diff": 0.002981241113608245,
+   "openem": 217.46,
+   "rel_diff": 0.0026143191303948684,
    "near_zero": false
   },
   {
    "cell": 10,
    "label": "ScatteringCylinder_6: 287.05",
    "reference": 287.05,
-   "openem": 285.77,
-   "rel_diff": 0.004459153457585889,
+   "openem": 285.69,
+   "rel_diff": 0.004737850548684946,
    "near_zero": false
   },
   {
@@ -96,8 +96,8 @@
    "cell": 15,
    "label": "ScatteringCylinder_1: 37.99",
    "reference": 37.99,
-   "openem": 37.28,
-   "rel_diff": 0.018689128718083727,
+   "openem": 37.34,
+   "rel_diff": 0.01710976572782307,
    "near_zero": false
   },
   {
@@ -112,8 +112,8 @@
    "cell": 15,
    "label": "ScatteringCylinder_3: 162.19",
    "reference": 162.19,
-   "openem": 161.72,
-   "rel_diff": 0.0028978358715087173,
+   "openem": 161.73,
+   "rel_diff": 0.0028361797891362475,
    "near_zero": false
   },
   {
@@ -128,16 +128,16 @@
    "cell": 15,
    "label": "ScatteringCylinder_5: 217.99",
    "reference": 217.99,
-   "openem": 217.27,
-   "rel_diff": 0.0033029038029267345,
+   "openem": 217.34,
+   "rel_diff": 0.0029817881554199993,
    "near_zero": false
   },
   {
    "cell": 15,
    "label": "ScatteringCylinder_6: 287.35",
    "reference": 287.35,
-   "openem": 285.7,
-   "rel_diff": 0.005742126326779308,
+   "openem": 285.63,
+   "rel_diff": 0.005985731686097189,
    "near_zero": false
   },
   {
@@ -158,7 +158,7 @@
   {
    "cell": 8,
    "index": 0,
-   "pixel_diff": 0.265450427274269
+   "pixel_diff": 0.265467673460706
   },
   {
    "cell": 10,

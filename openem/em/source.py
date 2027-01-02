@@ -171,7 +171,15 @@ class FixedAngleSpec(AbstractAngularSpec):
 @component
 class PlaneWave(PlanarSource, AngledSource):
     """A plane wave sent out from a plane; for the angles see :class:`AngledSource` and for what
-    they mean away from the central frequency ``angular_spec``."""
+    they mean away from the central frequency ``angular_spec``.
+
+    A size that is infinite, or reaches over the simulation, fills the whole plane. With a smaller one
+    the wave leaves from that rectangle only, like light from a hole in a screen; a wave with a fixed
+    angle (``FixedAngleSpec``) cannot do that and is refused. The source carries one watt, counted as a
+    flux monitor on the plane counts it. The cells at the rim of the rectangle are half filled and count
+    less, so within the rectangle the field is stronger than that of one watt spread evenly over it: by
+    7 % with 10 x 16 cells across it, by 3 % with 20 x 32 and by 1.6 % with 40 x 64.
+    """
 
     num_freqs: int = entry(_nodes, 3)
     angular_spec: AbstractAngularSpec = entry(instance("AbstractAngularSpec"), FixedInPlaneKSpec())

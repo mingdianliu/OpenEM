@@ -12,7 +12,7 @@
 | Largest relative difference | - |
 | Over 5% / over 20% | 0 / 0 |
 | Figures | 4 on the reference side, 4 on ours |
-| Largest pixel difference | 1.80% |
+| Largest pixel difference | 1.84% |
 
 Machine-readable form of everything below: [`data/MetasurfaceBIC.json`](data/MetasurfaceBIC.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
@@ -25,4 +25,4 @@ Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 25
 | 3 | 0 | 0 |
 | 5 | 0 | 0 |
 | 9 | 0 | 0 |
-| 13 | 0 | 1.80% |
+| 13 | 0 | 1.84% |

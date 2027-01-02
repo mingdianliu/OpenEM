@@ -98,16 +98,19 @@ chat-completions 接口：
   差别不到 0.5%。
 - **电路网络**（`openem.network`）：把传输线、电阻、电感、电容，以及已知 S 参数的部件（来自仿真或 Touchstone
   文件）按节点接在一起，算出整个网络的 S 参数。比如连接器或拐角用仿真算，长得没法仿真的走线用理想传输线代替。
-- **读入其他软件的模型**（`openem.migrate`）：`python -m openem.migrate model.java -o model.json` 把 COMSOL 里
-  另存为“Model File for Java”的模型转成 OpenEM 的描述，包括几何、材料、壁面、端口和频率，并列出每个特征
-  怎么处理。转不了的特征会报错，不会悄悄漏掉。目前能读带端口的模型、平面波照射的周期单元、平面波照射的物体
-  （也可以放在基板这类分层介质上）、光束或平面波从开放的一侧射进来的模型，以及求特征频率的模型；除了三维模型，也能读平面模型（转成一格厚）和轴对称模型（转成旋转体的四分之一）。公开的
-  181 个射频和波动光学模型里，有 71 个只凭文件就能完整转换（其中 1 个要用 `--study 3` 取它的第三个研究）；
-  其中 5 个的文件里没有写频率，要用 `--band` 给出频段。研究里关掉的物理场和特征不会放进模型，报告里会写明。
-  用导入时自动生成的网格计算，71 个都能算出结果：55 个和官方页面一致（频率相差不到 0.5%，增益或 S 参数
-  相差约 0.3 dB 以内，或者整条曲线平均相差不到 0.03），14 个趋势相同但差别大一些，另外 2 个的页面上没有可以对照的
+- **读入其他软件的模型**（`openem.migrate`）：`python -m openem.migrate model.mph -o model.json` 把 COMSOL
+  模型转成 OpenEM 的描述，包括几何、材料、壁面、端口和频率，并列出每个特征怎么处理。COMSOL 6.3 或更高版本保存的
+  `.mph` 里有建好的几何，导入的实体和零件库里的零件也在里面。做过参数扫描的文件里，存的是扫描最后一个值的几何；
+  导入时会发现这一点，按模型现在的参数重新画，有画不了的步骤就停下来，提示在 COMSOL 里重新构建几何再保存。其他版本可以在 COMSOL 里另存为“Model File for Java”
+  （`model.java`），几何按里面的步骤重新画。转不了的特征会报错，不会悄悄漏掉。目前能读带端口的模型、平面波照射的周期单元、平面波照射的物体
+  （也可以放在基板这类分层介质上）、光束或平面波从开放的一侧射进来的模型、放在开放空间里的物体（用边界元的
+  模型），以及求特征频率和在时域里求解的模型；除了三维模型，也能读平面模型（转成一格厚）和轴对称模型（转成旋转体的
+  四分之一）。时域研究的频段取它输出结果用的频率，没写的话就按脉冲的频谱来定。公开的 181 个射频和波动光学模型里，有 84 个能完整转换：82 个只凭文件就行，1 个要用
+  `--study 3` 取它的第三个研究，1 个的文件里没有写频率，要用 `--band` 给出频段。研究里关掉的物理场和特征不会放进模型，
+  报告里会写明。用导入时自动生成的网格计算，84 个都能算出结果：64 个和官方页面一致（频率相差不到 0.5%，增益或 S 参数
+  相差约 0.3 dB 以内，或者整条曲线平均相差不到 0.03），17 个趋势相同但差别大一些，另外 3 个的页面上没有可以对照的
   数字。带参数扫描或优化的模型，转换后只有
-  第一组参数或初始设计。查找模型的面需要 `pip install gmsh`。工程导入的几何文件（`.mphbin`、`.mphtxt`）
+  第一组参数或初始设计。查找模型的面需要 `pip install gmsh`。`model.java` 导入的几何文件（`.mphbin`、`.mphtxt`）
   和工程放在一起就会自动读入。文件里没有的其他几何（比如零件库里的零件），以及目前画不了的特征，可以用
   `--geometry all.mphbin` 给出整个几何：任何版本的 COMSOL 都能用这种格式导出整个几何（几何 > 导出），曲面是精确的，还带着
   COMSOL 自己的域编号和面编号。`--shape imp1=body.mphbin` 只给出某个特征的结果。这两个选项也可以用 STEP 文件。没有装 Gmsh 时，
@@ -195,7 +198,7 @@ found = fem.modes(sim, near=9.7e9, count=3)                     # 谐振频率�
 | **形状** | `Box`、`Sphere`、`Cylinder` 和 `PolySlab`（侧壁可以倾斜）、`TriangleMesh`、`GeometryGroup`、`GeometryArray`、`ClipOperation`、`Transformed` |
 | **网格** | `UniformGrid`、`CustomGrid`、`CustomGridBoundaries`、`QuasiUniformGrid`、`AutoGrid`，可以加 `override_structures`、`snapping_points` 和 `layer_refinement_specs` |
 | **边界** | `PML` / `StablePML`（CPML）、`Absorber`、`Periodic`、`BlochBoundary`、`PECBoundary`、`PMCBoundary`、镜像对称面（`symmetry`），以及只吸收一种波或一个模式的吸收面：外壁上的 `ABCBoundary` 和 `ModeABCBoundary`、区域内部的 `InternalAbsorber`，还有模式源周围的 `PECFrame` |
-| **源** | `PlaneWave`（正入射与斜入射；斜入射可以固定沿表面的波矢，也可以在整个频段里固定角度）、`ModeSource`（弯曲波导、和截面斜交的波导也可以）、`PointDipole`、`UniformCurrentSource`、`GaussianBeam`、`AstigmaticGaussianBeam`、`ThinLensBeam`、`TFSF`（任意角度，也可以放在分层介质里）、`CustomFieldSource`、`CustomCurrentSource`，这些源可以混着用 |
+| **源** | `PlaneWave`（正入射与斜入射；斜入射可以固定沿表面的波矢，也可以在整个频段里固定角度；可以铺满整个截面，也可以只从一块矩形发出）、`ModeSource`（弯曲波导、和截面斜交的波导也可以）、`PointDipole`、`UniformCurrentSource`、`GaussianBeam`、`AstigmaticGaussianBeam`、`ThinLensBeam`、`TFSF`（任意角度，也可以放在分层介质里）、`CustomFieldSource`、`CustomCurrentSource`，这些源可以混着用 |
 | **集总元件** | `LumpedResistor`、`CoaxialLumpedResistor`，以及带 `RLCNetwork` 或 `AdmittanceNetwork` 的 `LinearLumpedElement` |
 | **端口** | 集总端口（`openem.rf.LumpedPort`），以及把波导、电缆或传输线的一个模式送进结构的波端口（`openem.rf.WavePort`，只用于 `openem.em` 的仿真），两种可以混用：S 参数、集总端口的输入阻抗、几个端口同时激励、对阶跃或脉冲的响应、Touchstone 导出 |
 | **监视器** | `FluxMonitor`（面或盒）、`FluxTimeMonitor`、`FieldMonitor`、`FieldTimeMonitor`、`ModeMonitor`、`ModeSolverMonitor`、`ModeTimeMonitor`、`PermittivityMonitor`、`MediumMonitor`、`AuxFieldTimeMonitor`（自由载流子）、`DiffractionMonitor`、和光束的重叠（`GaussianOverlapMonitor`、`AstigmaticGaussianOverlapMonitor`、`ThinLensOverlapMonitor`）、一组散点上的场和介电常数（`PointCloudFieldMonitor`、`PointCloudPermittivityMonitor`）、`DipoleEmissionMonitor`，以及远场投影监视器（按角度、远处的平面、k 空间，还有 `DirectivityMonitor`；二维仿真也可以用） |

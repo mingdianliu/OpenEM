@@ -1,6 +1,6 @@
 # Per-notebook comparison data
 
-One page per notebook, 128 in all, holding every number and every figure that was compared between the reference implementation and OpenEM. Across the set that is **6,643 paired numbers** (6,140 of them compared; the rest are near-zero) and **1,171 figures**.
+One page per notebook, 128 in all, holding every number and every figure that was compared between the reference implementation and OpenEM. Across the set that is **6,641 paired numbers** (6,138 of them compared; the rest are near-zero) and **1,171 figures**.
 
 The notebooks belong to Flexcompute and are **not** redistributed here. Each page links to the notebook on the official example library; what this directory contains is our own measurement of the difference between the two runs.
 
@@ -35,7 +35,7 @@ The numbers below are **scraped automatically** from printed output. That is a s
 
 Of the 81 notebooks judged **agree**, 8 contain at least one scraped number over 5%. What it is stands in the row of each in [`../validation.md`](../validation.md), behind the conclusion quantity that the verdict rests on.
 
-The pages of `TidyFab0GC`, `FarFieldProjectionNonDecayingField`, `YJunction`, `MMIPowerSplitter2x2`, `8ChannelDemultiplexer`, `BullseyeCavityPSO`, `Autograd26DiffractiveBeamSplitter`, `Autograd29SourceGradients`, `Autograd24DigitalSplitter` are still those of a run in September 2026: today's code has not run these notebooks from the first cell to the last. Their rows say why, and give what today's code yields for the simulations in the archive. In these pages a number counts as near-zero when it is 100 times smaller than the largest one on its printed line.
+The pages of `TidyFab0GC`, `YJunction`, `MMIPowerSplitter2x2`, `8ChannelDemultiplexer`, `BullseyeCavityPSO`, `Autograd26DiffractiveBeamSplitter`, `Autograd29SourceGradients`, `Autograd24DigitalSplitter` are still those of a run in September 2026: today's code has not run these notebooks from the first cell to the last. Their rows say why, and give what today's code yields for the simulations in the archive. In these pages a number counts as near-zero when it is 100 times smaller than the largest one on its printed line.
 
 ## The verdicts
 
@@ -56,12 +56,12 @@ The pages of `TidyFab0GC`, `FarFieldProjectionNonDecayingField`, `YJunction`, `M
 | [BeerLambert](BeerLambert.md) | agree | 4 | 1.01% | 3 | 1.82% |
 | [BoundaryConditions](BoundaryConditions.md) | agree | 0 | - | 14 | 28.07% |
 | [BroadbandPlaneWaveWithConstantObliqueIncidentAngle](BroadbandPlaneWaveWithConstantObliqueIncidentAngle.md) | agree | 1 | 52.42% | 3 | 10.04% |
-| [CavityFOM](CavityFOM.md) | agree | 15 | 1,004% | 3 | 4.88% |
+| [CavityFOM](CavityFOM.md) | agree | 15 | 836% | 3 | 4.89% |
 | [CustomFieldSource](CustomFieldSource.md) | close | 0 | - | 5 | 11.65% |
 | [Dispersion](Dispersion.md) | agree | 0 | - | 7 | 6.07% |
-| [FarFieldProjectionNonDecayingField](FarFieldProjectionNonDecayingField.md) | agree | 0 | - | 4 | 34.28% |
+| [FarFieldProjectionNonDecayingField](FarFieldProjectionNonDecayingField.md) | agree | 0 | - | 4 | 27.43% |
 | [FieldProjections](FieldProjections.md) | agree | 0 | - | 18 | 8.51% |
-| [FullyAnisotropic](FullyAnisotropic.md) | agree | 0 | - | 5 | 6.20% |
+| [FullyAnisotropic](FullyAnisotropic.md) | agree | 0 | - | 5 | 6.09% |
 | [GDSExport](GDSExport.md) | agree | 0 | - | 3 | 0 |
 | [GratingEfficiency](GratingEfficiency.md) | agree | 19 | 0.18% | 7 | 8.23% |
 | [GroupDelayCalculation](GroupDelayCalculation.md) | agree | 0 | - | 4 | 4.19% |
@@ -94,22 +94,22 @@ The pages of `TidyFab0GC`, `FarFieldProjectionNonDecayingField`, `YJunction`, `M
 | [90OpticalHybrid](90OpticalHybrid.md) | agree | 0 | - | 10 | 1.13% |
 | [AllDielectricStructuralColor](AllDielectricStructuralColor.md) | close | 129 | 15.27% | 2 | 9.80% |
 | [AnisotropicMetamaterialBroadbandPBS](AnisotropicMetamaterialBroadbandPBS.md) | close | 2 | 0.45% | 8 | 1.94% |
-| [Bandstructure](Bandstructure.md) | agree | 37 | 129% | 5 | 4.93% |
+| [Bandstructure](Bandstructure.md) | agree | 37 | 25.00% | 5 | 4.93% |
 | [BilayerSiNSiGC](BilayerSiNSiGC.md) | close | 318 | 27.84% | 10 | 3.98% |
 | [BilevelPSR](BilevelPSR.md) | close | 0 | - | 10 | 14.04% |
 | [BiosensorGrating](BiosensorGrating.md) | close | 0 | - | 3 | 8.59% |
 | [BistablePCCavity](BistablePCCavity.md) | agree | 6 | 3.28% | 10 | 9.03% |
 | [BraggGratings](BraggGratings.md) | agree | 0 | - | 3 | 10.14% |
-| [BroadbandDirectionalCoupler](BroadbandDirectionalCoupler.md) | agree | 4 | 0.00% | 13 | 0.98% |
+| [BroadbandDirectionalCoupler](BroadbandDirectionalCoupler.md) | agree | 4 | 0.00% | 13 | 1.48% |
 | [BullseyeCavityPSO](BullseyeCavityPSO.md) | agree | 12 | 0 | 7 | 62.26% |
 | [DielectricMetasurfaceAbsorber](DielectricMetasurfaceAbsorber.md) | agree | 0 | - | 7 | 8.22% |
 | [DirectionalScatteringNanodisks](DirectionalScatteringNanodisks.md) | agree | 0 | - | 3 | 1.82% |
-| [DisorderedPlasmonicColor](DisorderedPlasmonicColor.md) | agree | 1 | 0 | 4 | 3.79% |
+| [DisorderedPlasmonicColor](DisorderedPlasmonicColor.md) | agree | 1 | 0 | 4 | 3.78% |
 | [DistributedBraggReflectorCavity](DistributedBraggReflectorCavity.md) | close | 1 | 0 | 4 | 8.20% |
 | [EdgeCoupler](EdgeCoupler.md) | agree | 0 | - | 8 | 3.00% |
 | [EffectiveIndexApproximation](EffectiveIndexApproximation.md) | agree | 3 | 3.32% | 10 | 5.70% |
 | [EulerWaveguideBend](EulerWaveguideBend.md) | close | 0 | - | 7 | 3.24% |
-| [FreeFormCoupler](FreeFormCoupler.md) | agree | 0 | - | 3 | 4.22% |
+| [FreeFormCoupler](FreeFormCoupler.md) | agree | 0 | - | 3 | 4.21% |
 | [GeneticAlgorithmReflector](GeneticAlgorithmReflector.md) | trajectory divergence | 589 | 425% | 5 | 5.88% |
 | [GradientMetasurfaceReflector](GradientMetasurfaceReflector.md) | close | 0 | - | 5 | 1.02% |
 | [GrapheneMetamaterial](GrapheneMetamaterial.md) | agree | 0 | - | 5 | 3.03% |
@@ -120,34 +120,34 @@ The pages of `TidyFab0GC`, `FarFieldProjectionNonDecayingField`, `YJunction`, `M
 | [MIMResonator](MIMResonator.md) | agree | 0 | - | 3 | 3.70% |
 | [MMI1x4](MMI1x4.md) | agree | 0 | - | 9 | 2.04% |
 | [MMIPowerSplitter2x2](MMIPowerSplitter2x2.md) | agree | 5 | 0 | 4 | 0.34% |
-| [MaxwellStressTensor](MaxwellStressTensor.md) | agree | 5 | 0 | 4 | 0.35% |
-| [Metalens](Metalens.md) | close | 620 | 813% | 40 | 2.73% |
-| [MetasurfaceBIC](MetasurfaceBIC.md) | agree | 0 | - | 4 | 1.80% |
+| [MaxwellStressTensor](MaxwellStressTensor.md) | agree | 5 | 0 | 4 | 0.36% |
+| [Metalens](Metalens.md) | close | 620 | 812% | 40 | 2.54% |
+| [MetasurfaceBIC](MetasurfaceBIC.md) | agree | 0 | - | 4 | 1.84% |
 | [MicrowaveFrequencySelectiveSurface](MicrowaveFrequencySelectiveSurface.md) | agree | 0 | - | 3 | 2.57% |
 | [MoS2Waveguide](MoS2Waveguide.md) | close | 0 | - | 6 | 6.23% |
 | [MultipoleExpansion](MultipoleExpansion.md) | agree | 8 | 0 | 5 | 1.82% |
-| [NanobeamCavity](NanobeamCavity.md) | close | 29 | 90.82% | 7 | 0.61% |
+| [NanobeamCavity](NanobeamCavity.md) | close | 29 | 234% | 7 | 0.56% |
 | [NanostructuredBoronNitride](NanostructuredBoronNitride.md) | agree | 0 | - | 5 | 9.23% |
 | [NonHermitianMetagratings](NonHermitianMetagratings.md) | agree | 1 | 0.39% | 6 | 11.74% |
 | [OpticalLuneburgLens](OpticalLuneburgLens.md) | agree | 0 | - | 9 | 2.89% |
 | [OpticalSwitchDBS](OpticalSwitchDBS.md) | agree | 25 | 0.69% | 5 | 14.38% |
-| [OptimizedL3](OptimizedL3.md) | close | 6 | 8,800% | 5 | 51.48% |
+| [OptimizedL3](OptimizedL3.md) | close | 6 | 3,850% | 5 | 56.90% |
 | [ParticleSwarmOptimizedPBS](ParticleSwarmOptimizedPBS.md) | trajectory divergence | 19 | 33.13% | 6 | 12.48% |
-| [PhaseChangeAntennas](PhaseChangeAntennas.md) | agree | 14 | 1.87% | 4 | 26.55% |
-| [PhotonicCrystalWaveguidePolarizationFilter](PhotonicCrystalWaveguidePolarizationFilter.md) | agree | 0 | - | 5 | 0.38% |
-| [PhotonicSpinSelector](PhotonicSpinSelector.md) | trajectory divergence | 55 | 516% | 4 | 47.57% |
+| [PhaseChangeAntennas](PhaseChangeAntennas.md) | agree | 14 | 1.71% | 4 | 26.55% |
+| [PhotonicCrystalWaveguidePolarizationFilter](PhotonicCrystalWaveguidePolarizationFilter.md) | agree | 0 | - | 5 | 0.37% |
+| [PhotonicSpinSelector](PhotonicSpinSelector.md) | trajectory divergence | 55 | 516% | 4 | 26.19% |
 | [PlasmonicNanorodArray](PlasmonicNanorodArray.md) | agree | 1 | 0 | 4 | 20.65% |
-| [PlasmonicYagiUdaNanoantenna](PlasmonicYagiUdaNanoantenna.md) | agree | 0 | - | 7 | 14.09% |
-| [PolarizationSplitterRotator](PolarizationSplitterRotator.md) | agree | 0 | - | 7 | 1.05% |
+| [PlasmonicYagiUdaNanoantenna](PlasmonicYagiUdaNanoantenna.md) | agree | 0 | - | 7 | 14.08% |
+| [PolarizationSplitterRotator](PolarizationSplitterRotator.md) | agree | 0 | - | 7 | 2.76% |
 | [QMRSMetasurface](QMRSMetasurface.md) | agree | 0 | - | 7 | 51.89% |
 | [RingResonator](RingResonator.md) | agree | 0 | - | 3 | 12.70% |
 | [SWGBroadbandPolarizer](SWGBroadbandPolarizer.md) | agree | 0 | - | 7 | 13.06% |
 | [SWGWaveguideCrossing](SWGWaveguideCrossing.md) | close | 8 | 9.33% | 3 | 6.23% |
 | [SbendCMAES](SbendCMAES.md) | agree | 23 | 2.50% | 5 | 6.21% |
 | [ScaleInvariantWaveguide](ScaleInvariantWaveguide.md) | agree | 0 | - | 7 | 19.68% |
-| [SiliconToPlasmonicCoupler](SiliconToPlasmonicCoupler.md) | trajectory divergence | 5 | 0 | 5 | 15.90% |
+| [SiliconToPlasmonicCoupler](SiliconToPlasmonicCoupler.md) | trajectory divergence | 3 | 0 | 5 | 15.90% |
 | [StripToSlotConverters](StripToSlotConverters.md) | agree | 0 | - | 12 | 9.29% |
-| [THzDemultiplexerFilter](THzDemultiplexerFilter.md) | agree | 0 | - | 5 | 7.35% |
+| [THzDemultiplexerFilter](THzDemultiplexerFilter.md) | agree | 0 | - | 5 | 8.76% |
 | [TopoQuantumPhC](TopoQuantumPhC.md) | close | 0 | - | 6 | 14.78% |
 | [TunableChiralMetasurface](TunableChiralMetasurface.md) | agree | 0 | - | 7 | 4.22% |
 | [VerticalGratingCoupler](VerticalGratingCoupler.md) | trajectory divergence | 0 | - | 4 | 12.37% |
@@ -165,27 +165,27 @@ The pages of `TidyFab0GC`, `FarFieldProjectionNonDecayingField`, `YJunction`, `M
 |---|---|---:|---:|---:|---:|
 | [Autograd0Quickstart](Autograd0Quickstart.md) | agree | 21 | 1.47% | 1 | 0.46% |
 | [Autograd0QuickstartII](Autograd0QuickstartII.md) | agree | 14 | 0 | 1 | 0.01% |
-| [Autograd10YBranchLevelSet](Autograd10YBranchLevelSet.md) | trajectory divergence | 702 | 1,119% | 10 | 9.58% |
+| [Autograd10YBranchLevelSet](Autograd10YBranchLevelSet.md) | trajectory divergence | 702 | 373% | 10 | 5.25% |
 | [Autograd12LightExtractor](Autograd12LightExtractor.md) | trajectory divergence | 3 | 17.94% | 11 | 20.20% |
 | [Autograd13Metasurface](Autograd13Metasurface.md) | agree | 8 | 2.82% | 7 | 10.00% |
-| [Autograd15Antenna](Autograd15Antenna.md) | trajectory divergence | 128 | 1,457% | 28 | 2.38% |
+| [Autograd15Antenna](Autograd15Antenna.md) | trajectory divergence | 128 | 646% | 28 | 6.45% |
 | [Autograd16BilayerCoupler](Autograd16BilayerCoupler.md) | trajectory divergence | 96 | 58.41% | 37 | 12.95% |
 | [Autograd17BandPassFilter](Autograd17BandPassFilter.md) | trajectory divergence | 149 | 369% | 43 | 21.07% |
 | [Autograd18TopologyBend](Autograd18TopologyBend.md) | trajectory divergence | 100 | 159% | 32 | 1.04% |
 | [Autograd1Intro](Autograd1Intro.md) | close | 7 | 5.98% | 4 | 0 |
-| [Autograd21GaPLightExtractor](Autograd21GaPLightExtractor.md) | trajectory divergence | 210 | 30.72% | 73 | 16.61% |
-| [Autograd22PhotonicCrystal](Autograd22PhotonicCrystal.md) | trajectory divergence | 31 | 60.90% | 8 | 3.59% |
+| [Autograd21GaPLightExtractor](Autograd21GaPLightExtractor.md) | trajectory divergence | 210 | 29.47% | 73 | 14.97% |
+| [Autograd22PhotonicCrystal](Autograd22PhotonicCrystal.md) | trajectory divergence | 31 | 59.64% | 8 | 3.69% |
 | [Autograd24DigitalSplitter](Autograd24DigitalSplitter.md) | trajectory divergence | 125 | 31.15% | 19 | 12.98% |
 | [Autograd25WaveguideCrossing](Autograd25WaveguideCrossing.md) | trajectory divergence | 79 | 97.25% | 33 | 11.28% |
 | [Autograd26DiffractiveBeamSplitter](Autograd26DiffractiveBeamSplitter.md) | trajectory divergence | 11 | 5,179% | 5 | 29.56% |
 | [Autograd27Smatrix](Autograd27Smatrix.md) | trajectory divergence | 108 | 23.43% | 33 | 1.65% |
 | [Autograd29SourceGradients](Autograd29SourceGradients.md) | trajectory divergence | 91 | 53.68% | 6 | 8.54% |
-| [Autograd2GradientChecking](Autograd2GradientChecking.md) | agree | 32 | 0.06% | 1 | 0 |
+| [Autograd2GradientChecking](Autograd2GradientChecking.md) | agree | 32 | 0.01% | 1 | 0 |
 | [Autograd30ParallelAdjoint](Autograd30ParallelAdjoint.md) | agree | 3 | 0 | 1 | 0 |
-| [Autograd31GratingCouplerWithBeamOptimization](Autograd31GratingCouplerWithBeamOptimization.md) | trajectory divergence | 177 | 203% | 7 | 4.30% |
+| [Autograd31GratingCouplerWithBeamOptimization](Autograd31GratingCouplerWithBeamOptimization.md) | trajectory divergence | 177 | 318% | 7 | 4.51% |
 | [Autograd3InverseDesign](Autograd3InverseDesign.md) | trajectory divergence | 118 | 72.13% | 26 | 8.57% |
-| [Autograd5BoundaryGradients](Autograd5BoundaryGradients.md) | trajectory divergence | 252 | 109% | 8 | 1.10% |
-| [Autograd6GratingCoupler](Autograd6GratingCoupler.md) | trajectory divergence | 377 | 2,018% | 4 | 8.63% |
+| [Autograd5BoundaryGradients](Autograd5BoundaryGradients.md) | trajectory divergence | 252 | 171% | 8 | 1.10% |
+| [Autograd6GratingCoupler](Autograd6GratingCoupler.md) | trajectory divergence | 377 | 920% | 4 | 11.70% |
 | [Autograd7Metalens](Autograd7Metalens.md) | agree | 230 | 136% | 6 | 2.88% |
-| [Autograd8WaveguideBend](Autograd8WaveguideBend.md) | agree | 184 | 2.79% | 8 | 0.83% |
+| [Autograd8WaveguideBend](Autograd8WaveguideBend.md) | agree | 184 | 2.76% | 8 | 0.83% |
 | [Autograd9WDM](Autograd9WDM.md) | trajectory divergence | 221 | 121% | 58 | 17.39% |

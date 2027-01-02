@@ -12,7 +12,7 @@
 | Largest relative difference | 0.00% |
 | Over 5% / over 20% | 0 / 0 |
 | Figures | 13 on the reference side, 13 on ours |
-| Largest pixel difference | 0.98% |
+| Largest pixel difference | 1.48% |
 
 Machine-readable form of everything below: [`data/BroadbandDirectionalCoupler.json`](data/BroadbandDirectionalCoupler.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
@@ -44,5 +44,5 @@ Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 25
 | 15 | 0 | 0 |
 | 17 | 0 | 0 |
 | 20 | 0 | 0 |
-| 23 | 0 | 0.98% |
+| 23 | 0 | 1.48% |
 | 24 | 0 | 0.00% |

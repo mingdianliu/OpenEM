@@ -11,7 +11,7 @@
  "summary": {
   "n_numbers_total": 32,
   "n_numbers_compared": 32,
-  "max_rel_diff": 0.0006403058751778551,
+  "max_rel_diff": 5.564536580162795e-05,
   "n_over_5pct": 0,
   "n_over_20pct": 0,
   "n_near_zero_over_5pct": 0,
@@ -96,8 +96,8 @@
    "cell": 10,
    "label": "0.7851633658072134",
    "reference": 0.7851633658072134,
-   "openem": 0.7850568743529959,
-   "rel_diff": 0.0001356296776633245,
+   "openem": 0.785119675104509,
+   "rel_diff": 5.564536580162795e-05,
    "near_zero": false
   },
   {
@@ -112,8 +112,8 @@
    "cell": 14,
    "label": "T (FDTD) = 0.78516",
    "reference": 0.78516,
-   "openem": 0.78506,
-   "rel_diff": 0.00012736257578071857,
+   "openem": 0.78512,
+   "rel_diff": 5.0945030312202585e-05,
    "near_zero": false
   },
   {
@@ -146,38 +146,6 @@
    "reference": -0.28999361,
    "openem": -0.28999361,
    "rel_diff": 0.0,
-   "near_zero": false
-  },
-  {
-   "cell": 15,
-   "label": "grad_eps (FDTD)  = [-0.2816894   0.01413387 -0.20661187 -0.29536459]",
-   "reference": -0.2816894,
-   "openem": -0.2816355,
-   "rel_diff": 0.00019134550323865798,
-   "near_zero": false
-  },
-  {
-   "cell": 15,
-   "label": "grad_eps (FDTD)  = [-0.2816894   0.01413387 -0.20661187 -0.29536459]",
-   "reference": 0.01413387,
-   "openem": 0.01414292,
-   "rel_diff": 0.0006403058751778551,
-   "near_zero": false
-  },
-  {
-   "cell": 15,
-   "label": "grad_eps (FDTD)  = [-0.2816894   0.01413387 -0.20661187 -0.29536459]",
-   "reference": -0.20661187,
-   "openem": -0.20655554,
-   "rel_diff": 0.00027263680445849183,
-   "near_zero": false
-  },
-  {
-   "cell": 15,
-   "label": "grad_eps (FDTD)  = [-0.2816894   0.01413387 -0.20661187 -0.29536459]",
-   "reference": -0.29536459,
-   "openem": -0.29531097,
-   "rel_diff": 0.00018153834892658077,
    "near_zero": false
   },
   {
@@ -274,6 +242,38 @@
    "reference": -0.71559827,
    "openem": -0.71559827,
    "rel_diff": 0.0,
+   "near_zero": false
+  },
+  {
+   "cell": 17,
+   "label": "grad_ds  (FDTD)  = [-0.6018371  -0.07410268  0.34655023 -0.71568417]",
+   "reference": -0.6018371,
+   "openem": -0.6018333,
+   "rel_diff": 6.314000914862592e-06,
+   "near_zero": false
+  },
+  {
+   "cell": 17,
+   "label": "grad_ds  (FDTD)  = [-0.6018371  -0.07410268  0.34655023 -0.71568417]",
+   "reference": -0.07410268,
+   "openem": -0.07410059,
+   "rel_diff": 2.820410813765628e-05,
+   "near_zero": false
+  },
+  {
+   "cell": 17,
+   "label": "grad_ds  (FDTD)  = [-0.6018371  -0.07410268  0.34655023 -0.71568417]",
+   "reference": 0.34655023,
+   "openem": 0.34655031,
+   "rel_diff": 2.3084676630539686e-07,
+   "near_zero": false
+  },
+  {
+   "cell": 17,
+   "label": "grad_ds  (FDTD)  = [-0.6018371  -0.07410268  0.34655023 -0.71568417]",
+   "reference": -0.71568417,
+   "openem": -0.71568755,
+   "rel_diff": 4.722753613507023e-06,
    "near_zero": false
   }
  ],

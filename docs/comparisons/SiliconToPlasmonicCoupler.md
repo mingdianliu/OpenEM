@@ -8,7 +8,7 @@
 | Verdict | **trajectory divergence** |
 | Reference output | reference rerun |
 | Cells | 13 on the reference side, 13 on ours, 3 that did not line up |
-| Numbers compared | all 5 |
+| Numbers compared | all 3 |
 | Largest relative difference | 0 |
 | Over 5% / over 20% | 0 / 0 |
 | Figures | 5 on the reference side, 5 on ours |
@@ -22,8 +22,6 @@ One row per number the two sides printed in the same place. `near-zero` marks a 
 
 | Cell | Printed line | Reference | OpenEM | Rel. diff | |
 |---:|---|---:|---:|---:|---|
-| 9 | Running 1 Simulations | 1 | 1 | 0 |  |
-| 9 | Running 1 Simulations | 1 | 1 | 0 |  |
 | 9 | Running 1 Simulations | 1 | 1 | 0 |  |
 | 9 | Running 1 Simulations | 1 | 1 | 0 |  |
 | 9 | Running 1 Simulations | 1 | 1 | 0 |  |

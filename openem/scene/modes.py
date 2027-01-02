@@ -1023,12 +1023,12 @@ def beam_source(sim: td.Simulation, src, grid, pol_angle=None) -> ModeSource:
 
 
 def plane_wave_beam(sim: td.Simulation, src, grid) -> ModeSource:
-    """An oblique-incidence ``td.PlaneWave`` -> a ModeSource carrier.
+    """A ``td.PlaneWave`` that the auxiliary grid does not take -> a ModeSource carrier.
 
     A normal-incidence plane wave along z goes through :func:`scene.sources.plane_wave` (the 1D
     auxiliary grid, which is cheaper); this takes oblique incidence (angle_theta>0), whose
     profile carries a transverse phase and therefore has to take the complex Bloch path, and
-    normal incidence along the other axes (:func:`_along_its_axis`).
+    normal incidence along the other axes, or from a part of the plane (:func:`_along_its_axis`).
     """
     from openem.scene import boundaries as _bnd
 

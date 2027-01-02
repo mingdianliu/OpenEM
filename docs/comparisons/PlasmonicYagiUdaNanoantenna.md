@@ -12,7 +12,7 @@
 | Largest relative difference | - |
 | Over 5% / over 20% | 0 / 0 |
 | Figures | 7 on the reference side, 7 on ours |
-| Largest pixel difference | 14.09% |
+| Largest pixel difference | 14.08% |
 
 Machine-readable form of everything below: [`data/PlasmonicYagiUdaNanoantenna.json`](data/PlasmonicYagiUdaNanoantenna.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
@@ -23,8 +23,8 @@ Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 25
 | Cell | Figure | Pixel difference |
 |---:|---:|---:|
 | 4 | 0 | 3.82% |
-| 7 | 0 | 5.07% |
-| 8 | 0 | 14.09% |
+| 7 | 0 | 5.06% |
+| 8 | 0 | 14.08% |
 | 9 | 0 | 8.99% |
 | 11 | 0 | 4.24% |
 | 13 | 0 | 4.69% |

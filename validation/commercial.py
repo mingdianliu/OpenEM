@@ -42,7 +42,7 @@ COARSER["double_ridged_horn_antenna"] = (1.0, 1.4)            # on coarser ones 
 COARSER |= {"biconical_frame_antenna": (1.0, 1.4), "anechoic_chamber": (1.0, 1.3, 1.7)}
 # what half an hour on one GPU allows
 COARSER |= {"cpw_resonator": (0.5, 0.75, 1.0), "patch_antenna": (0.7, 1.0, 1.5), "esd_test_pcb": (0.7, 1.0),
-            "circuit_emiemc": (0.7, 1.0, 1.25), "mri_implant_heating": (0.7, 1.0, 1.25)}
+            "circuit_emiemc": (0.7, 1.0, 1.25), "mri_implant_heating": (0.5, 0.7, 1.0)}
 PLAN = [("_".join([name, f"{fine:g}", *(f"{k}{v}" for k, v in more.items())]), "commercial",
          {"which": name, "fine": fine, **more})
         for name in (*MODELS, *MEASURES) for fine in COARSER.get(name, FINE)

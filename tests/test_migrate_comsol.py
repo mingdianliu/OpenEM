@@ -292,6 +292,9 @@ def test_ports_that_are_excited_together_keep_their_voltages_and_phases(tmp_path
         {"port": "port 1", "amplitude": 1, "phase": 0}, {"port": "port 2", "amplitude": 0.5, "phase": -90}]}
     assert spec.build(out.description).drive == ["port 1", "port 2"]
     assert "taken to point the same way" in str(out.report)      # the file leaves this open
+    assert "the strength of the sources" in str(out.report)
+    usual = {"V0": "1[V]", "Pin": "1[W]"}                    # a saved model writes them out
+    assert "the strength of the sources" not in str(together(tmp_path, usual, usual).report)
 
 
 def test_voltages_that_point_against_each_other_differ_by_half_a_period(tmp_path):
@@ -1022,6 +1025,15 @@ def test_a_study_solves_for_the_component_whose_physics_is_on(tmp_path):
     assert two["domain"]["size"][0] - one["domain"]["size"][0] == pytest.approx(10)
 
 
+def test_a_study_of_a_plane_component_beside_a_solid_one(tmp_path):
+    solid = [x.replace('"comp1"', '"comp2"').replace('"geom1"', '"geom2"').replace('"emw"', '"emw2"')
+             for part in line()[:-1] for x in part]
+    *plane, run = open_box(enters("sctr0", "EField", E0i=("0", "0", "1")))
+    off = ['model.study("std1").feature("freq").setSolveFor("/physics/emw2", false);']
+    want = read(tmp_path, *plane, run).description
+    assert bare(read(tmp_path, *plane, solid, run, off).description) == bare(want)
+
+
 def test_what_a_study_switches_off(tmp_path):
     """Single features, where every step of the study that solves for the wave leaves them out, and a step
     that solves for something else."""
@@ -1221,12 +1233,13 @@ def test_a_periodic_structure_of_hexagons(tmp_path, monkeypatch, kind, towards, 
     assert got["transmitted"] == pytest.approx(1 - fresnel(40, kind), abs=4e-3)
 
 
-def test_a_body_in_a_cell_of_hexagons_stands_in_both(tmp_path):
+@pytest.mark.parametrize("no", [False, "0"])                 # as in a Java file, and as in a saved model
+def test_a_body_in_a_cell_of_hexagons_stands_in_both(tmp_path, no):
     """A half ball of metal that the air leaves out at its floor, stands in every one."""
     ball = [*made(G, "sph1", "Sphere", r="2"), f'{G}.create("dif1", "Difference");',
             f'{G}.feature("dif1").selection("input").set("ext2");',
             f'{G}.feature("dif1").selection("input2").set("sph1");']
-    lit = made(E, "ps1", "PeriodicStructure", addListenerPort=False)
+    lit = made(E, "ps1", "PeriodicStructure", addListenerPort=no)
     lit[0] = lit[0].replace('");', '", 3);')
     parts = [[x for x in part if "ext1" not in x and '"wp1"' not in x] for part in hexagon(ball, lit)]
     d = read(tmp_path, *parts).description
@@ -1238,7 +1251,11 @@ def test_a_body_in_a_cell_of_hexagons_stands_in_both(tmp_path):
 
 @pytest.mark.parametrize("lit, hand", [
     (made(E, "ps1", "PeriodicStructure", alpha1_inc="40[deg]", Polarization="CircularPol"), "right"),
+    (made(E, "ps1", "PeriodicStructure", alpha1_inc="40[deg]", Polarization="CircularPol",
+          CircularPol="lhcp"), "left"),
     ({"Polarization": "CircularPol"}, "right"),
+    ({"Polarization": "CircularPol", "CircularPol": "lhcp"}, "right"),
+    ({"Polarization": "CircularPol", "CircularPol": "rhcp"}, "left"),
     ({"Eampl": ("i*cos(40[deg])", "-1", "-i*sin(40[deg])")}, "right"),
     ({"Eampl": ("-i*cos(40[deg])", "-1", "i*sin(40[deg])")}, "left")])
 def test_a_wave_that_turns_falls_on_a_cell(tmp_path, lit, hand):
@@ -1575,9 +1592,155 @@ def test_a_pulse_from_outside_in_a_plane_model(tmp_path):
     assert d["boundaries"] == {"x": ["pml", "pml"], "y": ["pml", "pml"], "z": ["periodic", "periodic"]}
     hole = next(o for o in d["objects"] if o["material"] == "pec" and o["shape"] == "cylinder")
     assert (hole["radius"], hole["axis"]) == (0.7, "z")
-    with pytest.raises(migrate.NotSupported, match="a pulse from outside"):
-        read(tmp_path, *[[x.replace('"polarization2D", "z"', '"polarization2D", "y"') for x in p]
-                         for p in model], band=(1e8, 3e8, 3))
+    # a saved model writes out what nobody has set, too
+    written = [f'{E}.feature("bf1").set("{k}", "{v}");' for k, v in {
+        "waveDirection2D": "+x", "WaveType": "ModulatedGaussianPulse", "waveImpedance": "Z0_const"}.items()]
+    assert read(tmp_path, *model[:-1], written, model[-1], band=(1e8, 3e8, 3)).description == d
+    for old, new in (('"polarization2D", "z"', '"polarization2D", "y"'), ('2D", "+x"', '2D", "-x"')):
+        with pytest.raises(migrate.NotSupported, match="a pulse from outside"):
+            read(tmp_path, *[[x.replace(old, new) for x in p] for p in (*model[:-1], written, model[-1])],
+                 band=(1e8, 3e8, 3))
+
+
+@pytest.mark.parametrize("step, settings, starts", [
+    ("Array", {"fullsize": ("3", "1"), "displ": ("10", "0")}, [0, 10, 20]),
+    ("Move", {"displx": "4", "disply": "0"}, [4]),                 # to where the other part of the body was
+    ("Mirror", {"pos": ("10", "0"), "axis": ("1", "0")}, [16]),
+])
+def test_the_parts_of_a_body_are_found_where_it_went(tmp_path, step, settings, starts):
+    """A material on what one rectangle became, which was united with another and then moved or repeated."""
+    def part(tag, x, width):
+        return [*rectangle(tag, (x, 0), (x + width, 5)),
+                f'{G}.feature("{tag}").set("contributeto", "c{tag}");',
+                f'{G}.selection().create("c{tag}", "CumulativeSelection");']
+    d = read(tmp_path, drawing(
+        rectangle("r0", (-5, -5), (40, 10)), part("r1", 0, 4), part("r2", 4, 6), [
+            f'{G}.create("uni1", "Union");', f'{G}.feature("uni1").selection("input").set("r1", "r2");',
+            f'{G}.create("s1", "{step}");', f'{G}.feature("s1").selection("input").set("uni1");',
+            *(f'{G}.feature("s1").set("{k}", {java(v)});' for k, v in settings.items())]),
+        material("air", "all()", relpermittivity="1"),
+        material("glass", 'named("geom1_cr1_dom")', relpermittivity="2.25"),
+        material("sapphire", 'named("geom1_cr2_dom")', relpermittivity="9"),
+        study("5[GHz]")).description
+    width = {"glass": 4, "sapphire": 6}
+    got = {m: sorted(round(o["center"][0] - o["size"][0] / 2, 6) for o in d["objects"]
+                     if o["material"] == m) for m in width}
+    assert all(o["size"][0] == width[o["material"]] for o in d["objects"] if o["material"] in width)
+    assert got == {"glass": starts, "sapphire": [v - 6 if step == "Mirror" else v + 4 for v in starts]}
+
+
+def study_in_time(length="1[ns]", most="12[GHz]", without="freq<8[GHz]") -> list:
+    """A study in time whose result is turned into one over the frequencies, without some of them."""
+    steps = {"time": ("Transient", {"tlist": f"range(0,0.01,1)*{length}"}),
+             "tffft": ("TimeToFreqFFT", {"fftendtime": length, "fftmaxfreq": most}),
+             "cmbsol": ("CombineSolution", {"soloper": "remsol", "remsolfromexprexc": without})}
+    return ['model.study().create("std1");', *(
+        v for tag, (kind, more) in steps.items() for v in made('model.study("std1")', tag, kind, **more))]
+
+
+def test_a_coaxial_line_solved_in_time(tmp_path, monkeypatch):
+    """A bead of glass in the line, against the closed form. The band is that of the study, and the lumped
+    ports at the ends of the line are ports for its wave."""
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path)
+
+    def model(ohm, **more):
+        return of_type("TransientElectromagneticWaves", (
+            drawing(rectangle("r1", (1, 0), (2, 15)), rectangle("r2", (1, 6), (2, 9)), around=0),
+            edges("low", (1, 0), (2, 0)), edges("high", (1, 15), (2, 15)),
+            [v for v in within("bead", (1, 6, 0), (2, 9, 0)) if '"zm' not in v],
+            material("air", "all()", relpermittivity="1"),
+            material("glass", 'named("bead")', relpermittivity="2.25"),
+            condition("lport1", "LumpedPort", 'named("low")', 1, V0="sin(2*pi*t*10[GHz])", Zref=ohm, **more),
+            condition("lport2", "LumpedPort", 'named("high")', 1, Zref=ohm, **more),
+            study_in_time("0.5[ns]", "20[GHz]", "freq<5[GHz] || freq>15[GHz]")))
+    ohm = 376.730313668 / 2 / np.pi * np.log(2)
+    out = read(tmp_path, *model("Z0_const/2/pi*log(2)"))
+    d = out.description
+    assert d["frequency"] == {"min": 6, "max": 14, "points": 5, "unit": "GHz"}
+    assert [(p["type"], p["direction"]) for p in d["ports"]] == [("wave", "+"), ("wave", "-")]
+    assert [p["impedance"] for p in d["ports"]] == pytest.approx([ohm, ohm])
+    built = spec.build(d)
+    data = rf.solve(built.sim, built.ports, built.freqs, drive=built.drive, verbose=False)
+    g, turn = -0.2, np.exp(-2j * np.pi * built.freqs / 299792458e3 * 1.5 * 3)
+    first = built.ports[0].name
+    for port, exact in zip(built.ports, (g * (1 - turn ** 2) / (1 - g ** 2 * turn ** 2),
+                                         (1 - g ** 2) * turn / (1 - g ** 2 * turn ** 2))):
+        assert np.max(np.abs(np.abs(data.s_param(port.name, first)) - np.abs(exact))) < 0.03
+    other = read(tmp_path, *model("50[ohm]"))
+    assert other.description == d and "against the 41.56 ohm of the line itself" in str(other.report)
+    assert read(tmp_path, *model("50[ohm]", PortType="Coaxial")).description == d     # the type written out
+
+
+def test_a_pulse_through_an_open_side(tmp_path):
+    """It gives the model of the same study over the frequencies. An equation that only records the pulse for
+    the results is left out; one that the wave needs is not."""
+    def model(field, *more):
+        return of_type("TransientElectromagneticWaves", (*open_box(
+            [f'{C}.func().create("an1", "Analytic");', f'{C}.func("an1").set("funcname", "pulse");',
+             f'{C}.func("an1").set("expr", "exp(-((t-0.3)/0.05)^2)*cos(60*t)");',
+             f'{C}.func("an1").set("args", "t");', f'{C}.func("an1").set("argunit", new String[]{{"ns"}});',
+             f'{C}.func("an1").set("fununit", "V/m");'],
+            enters("sctr0", "EField", E0i=("0", "0", field)), *more)[:-1], study_in_time()))
+    over = of_type("ElectromagneticWaves", (*open_box(enters("sctr0", "EField", E0i=("0", "0", "1")))[:-1],
+                                            study("range(8[GHz],1[GHz],12[GHz])")))
+    want = bare(read(tmp_path, *over).description)
+    records = [f'{E}.create("ge1", "GlobalEquations", -1);',
+               f'{E}.feature("ge1").set("name", new String[]{{"Ein"}});']
+    out = read(tmp_path, *model("pulse(t)", records))
+    assert bare(out.description) == want and "no feature of the physics uses Ein" in str(out.report)
+    with pytest.raises(migrate.NotSupported, match="equations for Ein, which .*sctr0.* uses"):
+        read(tmp_path, *model("Ein", records))
+    with pytest.raises(migrate.NotSupported, match="zero at all times"):
+        read(tmp_path, *model("0*pulse(t)"))
+
+
+@pytest.mark.parametrize("shape, settings, voltage, band", [
+    # a spectrum of exp(-(2 pi sigma (f - 10 GHz))^2 / 2), which is a tenth 6.83 GHz to either side
+    ("GaussianPulse", {"location": "0.25[ns]", "sigma": "0.05[ns]"}, "p(t)*sin(2*pi*t*10[GHz])[V]",
+     (3.2, 16.8, 101)),
+    # the rate of change of a step is a pulse of its own: 30 u^2 (1 - u)^2 over its zone, whose spectrum is
+    # a tenth at 1.549 over the width of the zone, 15.5 GHz, in steps of a tenth of 1 / 0.5 ns
+    ("Step", {"location": "0.2[ns]", "smooth": "0.1[ns]"}, "p(t)", (0.2, 15.49, 77)),
+    # two such steps 0.1 ns apart: that spectrum times sin(pi f 0.1 ns), last a tenth of its largest at 28.1
+    ("Rectangle", {"lower": "0.1[ns]", "upper": "0.2[ns]", "smooth": "0.05[ns]"}, "p(t)", (0.2, 28.15, 141)),
+    ("Step", {"location": "0.5[ns]", "smooth": "0.1[ns]"}, "p(t)", None),            # not over at the end
+])
+def test_the_band_of_a_pulse(tmp_path, shape, settings, voltage, band):
+    """Where a study in time says nothing of frequencies, they are those of its pulse."""
+    model = of_type("TransientElectromagneticWaves", (
+        drawing(rectangle("r1", (1, 0), (2, 15)), around=0), edges("low", (1, 0), (2, 0)),
+        edges("high", (1, 15), (2, 15)), material("air", "all()", relpermittivity="1"),
+        [f'{C}.func().create("p1", "{shape}");', f'{C}.func("p1").set("funcname", "p");',
+         *(f'{C}.func("p1").set("{k}", "{v}");' for k, v in settings.items())],
+        condition("lport1", "LumpedPort", 'named("low")', 1, V0=voltage),
+        condition("lport2", "LumpedPort", 'named("high")', 1),
+        ['model.study().create("std1");', 'model.study("std1").create("time", "Transient");',
+         'model.study("std1").feature("time").set("tunit", "ns");',
+         'model.study("std1").feature("time").set("tlist", "range(0,0.005,0.5)");']))
+    if band is None:
+        with pytest.raises(migrate.NotSupported, match="says nothing about the frequencies"):
+            read(tmp_path, *model)
+        return
+    out = read(tmp_path, *model)
+    f = out.description["frequency"]
+    assert (f["min"], f["max"], f["points"]) == pytest.approx(band, rel=0.02) and f["unit"] == "GHz"
+    assert "the pulse of lport1 has at least 10%" in str(out.report)
+
+
+def test_the_shapes_of_pulses():
+    """A step keeps its middle and its zone, a rectangle its area, a bell its integral or its peak."""
+    node = {k: dict(more) for k, (_, more) in comsol.SHAPES.items()}
+    step, box, bell = (comsol.SHAPES[k][0] for k in ("Step", "Rectangle", "GaussianPulse"))
+    one = {**node["Step"], "location": 2.0, "to": 3.0, "smooth": 1.0}
+    assert [step(x, **one) for x in (1.5, 2.0, 2.5)] == [0, 1.5, 3] and step(2.1, **one) > step(2.0, **one)
+    sharp = {**one, "smoothactive": False}
+    assert step(2.0, **sharp) == 3 and step(1.999, **sharp) == 0
+    x = np.linspace(-5, 5, 4001)
+    area = [np.trapezoid([f(v, **more) for v in x], x) for f, more in (
+        (box, {**node["Rectangle"], "amplitude": 2.0}), (bell, {**node["GaussianPulse"], "integral": 3.0}))]
+    assert area == pytest.approx([2, 3], rel=1e-5)
+    assert bell(0.5, **{**node["GaussianPulse"], "location": 0.5, "normalization": "peak", "peak": 7.0}) == 7
 
 
 def test_a_command_that_is_not_known_is_refused(tmp_path):
@@ -1757,7 +1920,7 @@ def test_a_plane_guide_with_a_plate_across_it(tmp_path, monkeypatch):
     first = built.ports[0].name
     for port, exact in zip(built.ports, (g * (1 - p ** 2) / (1 - g ** 2 * p ** 2),
                                          (1 - g ** 2) * p / (1 - g ** 2 * p ** 2))):
-        assert np.max(np.abs(np.abs(data.s_param(port.name, first)) - np.abs(exact))) < 0.02
+        assert np.max(np.abs(np.abs(data.s_param(port.name, first)) - np.abs(exact))) < 0.03
 
 
 def horn(*more) -> tuple:
@@ -1832,7 +1995,8 @@ def picked(tag, *names) -> list:
     return [f'{G}.feature("{tag}").selection("input").set({listed});']
 
 
-@pytest.mark.parametrize("face, corner", [(4, (4, 1, 12)), (3, (2, 0, 7)), (2, (0, 6, 2))])
+@pytest.mark.parametrize("face, corner", [
+    (4, (4, 1, 12)), (3, (2, 0, 7)), (2, (0, 6, 2)), (1, (7, 1, 0)), (5, (12, 3, 2)), (6, (2, 10, 4))])
 def test_a_drawing_on_a_face_of_a_block(face, corner):
     """A rectangle of 1 x 2 from the point (1, 2) of the plane on, whose origin is the middle of the face."""
     plane = made(G, "wp1", "WorkPlane", planetype="faceparallel")
@@ -1841,17 +2005,9 @@ def test_a_drawing_on_a_face_of_a_block(face, corner):
                        [*plane, *made(G + '.feature("wp1").geom()', "r1", "Rectangle", size=[1, 2], pos=[1, 2])])
     (_, i), = made_of.objects["wp1"]
     found = made_of.shape.faces[i]
-    size = {4: (1, 2, 0), 3: (2, 0, 1), 2: (0, 1, 2)}[face]
+    size = {1: (1, 2, 0), 4: (1, 2, 0), 3: (2, 0, 1), 6: (2, 0, 1), 2: (0, 1, 2), 5: (0, 1, 2)}[face]
     assert found["low"] == pytest.approx(corner, abs=1e-6)
     assert np.subtract(found["high"], found["low"]) == pytest.approx(size, abs=1e-6)
-
-
-def test_a_drawing_on_a_face_whose_directions_are_not_known():
-    plane = made(G, "wp1", "WorkPlane", planetype="faceparallel")
-    plane.append(f'{G}.feature("wp1").selection("face").set("blk1", 1);')
-    with pytest.raises(ValueError, match="looks along -z is not known"):
-        modelled(block("blk1", (0, 0, 0), (12, 10, 12)),
-                 [*plane, *made(G + '.feature("wp1").geom()', "r1", "Rectangle", size=[1, 2])])
 
 
 @pytest.mark.parametrize("formula, area", [

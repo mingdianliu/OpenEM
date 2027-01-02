@@ -12,7 +12,7 @@
 | Largest relative difference | - |
 | Over 5% / over 20% | 0 / 0 |
 | Figures | 5 on the reference side, 5 on ours |
-| Largest pixel difference | 6.20% |
+| Largest pixel difference | 6.09% |
 
 Machine-readable form of everything below: [`data/FullyAnisotropic.json`](data/FullyAnisotropic.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
@@ -24,6 +24,6 @@ Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 25
 |---:|---:|---:|
 | 6 | 0 | 2.50% |
 | 12 | 0 | 0 |
-| 14 | 0 | 6.20% |
+| 14 | 0 | 6.09% |
 | 16 | 0 | 2.33% |
-| 17 | 0 | 2.28% |
+| 17 | 0 | 2.23% |

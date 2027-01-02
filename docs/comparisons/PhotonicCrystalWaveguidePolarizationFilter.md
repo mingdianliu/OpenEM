@@ -12,7 +12,7 @@
 | Largest relative difference | - |
 | Over 5% / over 20% | 0 / 0 |
 | Figures | 5 on the reference side, 5 on ours |
-| Largest pixel difference | 0.38% |
+| Largest pixel difference | 0.37% |
 
 Machine-readable form of everything below: [`data/PhotonicCrystalWaveguidePolarizationFilter.json`](data/PhotonicCrystalWaveguidePolarizationFilter.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
@@ -26,4 +26,4 @@ Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 25
 | 9 | 0 | 0 |
 | 10 | 0 | 0.06% |
 | 13 | 0 | 0.01% |
-| 14 | 0 | 0.38% |
+| 14 | 0 | 0.37% |

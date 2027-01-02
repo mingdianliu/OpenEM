@@ -17,7 +17,7 @@
   "n_near_zero_over_5pct": 0,
   "n_figures_reference": 5,
   "n_figures_openem": 5,
-  "max_pixel_diff": 0.07348932120273584
+  "max_pixel_diff": 0.08759598012646794
  },
  "numbers": [],
  "figures": [
@@ -39,12 +39,12 @@
   {
    "cell": 9,
    "index": 0,
-   "pixel_diff": 0.017311132516857026
+   "pixel_diff": 0.014032121724429417
   },
   {
    "cell": 10,
    "index": 0,
-   "pixel_diff": 0.07348932120273584
+   "pixel_diff": 0.08759598012646794
   }
  ]
 }

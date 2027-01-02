@@ -212,15 +212,16 @@ def _cuts(sim: td.Simulation, medium) -> bool:
         getattr(getattr(sim.subpixel, "lossy_metal", None), "timestep_reduction", 0.0))
 
 
-def _parts(sim: td.Simulation, margins) -> list:
+def _parts(sim: td.Simulation, margins, beside=None) -> list:
     """The structures of ``sim`` as :class:`Part`, the later one winning. The shapes are those the
     staircase asks (:func:`openem.scene.media.conducting`): sheets with a thickness, round shapes
-    that are no conductors a little larger."""
+    that are no conductors a little larger. ``beside``: how far beside the plane of a sheet it is asked for,
+    if not by ``margins``."""
     out = []
     for st in sim.scene.sorted_structures:
         if is_a(st.medium, "Medium2D"):
             continue
-        shape = media.with_thickness(st.geometry, margins)
+        shape = media.with_thickness(st.geometry, beside or margins)
         sheet = shape is not st.geometry
         if not is_pec_like(st.medium):
             shape, kind = media.with_round_surface_out(shape, margins), FREE
@@ -733,7 +734,8 @@ class Cut:
         self.parts = _parts(sim, margins)
         boxes = _boxes(self.parts, self.lines, margins, within)
         if self.lossy:                      # a node that close to a wall is on it, as its edges are
-            margins = tuple(SNAP * float(np.diff(v).min()) for v in self.lines)
+            margins, staircase = tuple(SNAP * float(np.diff(v).min()) for v in self.lines), margins
+            self.parts = _parts(sim, staircase, margins)
         self.windows = [_Window(self.parts, self.lines, margins, box, self.wrap, self.lossy) for box in boxes]
         if corners.wanted(sim):
             found = [(i, c) for i, p in enumerate(self.parts) if p.kind == SOLID for c in corners.of(p.shape)]

@@ -153,10 +153,37 @@ def plane_flux(data: np.ndarray, grid: Grid,
 
 def _in_place(data: np.ndarray, dA_x: np.ndarray, dA_y: np.ndarray) -> np.ndarray:
     """The sum of :func:`plane_flux` over given areas."""
-    ex, ey, hx, hy = data[EX], data[EY], data[HX], data[HY]
-    term_x = np.real(ex * np.conj(hy)) * dA_x[None, :, :]
-    term_y = np.real(ey * np.conj(hx)) * dA_y[None, :, :]
-    return 0.5 * (term_x.sum(axis=(1, 2)) - term_y.sum(axis=(1, 2)))
+    xp = library_of(data)
+    dA_x, dA_y = xp.asarray(dA_x), xp.asarray(dA_y)
+
+    def power(ex, ey, hx, hy):
+        term_x = (ex * hy.conj()).real * dA_x
+        term_y = (ey * hx.conj()).real * dA_y
+        return 0.5 * (term_x.sum(axis=(1, 2)) - term_y.sum(axis=(1, 2)))
+
+    return _by_frequency(power, data)
+
+
+def library_of(data):
+    """The library that an array belongs to: cupy for one on the GPU, otherwise numpy."""
+    if isinstance(data, np.ndarray):
+        return np
+    import cupy
+    return cupy
+
+
+#: Samples of one component that are taken at once on the GPU, where a call costs the same for few and many
+AT_ONCE = 1 << 23
+
+
+def _by_frequency(power, data) -> np.ndarray:
+    """``(nf,)``: what ``power`` gives for the four components ``(some of nf, n1, n2)`` of ``data``. On the
+    processor they go one frequency at a time, which stays in its cache, on the GPU many at once."""
+    nf = data.shape[1]
+    if isinstance(data, np.ndarray):
+        return np.concatenate([power(*data[:, f:f + 1]) for f in range(nf)]) if nf else np.zeros(0)
+    some = max(AT_ONCE // max(data[0, 0].size, 1), 1)
+    return np.concatenate([power(*data[:, f:f + some]).get() for f in range(0, nf, some)])
 
 
 def refuse_an_open_end(sc, mon) -> None:
@@ -233,7 +260,7 @@ class _PlaneGeomSpec:
 
 
 def _center_to_edge(a, g: dict, comp: str, t_ax: int):
-    """Given a tangential component ``a`` ``(n1, n2)`` already taken on the primal plane, do the
+    """Given a tangential component ``a`` ``(..., n1, n2)`` already taken on the primal plane, do the
     center->edge interpolation along axis ``t_ax``. The 2D and 3D versions share this code.
 
     A folded or wrapped axis goes through the ``idx_lo`` / ``wlo_c`` channel: the low neighbour of
@@ -245,22 +272,22 @@ def _center_to_edge(a, g: dict, comp: str, t_ax: int):
     fl = g.get("fold_lo") or (False, False)
     if t_ax == 0:
         if fl[0]:
-            return g["wlo_c"][0][comp] * a[g["idx_lo"][0], :] + g["whi"][0] * a
-        return g["wlo"][0] * a[:-1, :] + g["whi"][0] * a[1:, :]
+            return g["wlo_c"][0][comp] * a[..., g["idx_lo"][0], :] + g["whi"][0] * a
+        return g["wlo"][0] * a[..., :-1, :] + g["whi"][0] * a[..., 1:, :]
     if fl[1]:
-        return g["wlo_c"][1][comp] * a[:, g["idx_lo"][1]] + g["whi"][1] * a
-    return g["wlo"][1] * a[:, :-1] + g["whi"][1] * a[:, 1:]
+        return g["wlo_c"][1][comp] * a[..., g["idx_lo"][1]] + g["whi"][1] * a
+    return g["wlo"][1] * a[..., :-1] + g["whi"][1] * a[..., 1:]
 
 
 def _colocate_2d(a: np.ndarray, g: dict, comp: str) -> np.ndarray:
     """The 2D version of :func:`colocated_component`: ``a`` is a tangential component
-    ``(n1, n2)`` already taken on the primal plane (the normal colocation is done by the plane DFT
+    ``(..., n1, n2)`` already taken on the primal plane (the normal colocation is done by the plane DFT
     kernel), so only the tangential center->edge interpolation is left here; sl/wlo/whi/fold/wrap
     use the same geometry as the 3D version."""
     t_ax = 0 if comp in ("Eu", "Hv") else 1
     sl = [g["sl_edge"][0], g["sl_edge"][1]]
     sl[t_ax] = g["sl_cell"][t_ax]
-    return _center_to_edge(a[sl[0], sl[1]], g, comp, t_ax)
+    return _center_to_edge(a[..., sl[0], sl[1]], g, comp, t_ax)
 
 
 def _without_ends(ax, i0: int, i1: int, w: np.ndarray, keep_first: bool = False) -> tuple:
@@ -308,27 +335,28 @@ def _flux_colocated_flat(data: np.ndarray, grid: Grid, mon, u: int, u_first: boo
     """
     i0, i1, w, wlo, whi = _flat_geometry(grid, mon, u, u_first)
 
-    def along_u(a):            # a: (n_u, 1) or (1, n_u), centres along u -> edges i0..i1
-        v = a if u_first else a.T
-        v = v[:, 0]
-        return wlo * v[i0 - 1:i1] + whi * v[i0:i1 + 1]
+    xp = library_of(data)
+    wlo, whi = xp.asarray(wlo), xp.asarray(whi)
+
+    def along_u(a):            # a: (nf, n_u, 1) or (nf, 1, n_u), centres along u -> edges i0..i1
+        v = a[:, :, 0] if u_first else a[:, 0, :]
+        return wlo * v[:, i0 - 1:i1] + whi * v[:, i0:i1 + 1]
 
     def on_edge(a):            # already on the boundary along u, take samples i0..i1
-        v = a if u_first else a.T
-        return v[i0:i1 + 1, 0]
+        v = a[:, :, 0] if u_first else a[:, 0, :]
+        return v[:, i0:i1 + 1]
 
     sign = -1.0 if mon.axis == 1 else 1.0
-    dS = w * FLAT_AXIS_M
-    nf = data.shape[1]
-    out = np.empty(nf, dtype=np.float64)
-    for f in range(nf):
-        eu, ev, hu, hv = data[EX, f], data[EY, f], data[HX, f], data[HY, f]
+    dS = xp.asarray(w * FLAT_AXIS_M)
+
+    def power(eu, ev, hu, hv):
         if u_first:      # u = t1: E_u and H_v sit at cell centres along u
             Eu, Hv, Ev, Hu = along_u(eu), along_u(hv), on_edge(ev), on_edge(hu)
         else:            # u = t2: E_v and H_u sit at cell centres along u
             Ev, Hu, Eu, Hv = along_u(ev), along_u(hu), on_edge(eu), on_edge(hv)
-        out[f] = sign * 0.5 * float(np.real(np.sum((Eu * np.conj(Hv) - Ev * np.conj(Hu)) * dS)))
-    return out
+        return sign * 0.5 * ((Eu * Hv.conj() - Ev * Hu.conj()) * dS).sum(axis=1).real
+
+    return _by_frequency(power, data)
 
 
 def monitor_flux_colocated(data: np.ndarray, grid: Grid, mon) -> np.ndarray:
@@ -339,7 +367,7 @@ def monitor_flux_colocated(data: np.ndarray, grid: Grid, mon) -> np.ndarray:
     (+S_axis).
 
     ``data`` has to be the **whole plane** ``(4, nf, n1, n2)`` (which is how the plane DFT kernel
-    stores it), with ``mon.t_bounds`` filled in. Old results (ours.npz) satisfy the first
+    stores it), on the host or on the GPU, with ``mon.t_bounds`` filled in. Old results (ours.npz) satisfy the first
     condition, so re-running the scoring is enough.
     """
     if getattr(mon, "t_bounds", None) is None:
@@ -353,16 +381,13 @@ def monitor_flux_colocated(data: np.ndarray, grid: Grid, mon) -> np.ndarray:
             "the colocated convention is meaningless")
     if f1 or f2:
         return _flux_colocated_flat(data, grid, mon, u=(t2 if f1 else t1), u_first=f2)
-    g = flux_time_geometry(grid, _PlaneGeomSpec(mon), normal=False)
-    nf = data.shape[1]
-    out = np.empty(nf, dtype=np.float64)
-    for f in range(nf):
-        eu = _colocate_2d(data[EX, f], g, "Eu")
-        ev = _colocate_2d(data[EY, f], g, "Ev")
-        hu = _colocate_2d(data[HX, f], g, "Hu")
-        hv = _colocate_2d(data[HY, f], g, "Hv")
-        out[f] = 0.5 * float(np.real(np.sum((eu * np.conj(hv) - ev * np.conj(hu)) * g["dS"])))
-    return out
+    g = with_arrays_of(library_of(data), flux_time_geometry(grid, _PlaneGeomSpec(mon), normal=False))
+
+    def power(*components):
+        eu, ev, hu, hv = (_colocate_2d(a, g, name) for a, name in zip(components, ("Eu", "Ev", "Hu", "Hv")))
+        return 0.5 * ((eu * hv.conj() - ev * hu.conj()) * g["dS"]).sum(axis=(1, 2)).real
+
+    return _by_frequency(power, data)
 
 
 def _brings_together(mon) -> bool:
@@ -562,6 +587,20 @@ def _fold_channel(axt, wlo: np.ndarray, i1: int, p: int, tax: tuple) -> tuple:
         arr[0] *= MIRROR_SIGN[nm][t] * s_ax   # mirror parity has its single home in grid.py
         wc[lbl] = arr.reshape(shape)
     return np.concatenate([[0], np.arange(i1)]).astype(np.int64), wc
+
+
+def with_arrays_of(xp, g: dict) -> dict:
+    """The weights of :func:`flux_time_geometry` as arrays of ``xp``, numpy or cupy, in place."""
+    for key in ("wlo", "whi", "areas"):
+        if key in g:
+            g[key] = [xp.asarray(w) for w in g[key]]
+    if "dS" in g:
+        for p in (0, 1):                        # parity weights of the folded axis
+            if g["fold_lo"][p]:
+                g["idx_lo"][p] = xp.asarray(g["idx_lo"][p])
+                g["wlo_c"][p] = {k: xp.asarray(v) for k, v in g["wlo_c"][p].items()}
+        g["dS"] = xp.asarray(g["dS"])
+    return g
 
 
 def _tangential_axis(axt, mon, p: int, tax: tuple, shift: float | None = None) -> dict:

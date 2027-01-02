@@ -7,6 +7,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from . import mph
+
 #: Endings of files that hold bodies, and of those that hold a geometry of COMSOL or its mesh as text.
 BODIES, TEXT = (".step", ".stp", ".mphbin"), (".mphtxt",)
 
@@ -25,7 +27,8 @@ def sort_out(paths) -> tuple:
                          + (": " + ", ".join(p.name for p in projects) if projects else
                             ": it takes the one that the other program saves, besides the geometry"))
     project, shapes, whole = projects[0], {}, []
-    text = project.read_text(encoding="utf-8", errors="replace")
+    text = (mph.text(project) if project.suffix.lower() == ".mph" else
+            project.read_text(encoding="utf-8", errors="replace"))
     for p in paths:
         if p == project:
             continue

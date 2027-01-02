@@ -9,10 +9,10 @@
 | Reference output | reference rerun |
 | Cells | 14 on the reference side, 14 on ours, 1 that did not line up |
 | Numbers compared | all 6 |
-| Largest relative difference | 8800.00% |
-| Over 5% / over 20% | 4 / 1 |
+| Largest relative difference | 3850.00% |
+| Over 5% / over 20% | 2 / 1 |
 | Figures | 5 on the reference side, 5 on ours |
-| Largest pixel difference | 51.48% |
+| Largest pixel difference | 56.90% |
 
 The resonance lies at 191.7936 THz with OpenEM and at 191.7742 THz in the reference, 1.0e-4 apart. That is more than the width of the line (quality factor 9.5e5 and 8.9e5), and the field monitors of the notebook sit at the reference's resonance, so the fields of cells 11 and 12 are read beside the peak: the field is 64 % off and the far field 40 %. With the monitors at OpenEM's own resonance the field is within 2.4 % of the reference, .9 % after one common factor, and the far field within 2 %.
 
@@ -24,12 +24,12 @@ One row per number the two sides printed in the same place. `near-zero` marks a 
 
 | Cell | Printed line | Reference | OpenEM | Rel. diff | |
 |---:|---|---:|---:|---:|---|
-| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 191774200000000 | 191793600000000 | 0.01% |  |
-| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 679540500 | 637378100 | 6.20% |  |
-| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 886594 | 945337 | 6.63% |  |
-| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 12321 | 12326.3 | 0.04% |  |
-| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | -0.578757 | -0.61763 | 6.72% |  |
-| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 1.4e-05 | 0.001246 | 8800.00% |  |
+| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 191774200000000 | 191785800000000 | 0.01% |  |
+| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 679540500 | 645989100 | 4.94% |  |
+| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 886594 | 932698 | 5.20% |  |
+| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 12321 | 12324 | 0.02% |  |
+| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | -0.578757 | -0.602068 | 4.03% |  |
+| 10 | 1.917742e+14  6.795405e+08  886593.697701  12320.95201 -0.578757  0.000014 | 1.4e-05 | 0.000553 | 3850.00% |  |
 
 ## Figures
 
@@ -39,6 +39,6 @@ Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 25
 |---:|---:|---:|
 | 4 | 0 | 6.15% |
 | 7 | 0 | 6.31% |
-| 9 | 0 | 7.06% |
-| 11 | 0 | 7.62% |
-| 12 | 0 | 51.48% |
+| 9 | 0 | 6.84% |
+| 11 | 0 | 22.31% |
+| 12 | 0 | 56.90% |

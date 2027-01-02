@@ -214,14 +214,13 @@ openem serve</code></pre>
           </details>
           <details class="form" id="import-form">
             <summary data-i18n="c.import.h">Import a project from COMSOL or HFSS</summary>
-            <p class="note" data-i18n="c.import.p">COMSOL: save the model as "Model File for Java" and choose that file. Add the geometry
-              files that it imports (.mphbin, .mphtxt, .step). When the geometry has parts of a library, add the entire finalized
-              geometry (Geometry > Export, as .mphbin). HFSS: choose the PyAEDT script that draws the design (.py), which is read and never run, or the project as
-              HFSS saves it (.aedt; an archive, .aedtz, has to be opened in HFSS and saved as a project first). In a project file,
-              bodies that were united, subtracted or copied are not supported yet. Name the design if the project has several, and
-              give the permittivity and the loss tangent of materials that the file only names. What OpenEM cannot take over is
-              listed in the chat.</p>
-            <input type="file" id="import-files" multiple accept=".java,.mphbin,.mphtxt,.step,.stp,.py,.aedt">
+            <p class="note" data-i18n="c.import.p">COMSOL: choose the model as COMSOL 6.3 or later saves it (.mph). It holds its finished geometry; its solutions and
+              meshes are not sent. Or choose the model saved as "Model File for Java", with the geometry files that it
+              imports (.mphbin, .mphtxt, .step) and, when its geometry has parts of a library, the entire finalized
+              geometry (Geometry &gt; Export, as .mphbin). HFSS: choose the PyAEDT script that draws the design (.py);
+              it is read and never run. Or choose the project as HFSS saves it (.aedt). The chat lists what was
+              converted and what is not supported.</p>
+            <input type="file" id="import-files" multiple accept=".mph,.java,.mphbin,.mphtxt,.step,.stp,.py,.aedt">
             <div class="fields">
               <label><span data-i18n="c.import.study">Study or setup</span><input type="number" id="import-study" value="1" step="1" min="1"></label>
               <label><span data-i18n="c.import.design">Design (HFSS)</span><input type="text" id="import-design" maxlength="200"></label>

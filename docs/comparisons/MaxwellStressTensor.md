@@ -12,7 +12,7 @@
 | Largest relative difference | 0 |
 | Over 5% / over 20% | 0 / 0 |
 | Figures | 4 on the reference side, 4 on ours |
-| Largest pixel difference | 0.35% |
+| Largest pixel difference | 0.36% |
 
 Machine-readable form of everything below: [`data/MaxwellStressTensor.json`](data/MaxwellStressTensor.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
@@ -36,6 +36,6 @@ Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 25
 | Cell | Figure | Pixel difference |
 |---:|---:|---:|
 | 4 | 0 | 0 |
-| 8 | 0 | 0.35% |
+| 8 | 0 | 0.36% |
 | 11 | 0 | 0.24% |
 | 14 | 0 | 0 |

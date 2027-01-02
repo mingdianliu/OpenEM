@@ -162,6 +162,8 @@ openem/
 │   ├── comsol.py          COMSOL 模型 → 描述：材料、壁面、端口、频率、监视器
 │   ├── comsol_geometry.py、comsol_selections.py   按步骤画出几何，再按编号或名字找到面和体
 │   ├── java.py、tree.py、expressions.py           读 Java 文件里的调用、留下的特征树和表达式
+│   ├── mph.py             从 COMSOL 保存的模型（.mph）里读出同样的特征树，还有建好的几何
+│   ├── saved.py           .mph 里存的几何是不是按现在的参数建的，不是就怎么重新画、怎么核对
 │   ├── hfss.py            HFSS 设计 → 描述：几何体、材料、边界条件、端口、频率
 │   ├── hfss_design.py     HFSS 设计的记录，下面两种读法都填它
 │   ├── script.py、pyaedt.py   按语法树读 PyAEDT 脚本，只认识列出来的操作，不执行

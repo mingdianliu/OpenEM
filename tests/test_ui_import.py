@@ -5,8 +5,11 @@ that the description and the report of the conversion arrive. The project is a s
 from __future__ import annotations
 
 import base64
+import io
+import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -200,3 +203,65 @@ def test_a_process_finds_what_this_one_finds(tmp_path, monkeypatch):
     (tmp_path / "of_my_own.py").write_text("def double(x):\n    return {'twice': 2 * x}\n")
     monkeypatch.syspath_prepend(tmp_path)
     assert apart.call("of_my_own:double", 60, x=21) == {"twice": 42}
+
+
+#: Runs ``slim`` of the page's script on one file and writes what it returns to another.
+SLIM = """
+import fs from "node:fs";
+const [script, from, to] = process.argv.slice(2), all = fs.readFileSync(script, "utf8");
+const start = all.indexOf("async function slim("), end = all.indexOf("\\n}\\n", start);
+const slim = new Function(all.slice(start, end + 3) + "return slim;")();
+fs.writeFileSync(to, Buffer.from(await (await slim(new Blob([fs.readFileSync(from)]))).arrayBuffer()));
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node to run the script of the page")
+def test_the_page_sends_only_what_is_read_of_a_model(tmp_path):
+    """An archive with the members of the model as they are, whether their sizes stand before or behind them."""
+    script = Path(importing.__file__).parents[2] / "site" / "assets" / "chat.js"
+    (tmp_path / "slim.mjs").write_text(SLIM)
+    kept = {"fileversion": b"2092:COMSOL 6.4", "dmodel.xml": b"<Model/>" * 99, "modelinfo.xml": b"<modelInfo/>",
+            "geometry1.mphbin": bytes(range(256)) * 9, "geometry12.mphbin": b""}
+    left = {"solution1.mphbin": bytes(3000), "mesh1.mphbin": b"m", "sub/dmodel.xml": b"x", "dmodel.xml.bak": b"y"}
+
+    class Forward(io.BytesIO):
+        """A file that cannot go back, so that the sizes come behind the data."""
+        def seekable(self):
+            return False
+
+    for to in (io.BytesIO(), Forward()):
+        with zipfile.ZipFile(to, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, data in {**left, **kept}.items():
+                info = zipfile.ZipInfo(name)
+                info.extra, info.comment = b"\x01\x00\x02\x00ab", b"a comment"
+                info.compress_type = zipfile.ZIP_DEFLATED if len(data) > 20 else zipfile.ZIP_STORED
+                with z.open(info, "w") as member:
+                    member.write(data)
+            z.comment = b"saved here"
+        (tmp_path / "model.mph").write_bytes(to.getvalue())
+        subprocess.run(["node", tmp_path / "slim.mjs", script, tmp_path / "model.mph",
+                        tmp_path / "small.mph"], check=True)
+        with zipfile.ZipFile(tmp_path / "small.mph") as z:
+            assert z.testzip() is None and {n: z.read(n) for n in z.namelist()} == kept
+    (tmp_path / "model.mph").write_bytes(b"no archive, " * 9)                    # the server says what is wrong
+    subprocess.run(["node", tmp_path / "slim.mjs", script, tmp_path / "model.mph", tmp_path / "small.mph"],
+                   check=True)
+    assert (tmp_path / "small.mph").read_bytes() == b"no archive, " * 9
+
+
+def test_a_saved_comsol_model_on_the_page(tmp_path):
+    """Its bytes arrive, and it takes the same way as a Java file."""
+    pytest.importorskip("gmsh")
+    import test_migrate_comsol as made
+    from test_migrate_mph import document, saved
+
+    path = saved(tmp_path / "line.mph", document(*(x for part in made.line() for x in part)))
+    app = Studio(tmp_path / "data", model=lambda messages, tools: {"role": "assistant", "content": ""},
+                 chat_wait=100)
+    number = app.handle("POST", "/api/projects", {})[1]["project"]["id"]
+    sent = {"name": path.name, "data": base64.b64encode(path.read_bytes()).decode()}
+    code, out = app.handle("POST", f"/api/projects/{number}/import", {"files": [sent]})
+    assert code == 200 and len(out["description"]["ports"]) == 2, out["chat"][-1]["text"]
+    sent["data"] = base64.b64encode(path.read_bytes()[:200]).decode()
+    code, out = app.handle("POST", f"/api/projects/{number}/import", {"files": [sent]})
+    assert code == 200 and "not a whole .mph file" in out["chat"][-1]["text"]

@@ -499,9 +499,11 @@ class Cells:
             elif abs(lo[axis] - low) > near or abs(hi[axis] - high) > near:
                 if not self._side(k, axis, low, high):
                     return None
+        # a file may have a curved edge as a spline that is only close to it, so the sides have that much room
+        sides = sum(shape.faces[k]["measure"] for k in outer if k not in ends[0] + ends[1])
         for side in (0, 1):
             total = sum(shape.faces[k]["measure"] for k in ends[side]) * (high - low)
-            if abs(total - whole) > EQUAL * whole:
+            if abs(total - whole) > EQUAL * whole + near * sides:
                 return None
         if len(clusters(shape, ends[0])) != 1:
             return None

@@ -12,7 +12,7 @@
 | Largest relative difference | 0 |
 | Over 5% / over 20% | 0 / 0 |
 | Figures | 4 on the reference side, 4 on ours |
-| Largest pixel difference | 3.79% |
+| Largest pixel difference | 3.78% |
 
 Machine-readable form of everything below: [`data/DisorderedPlasmonicColor.json`](data/DisorderedPlasmonicColor.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
@@ -31,6 +31,6 @@ Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 25
 | Cell | Figure | Pixel difference |
 |---:|---:|---:|
 | 9 | 0 | 0 |
-| 11 | 0 | 3.79% |
+| 11 | 0 | 3.78% |
 | 13 | 0 | 0.15% |
 | 14 | 0 | 0 |

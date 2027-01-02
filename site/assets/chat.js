@@ -901,10 +901,51 @@ async function startFrom(path, body, note) {
   } catch (e) { note.textContent = e.message; note.classList.add("bad"); }
 }
 
+const IMPORT_BYTES = 48 << 20;                               // what the server takes: MAX_BYTES of openem.ui.importing
+
+/** Of a saved COMSOL model (.mph, a zip archive) an archive with what the import reads: the solutions and the
+ *  meshes, which are most of it, stay here. Whatever does not look like such an archive is left as it is. */
+async function slim(f) {
+  const part = async (from, size) => new DataView(await f.slice(from, from + size).arrayBuffer());
+  const last = Math.min(f.size, 65557), tail = await part(f.size - last, last);
+  let end = last - 22;                                       // the record that closes the archive
+  while (end >= 0 && tail.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) return f;
+  const list = await part(tail.getUint32(end + 16, true), tail.getUint32(end + 12, true));
+  const bodies = [], rows = [], close = new DataView(new ArrayBuffer(22));
+  let at = 0;
+  for (let p = 0, more; p + 46 <= list.byteLength; p += more) {
+    if (list.getUint32(p, true) !== 0x02014b50) return f;
+    const name = new Uint8Array(list.buffer, p + 46, list.getUint16(p + 28, true));
+    more = 46 + name.length + list.getUint16(p + 30, true) + list.getUint16(p + 32, true);
+    if (!/^(fileversion|modelinfo\.xml|dmodel\.xml|geometry\d*\.mphbin)$/.test(new TextDecoder().decode(name))) continue;
+    const row = list.buffer.slice(p, p + 46), entry = new DataView(row), from = entry.getUint32(42, true);
+    const before = await part(from, 30), size = entry.getUint32(20, true);
+    if (before.byteLength < 30 || from === 0xffffffff || size === 0xffffffff) return f;
+    const skip = 30 + before.getUint16(26, true) + before.getUint16(28, true);
+    entry.setUint16(8, entry.getUint16(8, true) & ~8, true);  // the sizes stand in the heads, not behind the data
+    entry.setUint16(30, 0, true);                            // no extra fields and no comment
+    entry.setUint16(32, 0, true);
+    entry.setUint32(42, at, true);
+    const head = new DataView(new ArrayBuffer(30));
+    head.setUint32(0, 0x04034b50, true);
+    new Uint8Array(head.buffer).set(new Uint8Array(row, 6, 24), 4);
+    bodies.push(head.buffer, name, f.slice(from + skip, from + skip + size));
+    rows.push(row, name);
+    at += 30 + name.length + size;
+  }
+  close.setUint32(0, 0x06054b50, true);
+  close.setUint16(8, rows.length / 2, true);
+  close.setUint16(10, rows.length / 2, true);
+  close.setUint32(12, rows.reduce((n, r) => n + r.byteLength, 0), true);
+  close.setUint32(16, at, true);
+  return new Blob([...bodies, ...rows, close.buffer]);
+}
+
 /** A file as it goes to the server: a binary one in base64, any other as text. */
 async function sent(f) {
-  if (!/\.mphbin$/i.test(f.name)) return { name: f.name, text: await f.text() };
-  const bytes = new Uint8Array(await f.arrayBuffer());
+  if (!/\.(mph|mphbin)$/i.test(f.name)) return { name: f.name, text: await f.text() };
+  const bytes = new Uint8Array(await (/\.mph$/i.test(f.name) ? await slim(f) : f).arrayBuffer());
   let all = "";
   for (let i = 0; i < bytes.length; i += 32768) all += String.fromCharCode(...bytes.subarray(i, i + 32768));
   return { name: f.name, data: btoa(all) };
@@ -924,9 +965,11 @@ $("import-go").addEventListener("click", async () => {
   renderChat(files.map((f) => f.name).join(", "));
   try {
     const before = S.state.chat.length;
+    const sending = await Promise.all(files.map(sent));
+    if (sending.reduce((n, f) => n + (f.data || f.text).length, 0) > IMPORT_BYTES) throw new Error(t("c.import.large"));
     const body = { study: +$("import-study").value || 1, partial: $("import-partial").checked, band_ghz: lo && hi ? [lo, hi] : [],
                    design: $("import-design").value, materials: $("import-materials").value,
-                   files: await Promise.all(files.map(sent)) };
+                   files: sending };
     const state = await api("POST", `api/projects/${project}/import`, body);
     if (S.project === project) {
       S.state = state;

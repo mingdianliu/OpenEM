@@ -114,8 +114,9 @@ def _describe(case: str, o: dict) -> dict:
     raise KeyError(f"no such case: {case}")
 
 
-def solve(description: dict, folder, monitors=()):
-    """Build a description, add monitors of the caller's own, and run it once per driven port.
+def solve(description: dict, folder, monitors=(), verbose: bool = False):
+    """Build a description, add monitors of the caller's own, and run it once per driven port. With
+    ``verbose`` the run says how far off it may be because it ended.
 
     Returns:
         ``(built, data, seconds)`` with ``data`` an :class:`openem.rf.PortData`.
@@ -133,7 +134,7 @@ def solve(description: dict, folder, monitors=()):
     backend.WORK_DIR = folder / "work"
     t0 = time.time()
     data = rf.solve(sim, built.ports, built.freqs, drive=built.drive, task_name="port",
-                    verbose=False)
+                    verbose=verbose)
     return built, data, time.time() - t0
 
 

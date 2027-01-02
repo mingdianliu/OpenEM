@@ -1661,6 +1661,14 @@ def _beamish(src) -> bool:
     return False
 
 
+def fills_the_plane(sim: td.Simulation, src) -> bool:
+    """Whether the plane of the source reaches over the whole cross section of the simulation."""
+    (low, high), (first, last) = src.bounds, sim.bounds
+    return all(float(sim.size[a]) == 0.0 or (low[a] <= first[a] + 1e-9 * sim.size[a]
+                                             and high[a] >= last[a] - 1e-9 * sim.size[a])
+               for a in transverse_axes(normal_axis(src.size)))
+
+
 class BuiltSources(NamedTuple):
     """The four kinds of source from :func:`build`, already grouped by Scene's fields. The
     placement check (``_check_placements`` in scene/build.py) looks at all four, so the whole
@@ -1695,6 +1703,9 @@ def build(sim: td.Simulation, grid: Grid, med: MediaTables, skip: frozenset = fr
         if len(sim.sources) > 1 or skip:
             raise NotImplementedError("a plane wave with a fixed angle (FixedAngleSpec) cannot be "
                                       "combined with other sources")
+        if not fills_the_plane(sim, sim.sources[0]):
+            raise NotImplementedError("a plane wave with a fixed angle (FixedAngleSpec) has to reach over "
+                                      "the whole cross section: give it an infinite size")
         wave, tilt = modes_mod.fixed_angle_wave(sim, sim.sources[0], grid)
         return BuiltSources([], [], [wave], [], tilt)
 
@@ -1717,7 +1728,9 @@ def build(sim: td.Simulation, grid: Grid, med: MediaTables, skip: frozenset = fr
     # a single plane.
     planes_used = {(plane_index(grid, normal_axis(s.size), s.center[normal_axis(s.size)]), str(s.direction))
                    for s in sim.sources if is_a(s, "PlaneWave")}
-    _mixed = any(_beamish(s) for s in sim.sources) or len(planes_used) > 1
+    # And so is a plane wave that is smaller than the cross section: the auxiliary grid fills the plane.
+    _mixed = (any(_beamish(s) for s in sim.sources) or len(planes_used) > 1
+              or any(is_a(s, "PlaneWave") and not fills_the_plane(sim, s) for s in sim.sources))
     for i_src, src in enumerate(sim.sources):
         if i_src in skip:
             continue

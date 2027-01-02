@@ -104,8 +104,8 @@ def test_what_is_refused_says_what_to_do():
     mode = em.Boundary(minus=em.PML(), plus=em.ModeABCBoundary(plane=em.Box(size=(1, 1, 0))))
     with pytest.raises(NotImplementedError, match="takes absorbing and periodic sides"):
         mesh.Frame(_sim((1, 1, 1), boundary_spec=em.BoundarySpec(z=mode)), 1.0)
-    with pytest.raises(NotImplementedError, match="three-dimensional"):
-        mesh.Frame(_sim((1, 1, 0)), 1.0)
+    with pytest.raises(NotImplementedError, match="no extent along z and a symmetry there"):
+        mesh.Frame(_sim((1, 1, 0), symmetry=(0, 0, 1)), 1.0)
     with pytest.raises(NotImplementedError, match="one source"):
         solve.run(_sim((1, 1, 1)), freqs=[1e14])
     dipole = em.PointDipole(source_time=em.GaussianPulse(freq0=1e14, fwidth=1e13), polarization="Ez")
@@ -395,8 +395,8 @@ def test_elements_fill_what_was_drawn(monkeypatch):
         _solid([ball], density=density)
     generate = mesh._generate
 
-    def without_one(gmsh):
-        generate(gmsh)
+    def without_one(gmsh, frame):
+        generate(gmsh, frame)
         inside = next(n for _, n in gmsh.model.getEntities(3) if gmsh.model.isInside(3, n, [0.1, 0.1, 0.1]))
         gmsh.model.mesh.removeElements(3, inside, gmsh.model.mesh.getElements(3, inside)[1][0][:1])
     monkeypatch.setattr(mesh, "_generate", without_one)
@@ -525,6 +525,31 @@ def test_a_port_must_span_a_gap():
             _solid(structures, ports=ports, freq=em.C_0 / 8)
 
 
+def test_what_a_port_may_end_on():
+    """A metal that is meshed inside, and a round one, into which the port reaches; with more than a few
+    percent of it in the metal or off its end a port is refused."""
+    _gmsh()
+    line, ports = _line(medium=em.Medium(conductivity=58))
+    line[1] = line[1].updated_copy(geometry=em.Box(size=(3, 1, 0.1), center=(0, 0, -0.95)))
+    assert _solid(line, ports=ports, freq=em.C_0 / 8, density=0.5)[2]["port", "in"] == pytest.approx(1.0)
+    with pytest.raises(ValueError, match="upper end"):           # water is no conductor
+        _solid([line[0], line[1].updated_copy(medium=em.Medium(permittivity=80, conductivity=1e-5))],
+               ports=ports, freq=em.C_0 / 8)
+
+    def pin(width):
+        """A port from a wall to the side of a pin of radius 1, whose axis is z."""
+        rod = em.Structure(geometry=em.Cylinder(radius=1, length=em.inf, axis=2), medium=em.PEC)
+        reach = 1 - math.sqrt(1 - width ** 2 / 4)                # of the middle of its end over the corners
+        port = LumpedPort("in", center=((reach - 3) / 2, 0, 0), size=(1 + reach, width, 0), voltage_axis=0)
+        return _solid([rod], ports=[port], freq=em.C_0 / 8)[2]["port", "in"], width, reach
+
+    # in the metal is a cap of the circle, 2/3 of its rectangle, or less where the circle has corners
+    area, width, reach = pin(0.3)
+    assert width * (1 + reach / 3) * (1 - 1e-6) < area < width * (1 + reach)
+    with pytest.raises(ValueError, match="lies on a conductor"):                # a cap of 8 %
+        pin(1.0)
+
+
 def test_a_line_gets_a_width():
     """A port drawn as a line is a strip along the wider one of its conductors, and no wider than they are."""
     structures, (port,) = _line(size=(0, 0, 1))
@@ -551,7 +576,7 @@ def test_a_turned_port():
     with pytest.raises(ValueError, match="upper end"):
         _solid([board, strip], ports=[replace(port, turn=0)], freq=em.C_0 / 8)
     with pytest.raises(NotImplementedError, match="symmetry"):
-        _solid([board, strip], ports=[port], freq=em.C_0 / 8, symmetry=(0, 0, 1))
+        _solid([board, strip], ports=[port], freq=em.C_0 / 8, symmetry=(0, 1, 0))
 
 
 def test_elements_shrink_at_the_edges_of_metals():
@@ -780,6 +805,20 @@ def _cascade(freqs, layers, width, height, loads) -> np.ndarray:
     out[:, 0, 0], out[:, 1, 1] = back - forth, b + d * first - a * last - c * first * last
     out[:, 0, 1] = out[:, 1, 0] = 2 * math.sqrt(first * last)
     return out / (back + forth)[:, None, None]
+
+
+def test_a_turned_port_on_a_plane_of_symmetry():
+    """A flat dipole that is turned about its axis: the half above the plane through its gap gives what the
+    whole gives, also where the sizes name the sheet, a part of which lies beyond the plane."""
+    _gmsh()
+    arms = [em.Structure(geometry=em.Box(size=(0, 2e3, 20e3)).rotated(math.radians(30), 2).translated(
+        0, 0, z), medium=em.PECMedium(), name="arms") for z in (11e3, -11e3)]
+    sim = _sim((60e3, 60e3, 90e3), arms, boundary_spec=em.BoundarySpec.all_sides(em.PML()))
+    port = LumpedPort("feed", (0, 0, 0), (0, 2e3, 2e3), 2, turn=30)
+    whole, half = (fem.run(sim.updated_copy(symmetry=s), [port], [3e9], order=3, sizes={"arms": 2e3})
+                   for s in ((0, 0, 0), (0, 0, -1)))
+    assert abs(whole.s[0, 0, 0]) < 0.95
+    assert half.s[0, 0, 0] == pytest.approx(whole.s[0, 0, 0], abs=2e-3)
 
 
 @pytest.mark.parametrize("waves", [False, True], ids=["lumped ports", "wave ports"])
@@ -1242,8 +1281,8 @@ def _tilted(structures, freqs, size, angles, kept=True):
                         angle_phi=phi, pol_angle=turned, source_time=em.GaussianPulse(
                             freq0=freqs[len(freqs) // 2], fwidth=freqs[0] / 5),
                         angular_spec=em.FixedInPlaneKSpec() if kept else em.FixedAngleSpec())
-    sides = [em.Boundary.bloch_from_source(source=wave, domain_size=s, axis=a, medium=AIR) if kept else
-             em.Boundary.periodic() for a, s in enumerate(size)]
+    sides = [em.Boundary.bloch_from_source(source=wave, domain_size=s, axis=a, medium=AIR)
+             if kept and s else em.Boundary.periodic() for a, s in enumerate(size)]
     planes = [dict(center=(0, 0, z), size=(em.inf, em.inf, 0), freqs=freqs, normal_dir=way)
               for z, way in ((1.2, "+"), (-1.2, "-"))]
     sim = _sim((*size, 2.8), structures, sources=[wave], monitors=[
@@ -1380,15 +1419,18 @@ def test_a_strip_dipole_by_both_solvers(tmp_path, monkeypatch):
     assert f_grid == pytest.approx(f_fem, rel=7e-3) and r_grid == pytest.approx(r_fem, rel=0.01)
 
 
-@pytest.mark.parametrize("across", [True, False], ids=["across", "along"])
-def test_the_orders_of_a_grating(across):
-    """Ridges on a half-space against the series of their modes. One of the orders just does not travel in
-    the air and reaches the matched layers."""
+@pytest.mark.parametrize("across, wide", [(True, 0.5), (False, 0.5), (True, 0)],
+                         ids=["across", "along", "flat"])
+def test_the_orders_of_a_grating(across, wide):
+    """Ridges on a half-space against the series of their modes, also in a domain without extent along them.
+    One of the orders just does not travel in the air and reaches the matched layers."""
     _gmsh()
     blocks = [em.Structure(geometry=em.Box(size=s, center=(0, 0, z)), medium=em.Medium(permittivity=e))
               for s, z, e in (((0.75, em.inf, 0.4), 0.2, 4), ((em.inf, em.inf, 20), -10, 2.25))]
     angle, missed = np.radians(20), 2 * _missed(3, mesh.PER_WAVELENGTH[3])[1] ** 2
-    found = _tilted(blocks, [em.C_0], (1.5, 0.5), (angle, 0, 0 if across else np.pi / 2))
+    if not wide:               # no elements along the grooves, whose errors would even out in the amplitudes
+        missed *= math.sqrt(mesh.PER_PERIOD)
+    found = _tilted(blocks, [em.C_0], (1.5, wide), (angle, 0, 0 if across else np.pi / 2))
     for (flux, orders), exact in zip(found, grating(1.5, 0.4, 0.5, 4, 2.25, angle, across)):
         got = orders.power.isel(f=0)
         # the wave comes from the side towards which its angle is counted, and goes the other way
@@ -1396,6 +1438,147 @@ def test_the_orders_of_a_grating(across):
         powers = [float(got.sel(orders_x=-n)[0]) for n in exact]
         assert powers == pytest.approx(list(exact.values()), abs=missed)
         assert flux[0] == pytest.approx(sum(exact.values()), abs=missed)
+
+
+def _cylinder(points, k: float, radius: float, index: float | None, along: bool) -> np.ndarray:
+    """The field along the axis of a cylinder in the wave exp(i k x) of size 1, at points ``(n, 2)`` outside
+    it: the electric one or, if not ``along``, the magnetic one. ``index`` None is a perfect conductor."""
+    from scipy.special import h1vp, hankel1, jv, jvp
+    r, turn, out = np.hypot(*points.T), np.arctan2(*points.T[::-1]), np.zeros(len(points), dtype=complex)
+    for m in range(-12, 13):
+        a, b = k * radius, k * radius * (index or 1.0)
+        if index is None:
+            c = -jv(m, a) / hankel1(m, a) if along else -jvp(m, a) / h1vp(m, a)
+        else:
+            q = index if along else 1 / index
+            c = (q * jv(m, a) * jvp(m, b) - jvp(m, a) * jv(m, b)) / (
+                h1vp(m, a) * jv(m, b) - q * hankel1(m, a) * jvp(m, b))
+        out += 1j ** m * (jv(m, k * r) + c * hankel1(m, k * r)) * np.exp(1j * m * turn)
+    return out
+
+
+@pytest.mark.parametrize("turned", [90, 0, 45], ids=["along", "across", "both"])
+@pytest.mark.parametrize("index", [2.0, None], ids=["glass", "metal"])
+def test_a_cylinder_in_a_flat_domain(index, turned, monkeypatch):
+    """A cylinder one wavelength across in a plane wave of 1 W/um^2 whose electric field is along it, across
+    it or both, in a domain without extent along it. How thick the mesh is there does not matter."""
+    _gmsh()
+    wave = em.TFSF(size=(2, 2, em.inf), injection_axis=0, direction="+", pol_angle=math.radians(turned),
+                   source_time=em.GaussianPulse(freq0=em.C_0, fwidth=em.C_0 / 10))
+    rod = em.Structure(geometry=em.Cylinder(radius=0.5, length=em.inf, axis=2),
+                       medium=em.Medium(permittivity=index ** 2) if index else em.PEC)
+    sim = _sim((3, 3, 0), [rod], sources=[wave], boundary_spec=em.BoundarySpec(
+        x=em.Boundary.pml(), y=em.Boundary.pml(), z=em.Boundary.periodic()), monitors=[
+            em.FieldMonitor(size=(1.8, 1.8, 0), freqs=[em.C_0], name="near", colocate=True)])
+    # next to the rod the field changes over its radius as well as over the wave
+    k, size = 2 * math.pi, math.sqrt(2 * em.ETA_0)
+    limit = _missed(2, mesh.PER_WAVELENGTH[2] / math.hypot(1, 1 / (k * 0.5)))[1]                        # 0.05
+    found = {}
+    for layer in (1.0, 0.1):
+        monkeypatch.setattr(mesh, "LAYER", layer)
+        near = fem.run(sim)["near"]
+        points = np.stack(np.meshgrid(near.Ez.x, near.Ez.y, indexing="ij"), axis=-1).reshape(-1, 2)
+        out = (np.hypot(*points.T) > 0.52) & (np.abs(points).max(axis=1) < 1)      # in the box of the source
+        for name, share, unit in (("Ez", math.sin(wave.pol_angle), 1),
+                                  ("Hz", math.cos(wave.pol_angle), em.ETA_0)):
+            got = getattr(near, name).values.ravel()[out] * unit
+            # without a phase where the box of the source begins
+            exact = _cylinder(points[out], k, 0.5, index, name == "Ez") * np.exp(1j * k) * size * share
+            exact *= np.sign((np.conj(exact) @ got).real)
+            assert np.linalg.norm(got - exact) < limit * size * math.sqrt(out.sum()), name
+            found[name, layer] = got
+    for name in ("Ez", "Hz"):
+        moved = np.linalg.norm(found[name, 1.0] - found[name, 0.1])
+        assert moved < limit / 4 * size * math.sqrt(out.sum())
+
+
+def test_layers_in_a_domain_that_is_a_line():
+    """Three layers, one with loss, in a domain without extent along x and y, against the product of their
+    matrices."""
+    _gmsh()
+    eps, thick, f = [4.0, 2.0 + 0.5j, 9.0], [0.3, 0.5, 0.2], [0.8 * em.C_0, em.C_0]
+    media = [em.Medium(permittivity=4), em.Medium(
+        permittivity=2, conductivity=2 * math.pi * em.C_0 * 0.5 * em.EPSILON_0), em.Medium(permittivity=9)]
+    ends = np.cumsum([-0.5, *thick])
+    layers = [em.Structure(geometry=em.Box.from_bounds((-em.inf, -em.inf, a), (em.inf, em.inf, b)), medium=m)
+              for a, b, m in zip(ends, ends[1:], media)]
+    wave = em.PlaneWave(size=(em.inf, em.inf, 0), center=(0, 0, -1), direction="+", pol_angle=0.3,
+                        source_time=em.GaussianPulse(freq0=em.C_0, fwidth=em.C_0 / 5))
+    sides = em.BoundarySpec(x=em.Boundary.periodic(), y=em.Boundary.periodic(), z=em.Boundary.pml())
+    sim = _sim((0, 0, 3), layers, sources=[wave], boundary_spec=sides, monitors=[
+        em.FluxMonitor(size=(em.inf, em.inf, 0), center=(0, 0, z), freqs=f, name=name)
+        for name, z in (("back", -1.2), ("on", 1))])
+    data = fem.run(sim)
+    # a monitor is a point here: its error is that of the two fields there                            # 6e-3
+    missed = 2 * _missed(2, mesh.ON_A_LINE * mesh.PER_WAVELENGTH[2])[1]
+    for n, freq in enumerate(f):
+        k, chain = 2 * math.pi * freq / em.C_0, np.eye(2)
+        for e, d in zip(eps, thick):
+            e = e.real + 1j * e.imag * em.C_0 / freq if isinstance(e, complex) else e
+            root = np.sqrt(complex(e))
+            turn = k * root * d
+            chain = chain @ [[np.cos(turn), -1j * np.sin(turn) / root],
+                             [-1j * root * np.sin(turn), np.cos(turn)]]
+        (a, b), (c, d) = chain
+        through, back = 2 / (a + b + c + d), (a + b - c - d) / (a + b + c + d)
+        assert float(data["on"].flux[n]) == pytest.approx(abs(through) ** 2, abs=missed)
+        assert float(data["back"].flux[n]) == pytest.approx(-abs(back) ** 2, abs=missed)
+
+
+@pytest.mark.parametrize("number", [0, 1], ids=["along", "across"])
+def test_a_mode_in_a_flat_domain_by_both_solvers(number, tmp_path, monkeypatch):
+    """A slab with a gap, in which the first mode has its electric field along the axis without extent and
+    the second one across it: 1 W for each um of the axis goes in, and the two solvers agree on what comes
+    back, on what goes on and on the field there."""
+    _gmsh()
+    pytest.importorskip("cupy")
+    from openem.nb import backend
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path)
+    f, across, spec = em.C_0 / 1.55, {"size": (0, 5, em.inf)}, em.ModeSpec(num_modes=2)
+    core = em.Medium(permittivity=2.5 ** 2)
+    parts = [em.Structure(geometry=em.Box(center=(s * 25.3, 0, 0), size=(50, 0.5, em.inf)), medium=core)
+             for s in (-1, 1)]
+    source = em.ModeSource(center=(-3, 0, 0), direction="+", mode_index=number, mode_spec=spec, **across,
+                           source_time=em.GaussianPulse(freq0=f, fwidth=f / 10))
+    sim = em.Simulation(
+        size=(8, 6, 0), medium=em.Medium(permittivity=1.45 ** 2), structures=parts, sources=[source],
+        run_time=2e-12, grid_spec=em.GridSpec.uniform(dl=0.02), boundary_spec=em.BoundarySpec(
+            x=em.Boundary.pml(), y=em.Boundary.pml(), z=em.Boundary.periodic()), monitors=[
+                em.ModeMonitor(center=(-2, 0, 0), freqs=[f], mode_spec=spec, name="modes", **across),
+                em.FluxMonitor(center=(3, 0, 0), freqs=[f], name="power", **across),
+                em.FieldMonitor(center=(3, 0, 0), size=(0, 2, 0), freqs=[f], name="field", colocate=True)])
+    found = []
+    for data in (fem.run(sim), backend.run(sim, verbose=False)):
+        amps = data["modes"].amps.isel(f=0)
+        assert np.abs(amps.sel(direction="+").values) == pytest.approx(np.eye(2)[number], abs=1e-3)
+        field = getattr(data["field"], "Ey" if number else "Ez")
+        found.append([np.abs(amps.sel(direction="-", mode_index=number).item()) ** 2,
+                      float(data["power"].flux[0]), float(np.abs(field.sel(y=0, method="nearest")).item())])
+    ours, steps = found
+    assert ours[0] == pytest.approx(steps[0], rel=0.02) and ours[1:] == pytest.approx(steps[1:], rel=0.02)
+
+
+def test_what_a_flat_domain_refuses():
+    """Waves and ports that make no sense there, and a medium through which the phase runs backwards."""
+    _gmsh()
+    sides = em.BoundarySpec(x=em.Boundary.pml(), y=em.Boundary.pml(), z=em.Boundary.periodic())
+    pulse = em.GaussianPulse(freq0=em.C_0, fwidth=em.C_0 / 10)
+    wave = em.TFSF(size=(2, 2, em.inf), injection_axis=0, direction="+", source_time=pulse)
+    flat = _sim((3, 3, 0), sources=[wave], boundary_spec=sides, monitors=[
+        em.FluxMonitor(size=(0, 2, em.inf), freqs=[em.C_0], name="power")])
+    tilted = wave.updated_copy(angle_theta=0.3, angle_phi=math.pi / 2)
+    with pytest.raises(ValueError, match="no extent along z, and the plane wave travels along it"):
+        fem.run(flat.updated_copy(sources=[tilted]))
+    with pytest.raises(NotImplementedError, match="wave ports and mode sources only"):
+        fem.run(flat.updated_copy(sources=()), [LumpedPort("in", (0, 0, 0), (0, 1, 1), 1)], [em.C_0])
+    charges = {"coeffs": [(math.sqrt(2) * em.C_0, 1e-5 * em.C_0)]}
+    backwards = em.Drude(**charges, permeability=em.Drude(**charges))
+    half = em.Structure(geometry=em.Box(center=(0, 0, 5), size=(em.inf, em.inf, 10)), medium=backwards)
+    ahead = em.PlaneWave(size=(em.inf, em.inf, 0), center=(0, 0, -1), direction="+", source_time=pulse)
+    sides = em.BoundarySpec(x=em.Boundary.periodic(), y=em.Boundary.periodic(), z=em.Boundary.pml())
+    with pytest.raises(NotImplementedError, match="the phase of a wave there runs against its power"):
+        fem.run(_sim((0, 0, 3), [half], sources=[ahead], boundary_spec=sides), freqs=[em.C_0])
+
 
 
 @pytest.mark.parametrize("across", [False, True], ids=["along", "across"])

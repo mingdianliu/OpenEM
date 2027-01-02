@@ -12,7 +12,7 @@
 | Largest relative difference | - |
 | Over 5% / over 20% | 0 / 0 |
 | Figures | 7 on the reference side, 7 on ours |
-| Largest pixel difference | 1.05% |
+| Largest pixel difference | 2.76% |
 
 Machine-readable form of everything below: [`data/PolarizationSplitterRotator.json`](data/PolarizationSplitterRotator.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
@@ -28,4 +28,4 @@ Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 25
 | 9 | 0 | 0.21% |
 | 10 | 0 | 0.14% |
 | 12 | 0 | 0.20% |
-| 13 | 0 | 1.05% |
+| 13 | 0 | 2.76% |

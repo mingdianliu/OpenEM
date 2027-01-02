@@ -253,7 +253,7 @@ def test_the_fluxes_are_those_that_the_user_gets(em_cpu):
                   em_cpu.FluxMonitor(name="box", center=(0, 0, 0), size=(0.7, 0.7, 0.7), freqs=[3e14])])
     sc = build.from_simulation(sim)
     res = cpu_solver.run(sc, verbose=False)
-    got, largest = shutoff.fluxes(sc, {name: one.data for name, one in res.phasors.items()})
+    got, largest = shutoff.fluxes(sc, lambda name: res.phasors[name].data)
     data = openem.run(sim, verbose=False)
     want = [np.asarray(data[name].flux.values) for name in ("plane", "box")]
     assert len(got) == 2 and largest >= np.abs(got[0]).max()

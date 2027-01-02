@@ -16,8 +16,8 @@ one NVIDIA GPU, and shows S-parameters, fields and radiation patterns.
   the results and tunes the design. In a test of 30 tasks, two language models each solved 180 of 180 runs
   ([how it was tested](evaluation/README.md)).
 - **Your projects come along.** OpenEM reads COMSOL and HFSS project files and reports what became of every
-  feature. 71 of COMSOL's 181 public RF and wave optics models convert as a whole. Run on the mesh that OpenEM
-  chooses, 55 of them agree with the published page and 14 come near it. Scripts and notebooks written for
+  feature. 84 of COMSOL's 181 public RF and wave optics models convert as a whole. Run on the mesh that OpenEM
+  chooses, 64 of them agree with the published page and 17 come near it. Scripts and notebooks written for
   Tidy3D run without an edit.
 - **Fast on a single GPU.** 19 to 28 billion cell updates per second on one NVIDIA H800, which makes it one of
   the fastest open-source FDTD solvers ([benchmarks](benchmarks/README.md)).
@@ -64,6 +64,7 @@ Simulations can also be written object by object with `openem.em`; the [tutorial
 
 ```bash
 pip install gmsh
+python -m openem.migrate model.mph -o model.json      # COMSOL 6.3 or later: the model file
 python -m openem.migrate model.java -o model.json     # COMSOL: save as "Model File for Java"
 python -m openem.migrate project.aedt -o model.json   # HFSS: the project file
 ```

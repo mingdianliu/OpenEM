@@ -18,8 +18,9 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import struct
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -29,7 +30,26 @@ from .solids import SolidsError
 #: of 5.4 those before them, in which a curve or a surface also has a second version, a transformation and the
 #: weights of its control points whether it is rational or not.
 KNOWN = {"Geom2": 2, "Geom3": 3, "BezierCurve": 1, "BSplineCurve": 2, "Ellipse": 1, "Straight": 1,
-         "PolChain": 1, "BezierSurf": 1, "BezierTri": 1, "BSplineSurf": 2}
+         "PolChain": 1, "MeshCurve": 1, "BezierSurf": 1, "BezierTri": 1, "BSplineSurf": 2}
+#: The versions in which a saved model (``.mph``) of COMSOL 6.3 and later holds its geometry. No manual has
+#: them. In the files at hand they are the newest that are described, with a number more before the tables
+#: and, in three dimensions, a yes or no. Three classes of curves are in such files only, and so are the parts
+#: that count as one or not at all after the program's virtual operations.
+STORED = {"Geom2": (5,), "Geom3": (7, 8), "ParamCurve": (2,), "IsectCurve": (2,),
+          "IsectParamCurve": (1,), "Geom3Virtual": (5,), "VirtualTopo": (7,)}
+
+
+class Held(str):
+    """The name of a geometry file that is not on the disk, such as one inside another file, with its bytes as
+    ``data``. It goes wherever the path of such a file does."""
+
+    def __new__(cls, name: str, data: bytes):
+        out = super().__new__(cls, name)
+        out.data = data
+        return out
+
+    def __getnewargs__(self) -> tuple:
+        return str(self), self.data
 
 
 @dataclass
@@ -38,6 +58,7 @@ class Curve:
     degree: int
     knots: np.ndarray
     points: np.ndarray
+    traces: tuple = ()                                      # where two surfaces meet: the same in either
 
     def at(self, t) -> np.ndarray:
         """The points at these parameters, ``(n, d)``."""
@@ -152,7 +173,10 @@ class Geometry:
     against it; in two dimensions also the domains on its left and on its right. ``faces``: the domains above
     and below, and the surface. ``rims``: for every time that an edge bounds a face, the edge, the faces on
     its left and right, its curve in the surface with the parameters there, and the surface. ``back``: the
-    edge runs against its curve, or the face looks against its surface."""
+    edge runs against its curve, or the face looks against its surface.
+
+    ``merged``: for a dimension in which several of these parts count as one, or some not at all, the parts
+    behind every number of COMSOL's."""
     dimension: int
     kind: int                                               # 0 points, 1 curves, 2 sheets, 3 bodies, -1 mixed
     corners: np.ndarray
@@ -163,6 +187,7 @@ class Geometry:
     surfaces: list = field(default_factory=list)
     flat_curves: list = field(default_factory=list)
     places: tuple = ()                                      # where corners lie in the surfaces, and which
+    merged: dict = field(default_factory=dict)              # dimension -> [(part, ...), ...]
 
     @property
     def domains(self) -> int:
@@ -269,8 +294,11 @@ class _Text:
 
 def _opened(path) -> tuple:
     """What reads a file, behind its head, and how many objects are in it."""
-    with open(path, "rb") as f:
-        data = f.read()
+    if isinstance(path, Held):
+        data = path.data
+    else:
+        with open(path, "rb") as f:
+            data = f.read()
     binary = str(path).lower().endswith(".mphbin")
     source = _Binary(data) if binary else _Text(data.decode("utf-8", errors="replace"))
     if [source.number(), source.number()] != [0, 1]:
@@ -317,14 +345,23 @@ def read(path) -> list:
 
 def _version(source, kind: str) -> int:
     version = source.number()
-    if not 0 <= version <= KNOWN[kind]:
-        raise SolidsError(f"the geometry file has the version {version} of {kind}, and {KNOWN[kind]} is the "
-                          "last that is known")
+    if not 0 <= version <= KNOWN.get(kind, -1) and version not in STORED.get(kind, ()):
+        raise SolidsError(f"the geometry file has the version {version} of {kind}, which is not known")
     return version
 
 
-def _geom2(source, version: int) -> Geometry:
+def _head(source, name: str, version: int) -> int:
+    """What stands before the tables of a geometry: its kind, and things that are not needed here."""
     kind, _, _ = source.number(), version > 1 and source.flag(), source.reals(2)
+    if version in STORED[name]:
+        source.number()
+        if name == "Geom3":
+            source.flag()
+    return kind
+
+
+def _geom2(source, version: int) -> Geometry:
+    kind = _head(source, "Geom2", version)
     x, y, _, _ = source.table(source.number(), "ddid")
     a, b, s, t, left, right, curve, _ = source.table(source.number(), "iiddiiid")
     edges = _ends(a, b, s, t, curve) | {"domains": _two(left, right)}
@@ -334,7 +371,7 @@ def _geom2(source, version: int) -> Geometry:
 
 
 def _geom3(source, version: int) -> Geometry:
-    kind, _, _ = source.number(), version > 1 and source.flag(), source.reals(2)
+    kind = _head(source, "Geom3", version)
     x, y, z, _, _ = source.table(source.number(), "dddid")
     corner, s0, t0, _, _, _ = source.table(source.number(), "iddiid")
     a, b, s, t, _, curve, _ = source.table(source.number(), "iiddiid")
@@ -349,9 +386,19 @@ def _geom3(source, version: int) -> Geometry:
         3, kind, np.column_stack((x, y, z)), _ends(a, b, s, t, curve),
         {"domains": _two(up, down), "surface": np.abs(under) - 1, "back": under < 0},
         {"edge": edge - 1, "faces": _two(left, right) - 1, "surface": surface - 1} | _ends(c, d, u, v, flat),
-        curves, surfaces, [_shape(source) for _ in range(source.number())])
+        curves, surfaces, [_trace(_shape(source), curves) for _ in range(source.number())])
     out.places = np.column_stack((s0, t0)), corner - 1
     return _checked(out)
+
+
+def _trace(curve, curves: list):
+    """A curve in the parameters of a surface, looked up where :func:`_one_of_both` gives its place."""
+    if not isinstance(curve, tuple):
+        return curve
+    first, place = curve
+    if not 0 < place <= len(curves) or not getattr(curves[place - 1], "traces", ()):
+        raise SolidsError("the geometry file points to a part of the geometry that is not in it")
+    return curves[place - 1].traces[0 if first else 1]
 
 
 def _two(a, b) -> np.ndarray:
@@ -364,7 +411,81 @@ def _ends(a, b, s, t, curve) -> dict:
             "curve": np.abs(curve) - 1, "back": curve < 0}
 
 
-_OBJECTS = {"Geom2": _geom2, "Geom3": _geom3}
+def _virtual(source, version: int) -> Geometry:
+    """A geometry after virtual operations, such as edges that are ignored: the one before them, and then the
+    parts that have a number since."""
+    source.number(), source.flag(), source.reals(2), source.number()
+    _expect(source, "Geom3")
+    g = _geom3(source, _version(source, "Geom3"))
+    for _ in range(source.number()):                         # from which step each part comes
+        _expect(source, "AssocHistoryAttrib", 0, 2, 1)
+        _expect(source, "VectorInt")
+        source.table(source.number(), "i")
+    _expect(source, 0, "VirtualTopo")
+    _version(source, "VirtualTopo")
+    g.merged[0] = _parts(source, len(g.corners))
+    _expect(source, 0)
+    g.merged[1] = _parts(source, len(g.edges["curve"]))
+    _expect(source, 0)
+    faces = _parts(source, len(g.faces["surface"]), signed=True)
+    g.merged[2] = [tuple(k for k, _ in parts) for parts in faces]
+    sides = np.column_stack(source.table(source.number(), "ii"))
+    g.merged[3] = _domains_of(g, faces, sides)
+    _expect(source, 0, 0, 0, 4, *(len(g.merged[d]) for d in range(4)))
+    return g
+
+
+def _expect(source, *values) -> None:
+    for v in values:
+        found = source.text() if isinstance(v, str) else source.number()
+        if found != v:
+            raise SolidsError("the geometry file has parts that count as one in a form that is not known: "
+                              f"{str(found)[:40]} where {v} belongs")
+
+
+def _parts(source, count: int, signed: bool = False) -> list:
+    """For every number the parts that it stands for, out of ``count``: ``Real 3`` is one, and ``Comp 2 Real 3
+    1 Real 5 -1`` are two with their directions, which go with them if ``signed``. Those that are ignored,
+    ``Igno Real 4``, stand behind the others and have no number."""
+    out, left_out = [], []
+    for _ in range(source.number()):
+        words = source.text()
+        form = re.fullmatch(r"(?:Igno )?Real \d+ |Comp (\d+) (?:Real \d+ -?1 )+", words)
+        found = [(int(k), int(way or 1)) for k, way in re.findall(r"Real (\d+)(?: (-?1))?", words)]
+        ignored = words.startswith("Igno")
+        if not form or form[1] and int(form[1]) != len(found) or left_out and not ignored:
+            raise SolidsError(f"the geometry file has {words[:60]!r} where parts that count as one belong")
+        (left_out if ignored else out).append(found)
+    if sorted(k for parts in out + left_out for k, _ in parts) != list(range(count)):
+        raise SolidsError("the geometry file has parts that count as one and are not those of its geometry")
+    return [tuple(parts if signed else (k for k, _ in parts)) for parts in out]
+
+
+def _domains_of(g: Geometry, faces: list, sides) -> list:
+    """The domains behind every number, from the ``sides`` of the faces: the numbers above and below each of
+    them. Two domains with an ignored face between them are one."""
+    number, above_below = {0: 0}, np.maximum(g.faces["domains"], 0)
+    wrong = SolidsError("the geometry file has domains whose numbers do not belong to those of its faces")
+    if len(sides) != len(faces):
+        raise wrong
+    for parts, pair in zip(faces, sides.tolist()):
+        for k, way in parts:
+            for d, n in zip(above_below[k][::way].tolist(), pair):
+                if number.setdefault(d, n) != n:
+                    raise wrong
+    kept = {k for parts in faces for k, _ in parts}
+    ignored = [pair for k, pair in enumerate(above_below.tolist()) if k not in kept]
+    for _ in ignored:                                        # on to domains that only ignored faces bound
+        for a, b in ignored:
+            for d, other in ((a, b), (b, a)):
+                if other in number:
+                    number.setdefault(d, number[other])
+    if sorted(number) != list(range(g.domains + 1)) or any(number[a] != number[b] for a, b in ignored):
+        raise wrong
+    return [tuple(d for d in sorted(number) if number[d] == n) for n in range(1, max(number.values()) + 1)]
+
+
+_OBJECTS = {"Geom2": _geom2, "Geom3": _geom3, "Geom3Virtual": _virtual}
 
 
 def _checked(g: Geometry) -> Geometry:
@@ -573,6 +694,54 @@ def _chain(source, version: int) -> Curve:
     return _spline(1, np.concatenate(([0.0], np.linspace(0, 1, count), [1.0])), _weighted(points, False))
 
 
-_SHAPES = {"BezierCurve": _bezier_curve, "BSplineCurve": _spline_curve, "Straight": _straight,
-           "Ellipse": _ellipse, "PolChain": _chain, "BezierSurf": _bezier_surface,
-           "BSplineSurf": _spline_surface, "BezierTri": _triangle}
+def _through_points(source, version: int) -> Curve:
+    """A curve through given points: the points with their parameters, and then the spline itself. Before
+    COMSOL 6 a transformation stands before them under the same version, and its first number is zero."""
+    across, count = _across(source), source.number()
+    if version != 1 or count < 2:
+        raise SolidsError("the geometry file has a curve through points in an older form, which is not read")
+    source.reals(count, across + 1)
+    return _a_curve(source)
+
+
+def _a_curve(source) -> Curve:
+    out = _shape(source)
+    if not isinstance(out, Curve):
+        raise SolidsError("the geometry file has a surface where a curve belongs")
+    return out
+
+
+def _worked_out(source) -> Curve:
+    """A spline that COMSOL has worked out for a curve that is given in another way, and how close it is."""
+    out = _a_curve(source)
+    source.reals(1)
+    return out
+
+
+def _on_a_surface(source, version: int) -> Curve:
+    """A curve in space seen in the parameters of a surface: the places of both, and two more numbers."""
+    for _ in range(4):
+        source.number()
+    return _worked_out(source)
+
+
+def _where_two_meet(source, version: int) -> Curve:
+    """The curve in which two surfaces meet: their places, and splines in the parameters of either and in
+    space."""
+    source.number(), source.number()
+    traces = _worked_out(source), _worked_out(source)
+    out = replace(_worked_out(source), traces=traces)
+    source.number(), source.flag(), source.number(), source.flag()
+    return out
+
+
+def _one_of_both(source, version: int) -> tuple:
+    """Such a curve in the parameters of one of its surfaces: whether that is the first, and its place."""
+    return source.flag(), source.number()
+
+
+_SHAPES = {"ParamCurve": _on_a_surface, "IsectCurve": _where_two_meet,
+           "IsectParamCurve": _one_of_both,
+           "BezierCurve": _bezier_curve, "BSplineCurve": _spline_curve, "Straight": _straight,
+           "Ellipse": _ellipse, "PolChain": _chain, "MeshCurve": _through_points,
+           "BezierSurf": _bezier_surface, "BSplineSurf": _spline_surface, "BezierTri": _triangle}

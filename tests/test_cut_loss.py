@@ -243,6 +243,24 @@ def test_conductors_on_the_grid_keep_their_table():
         np.testing.assert_array_equal(getattr(cut.surface_loss, name), getattr(plain.surface_loss, name))
 
 
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_via_under_its_pad(order):
+    """A sheet that lies on a round via covers its rim: no edge of the grid in the sheet leaves the via for
+    the air, whether the via has a loss or not, and whichever of the two is listed first."""
+    step, f0 = 100.0, 10e9
+    pad = em.Box(center=(0, 0, 500), size=(1200, 1200, 0))
+    via = em.Cylinder(center=(13, 21, 0), radius=310, length=1000, axis=2)
+
+    def cut(metal) -> set:
+        conf = build.from_simulation(_simulation(
+            [(via, metal), (pad, em.PECMedium())][::order], f0, step, (2000, 2000, 1600), (600, 0, 0),
+            (0, 600, 0), "Ez", periods=1)).conformal
+        return set(zip(conf.edge_comp.tolist(), conf.edge_cell.tolist()))
+
+    perfect, lossy = cut(em.PECMedium()), cut(_metal(f0))
+    assert perfect and lossy == perfect
+
+
 def test_a_rod_across_a_periodic_side():
     cell, f0 = 1e3, 2e10
     tables = []

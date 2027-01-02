@@ -30,7 +30,7 @@ Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 25
 | 9 | 0 | 13.68% |
 | 10 | 0 | 13.40% |
 | 11 | 0 | 12.17% |
-| 15 | 0 | 3.92% |
+| 15 | 0 | 3.87% |
 | 16 | 0 | 0 |
-| 17 | 0 | 6.86% |
+| 17 | 0 | 7.15% |
 | 18 | 0 | 0.00% |

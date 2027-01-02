@@ -116,22 +116,29 @@ The pieces behind the page also work on their own from Python:
 - **Networks** (`openem.network`): lines, resistors, inductors, capacitors and blocks with known S-parameters,
   from a simulation or a Touchstone file, joined at their nodes. A connector or a bend that was simulated can
   so be put at the end of a line that is too long to simulate.
-- **Models of other programs** (`openem.migrate`): `python -m openem.migrate model.java -o model.json` turns a
-  COMSOL model saved as "Model File for Java" into a description: bodies, materials, walls, ports and
-  frequencies, with a report on what became of every feature. A feature that it cannot take over is an
-  error, not a silent omission. So far it reads models with ports, periodic cells lit by a plane wave, a plane
-  wave that falls on a body, also on or in layers without end, a beam or a wave that comes in through an open
-  side, and studies for eigenfrequencies, in three dimensions, in a plane (one cell deep) or drawn in a plane
-  and turned around an axis (a quarter of the turned body). Of the 181 public RF and wave optics models, 71
-  convert as a whole from the file alone (one of them in its third study, `--study 3`); five of them have a
-  file that names no frequencies, so the band has to be given with `--band`. What a study switches off,
-  physics or single features, is left out of its model, and the report says so. Solved on the mesh that the
-  importer chooses, all of them run to a result: 55 agree with the published page (a frequency within 0.5 %,
-  a gain or an S-parameter within about 0.3 dB, or a whole curve within 0.03 on average), 14 show the same
-  behaviour with a larger difference, and for two the page has no number to compare with. Of a sweep or an
-  optimization the converted model has the first or the starting design. Finding faces needs `pip install
-  gmsh`. Geometry files that the project imports (`.mphbin`, `.mphtxt`) are read when they lie beside it.
-  Other bodies that the file does not hold, such as parts of a library, or that the importer does not draw
+- **Models of other programs** (`openem.migrate`): `python -m openem.migrate model.mph -o model.json` turns a
+  COMSOL model into a description: bodies, materials, walls, ports and frequencies, with a report on what
+  became of every feature. An `.mph` file of COMSOL 6.3 or later also holds its finished geometry, imported
+  bodies and parts of a library included. A sweep leaves the geometry of its last value in the file. The
+  importer notices that, draws the geometry again with the parameters of the model where it knows all steps,
+  and otherwise stops and asks to build the geometry again in COMSOL. Of any version it reads the model saved
+  as "Model File for Java", `model.java`, and draws the geometry by its steps. A feature that it cannot take
+  over is an error, not a silent omission. So far it reads models with ports, periodic cells lit by a plane
+  wave, a plane wave that falls on a body, also on or in layers without end, a beam or a wave that comes in
+  through an open side, bodies in open space (models with boundary elements), studies for eigenfrequencies
+  and studies in time, in three dimensions, in a plane (one cell deep) or drawn in a plane and turned around
+  an axis (a
+  quarter of the turned body). A study in time gets the band that it names for its results, or else that of
+  its pulse. Of the 181 public RF and wave optics models, 84 convert as a whole: 82 from the file alone, one
+  in its third study (`--study 3`), and one whose file names no frequencies, so that the band has to be given
+  with `--band`. What a study switches off, physics or single features, is left out of its model, and the
+  report says so. Solved on the mesh that the importer chooses, all of them run to a result: 64 agree with the
+  published page (a frequency within 0.5 %, a gain or an S-parameter within about 0.3 dB, or a whole curve
+  within 0.03 on average), 17 show the same behaviour with a larger difference, and for three the page has no
+  number to compare with. Of a sweep or an optimization the converted model has the first or the starting
+  design. Finding faces needs `pip install gmsh`. Geometry files that a Java file imports (`.mphbin`,
+  `.mphtxt`) are read when they lie beside it. Other bodies that the file does not hold, such as parts of a
+  library, or that the importer does not draw
   come with `--geometry all.mphbin`: every COMSOL exports the entire finalized geometry in this format (Geometry
   > Export), with its exact surfaces and its own numbers of the domains and faces. `--shape imp1=body.mphbin`
   brings what one feature leaves, and both take STEP files too. Without Gmsh, `--geometry mesh.mphtxt` takes the
@@ -251,7 +258,7 @@ error. See [`docs/finite_elements.md`](finite_elements.md).
 | **Shapes** | `Box`, `Sphere`, `Cylinder` and `PolySlab` (with slanted side walls), `TriangleMesh`, `GeometryGroup`, `GeometryArray`, `ClipOperation` and `Transformed` |
 | **Grid** | `UniformGrid`, `CustomGrid`, `CustomGridBoundaries`, `QuasiUniformGrid` and `AutoGrid`, with `override_structures`, `snapping_points` and `layer_refinement_specs` |
 | **Boundaries** | `PML` / `StablePML` (CPML), `Absorber`, `Periodic`, `BlochBoundary`, `PECBoundary`, `PMCBoundary`, mirror `symmetry` planes, and absorbing planes for one wave or one mode: `ABCBoundary` and `ModeABCBoundary` on the outer walls, `InternalAbsorber` inside, and the `PECFrame` around a mode source |
-| **Sources** | `PlaneWave` (normal and oblique, with a fixed wave vector along the surface or with a fixed angle over the whole band), `ModeSource` (also in a bend, and in a waveguide that crosses its plane at an angle), `PointDipole`, `UniformCurrentSource`, `GaussianBeam`, `AstigmaticGaussianBeam`, `ThinLensBeam`, `TFSF` (at any angle, also in layers), `CustomFieldSource`, `CustomCurrentSource`, and any mix of them |
+| **Sources** | `PlaneWave` (normal and oblique, with a fixed wave vector along the surface or with a fixed angle over the whole band; over the whole cross-section or from a rectangle), `ModeSource` (also in a bend, and in a waveguide that crosses its plane at an angle), `PointDipole`, `UniformCurrentSource`, `GaussianBeam`, `AstigmaticGaussianBeam`, `ThinLensBeam`, `TFSF` (at any angle, also in layers), `CustomFieldSource`, `CustomCurrentSource`, and any mix of them |
 | **Lumped elements** | `LumpedResistor`, `CoaxialLumpedResistor`, and `LinearLumpedElement` with an `RLCNetwork` or an `AdmittanceNetwork` |
 | **Ports** | lumped ports (`openem.rf.LumpedPort`) and wave ports that feed a mode of a waveguide, a cable or a line (`openem.rf.WavePort`, for simulations of `openem.em`), also mixed: S-parameters, input impedance of the lumped ones, several driven in one run, the response to a step or a pulse, Touchstone export |
 | **Monitors** | `FluxMonitor` (plane or box), `FluxTimeMonitor`, `FieldMonitor`, `FieldTimeMonitor`, `ModeMonitor`, `ModeSolverMonitor`, `ModeTimeMonitor`, `PermittivityMonitor`, `MediumMonitor`, `AuxFieldTimeMonitor` (the free carriers), `DiffractionMonitor`, the overlap with a beam (`GaussianOverlapMonitor`, `AstigmaticGaussianOverlapMonitor`, `ThinLensOverlapMonitor`), clouds of points (`PointCloudFieldMonitor`, `PointCloudPermittivityMonitor`), `DipoleEmissionMonitor`, and field projection monitors (angles, a distant plane, k-space, and `DirectivityMonitor`; in two dimensions as well) |

@@ -348,9 +348,10 @@ def begin_of_records(sc) -> int:
     return max([int(np.ceil(t / sc.dt)) for t in starts if t is not None] + [0])
 
 
-def fluxes(sc, planes: dict) -> tuple[list[np.ndarray], float]:
-    """What the flux monitors give, each ``(nf,)``, and the largest flux through a plane. ``planes`` holds the
-    phasors of the fields on every :class:`openem.model.FluxMonitor` by its name.
+def fluxes(sc, phasors) -> tuple[list[np.ndarray], float]:
+    """What the flux monitors give, each ``(nf,)``, and the largest flux through a plane. ``phasors`` gives the
+    fields on a :class:`openem.model.FluxMonitor` for its name, on the host or on the GPU; they are asked for
+    one plane after the other, since with many frequencies they are large.
 
     The sides of a box count as the one number that they are for the user, which is often the small
     difference of large ones. Each frequency is divided by the power of the source there; a factor that is
@@ -359,7 +360,7 @@ def fluxes(sc, planes: dict) -> tuple[list[np.ndarray], float]:
     out: dict = {}
     largest = 0.0
     for m in sc.flux_monitors:
-        through = np.asarray(monitor_flux(planes[m.name], sc.grid, m, quiet=True), dtype=np.float64)
+        through = np.asarray(monitor_flux(phasors(m.name), sc.grid, m, quiet=True), dtype=np.float64)
         value = m.normal_dir * through / np.maximum(np.abs(m.source_spectrum) ** 2, 1e-300)
         largest = max(largest, float(np.max(np.abs(value))))
         name = of_box.get(m.name, m.name)

@@ -12,7 +12,7 @@
 | Largest relative difference | - |
 | Over 5% / over 20% | 0 / 0 |
 | Figures | 3 on the reference side, 3 on ours |
-| Largest pixel difference | 4.22% |
+| Largest pixel difference | 4.21% |
 
 Machine-readable form of everything below: [`data/FreeFormCoupler.json`](data/FreeFormCoupler.json). The verdict and the one-line note for this notebook are in the summary table, [`../validation.md`](../validation.md); what the fields here mean is in [`README.md`](README.md).
 
@@ -23,5 +23,5 @@ Fraction of pixels whose largest per-channel RGB difference exceeds 30 out of 25
 | Cell | Figure | Pixel difference |
 |---:|---:|---:|
 | 6 | 0 | 0 |
-| 8 | 0 | 4.22% |
+| 8 | 0 | 4.21% |
 | 9 | 0 | 0.01% |

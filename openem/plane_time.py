@@ -31,16 +31,7 @@ def buffers(sc: Scene, xp=np) -> list:
     out = []
     for m in sc.flux_time_monitors:
         flux_mod.refuse_an_open_end(sc, m)
-        g = flux_mod.flux_time_geometry(sc.grid, m, sc.bloch_k)
-        for key in ("wlo", "whi", "areas"):
-            if key in g:
-                g[key] = [xp.asarray(w) for w in g[key]]
-        for p in (0, 1) if "dS" in g else ():   # parity weights of the folded axis
-            if g["fold_lo"][p]:
-                g["idx_lo"][p] = xp.asarray(g["idx_lo"][p])
-                g["wlo_c"][p] = {k: xp.asarray(v) for k, v in g["wlo_c"][p].items()}
-        if "dS" in g:
-            g["dS"] = xp.asarray(g["dS"])
+        g = flux_mod.with_arrays_of(xp, flux_mod.flux_time_geometry(sc.grid, m, sc.bloch_k))
         out.append({
             "name": m.name,
             "geom": g,

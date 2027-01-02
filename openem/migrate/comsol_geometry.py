@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.interpolate import make_interp_spline
 
-from . import boundaries, geometry_file, mesh_file
+from . import boundaries, geometry_file, mesh_file, saved
 from .expressions import ExpressionError, Names
 from .solids import Shape, Solids, SolidsError
 from .tree import Node
@@ -39,14 +39,18 @@ FILES = (".step", ".stp")
 OWN = (".mphbin", ".mphtxt")
 #: The name that stands for the whole finished geometry among the ``shapes`` that a user brings.
 WHOLE = "geometry"
+#: What helps where the geometry in a saved model is not that of its parameters.
+BUILD_ALL = "Build All in COMSOL and save the model again"
 #: Corners closer together than this part of the size of a shape count as having the same coordinate.
 SAME = 1e-6
 #: The first direction of a work plane on the face of a body, by the axis that the face looks along and whether
-#: that is towards its high end. It looks away from the body, so the second direction follows. The published
-#: models show these three: on a front side the second port has to meet its line, on a left side the feed of a
-#: patch has to lead to its port, and on a top side the pulse that a step in a line sends back has to come at
-#: the time of the page. There the drawing stands on its head.
-ON_A_FACE = {(0, False): (0, 1, 0), (1, False): (0, 0, 1), (2, True): (-1, 0, 0)}
+#: that is towards its high end. It looks away from the body, so the second direction follows. These are the
+#: first directions of the planes that a block has in a geometry file. The published models show three of them
+#: too: on a front side the second port has to meet its line, on a left side the feed of a patch has to lead to
+#: its port, and on a top side the pulse that a step in a line sends back has to come at the time of the page.
+#: There the drawing stands on its head.
+ON_A_FACE = {(0, False): (0, 1, 0), (0, True): (0, -1, 0), (1, False): (0, 0, 1), (1, True): (0, 0, -1),
+             (2, False): (1, 0, 0), (2, True): (-1, 0, 0)}
 
 
 class GeometryError(ValueError):
@@ -130,7 +134,9 @@ class Built:
     """A finished geometry."""
     shape: Shape
     unit: str
-    numbers: dict                                            # dimension -> places in the shape by number - 1
+    #: dimension -> places in the shape by number - 1. None is a part whose place is not known, and a tuple
+    #: has several parts that count as one in COMSOL
+    numbers: dict
     objects: dict = field(default_factory=dict)              # object -> places of its domains (or faces)
     used: dict = field(default_factory=dict)                 # the same for objects that later steps used up
     tags: dict = field(default_factory=dict)                 # feature -> its objects
@@ -140,6 +146,7 @@ class Built:
     steps: list = field(default_factory=list)                # (feature, objects it made)
     labels: dict = field(default_factory=dict)               # (label of a selection, dimension) -> places
     told: bool = False                                       # whether the numbers are COMSOL's own
+    redrawn: bool = False                                    # drawn anew in place of the one in the file
     plane: Plane | None = None                               # where the geometry was drawn in two dimensions
 
 
@@ -162,18 +169,63 @@ def building(geom: Node, model: Node, names: Names, shapes=None, folder=None, de
     """Carry out a geometry sequence: ``(built, solids)``, with the solids still at hand. ``shapes``: files
     with what a feature leaves, or with the whole finished geometry, as :func:`openem.migrate.read` takes
     them. ``folder``: where the project lies, and perhaps the files that it imports. ``depth``: the length
-    along z that one of two dimensions gets, where it has no axis."""
+    along z that one of two dimensions gets, where it has no axis.
+
+    A model may hold its finished geometry (``finished``). It is taken if COMSOL built it for the parameters
+    that the model has. If not, the geometry is drawn again from its steps, and only if the two checks of
+    :mod:`openem.migrate.saved` hold."""
+    unit, shapes = (geom.called("lengthUnit") or ["m"])[0], dict(shapes or {})
+    held, last = (None, True) if WHOLE in shapes else geom.called("finished") or (None, True)
+    changed = saved.otherwise(geom, names.within(unit, "deg"), unit) if held is not None else []
+    edited = [f.tag for f in saved.steps(geom) if f.tag != "fin" and (f.called("built") or [False])[-1]]
+    if held is None or not changed and (last or not edited):
+        whole = shapes if held is None else {**shapes, WHOLE: held}
+        with _carried_out(geom, model, names, whole, folder, depth) as (built, solids):
+            if not last:
+                built.notes.append("COMSOL has built every step of the geometry with these parameters, but not "
+                                   "the whole again: it is the one from before. To be sure, build all in "
+                                   "COMSOL and save the model again")
+            yield built, solids
+        return
+    why = f"{saved.OLDER}: {saved.in_words(changed)}" if changed else (
+        f"COMSOL has not built the geometry in the file again after the last change in {', '.join(edited)}")
+    help_ = BUILD_ALL
+    try:
+        with _carried_out(geom, model, names, {**shapes, WHOLE: held}, folder, depth) as (built, _):
+            older = built
+        before, values = saved.as_it_was(geom, model, names, unit)
+        with _carried_out(before, model, values, shapes, folder, depth) as (built, _):
+            then = built
+    except GeometryError as e:
+        raise GeometryError(f"{why}. {help_}. Its steps could not be carried out here: {e}") from None
+    if odd := saved.same_shape(then, older):
+        raise GeometryError(f"{why}. {help_}. The steps, carried out here with the numbers that it was built "
+                            f"with, do not give the geometry in the file: {odd}")
+    with _carried_out(geom, model, names, shapes, folder, depth) as (built, solids):
+        if not saved.counted_alike(then, built):
+            raise GeometryError(f"{why}. {help_}. With the parameters of the model its parts are counted in "
+                                "another way, and the selections in the file go by the old numbers")
+        built.redrawn = True
+        built.notes.append(f"{why}. The geometry was drawn again from its steps, with these parameters. With "
+                           "the old numbers the same steps give the geometry in the file, and every part has "
+                           "the number that it has there")
+        yield built, solids
+
+
+@contextmanager
+def _carried_out(geom: Node, model: Node, names: Names, shapes: dict, folder, depth: float):
+    """The steps of a geometry, or the file in ``shapes`` that has all of it, as :func:`building` gives it."""
     unit = (geom.called("lengthUnit") or ["m"])[0]
-    whole = (shapes or {}).get(WHOLE, "")
+    whole = shapes.get(WHOLE, "")
     if str(whole).lower().endswith(".mphtxt") and not geometry_file.holds_one(whole):
         if geom.dimension == 2:
             raise GeometryError("the mesh of a geometry goes with one of three dimensions")
         yield _from_mesh(whole, unit)
         return
     try:
-        with Solids(_scale(geom, unit, shapes or {}, folder)) as solids:
+        with Solids(_scale(geom, unit, shapes, folder)) as solids:
             g = _Sequence(solids, geom, model, names.within(unit, "deg"), unit, plane=geom.dimension == 2)
-            g.brought, g.folder = dict(shapes or {}), folder
+            g.brought, g.folder = shapes, folder
             unknown = sorted(set(g.brought) - {WHOLE, *geom.all("feature")})
             if unknown:
                 raise GeometryError(f"a file was given for {unknown[0]!r}, which is not among the features of "
@@ -194,10 +246,11 @@ def _scale(geom: Node, unit: str, shapes: dict, folder) -> float:
     """How many lengths of the kernel one unit of the geometry is. The kernel joins what is 1e-7 apart, and a
     file in COMSOL's own format has curves and surfaces that meet to some 1e-9 of its size: the largest one is
     then between 30 and 300 long."""
-    files = {**{f.tag: _beside(f, folder) for f in geom.all("feature").values()
-                if f.active and f.type.startswith("Import")},
-             **shapes}
-    corners = [g.corners for path in files.values() if str(path).lower().endswith(OWN)
+    steps = list(geom.all("feature").values())
+    steps += [f for w in steps if w.active for p in w.all("plane").values() for f in p.all("feature").values()]
+    files = [_beside(f, folder) for f in steps
+             if f.active and f.type.startswith("Import") and f.tag not in shapes]
+    corners = [g.corners for path in (*files, *shapes.values()) if str(path).lower().endswith(OWN)
                for g in geometry_file.read(path) if len(g.corners)]
     size = max((float(np.ptp(c, axis=0).max()) for c in corners), default=0.0)
     if size > 0:
@@ -313,7 +366,7 @@ def _meets_itself(points) -> bool:
 class _Sequence:
     """The features of one geometry, or of the plane of one work plane, and the objects they leave."""
 
-    def __init__(self, solids, node, model, names, unit, plane=False):
+    def __init__(self, solids, node, model, names, unit, plane=False, above=None):
         self.s, self.node, self.model, self.names = solids, node, model, names
         self.unit, self.plane = unit, plane
         self.objects, self.tags, self.groups, self.frames = {}, {}, {}, {}
@@ -321,7 +374,10 @@ class _Sequence:
         #: object that a step used up -> (a copy of it, None where the step only moved or trimmed it, or an
         #: empty list where no selection can name it, the objects it went into)
         self.used = {}
-        self.brought, self.folder = {}, None                 # files of the user, for features by their tag
+        #: the sequence that this one is carried out for, and its feature: a work plane, or a part set down
+        self.above = above
+        #: files of the user for features by their tag, and where the project lies
+        self.brought, self.folder = {}, above[0].folder if above else None
         self.whole = None                                    # the one object of a file with all of it
         self.lost = set()                                    # dimensions whose numbers are not known any more
 
@@ -377,6 +433,8 @@ class _Sequence:
         for item in sel.items:
             if item in self.objects:
                 out.append(item)
+            elif isinstance(item, str) and item.endswith("(1)") and item[:-3] in self.objects:
+                out.append(item[:-3])                        # the only one that a step left
             elif item in self.tags:
                 out += [o for o in self.tags[item] if o in self.objects]
             elif isinstance(item, str) and any(o.startswith(item + "(") for o in self.objects):
@@ -399,6 +457,16 @@ class _Sequence:
                                or maker.get("selcontributetodom"))
             self.used[n] = self.s.copied(self.objects[n]) if named else [], [f.tag]
         return [d for n in names for d in self.objects.pop(n)]
+
+    def _along(self, names, places) -> None:
+        """The copies of the objects that ``names`` were made of go to the same new places."""
+        def holds(name) -> bool:
+            return name in names or any(map(holds, self.used.get(name, (None, ()))[1]))
+
+        for old, (copy, heirs) in self.used.items():
+            if copy and holds(old):
+                self.used[old] = [d for place in places for d in place(self.s.copied(copy))], heirs
+                self.s.remove(copy)
 
     def _became(self, name: str, objects: dict, shape: Shape) -> list:
         """Where an object that was used up is in the finished geometry: the domains that it has a part of."""
@@ -424,6 +492,7 @@ class _Sequence:
         sel, out, obj = f.selections.get(name), [], None
         for item in (sel.items if sel else ()):
             if isinstance(item, str) and not item.isdigit():
+                item = item[:-3] if item.endswith("(1)") and item[:-3] in self.objects else item
                 obj = item if item in self.objects else next(iter(self.tags.get(item, [item])))
                 if obj not in self.objects:
                     raise GeometryError(f"{f.name} works on {item!r}, which is not there")
@@ -434,14 +503,14 @@ class _Sequence:
                 raise GeometryError(f"{f.name}: {obj} has no part {item} of dimension {dimension}")
             if order[int(item) - 1] is None:
                 raise GeometryError(
-                    f"{f.name}: which face of the block {obj} has the number {item} is not known"
+                    f"{f.name}: which part of {obj} has the number {item} is not known"
                 )
             out.append((obj, int(item), shape, order[int(item) - 1]))
         return out
 
     def _own_numbers(self, obj, shape, dimension) -> list | None:
         """A block and a rectangle, as long as nothing was done to them, count in their own way: the corners
-        of a rectangle run around it, and the faces of a block are its bottom, x-, y-, and its top."""
+        of a rectangle run around it, and the faces of a block are its bottom, x-, y-, its top, x+ and y+."""
         f = next((f for f, names in self.steps if names == [obj] and obj == f.tag), None)
         if f is not None and f.type == "Circle" and self.angles(f.get("angle", 360))[0] != 360:
             # the parts of a sector count as it was drawn, before it was turned to its place
@@ -462,10 +531,8 @@ class _Sequence:
             )
         if f.type == "Block" and dimension == 2 and len(rows) == 6:
             at = np.array([r["center"] for r in rows])
-            order = [
-                int(i) for i in (at[:, 2].argmin(), at[:, 0].argmin(), at[:, 1].argmin(), at[:, 2].argmax())
-            ]
-            return order + [None, None]
+            low, high = at.argmin(axis=0), at.argmax(axis=0)
+            return [int(i) for i in (low[2], low[0], low[1], high[2], high[0], high[1])]
         return None
 
     def make(self, f: Node, bodies, dotted=False) -> None:
@@ -552,6 +619,10 @@ class _Sequence:
             numbers[top] = [index[d] for body in self.whole.domains for d in body]
             if not self.plane:
                 numbers[2] = [index[d] for d in self.whole.faces]
+            for d, parts in self.whole.merged.items():
+                first = 1 if d == 3 else 0                   # domains count from 1 in the file
+                numbers[d] = [tuple(numbers[d][k - first] for k in each) for each in parts]
+                numbers[d] = [each if len(each) > 1 else each[0] for each in numbers[d]]
         numbers |= {d: [None] * len(numbers[d]) for d in self.lost}
         return Built(
             shape,
@@ -824,7 +895,8 @@ class _Sequence:
     def do_WorkPlane(self, f):
         origin, x, z = self._frame(f)
         plane = f.all("plane").get("")
-        inner = _Sequence(self.s, plane or Node("plane"), self.model, self.names, self.unit, plane=True)
+        inner = _Sequence(self.s, plane or Node("plane"), self.model, self.names, self.unit, plane=True,
+                          above=(self, f))
         inner.carry_out()
         self.frames[f.tag] = (origin, x, z)
         for group, names in inner.groups.items():
@@ -858,9 +930,6 @@ class _Sequence:
                     "a work plane on a face that does not lie along the axes is not supported"
                 )
             axis = int(np.argmax(np.abs(z)))
-            if (axis, z[axis] > 0) not in ON_A_FACE:
-                raise GeometryError(f"how a work plane lies on a face that looks along {'-+'[int(z[axis] > 0)]}"
-                                    f"{'xyz'[axis]} is not known. Give the plane by its coordinates")
             x = np.array(ON_A_FACE[axis, bool(z[axis] > 0)], float)
             turn = math.radians(self.angles(f.get("rot", 0))[0])
             x = math.cos(turn) * x + math.sin(turn) * np.cross(z, x)
@@ -992,7 +1061,11 @@ class _Sequence:
     # -- bodies from files --------------------------------------------------------------------
 
     def _way_out(self, f) -> str:
-        """What the user can do about a feature of the main sequence that is not carried out here."""
+        """What the user can do about a feature that is not carried out here: bring what it leaves, or what the
+        feature of the main sequence leaves that it belongs to."""
+        if self.above:
+            sequence, whole = self.above
+            return sequence._way_out(whole)
         if self.node.all("feature").get(f.tag) is not f or self.folder is None:
             return ""
         return (". In COMSOL, export the entire finalized geometry as a COMSOL file (.mphbin) and give it "
@@ -1030,6 +1103,8 @@ class _Sequence:
         else:
             self.objects = {WHOLE: [d for body in self._read(path) for d in body]}
         self.notes.append(
+            "the geometry is the finished one that COMSOL saved with the model, and its parts have the numbers "
+            "that they have there" if isinstance(path, geometry_file.Held) else
             f"the geometry is the finished one from {os.path.basename(path)}. Selections that the features of the "
             "geometry made are not known in it, those by number, by a box or by other selections are")
 
@@ -1058,6 +1133,15 @@ class _Sequence:
 
     do_Import3D = do_Import
 
+    def do_ParameterCheck(self, f):
+        """It changes nothing, and stops the building where its condition holds."""
+        try:
+            wrong = self.names(f.get("condition", "0")).number
+        except ExpressionError:                              # of text, or of what only COMSOL knows
+            return
+        if wrong:
+            raise GeometryError(f"what it checks for holds: {f.get('condition')}")
+
     def do_PartInstance(self, f):
         part = self.model.all("geom").get(f.get("part", ""))
         if part is None:
@@ -1077,12 +1161,15 @@ class _Sequence:
         for k, v in (rows.items() if isinstance(rows, dict) else ()):
             inner.set(k, self.names(v))
         unit = (part.called("lengthUnit") or [self.unit])[0]
-        if unit != self.unit:
-            raise GeometryError(f"the part {part.name} is drawn in {unit}, the model in {self.unit}")
-        seq = _Sequence(self.s, part, self.model, inner, self.unit, plane=self.plane)
+        seq = _Sequence(self.s, part, self.model, inner.within(unit, "deg"), unit, plane=self.plane,
+                        above=(self, f))
         seq.carry_out()
-        bodies = list(seq.objects.values())
+        bodies, size = list(seq.objects.values()), self.names(f"1[{unit}]").to(self.unit)
+        if unit != self.unit:
+            seq.frames = {k: (np.asarray(at, float) * size, x, z) for k, (at, x, z) in seq.frames.items()}
         for b in bodies:
+            if unit != self.unit:
+                self.s.scaled(b, (0, 0, 0), (size, size, size))
             if self.plane:
                 self.s.rotated(b, (0, 0, 0), (0, 0, 1), self.angles(f.get("rot", 0))[0])
                 self.s.moved(b, [*self.vector(f, "displ", [0, 0]), 0.0])
@@ -1297,6 +1384,8 @@ class _Sequence:
             for n in names:
                 self.s.remove(self.objects.pop(n))
         self.make(f, [(str(i + 1) if len(out) > 1 else "", b) for i, b in enumerate(out)])
+        if not keep:
+            self._along(names, places)
         for i, n in enumerate(() if keep else names):
             self.used[n] = None, self.tags[f.tag][i * len(places):(i + 1) * len(places)]
 
@@ -1359,5 +1448,6 @@ class _Sequence:
                 )
             self.s.remove(body)
         self.make(f, out if len(out) > 1 else [("", out[0][1])])
+        self._along(names, [lambda b, by=by: self.s.moved(b, [*by, 0.0][:3]) for _, by in places])
         for i, n in enumerate(names):
             self.used[n] = None, self.tags[f.tag][i * len(places):(i + 1) * len(places)]

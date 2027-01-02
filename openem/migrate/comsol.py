@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Mingdian Liu
-"""COMSOL Multiphysics models, saved as "Model File for Java", as OpenEM descriptions.
+"""COMSOL Multiphysics models, as they are saved (``.mph``) or as a "Model File for Java", as OpenEM
+descriptions.
 
-The file is read as data and never run: :mod:`openem.migrate.java` lists its calls, :mod:`openem.migrate.tree`
-keeps what they leave, :mod:`openem.migrate.comsol_geometry` draws the geometry, and
+The file is read as data and never run: :mod:`openem.migrate.java` lists the calls of a Java file and
+:mod:`openem.migrate.tree` keeps what they leave; :mod:`openem.migrate.mph` finds the same tree in a saved
+model. :mod:`openem.migrate.comsol_geometry` draws the geometry, and
 :mod:`openem.migrate.comsol_selections` finds the parts that are named by number. :class:`_Model` here turns
 physics, materials and studies into a description.
 
@@ -24,8 +26,8 @@ import numpy as np
 
 from .. import films
 from ..spec import ANGLE_MAX
-from . import MOST_WORK, bodies
-from .comsol_geometry import GeometryError, axisymmetric, building, listed
+from . import MOST_WORK, bodies, mph
+from .comsol_geometry import BUILD_ALL, GeometryError, axisymmetric, building, listed
 from .comsol_selections import SelectionError, Selections
 from .expressions import ExpressionError, Names, Value, unit
 from .java import calls
@@ -42,17 +44,21 @@ WAVES = ("ElectromagneticWaves", "ElectromagneticWavesFrequencyDomain", "Electro
 #: them in the same way.
 BOUNDARY = ("ElectromagneticWavesBoundaryElements", "ElectromagneticWavesBEM")
 ASYMPTOTIC = "ElectromagneticWavesAsymptoticScattering"
+#: The same equations in time. Such a model has frequencies of its own only where its study turns the result
+#: into one over the frequencies. Otherwise whoever reads it gives the band.
+IN_TIME = ("TransientElectromagneticWaves", "ElectromagneticWavesTimeExplicit",
+           "ElectromagneticWavesTransient")
+#: The band of a pulse: where its spectrum is at least this share of its largest part.
+PULSE_SHARE = 0.1
 #: The physics for optics: plain frequencies are in THz, and media are given by their refractive index.
-OPTICAL = (*WAVES[1:], BOUNDARY[1])
+OPTICAL = (*WAVES[1:], BOUNDARY[1], IN_TIME[2])
 #: Their features that say what holds in a domain.
 EQUATIONS = ("WaveEquationElectric", "WaveEquationBeamEnvelopes")
-#: The same equations in time. Such a model has no frequencies of its own: whoever reads it gives the band.
-IN_TIME = ("TransientElectromagneticWaves", "ElectromagneticWavesTimeExplicit")
 #: The studies over a list of frequencies. OpenEM gets the whole band from one pulse, so that the quicker ways
 #: to many frequencies are the same to it.
 SWEEPS = ("Frequency", "Wavelength", "Frequencymodal", "FrequencyAdaptive")
 #: The step of a study that solves something: a sweep, the resonances, or the modes of a cross-section.
-SOLVES = (*SWEEPS, "Eigenfrequency", "ModeAnalysis")
+SOLVES = (*SWEEPS, "Eigenfrequency", "ModeAnalysis", "TimeToFreqFFT")
 #: What a step of a study can leave out, by the setting that lists it.
 SWITCHED_OFF = {"physics": "disabledphysics", "variable": "disabledvariables",
                 "coordSystem": "disabledcoordinatesystems"}
@@ -131,20 +137,23 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None, s
     study. ``numbers``: the file that ``comsol_numbers.java`` wrote in COMSOL. ``shapes``: files with what
     features of the geometry leave, or with all of it, and ``work`` how much the runs may take for finer
     cells, as :func:`openem.migrate.read` takes them."""
-    with open(path, encoding="utf-8", errors="replace") as f:
-        done = calls(f.read())
-    model, solved, geometries = grow(done, study)
+    if str(path).lower().endswith(".mph"):
+        done, (model, solved, geometries) = [], mph.grow(path, study)
+    else:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            done = calls(f.read())
+        model, solved, geometries = grow(done, study)
     if study > max(solved, 1):
-        raise ComsolError(f"the file solves {solved} times, and study {study} was asked for")
+        raise ComsolError(f"the file has {solved} studies that are solved, and number {study} was asked for")
     report = Report()
     components = list(model.all("component").values())
     _leave_out(model, components, report)
     spaces = [(c, g) for c in components for g in c.all("geom").values()]
-    solid = next((rows for d in (3, 2) if (rows := [(c, g) for c, g in spaces if g.dimension == d])), [])
-    if len(solid) > 1:                                       # those that the study solves for
+    if len(spaces) > 1:                                      # those that the study solves for
         off = _switched_off(model)
-        solid = [(c, g) for c, g in solid if any(
-            p.active and p.tag not in off for p in c.all("physics").values())]
+        spaces = [(c, g) for c, g in spaces if c.tag not in off and any(
+            p.active and p.tag not in off for p in c.all("physics").values())] or spaces
+    solid = next((rows for d in (3, 2) if (rows := [(c, g) for c, g in spaces if g.dimension == d])), [])
     if not solid:
         flat = ", ".join(sorted({f"{g.dimension}D" for _, g in spaces})) or "no geometry"
         raise NotImplementedError(
@@ -167,8 +176,10 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None, s
 
 
 def _studied(model: Node) -> Node | None:
-    """The study that is solved, or the last one before it where it has no frequencies and looks for none."""
-    able = [st for st in model.all("study").values() if any(f.type in SOLVES for f in st.features())]
+    """The study that is solved, or the last one before it where it has no frequencies and looks for none. A
+    study in time counts where there is no other."""
+    able = next(filter(None, ([st for st in model.all("study").values() if st.features(*kinds)]
+                              for kinds in (SOLVES, ("Transient",)))), [])
     return next((st for st in able if st.tag == model.solved), able[-1] if able else None)
 
 
@@ -274,7 +285,7 @@ class _Model:
         for node in (*model.all("func").values(), *component.all("func").values()):
             self._function(self.names, node, folder)
         self.on, self.objects, self.materials, self.ports, self.elements = {}, [], {}, [], []
-        self.monitors, self.finer, self.across, self.notes = [], {}, {}, []
+        self.monitors, self.finer, self.across, self.notes, self.built = [], {}, {}, [], None
         self.guides = {}
         self.sources, self.longer, self.outside = [], {}, None   # longer: side -> room added there
         drawn = (geom.called("lengthUnit") or ["m"])[0]
@@ -329,6 +340,11 @@ class _Model:
                 out = own(text)
                 return result(out.number) if given and not any(out.dim) else out
             names.functions[name] = call
+        elif node.type in SHAPES:
+            shape, defaults = SHAPES[node.type]
+            names.functions[name] = lambda v: result(shape(number(v, 0), **{
+                k: node.get(k, d) if isinstance(d, (bool, str)) else names(node.get(k, d)).number
+                for k, d in defaults.items()}))
 
     def at(self, freq: float, **more) -> Names:
         """The names of the model at a frequency, with the variables that it has everywhere."""
@@ -342,7 +358,10 @@ class _Model:
     # -- the whole ----------------------------------------------------------------------------
 
     def description(self) -> dict:
-        known = (*WAVES, *BOUNDARY, ASYMPTOTIC, *(IN_TIME if self.given else ()))
+        study = _studied(self.model)
+        self.pulse = self._pulse(study) if study is not None and not self.given else None
+        timed = self.given or self.pulse or study is not None and study.features("TimeToFreqFFT")
+        known = (*WAVES, *BOUNDARY, ASYMPTOTIC, *(IN_TIME if timed else ()))
         off = _switched_off(self.model)
         waves = [p for p in self.component.all("physics").values()
                  if p.active and p.tag not in off and p.type in known]
@@ -379,6 +398,8 @@ class _Model:
                           self._depth()) as (built, solids):
                 self.built, self.solids, self.shape = built, solids, built.shape
                 self._listed()
+                if built.redrawn:
+                    self._rules_again()
                 self.chosen = Selections(built, self.component, self.names)
                 self._geometry_told()
                 self._cut()
@@ -389,9 +410,13 @@ class _Model:
                 self._write()
                 return self._whole()
         except (GeometryError, SelectionError, ExpressionError, SolidsError) as e:
+            told = str(e)
+            if isinstance(e, SelectionError) and self.built.redrawn:
+                told += (f". The geometry saved with the model is not that of its parameters and was drawn "
+                         f"again from its steps. {BUILD_ALL}: a finished geometry holds what is missing here")
             if not self.report.missing:
-                raise ComsolError(str(e)) from None
-            self.report.refused("the rest was not read", str(e))
+                raise ComsolError(told) from None
+            self.report.refused("the rest was not read", told)
             raise NotSupported(self.report) from None
 
     def _joined(self, p: Node, q: Node) -> Node | None:
@@ -617,7 +642,8 @@ class _Model:
         cross-section, or None."""
         found, study = None, _studied(self.model)
         steps = study.features(*SOLVES) if study is not None else []
-        swept = any(f.type in SWEEPS for f in steps)
+        timed = bool(self.pulse) or any(f.type == "TimeToFreqFFT" for f in steps)
+        swept = timed or any(f.type in SWEEPS for f in steps)
         self.rings = not swept and any(f.type == "Eigenfrequency" for f in steps)
         self.cross = None if swept or self.rings or not steps else steps[-1]
         if self.given:
@@ -658,6 +684,17 @@ class _Model:
                     )
                 elif f.type in ("BoundaryModeAnalysis", "TEMBoundaryModeAnalysis"):
                     self.report.converted(what, "OpenEM works out the modes of a wave port itself")
+                elif f.type == "TimeToFreqFFT":
+                    found = (f, what)
+                elif self.pulse and f.type == "Transient":
+                    self.report.changed(what, f"the frequencies at which the pulse of {self.pulse[0]} has at "
+                                        f"least {PULSE_SHARE:.0%} of its largest part. Give the band (band=, "
+                                        "or --band) if it is to be another one")
+                    found = (f, what)
+                elif timed and f.type == "Transient":
+                    self.report.left_out(what, "OpenEM chooses the steps in time and the length of its run")
+                elif timed and f.type == "CombineSolution":
+                    self.report.converted(what, "the frequencies that it keeps")
                 elif f.type == "FreqToTimeFFT":
                     self.report.left_out(what, "it turns the result over the frequencies into one over time")
                 elif f.type not in SWEEPS and self.physics.tag in _not_solved(f):
@@ -679,6 +716,10 @@ class _Model:
             return self._around(f, what)
         if f.type == "ModeAnalysis":
             return self._at_one(f, what)
+        if f.type == "TimeToFreqFFT":
+            return self._transformed(f, what, study)
+        if f.type == "Transient":
+            return self.pulse[1]
         # numbers without a unit are in GHz, and in THz for the optical physics, unless the file says
         # otherwise, as the pages of COMSOL's models have it
         plain = "THz" if self.physics.type in OPTICAL else "GHz"
@@ -711,6 +752,93 @@ class _Model:
             self.report.changed(what, f"{len(at)} frequencies at equal steps between the same ends")
         return {"min": _round(at[0] / 1e9), "max": _round(at[-1] / 1e9), "points": len(at)}
 
+    def _pulse(self, study: Node) -> tuple | None:
+        """``(name, band)`` of the one source of a study in time that says nothing of frequencies. The band is
+        that of its voltage or field. Where this goes down to zero, as for a step and a bit, the band is that
+        of its rate of change, which is what one line couples into another, in steps of a tenth of one over
+        the length of time, from the first of them. None where there is another source, or the pulse is not
+        over at the end."""
+        clock, off = next(iter(study.features("Transient")), None), _switched_off(self.model)
+        if clock is None or study.features("TimeToFreqFFT"):
+            return None
+        names = self.names.within("1", **{"x": "0", "y": "0", "z": "0", "r": "0", **self._variables()})
+        pulses = []
+        try:
+            times = self._times(clock)
+            times = np.linspace(times[0], times[-1], 2001)
+            for p in self.component.all("physics").values():
+                for f in p.features() if p.active and p.type in IN_TIME and p.tag not in off else ():
+                    for text in (t for key in ("V0", "E0i", "E0") for t in _list(f.get(key) or [])):
+                        if not f.active or "t" not in self._reached(text):
+                            continue
+                        over = []
+                        for t in times.tolist():
+                            names.set("t", f"{t!r}[s]")
+                            over.append(float(names(str(text)).number))
+                        pulses.append((f.name, np.array(over)))
+        except (ExpressionError, ValueError, IndexError):
+            return None
+        if len(pulses) != 1:
+            return None
+        name, over = pulses[0]
+        length, step, rate = times[-1] - times[0], times[1] - times[0], np.gradient(over, times)
+        if not np.ptp(over) or max(abs(rate[0]), abs(rate[-1])) > 0.01 * np.abs(rate).max():
+            return None
+        at = np.fft.rfftfreq(16 * len(over), step)
+        held = [at[v >= PULSE_SHARE * v.max()] for v in (
+            np.abs(np.fft.rfft(v, 16 * len(over))) for v in (over - over[0], rate))]
+        if abs(over[-1] - over[0]) < 0.01 * np.ptp(over) and held[0][0] > 1 / length:
+            low, high = (float(f"{f / 1e9:.2g}") for f in held[0][[0, -1]])
+            return name, {"min": low, "max": high, "points": 101}
+        steps, step = round(10 * held[1][-1] * length), 1e-10 / length
+        return name, {"min": _round(step), "max": _round(steps * step), "points": steps}
+
+    def _times(self, clock: Node) -> list:
+        """The moments of a study in time, in s."""
+        unit = self.names(f"1[{clock.get('tunit', 's')}]").to("s")
+        return [v.to("s") if any(v.dim) else v.number * unit
+                for v in self.names.list(clock.get("tlist", "0"))]
+
+    def _variables(self) -> dict:
+        return {k: v for n in self.component.all("variable").values() for k, v in n.settings.items()}
+
+    def _reached(self, text) -> set:
+        """The names in a text, and those in the parameters and variables behind them."""
+        known, reached, more = {**self.names.texts, **self._variables()}, set(), _words(text)
+        while more:
+            reached |= more
+            more = {w for k in more if k in known for w in _words(known[k])} - reached
+        return reached
+
+    def _transformed(self, f: Node, what: str, study: Node) -> dict:
+        """The band of a study in time whose result is turned into one over the frequencies. They are one over
+        the length of time apart and go up to the highest one that it names; a step after it may leave out
+        some at the ends."""
+        def number(text, to: str, plain: str) -> float:
+            v = self.names(text)
+            return v.to(to) if any(v.dim) else v.number * self.names(f"1[{plain}]").to(to)
+
+        clock = f.get("tunit", "s")
+        length = number(f.get("fftendtime", "1"), "s", clock) - number(f.get("fftstarttime", "0"), "s", clock)
+        plain = f.get("punit", "THz" if self.physics.type in OPTICAL else "GHz")
+        low, high = 0.0, number(f.get("fftmaxfreq", "10"), "Hz", plain)
+        for g in study.features("CombineSolution"):
+            for part in str(g.get("remsolfromexprexc", "0")).split("||"):
+                end = re.fullmatch(r"\s*freq\s*([<>])=?\s*(.+?)\s*", part)
+                if end and end[1] == "<":
+                    low = max(low, number(end[2], "Hz", "Hz"))
+                elif end:
+                    high = min(high, number(end[2], "Hz", "Hz"))
+                elif part.strip() != "0":
+                    raise ComsolError(f"study {study.tag}, {g.name}: the frequencies that it leaves out, "
+                                      f"{part.strip()}, cannot be read: give the band (band=, or --band)")
+        first, last = max(math.ceil(low * length - 1e-6), 1), math.floor(high * length + 1e-6)
+        if not length > 0 or last < first:
+            raise ComsolError(f"{what}: it leaves no frequencies: give the band (band=, or --band)")
+        self.report.converted(what, "its frequencies, one over the length of time apart")
+        return {"min": _round(first / length / 1e9), "max": _round(last / length / 1e9),
+                "points": last - first + 1}
+
     def _frequencies_alone(self, sweep: Node, study: Node) -> tuple | None:
         """``(name, values)`` of the one parameter that a step of a study goes through, where it sets the
         frequencies and nothing else of the model, and one run can hold all of them; None otherwise."""
@@ -720,7 +848,7 @@ class _Model:
         if len(names) != 1 or len(rows) != 1 or not rows[0].strip() or len(steps) != 1 or (
                 not self._alike_at_all_frequencies()):
             return None
-        variables = {k: v for n in self.component.all("variable").values() for k, v in n.settings.items()}
+        variables = self._variables()
         reached, more = set(), {names[0]}
         while more:
             reached |= more
@@ -821,9 +949,10 @@ class _Model:
         if plane:                                            # numbers and coordinates of the drawing
             which, dimension, built = plane.down(dimension, which), dimension - 1, plane.built
             kind = "edge" if dimension == 1 else "domain"
-        number = {int(p): n + 1 for n, p in enumerate(built.numbers[dimension]) if p is not None}
+        number = {int(k): n + 1 for n, p in enumerate(built.numbers[dimension]) if p is not None
+                  for k in np.atleast_1d(p)}
         rows = []
-        for i in sorted(which, key=number.get):
+        for i in sorted(number.keys() & which, key=number.get):
             low, high = (v[:2] if plane else v for v in bodies.extent(built.shape, dimension, [i]))
             rows.append(f"{kind} {number[i]} middle {_short((low + high) / 2)} size {_short(high - low)}")
         return "; ".join(rows) if rows else "nothing"
@@ -843,6 +972,16 @@ class _Model:
             f"gives the same for {same[2]} of {len(told[2])} faces and {same[3]} of {len(told[3])} "
             "domains"
         )
+
+    def _rules_again(self) -> None:
+        """A saved model has what its selections found in the geometry that was saved with it. In another one
+        their rules are followed again."""
+        nodes = self.component.all("selection")
+        for tag, (rule,) in [(t, rule) for t, n in nodes.items() if (rule := n.called("rule"))]:
+            if rule is None:
+                del nodes[tag]                               # what a step of the geometry made, by its name
+            else:
+                nodes[tag] = rule
 
     def _geometry_told(self) -> None:
         for f in self.geom.features():
@@ -1291,6 +1430,17 @@ class _Model:
     def _on_PerfectMagneticConductor(self, f, what):
         self._put(f, what, "pmc")
 
+    def _on_GlobalEquations(self, f, what):
+        """Unknowns of their own, which only matter to the wave where a feature of the physics uses one."""
+        own = [str(name) for row in _list(f.get("name", [])) for name in _list(row) if name]
+        used = [g.name for g in self.physics.features() if g is not f and any(
+            re.search(rf"\b{re.escape(name)}\b", repr(g.settings)) for name in own)]
+        if used or not own:
+            self.report.refused(what, f"equations for {', '.join(own) or 'unknowns without a name'}"
+                                + (f", which {', '.join(used)} uses" if used else ""))
+        else:
+            self.report.left_out(what, f"no feature of the physics uses {', '.join(own)}")
+
     def _on_Scattering(self, f, what):
         faces = self._put(f, what, "open", None)
         enters = str(f.get("IncidentField", "NoIncidentField"))
@@ -1510,8 +1660,12 @@ class _Model:
     def _on_BackgroundField(self, f, what):
         """A pulse that runs through a model in time. What is scattered of it at each frequency is a share of
         it, so that its shape and its start do not count."""
-        known = {"polarization2D", "centerFrequency", "offset"}
-        if not self.flat or self.turned or str(f.get("polarization2D", "")) != "z" or set(f.settings) - known:
+        # the fields count for a wave of one's own alone, and the others may have the value they begin with
+        free = {"polarization2D", "centerFrequency", "offset", "Eb", "Hb", "StudyStep", "showPhysicsSymbols"}
+        usual = {"WaveType": "ModulatedGaussianPulse", "waveDirection2D": "+x", "phaseVelocity": "c_const",
+                 "waveImpedance": "Z0_const", "coordinateSystem": "GlobalSystem"}
+        other = [k for k, v in f.settings.items() if k not in free and str(v) != usual.get(k)]
+        if not self.flat or self.turned or str(f.get("polarization2D", "")) != "z" or other:
             self.report.refused(what, "a pulse from outside other than one along x in a plane model with its "
                                 "electric field along z")
         else:
@@ -1520,7 +1674,9 @@ class _Model:
     def _on_LumpedPort(self, f, what):
         if f.get("PortType") is None and f.get("hPort") is not None:
             f.settings["PortType"] = "UserDefined"           # the height is given in this type alone
-        if self._put(f, what, "port", None):
+        elif self.turned and f.get("PortType") == "Coaxial":
+            del f.settings["PortType"]                       # what it is around an axis if nothing is said
+        if self._put(f, what, "wave" if self.turned else "port", None):
             self.fed.append((f, what))
 
     def _on_Port(self, f, what):
@@ -1613,7 +1769,7 @@ class _Model:
         self.on.update(dict.fromkeys(around, ("periodic", f)))
         chosen = self._pick(what, f.selections.get("excitedPortSelection"), 2, set())
         lit = bottom if chosen and chosen <= sides[bottom] else top
-        both = f.get("addListenerPort", True) not in (False, "off", "false")
+        both = f.get("addListenerPort", True) not in (False, "off", "false", "0")
         ends = [s for s in (bottom, top) if s == lit or both]
         for s in ends:
             self.on.update(dict.fromkeys(sides[s], ("open", f)))
@@ -1739,8 +1895,13 @@ class _Model:
                     raise _Refused("its electric field is neither across the plane of incidence nor in it, "
                                    "nor does it turn on a circle")
                 field = "left" if (turns_by > 0) == up else "right"
-        elif kind == "CircularPol" and not any(k.startswith("Circular") for k in f.settings):
-            field = "right"                                  # what the program takes unless it is told
+        elif kind == "CircularPol":
+            # a structure gives the wave that falls in, a port the one that it sends back, of the other hand
+            falls_in = f.type == "PeriodicStructure"
+            hand = f.get("CircularPol", "rhcp" if falls_in else "lhcp")
+            if hand not in ("rhcp", "lhcp"):
+                raise _Refused(f"a circular polarization {hand}")
+            field = "right" if (hand == "rhcp") == falls_in else "left"
         else:
             raise _Refused(f"a polarization of the type {kind}")
         out = {"polarization": field if isinstance(field, str) else names[field]}
@@ -1840,6 +2001,7 @@ class _Model:
                     raise _Refused("on a side of the box that is not open")
                 room = 0.5 * self._wavelength(self.band["min"])      # for the source, and what comes back
                 start = (self.low, self.high)[side][axis] + (0.4 if side else -0.4) * room
+                self._at_its_peak(f, what, names, (low + high) / 2)
                 source = (self._beam(f, faces, names, way, axis, start) if kind == "GaussianBeam" else
                           self._wave_in(f, faces, names, way, axis, start))
             except (_Refused, ExpressionError) as e:
@@ -1858,6 +2020,27 @@ class _Model:
                                   f"{told}")
             self.report.changed("its strength", "the source carries one watt, so the fluxes are shares of "
                                 "its power")
+
+    def _at_its_peak(self, f: Node, what: str, names: Names, place) -> None:
+        """Take the time ``t`` in ``names`` where a field that is given over time is strongest, seen at a
+        place of the side. Results over the frequencies are divided by the spectrum of the pulse."""
+        study = self.model.all("study").get(self.model.solved) or _studied(self.model)
+        clock = next(iter(study.features("Transient")), None) if study is not None else None
+        if self.physics.type not in IN_TIME or clock is None:
+            return
+        given = _list(f.get("E0i" if f.type != "Port" else "E0") or [])
+        metre = self.names.within("1")(f"1[{self.unit}]").to("m")
+        names.texts.update({a: f"{float(v) * metre!r}[m]" for a, v in zip("xyz", place)})
+
+        def strength(t: float) -> float:
+            names.set("t", f"{t!r}[s]")
+            return float(np.linalg.norm([complex(names(text).number) for text in given]))
+
+        most = max(self._times(clock), key=strength)
+        if not strength(most):
+            raise _Refused("zero at all times of the study")
+        self.report.changed(what, "the field is a pulse in time: what counts here is how it points and "
+                            "how it changes along the side, since the spectrum of the pulse is divided out")
 
     def _on_a_side(self, faces) -> Names:
         """The names of the model on faces: with the variables of the domains beside them, and where the faces
@@ -2606,7 +2789,8 @@ class _Model:
             return
         if len(self.driven) > 1:
             self._together(turn)
-        strong = [name for name, (f, *_) in turn.items() if {"V0", "Pin"} & set(f.settings)]
+        strong = [name for name, (f, *_) in turn.items() if str(f.get("V0", "1[V]")) != "1[V]"
+                  or str(f.get("Pin", "1[W]")) not in ("1[W]", "1[W/m]")]
         if strong:
             self.report.changed(
                 "the strength of the sources",
@@ -2777,6 +2961,8 @@ class _Model:
 
     def _lumped(self, f, what, faces) -> dict:
         kind, turn = f.get("PortType", "Uniform"), 0.0
+        if kind == "Uniform" and self.turned:
+            return self._end_of_a_line(f, what, faces)
         if kind == "Uniform":
             axis, low, high, turn = self._between(faces)
         elif kind in ROUND_PORTS:
@@ -2813,6 +2999,34 @@ class _Model:
         return {"name": self._port_name(f), "center": _clean((low + high) / 2), "size": _clean(high - low),
                 "voltage_axis": "xyz"[axis], "impedance": self._resistance(f),
                 **({"turn": turn} if turn else {})}
+
+    def _end_of_a_line(self, f, what, faces) -> dict:
+        """A lumped port between two conductors around the axis that a plane is turned about: the end of a
+        coaxial line, whose only wave without a cut-off has the field of such a port."""
+        shape = self.shape
+        axis, *_ = self._flat(faces)
+        points = bodies.points_of(shape, {e for k in faces for e in shape.faces[k]["edges"]})
+        radius = np.linalg.norm(points[:, :2], axis=1)
+        inner, outer = float(radius.min()), float(radius.max())
+        # the description may hold a quarter of the body
+        whole = math.pi * (outer**2 - inner**2)
+        share = sum(shape.faces[k]["measure"] for k in faces) / whole
+        beside = [[self.kind[i] for i in self.cells.near[k] if i in self.solved] for k in faces]
+        media = {kind for near in beside for kind in near}
+        given = [self.materials.get(kind, {}).get(k, 1.0) for kind in media
+                 for k in ("permittivity", "permeability")]
+        ring = min(abs(share - part) for part in (0.25, 1)) <= bodies.EQUAL
+        if axis != 2 or inner <= self.near or not ring or any(len(near) != 1 for near in beside):
+            raise _Refused("it is not the ring between two conductors at the end of a coaxial line")
+        if len(given) != 2 or not all(isinstance(v, (int, float)) for v in given):
+            raise _Refused("the line that ends in it is not filled with one medium")
+        port = self._wave(f, faces)
+        own = 4e-7 * math.pi * C0 / (2 * math.pi) * math.log(outer / inner) * math.sqrt(given[1] / given[0])
+        if abs(port["impedance"] / own - 1) > 1e-3:
+            self.report.changed(what, f"its S-parameters count against the {own:.4g} ohm of the line itself, "
+                                f"and in the model against {port['impedance']:.4g} ohm")
+        port["impedance"] = _round(own, 6)
+        return port
 
     def _along(self, f, faces) -> int:
         """The axis of the voltage of a port around a rod: given by the file, or from one end of a via to the
@@ -3424,6 +3638,33 @@ def _tidy(o: dict) -> dict:
 
 def _short(v) -> str:
     return "(" + ", ".join(f"{0.0 if abs(x) < 1e-9 else x:.5g}" for x in v) + ")"
+
+
+def _step(x: float, location: float, smooth: float, smoothactive: bool, **ends) -> float:
+    """A step between two values, over a zone around its place with a second derivative that goes through."""
+    u = (x - location) / smooth + 0.5 if smoothactive and smooth > 0 else float(x >= location)
+    u = min(max(u, 0.0), 1.0)
+    return ends["from"] + (ends["to"] - ends["from"]) * u ** 3 * (10 - 15 * u + 6 * u * u)
+
+
+def _rectangle(x: float, lower: float, upper: float, amplitude: float, **smooth) -> float:
+    rise = {"from": 0.0, "to": amplitude, **smooth}
+    return _step(x, lower, **rise) - _step(x, upper, **rise)
+
+
+def _bell(x: float, location: float, sigma: float, normalization: str, integral: float, peak: float) -> float:
+    most = peak if normalization == "peak" else integral / (sigma * math.sqrt(2 * math.pi))
+    return most * math.exp(-((x - location) / sigma) ** 2 / 2)
+
+
+#: The functions of a model that are shapes with a few numbers, and what these are where the file is silent.
+SHAPES = {
+    "Step": (_step, {"location": 0.0, "from": 0.0, "to": 1.0, "smooth": 0.1, "smoothactive": True}),
+    "Rectangle": (_rectangle, {"lower": -0.5, "upper": 0.5, "amplitude": 1.0, "smooth": 0.1,
+                               "smoothactive": True}),
+    "GaussianPulse": (_bell, {"location": 0.0, "sigma": 1.0, "normalization": "integral", "integral": 1.0,
+                              "peak": 1.0}),
+}
 
 
 def _words(text) -> set:

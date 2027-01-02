@@ -17,8 +17,11 @@ PUBLISHED = {
     "microwave_oven": {"values": {"share taken by the potato": 0.631}},
     # read off the curve of figure 2
     "rf_heating": {"values": {"warmer after 15 s by, K": 2.65, "warmer after 30 s by, K": 4.5}},
-    # its figure 7 over the first half of a turn, 18 degrees a second
-    "rotating_microwave_oven": {"values": {"share that goes in, 0 degrees": 0.68}},
+    # the start, the end and the turning points of its figure 7 over the first half of a turn
+    "rotating_microwave_oven": {"values": {
+        "share that goes in, 0 degrees": 0.68, "share that goes in, 42 degrees": 0.545,
+        "share that goes in, 55 degrees": 0.655, "share that goes in, 88 degrees": 0.495,
+        "share that goes in, 143 degrees": 0.955, "share that goes in, 180 degrees": 0.665}},
 }
 
 
@@ -174,6 +177,9 @@ def rf_heating(out, fine: float = 1.0) -> dict:
         "S11, dB": float(20 * np.log10(s[0])), "S21, dB": float(20 * np.log10(s[1]))}, {}, data)
 
 
-SWEEP = {"rotating_microwave_oven": [{"turned": t} for t in (0.0, 45.0, 90.0, 150.0, 180.0)]}
+# The plate of the page turns by 4.5 degrees every 0.25 s, and its angle follows one step late: at the time t
+# it is 18 (t - 0.25 s) degrees, which puts the last turning point of the curve at 180, where the oven is
+# symmetric. These are the turning points of the curve itself, computed every 4.5 degrees.
+SWEEP = {"rotating_microwave_oven": [{"turned": t} for t in (0.0, 42.0, 55.0, 88.0, 143.0, 180.0)]}
 MODELS = ()
 MEASURES = (microwave_oven, rotating_microwave_oven, rf_heating)

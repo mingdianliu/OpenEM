@@ -3,23 +3,25 @@
 """Projects of other programs as OpenEM descriptions.
 
     from openem import migrate
+    out = migrate.read("model.mph")      # COMSOL: a model as version 6.3 or later saves it
     out = migrate.read("model.java")     # COMSOL: "Save as > Model File for Java"
     out = migrate.read("design.py")      # HFSS: a PyAEDT script that draws and sets up a design
     out = migrate.read("project.aedt")   # HFSS: a project; see openem.migrate.aedt for what it may hold
     out.description                      # what openem.spec.build takes
     print(out.report)                    # what became of every feature
 
-or ``python -m openem.migrate model.java -o model.json``. The file is data: it is read and never run. Nothing
+or ``python -m openem.migrate model.mph -o model.json``. The file is data: it is read and never run. Nothing
 is dropped in silence. A feature that OpenEM cannot take over is an error, which names all of them, unless
 ``partial=True`` asks for a description without them.
 
 A study over frequencies becomes a run that is driven through the ports, and a study for eigenfrequencies one
 that asks for the resonances, which the ports only load.
 
-A project does not hold the bodies that it imports or takes from a library, and some features are not drawn
-here. ``shapes`` brings them, one file for what a feature leaves or one for the whole finished geometry, in
-COMSOL's own format (``.mphbin``, or ``.mphtxt`` as text) or as STEP files. An imported file is also looked
-for beside the project, under its own name.
+An ``.mph`` file holds the finished geometry too. The other files do not hold the bodies that a project
+imports or takes from a library, and some features are not drawn here. ``shapes`` brings them, one file for
+what a feature leaves or one for the whole finished geometry, in COMSOL's own format (``.mphbin``, or
+``.mphtxt`` as text) or as STEP files. An imported file is also looked for beside the project, under its own
+name.
 
 Any COMSOL exports the whole finished geometry in its own format. That file has the exact surfaces and
 COMSOL's own numbers of the domains and faces, and says nothing of its unit, which is the one of the geometry
@@ -71,9 +73,9 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None,
     kind = path.suffix.lower()
     if design is not None and kind not in (".aedt", ".aedtz"):
         raise ValueError("only an HFSS project has designs to choose from")
-    if materials and kind == ".java":
+    if materials and kind in (".java", ".mph"):
         raise ValueError("materials are given by hand for HFSS designs, a COMSOL model holds its own")
-    if kind == ".java":
+    if kind in (".java", ".mph"):
         from . import comsol
         return Migrated(*comsol.read(path, study, partial, band, numbers, shapes, work))
     if kind in (".aedt", ".aedtz"):
@@ -97,9 +99,5 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None,
                 raise NotSupported(report) from None
             raise
         return Migrated(*hfss.convert(design, report, study, partial, band, materials, work))
-    if kind == ".mph":
-        raise ValueError(
-            f'{path.name} is a model in COMSOL\'s own format: save it there as a "Model File for Java"'
-        )
-    raise ValueError(f"{path.name}: only COMSOL models saved as .java files, PyAEDT scripts (.py) and HFSS "
+    raise ValueError(f"{path.name}: only COMSOL models (.mph, or .java files), PyAEDT scripts (.py) and HFSS "
                      "projects (.aedt, .aedtz) can be read")

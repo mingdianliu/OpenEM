@@ -201,8 +201,15 @@
   more than layers without loss: -85 dB at 45 degrees with 17 cells to a wavelength and -68 dB with 34, where 12
   layers without loss send back -95 dB. In 12 layers it takes `loss=0.017`, and then it is -44 and -36 dB.
   `Absorber` stops the growth as well, but on such fine grids it sends back much of what does not meet it head
-  on, as in a guide near its cut-off. A run that ends soon after its pulse hardly sees the growth; where the
-  energy does rise again, the run says so.
+  on, as in a guide near its cut-off. A film or a grating in a wide period does the same, with a wave that it
+  guides just beyond the cut-off of the period, when the layers are within about a wavelength of it. Take a film
+  of permittivity 1.28, 0.3 um thick, in a period of 1.2 um and 0.78 um from 12 layers: the energy of its wave at
+  1.22 um grows by 2 % per period, which is 7 × 10⁻⁵ per step in cells of 4 nm. Both solvers and the eigenvalues
+  of one step in double precision agree on that within 0.2 %. Such a wave holds little of the pulse, so it takes
+  some 100,000 steps to show. 30 layers slow it down four to five times, 60 layers a hundred times and 3 um of
+  air fifty times. An alpha in the layers does not help much: at best it was three times slower. A little loss as
+  above stops it.
+  A run that ends soon after its pulse hardly sees the growth; where the energy does rise again, the run says so.
 - **A wave that carries its energy against its phase grows in a perfectly matched layer.** That follows from
   the stretched coordinates and not from the grid (E. Becache, S. Fauqueux and P. Joly, J. Comput. Phys. 188,
   399, 2003), so no number of cells helps. `StablePML`, whose layers are weaker, holds some of it: behind films

@@ -9,8 +9,8 @@
   "mismatched": 3
  },
  "summary": {
-  "n_numbers_total": 5,
-  "n_numbers_compared": 5,
+  "n_numbers_total": 3,
+  "n_numbers_compared": 3,
   "max_rel_diff": 0.0,
   "n_over_5pct": 0,
   "n_over_20pct": 0,
@@ -20,22 +20,6 @@
   "max_pixel_diff": 0.15896942110177403
  },
  "numbers": [
-  {
-   "cell": 9,
-   "label": "Running 1 Simulations",
-   "reference": 1.0,
-   "openem": 1.0,
-   "rel_diff": 0.0,
-   "near_zero": false
-  },
-  {
-   "cell": 9,
-   "label": "Running 1 Simulations",
-   "reference": 1.0,
-   "openem": 1.0,
-   "rel_diff": 0.0,
-   "near_zero": false
-  },
   {
    "cell": 9,
    "label": "Running 1 Simulations",

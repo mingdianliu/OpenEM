@@ -130,14 +130,14 @@ def sar_in_human_head(out, fine: float = 1.0) -> dict:
 
 
 def _birdcage(name: str, radius: float, height: float, capacitance: float, ends, cell: float, size: float, *,
-              fine: float, body=(), **more) -> dict:
+              fine: float, **more) -> dict:
     """A coil like a birdcage around the z axis, in mm: two rings 15 mm high at its ends, and eight strips of
     6 degrees between them, the first along x, each with gaps of 10 mm at both ends and in the middle. The
     gaps hold capacitors in pF, but for the two in the middle of the strips ``ends``, which are ports. Around
     it stands a tube that is 100 mm wider and 100 mm longer. A strip at an angle to the grid is a staircase,
     so each capacitor is split into wires side by side, one a cell, and strips and rings are two cells thick,
-    so that the staircase has no holes. The coil of the pages is a surface, to which this one comes only as
-    the cells shrink. ``body`` lies in the coil; the domain is a cube of ``size``."""
+    so that the staircase has no holes. The coil of the page is a surface, to which this one comes only as the
+    cells shrink. The domain is a cube of ``size``."""
     def tube(name, r, low, high):
         return {**sheet(name, circle(r + cell), low, [circle(r - cell)]), "range": [low, high]}
 
@@ -170,13 +170,13 @@ def _birdcage(name: str, radius: float, height: float, capacitance: float, ends,
     # heights where the metal changes
     zones = {"low": (5 - top, 30), "middle": (0, 15), "high": (top - 5, 30)}
     steps = {"shield": [2 * cell, 2 * cell, 20 / fine],
-             **{f"zone {zone}": [cell, cell, 2.5 / fine] for zone in zones}, **more.pop("max_step", {})}
+             **{f"zone {zone}": [cell, cell, 2.5 / fine] for zone in zones}}
     return {
         "title": name, "unit": "mm", "frequency": {"min": 54, "max": 74, "unit": "MHz", "points": 201},
         "objects": [*(box(f"zone {zone}", (-reach, reach), (-reach, reach), (z - d / 2, z + d / 2), "air")
-                      for zone, (z, d) in zones.items()), *objects, *body],
+                      for zone, (z, d) in zones.items()), *objects],
         "elements": elements, "ports": ports, "domain": {"center": [0, 0, 0], "size": [size] * 3},
-        "boundaries": {"x": "pml", "y": "pml", "z": "pml"}, "run": {"time": 4e-6},
+        "boundaries": {"x": "pml", "y": "pml", "z": "pml"}, "run": {"time": 12e-6},  # 4 suffice at 28 pF
         "mesh": {"cells_per_wavelength": 20 * fine, "max_step": steps}, **more}
 
 
@@ -197,7 +197,7 @@ def mri_coil(out, fine: float = 1.0, capacitance: float = 28.0) -> dict:
     f0 = 63.87e6
     description = _birdcage("mri_coil", 240, 300, capacitance, (0, 2), 4 / fine, 1000, fine=fine, drive="1")
     cut = em.FieldMonitor(center=(0, 0, 0), size=(3.3e5, 3.3e5, 0), freqs=[f0], name="cut")
-    built, data, seconds = cases.solve(description, out, monitors=[cut])
+    built, data, seconds = cases.solve(description, out, monitors=[cut], verbose=True)
     run, size = data.sim_data["1"]["cut"], _for_volts(data, "1", 200)
     angle = np.radians(np.arange(360.0))
 
@@ -220,49 +220,102 @@ def mri_coil(out, fine: float = 1.0, capacitance: float = 28.0) -> dict:
     return result
 
 
-def mri_implant_heating(out, fine: float = 1.0, capacitance: float = 29.5) -> dict:
+def _sheet_coil(radius: float, height: float, ends, turn: float) -> tuple[list, list]:
+    """The coil of :func:`_birdcage` as the page has it, of metal without a thickness, for :mod:`openem.fem`:
+    its structures, and a port of 50 ohm in every gap, two of which ``ends`` names. Rings, strips and shield
+    are flat pieces between points of the circles, and the first strip lies ``turn`` degrees from the x axis.
+    The ports are those of the upper half: by symmetry the lower gaps are driven as the upper ones are."""
+    from openem.rf import LumpedPort
+
+    def piece(name, r, start, stop, low, high):
+        middle, half = np.radians((start + stop) / 2), np.radians((stop - start) / 2)
+        at = 1e3 * r * np.cos(half) * np.array([np.cos(middle), np.sin(middle)])
+        flat = em.Box(size=(0, 2e3 * r * np.sin(half), 1e3 * (high - low))).rotated(middle, 2)
+        return em.Structure(name=name, medium=em.PECMedium(),
+                            geometry=flat.translated(*at, 500 * (high + low)))
+
+    top, low, pieces, ports = height / 2, height / 2 - 15, [], []
+    for k in range(8):
+        middle = turn + 45 * k
+        turns = [middle - 3, *np.linspace(middle + 3, middle + 42, 7)]
+        for z0, z1 in ((low, top), (-top, -low)):
+            pieces += [piece("coil", radius, a, b, z0, z1) for a, b in zip(turns[:-1], turns[1:])]
+        pieces += [piece("coil", radius, *turns[:2], a, b) for a, b in ((5, low - 10), (10 - low, -5))]
+        at, half = np.radians(middle), np.radians(3)
+        x, y = 1e3 * radius * np.cos(half) * np.array([np.cos(at), np.sin(at)])
+        ports += [LumpedPort(name, (x, y, 1e3 * z), (0, 2e3 * radius * np.sin(half), 1e4), 2, turn=middle)
+                  for name, z in ((ends.get(k, f"middle {k}"), 0), (f"top {k}", low - 5))]
+    return pieces + [piece("shield", radius + 100, a, a + 3.75, -top - 50, top + 50)
+                     for a in turn + np.arange(0, 360, 3.75)], ports
+
+
+def mri_implant_heating(out, fine: float = 1.0) -> dict:
     """"RF Implant Heating in MRI", without the implant and the vertebrae, which the page reads from files:
-    the SAR of the brick of jelly alone, at the point that mirrors the rod of the implant, 21.75 mm from the
-    far wall. The brick of 90 x 420 x 650 mm stands in a coil with a radius of 420 mm and a height of 975 mm,
-    with capacitors of 29.5 pF and ports of 540 V, a quarter of a period apart. Everything is turned here by
-    19.5 degrees, so that the ports lie along the grid. That the coil is built like that of ``mri_coil`` and
-    which strips hold the ports is read from the page's pictures and from its numbers of the faces."""
-    import pathlib
+    the SAR of the brick of jelly alone, at the reference point 20 mm from its wall, opposite the place of the
+    implant. The brick of 90 x 420 x 650 mm stands in a coil with a radius of 420 mm and a height of 975 mm,
+    with capacitors of 29.5 pF and ports of 540 V, a quarter of a period apart.
+
+    The coil is solved by :mod:`openem.fem` as the page draws it, of metal without a thickness: thicker walls
+    move its resonances, and one of them lies within 1 % of the 63.87 MHz of the page. Every gap is a port,
+    and the capacitors are put in afterwards: each sends back ``g = (z - R) / (z + R)`` of the wave
+    ``b = S a`` that reaches it, so that the waves into the gaps are ``a = (1 - g S)^-1 a0``. With 50 ohm in
+    the gaps nothing rings, and five solutions give the fields at every frequency between them."""
     import time
 
-    from openem import rf
-    from openem import spec as sp
-    from openem.nb import backend
+    from scipy.interpolate import CubicSpline
 
-    f0, turn, rho, sigma = 63.87e6, np.radians(19.5), 993.31 + 1.32 + 10, 0.47
-    c, s = np.cos(turn), np.sin(turn)
-    brick = {**sheet("brick", [(c * x - s * y, s * x + c * y) for x, y in (
-        (-45, -210), (45, -210), (45, 210), (-45, 210))], -325), "range": [-325, 325], "material": "jelly"}
-    description = _birdcage(
-        "mri_implant_heating", 420, 975, capacitance, (6, 4), 7 / fine, 2200, fine=fine, body=[brick],
-        drive={"together": [{"port": "1"}, {"port": "2", "phase": 90}]},
-        materials={"jelly": {"permittivity": 80, "conductivity": sigma}}, max_step={"brick": 7 / fine},
-        run={"time": 12e-6})       # one of its resonances rings on: after 4 us S is still off by up to 0.13
-    built = sp.build(description)
-    cut = em.FieldMonitor(center=(0, 0, 0), size=(5e5, 5e5, 0), freqs=[f0], name="cut")
-    backend.WORK_DIR, started = pathlib.Path(out) / "work", time.time()
-    data = rf.solve_together(built.sim.updated_copy(monitors=[cut]), built.ports, built.freqs, **built.feeds)
-    # an incident wave of 540 V at each of the two ports of 50 ohm
-    power = data.power_available()[int(np.argmin(np.abs(data.freqs - f0)))]
-    field, volts = data.sim_data["cut"], 1e6 * np.sqrt(2 * 540 ** 2 / 100 / power)
+    from openem import fem
 
-    def rate(x, y):
-        """The SAR in W/kg at a point of the brick, in mm along its sides, in the middle of its height."""
-        at = {"x": 1e3 * (c * x - s * y), "y": 1e3 * (s * x + c * y)}
-        e = [complex(volts * getattr(field, "E" + q).isel(f=0, z=0).interp(**at)) for q in "xyz"]
-        return sigma * np.sum(np.abs(e) ** 2) / (2 * rho)
+    f0, sigma, rho, started = 63.87e6, 0.47, 993.31 + 1.32 + 10, time.time()
+    coil, ports = _sheet_coil(420, 975, {6: "1", 4: "2"}, -19.5)
+    brick = em.Structure(name="brick", geometry=em.Box(size=(9e4, 4.2e5, 6.5e5)),
+                         medium=em.Medium(permittivity=80, conductivity=1e-6 * sigma))
+    solved = np.array([57e6, 60e6, f0, 66e6, 69e6])
+    line = em.FieldMonitor(size=(0, 4.2e5, 0), fields=("Ex", "Ey", "Ez"), freqs=solved, name="line")
+    sim = em.Simulation(size=(2.2e6,) * 3, structures=[brick, *coil], monitors=[line], run_time=1e-6,
+                        symmetry=(0, 0, -1), grid_spec=em.GridSpec.uniform(dl=5e3),
+                        boundary_spec=em.BoundarySpec.all_sides(boundary=em.PML()))
+    info = {}
+    data = fem.run(sim, ports, solved, order=3, density=fine, edges=1, finest=1e4, shell=8e5,
+                   sizes={"brick": 3e4, "shield": 6e4}, info=info)
+    along = [data.sim_data[p.name]["line"] for p in ports]
+    places = {"reference point": -190e3, "place of the rod": 188.25e3}
+    y = along[0].Ex.y.values
+    field = np.array([[[np.interp(at, y, v) for v in getattr(run, c).values[0, :, 0].T] for c in line.fields]
+                      for run in along for at in places.values()])
+    field = field.reshape(len(ports), len(places), 3, len(solved))                   # of a source of 1 V
+    s_at, field_at = CubicSpline(solved, data.s), CubicSpline(solved, np.moveaxis(field, -1, 0))
 
-    return _result(out, "mri_implant_heating", fine, built, time.time() - started, {
-        "SAR at the reference point, W/kg": rate(0, 188.25),
-        "SAR at the place of the rod, W/kg": rate(0, -188.25)}, {}, None)
+    feeds = [data.names.index(name) for name in "12"]
+    held = ~np.isin(np.arange(len(ports)), feeds)
+
+    def driven(f) -> tuple:
+        """The part of the power of each port that is lost, and the SAR at the two places in W/kg."""
+        z, s = 1 / (2j * np.pi * f * 29.5e-12), s_at(f)
+        g = np.where(held, (z - 50) / (z + 50), 0)
+        waves = np.linalg.solve(np.eye(len(ports)) - g[:, None] * s, np.eye(len(ports))[:, feeds])
+        lost = 1 - np.sum(np.abs((s @ waves)[feeds]) ** 2, axis=0)
+        # a source of 1 V sends a wave of 1/2 V; the phase of the fields runs the other way round in time
+        size = 2 * 540 * 1e6 * np.conj(waves @ [1, 1j])
+        e = np.einsum("p,pqc->qc", size, field_at(f))
+        return lost, sigma * np.sum(np.abs(e) ** 2, axis=1) / (2 * rho)
+
+    freqs = np.linspace(58e6, 68e6, 1001)
+    lost, rates = (np.array(v) for v in zip(*(driven(f) for f in freqs)))
+    values = {f"SAR at the {name}, W/kg": float(v) for name, v in zip(places, driven(f0)[1])}
+    for name, low, high in (("lower", 61, 63.3), ("upper", 63.3, 66)):
+        part = (freqs > 1e6 * low) & (freqs < 1e6 * high)
+        values[f"{name} resonance, MHz"] = float(freqs[part][lost[part, 0].argmax()] / 1e6)
+    values |= {f"SAR at the reference point at {f} MHz": float(driven(1e6 * f)[1][0]) for f in range(60, 67)}
+    from validation import run as cases
+    return cases._save(out, {
+        "case": "commercial", "which": "mri_implant_heating",
+        "options": {"which": "mri_implant_heating", "fine": fine},
+        "cells": info["cells"], "unknowns": info["unknowns"], "warnings": [],
+        "seconds": round(time.time() - started, 2), "values": values, "exact": {}},
+        freq=freqs, lost=lost, rates=rates)
 
 
-SWEEP = {"mri_coil": [{"capacitance": c} for c in (26.0, 27.0, 28.0, 28.5, 29.0, 30.0)],
-         "mri_implant_heating": [{"capacitance": c} for c in (29.5, 31.5)]}
+SWEEP = {"mri_coil": [{"capacitance": c} for c in (26.0, 27.0, 28.0, 28.5, 29.0, 30.0)]}
 MODELS = ()
 MEASURES = (sar_wifi_antenna, sar_in_human_head, mri_coil, mri_implant_heating)

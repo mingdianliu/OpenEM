@@ -42,10 +42,13 @@ from openem.em.geometry import (Box, ClipOperation, Cylinder, GeometryArray, Geo
 from openem.em.lumped import CoaxialLumpedResistor, LumpedElement
 from openem.em.medium import LossyMetalMedium, PECMedium, PMCMedium
 from openem.em.sheet import PEC2D, Medium2D
+from openem.em.source import TFSF, PlaneWave
 from openem.em.triangles import TriangleMesh
+from openem.fem import extrude
 from openem.fem.element import EDGES, rule, shape
 from openem.fem.space import with_middles
 from openem.ports import LumpedPort
+from openem.scene import waves
 from openem.scene.media import in_conductor, pec_point_sample_sim
 from openem.waveports import WavePort
 
@@ -83,6 +86,15 @@ THREADS = 8
 _GMSH = threading.RLock()
 #: The largest extent of the domain in the unit of the mesh, and the size of what is rounded away
 EXTENT, ROUNDING = 10.0, 1e-9
+#: How thick a domain without extent along an axis is drawn, in the same unit, and how thick each layer of its
+#: elements is then made, by the shortest edge in the plane. That does not change how far the fields are off
+THICK, LAYER = 1.0, 1.0
+#: How many times as many elements a wavelength gets where the domain is a line: what is read at a point there
+#: has all the error of the field at it, which a plane takes the mean of
+ON_A_LINE = 4
+#: The part of a port that has to lie between two conductors, and of each of its ends along them. What is left
+#: is room for corners that reach into a round conductor or past it
+SEATED = 0.95
 #: A cone that runs past its tip by less than this part of its largest radius ends there
 TIP = 1e-5
 #: The thickness of the plate on which a guide ends inside the domain, as a part of the shorter side of its
@@ -128,6 +140,8 @@ class Mesh:
             thickness (0 for none), in the unit of the mesh.
         planes: Per axis, what stands at the centre plane when half of the domain is meshed
             (1 for a magnetic and -1 for an electric wall) and 0 otherwise.
+        flat: The axes along which the simulation has no extent and the fields do not change: the mesh has one
+            layer of elements there, or three between periodic sides.
         same: For every node its own number, or that of the node at the same place on the lower one of two
             periodic sides.
     """
@@ -145,14 +159,19 @@ class Mesh:
     high: np.ndarray
     depth: float
     planes: tuple = (0, 0, 0)
+    flat: tuple = ()
     same: np.ndarray | None = None
     shifted: np.ndarray | None = None
 
     def edge_lengths(self) -> tuple[float, float]:
         """The shortest and the longest edge in um."""
-        corner = self.nodes[self.cells[:, :4]]
-        lengths = np.linalg.norm(corner[:, [0, 0, 0, 1, 1, 2]] - corner[:, [1, 2, 3, 2, 3, 3]], axis=2)
+        lengths = _lengths(self.nodes, self.cells, self.flat)
         return float(lengths.min() * self.unit), float(lengths.max() * self.unit)
+
+    def thickness(self) -> float:
+        """What the power through the mesh has to be divided by, in um along every axis without extent, to be
+        that per um."""
+        return float(np.prod([(self.high - self.low)[a] * self.unit for a in self.flat]))
 
     def side(self, *kinds) -> np.ndarray:
         """The triangles whose entry in ``faces`` is one of these."""
@@ -215,11 +234,54 @@ def kind(medium) -> str:
     return "solid"
 
 
+def _lengths(nodes: np.ndarray, cells: np.ndarray, flat: tuple) -> np.ndarray:
+    """The lengths of the edges of tetrahedra, without those along the axes ``flat``."""
+    corner = np.delete(nodes, flat, axis=1)[cells[:, :4]]
+    lengths = np.linalg.norm(corner[:, [0, 0, 0, 1, 1, 2]] - corner[:, [1, 2, 3, 2, 3, 3]], axis=2)
+    return lengths[lengths > 0]
+
+
+def without_extent(sim) -> tuple:
+    """The axes along which a simulation has no extent: nothing changes along them."""
+    return tuple(a for a in range(3) if sim.size[a] == 0)
+
+
+def _usual(sim, order: int) -> float:
+    """Elements per wavelength if nothing else is asked for."""
+    return PER_WAVELENGTH[order] * (ON_A_LINE if len(without_extent(sim)) == 2 else 1)
+
+
+def _along_flat(sim, axis: int) -> str:
+    """What the two sides across an axis without extent are. A field along the axis is that between two
+    electric walls, one across it that between two magnetic ones. Where both are there, or may be, as with
+    the modes of a guide, they are periodic."""
+    if sim.symmetry[axis]:
+        raise NotImplementedError(f"the simulation has no extent along {'xyz'[axis]} and a symmetry there: "
+                                  "openem.fem takes the direction of the field from the source, so leave the "
+                                  "symmetry at 0")
+    walls = [type(edge) for edge in sim.boundary_spec.to_list[axis]]
+    for wall, name in ((PECBoundary, "pec"), (PMCBoundary, "pmc")):
+        if walls == [wall, wall]:
+            return name
+    if not sim.sources or not all(isinstance(s, (PlaneWave, TFSF)) for s in sim.sources):
+        return "periodic"
+    for medium in sim.scene.mediums:
+        if kind(medium) == "solid" and any(
+                abs(complex(medium.eps_comp(a, b, sim.sources[0].source_time.freq0))) > 1e-12
+                for a in range(3) for b in range(3) if (a == axis) != (b == axis)):
+            return "periodic"
+    shares = np.abs([waves.polarization(s)[axis] for s in sim.sources])
+    return "pec" if np.all(shares > 1 - 1e-9) else "pmc" if np.all(shares < 1e-9) else "periodic"
+
+
 def _sides(sim) -> list:
-    """``[[minus, plus], ...]`` with ``"shell"``, ``"pec"`` or ``"pmc"`` for each side."""
+    """``[[minus, plus], ...]`` with ``"shell"``, ``"pec"``, ``"pmc"`` or ``"periodic"`` for each side."""
     out = []
-    for axis, edges in zip("xyz", sim.boundary_spec.to_list):
-        row = []
+    for a, edges in enumerate(sim.boundary_spec.to_list):
+        if sim.size[a] == 0:
+            out.append([_along_flat(sim, a)] * 2)
+            continue
+        axis, row = "xyz"[a], []
         for edge in edges:
             if isinstance(edge, (AbsorbingEdge, ABCBoundary)):
                 row.append("shell")
@@ -250,12 +312,13 @@ class Frame:
     """
 
     def __init__(self, sim, shell: float):
-        if 0 in sim.size:
-            raise NotImplementedError(f"the domain is flat along {'xyz'[sim.size.index(0)]}: openem.fem is "
-                                      "three-dimensional; solve a flat domain with openem.run")
+        self.flat = without_extent(sim)
+        if len(self.flat) == 3:
+            raise ValueError("the simulation has no extent along any axis")
         self.centre = np.array(sim.center, dtype=np.float64)
         self.unit = max(sim.size) / EXTENT
         half = np.array(sim.size, dtype=np.float64) / 2 / self.unit
+        half[list(self.flat)] = THICK / 2
         self.sides = _sides(sim)
         self.planes = tuple(int(s) for s in sim.symmetry)
         self.low, self.high = np.round(-half, 9), np.round(half, 9)
@@ -272,8 +335,8 @@ class Frame:
         self.outer_low, self.outer_high = self.low - add[:, 0], self.high + add[:, 1]
         self.depth = depth if add.any() else 0.0
         #: the shortest distance between two periodic sides
-        self.period = min([w for w, row in zip(self.high - self.low, self.sides) if "periodic" in row],
-                          default=math.inf)
+        self.period = min([w for a, w in enumerate(self.high - self.low)
+                           if "periodic" in self.sides[a] and a not in self.flat], default=math.inf)
         self.beyond = 0.05 * float(np.max(self.outer_high - self.outer_low))
 
     def length(self, value: float) -> float:
@@ -315,6 +378,27 @@ class Draw:
                 return draw(shape)
         raise NotImplementedError(f"openem.fem cannot draw a {type(shape).__name__} yet: give the "
                                   "shape as boxes, spheres, cylinders, polygon slabs or a TriangleMesh")
+
+    def section(self, drawn: list) -> list:
+        """What the plane of a domain without extent along an axis cuts out of the parts ``drawn`` of a shape,
+        or its line where there are two such axes, drawn out along the axis."""
+        flat, beyond = self.frame.flat, self.frame.beyond
+        if not flat or not drawn:
+            return drawn
+        low, high = self.frame.outer_low - 2 * beyond, self.frame.outer_high + 2 * beyond
+        low[list(flat)] = high[list(flat)] = 0.0
+        if len(flat) == 1:
+            tool = 2, self.rectangle(low, high, flat[0])
+        else:
+            tool = 1, self.occ.addLine(*(self.occ.addPoint(*p) for p in (low, high)))
+        least = max(d for d, _ in drawn) - len(flat)
+        cut = [part for part in self.occ.intersect(drawn, [tool])[0] if part[0] >= least]
+        for a in flat:
+            way = (self.frame.high[a] + beyond) * np.eye(3)[a]
+            self.occ.translate(cut, *-way)
+            cut = [next(new for new in self.occ.extrude([(d, n)], *(2 * way)) if new[0] == d + 1)
+                   for d, n in cut]
+        return cut
 
     def _span(self, low, high, axis) -> tuple[float, float]:
         if self.free:
@@ -503,6 +587,7 @@ class _Pieces:
     sheets: set                   # faces of metals without a thickness
     of: dict                      # name of a structure: {(dimension, number)}
     who: dict                     # (dimension, number): what the body is called that the piece belongs to
+    ends: set                     # the faces at the two ends of the axes without extent
     sharp: list | None = None     # what _sharp_edges found
 
 
@@ -518,7 +603,7 @@ def _cut(gmsh, sim, frame: Frame, ports, joined: bool) -> _Pieces:
         owner.append("outer")
     for i, s in enumerate(structures):
         what = kind(s.medium)
-        drawn = draw(s.geometry)
+        drawn = draw.section(draw(s.geometry))
         flat = [d for d in drawn if d[0] == 2]
         if flat and what == "solid":       # a layer without a thickness does nothing to the fields
             occ.remove(flat, recursive=True)
@@ -599,9 +684,6 @@ def _cut(gmsh, sim, frame: Frame, ports, joined: bool) -> _Pieces:
                 metal.append(sheet[f])
                 sheets.add(f)
         if metal:
-            if f in port and port[f][0] != "guide":
-                raise ValueError(f"{port[f][0]} {port[f][1]!r} lies on a conductor, which shorts it: it must "
-                                 "span the gap between two conductors")
             top = max(metal)
             if kinds[top] == "pmc":
                 faces[f] = "pmc"
@@ -623,10 +705,15 @@ def _cut(gmsh, sim, frame: Frame, ports, joined: bool) -> _Pieces:
             faces[f] = "wall"
         elif len(around) == 1 and f not in buried:
             faces[f] = _wall(model, f, frame)
-    found = set(faces.values())
     for p in ports:
-        if _key(p) not in found:
+        mine = [f for f in neighbours if port.get(f) == _key(p)]
+        free = [f for f in mine if faces.get(f) == _key(p)]
+        if not free and not any(f in faces for f in mine):
             raise ValueError(f"port {p.name!r} lies outside the domain or inside a conductor")
+        if not isinstance(p, WavePort) and sum(occ.getMass(2, f) for f in free) < SEATED * sum(
+                occ.getMass(2, f) for f in mine):
+            raise ValueError(f"{_key(p)[0]} {p.name!r} lies on a conductor, which shorts it: it must "
+                             "span the gap between two conductors")
     if sheets and any("periodic" in row for row in frame.sides) and any(
             faces[f][0] == "metal" for f in sheets):
         raise NotImplementedError("openem.fem takes no lossy metal without a thickness between periodic "
@@ -641,7 +728,9 @@ def _cut(gmsh, sim, frame: Frame, ports, joined: bool) -> _Pieces:
     occ.remove([e for e in occ.getEntities(2) if e[1] not in neighbours or e[1] not in faces
                 and not any(v in volumes for v in neighbours[e[1]])], recursive=True)
     occ.synchronize()
-    return _Pieces(volumes, faces, sheets, of, {piece: calls[i] for piece, i in owners.items()})
+    ends = {f for f in faces if any(extrude.lies(model, (2, f), a, side[a]) for a in frame.flat
+                                    for side in (frame.low, frame.high))}
+    return _Pieces(volumes, faces, sheets, of, {piece: calls[i] for piece, i in owners.items()}, ends)
 
 
 def _curves(model, face: int) -> set:
@@ -697,12 +786,16 @@ def _face(port, frame: Frame):
                 raise ValueError(f"{_key(port)[0]} {port.name!r} crosses the plane of symmetry without being "
                                  "symmetric")
         return port.geometry               # what lies beyond the plane is not meshed
-    flat = [a for a in range(3) if port.size[a] == 0]
+    if frame.flat and not isinstance(port, WavePort):
+        raise NotImplementedError(f"{_key(port)[0]} {port.name!r}: in a domain without extent along an axis "
+                                  "openem.fem takes wave ports and mode sources only")
+    size = [math.inf if a in frame.flat else s for a, s in enumerate(port.size)]
+    flat = [a for a in range(3) if size[a] == 0]
     if len(flat) != 1:
         raise NotImplementedError(f"{_key(port)[0]} {port.name!r} has the size {tuple(port.size)}: for "
                                   "openem.fem it is a flat rectangle, with one size of zero across its "
                                   "voltage_axis")
-    box = Box(center=port.center, size=port.size)
+    box = Box(center=port.center, size=size)
     low, high = (np.array(b) for b in box.bounds)
     for a, sign in enumerate(frame.planes):
         if sign and low[a] < frame.centre[a]:
@@ -719,7 +812,7 @@ def _behind(port: WavePort, face: Box, frame: Frame) -> tuple[np.ndarray, np.nda
     low, high = (np.clip(frame.point(b), frame.low, frame.high) for b in face.bounds)
     thick = math.inf
     if port.closed or isinstance(port, EndedPort):
-        thick = PLATE * min(x for a, x in enumerate(high - low) if a != port.axis)
+        thick = PLATE * min(x for a, x in enumerate(high - low) if a != port.axis and a not in frame.flat)
     if port.direction == "+":
         low[port.axis] = max(frame.outer_low[port.axis], low[port.axis] - thick)
     else:
@@ -856,7 +949,7 @@ def _clearance(model, edges, pieces: _Pieces) -> list:
 
     own = [corners([c]) for c, _, _ in edges]
     for f, k in pieces.faces.items():
-        if not conducts(k):
+        if not conducts(k) or f in pieces.ends:
             continue
         # a conductor the edge touches, if only at its end, is not across from it
         curves = _curves(model, f)
@@ -896,28 +989,35 @@ def _set_sizes(gmsh, frame: Frame, pieces: _Pieces, freqs, per_wavelength, throu
         add.setNumbers(n, "SurfacesList", list(faces))
         fields.append(n)
 
+    def filled(volumes, size) -> float:
+        """About how many tetrahedra of a size fill some volumes: 3 on a triangle in every layer and 6 on a
+        line."""
+        drawn, axes = sum(model.occ.getMass(3, v) for v in volumes), frame.flat
+        each = (8.5, 2.3 * 3, 6)[len(axes)] * math.prod(extrude.layers(frame, a) for a in axes)
+        return drawn / THICK ** len(axes) / size ** (3 - len(axes)) * each
+
     groups = {}
     for v, key in pieces.volumes.items():
         groups.setdefault(key, []).append(v)
     expected = 0.0
     largest, smallest = 0.0, math.inf
     for (medium, shell), volumes in groups.items():
-        index = max(index_of(medium, f) for f in freqs)
-        size = frame.length(C_0 / max(freqs) / max(index, 1e-3)) / per_wavelength / density
+        size = frame.length(min(C_0 / f / max(index_of(medium, f), 1e-3) for f in freqs)) / (
+            per_wavelength) / density
         if shell:
             size = min(size, frame.depth / through / density)
         size = min(size, frame.period / PER_PERIOD)
         largest, smallest = max(largest, size), min(smallest, size)
         constant(size, volumes)
-        expected += sum(model.occ.getMass(3, v) for v in volumes) / size ** 3 * 8.5
+        expected += filled(volumes, size)
     for name, value in (sizes or {}).items():
         if name not in pieces.of:
             raise ValueError(f"sizes names {name!r}, but no structure is called that")
         value = frame.length(value) / density
         smallest = min(smallest, value)
         solids = [n for d, n in pieces.of[name] if d == 3 and n in pieces.volumes]
-        constant(value, solids, [n for d, n in pieces.of[name] if d == 2])
-        expected += sum(model.occ.getMass(3, v) for v in solids) / value ** 3 * 8.5
+        constant(value, solids, [n for d, n in pieces.of[name] if d == 2 and n in pieces.faces])
+        expected += filled(solids, value)
     if expected > limit:
         raise ValueError(f"the mesh would have about {expected:.2g} tetrahedra, more than max_elements "
                          f"({limit:.2g}): make the domain smaller, lower the highest frequency or the "
@@ -1126,7 +1226,8 @@ def make(sim, freqs, *, ports=(), order: int = 2, per_wavelength: float | None =
     """Mesh a simulation.
 
     Args:
-        sim: An :class:`openem.em.Simulation`. Its grid, sources and monitors play no part.
+        sim: An :class:`openem.em.Simulation`. Its grid and monitors play no part, nor do its sources
+            unless it has no extent along an axis: there they say which walls end the mesh.
         freqs: The frequencies to be solved, in Hz: the highest sets the size of the elements.
         ports: :class:`openem.rf.LumpedPort` objects, each a flat rectangle between two conductors or
             over the whole length between two periodic sides, :class:`CoaxialPort` and
@@ -1153,7 +1254,7 @@ def make(sim, freqs, *, ports=(), order: int = 2, per_wavelength: float | None =
 
     def made(joined):
         with _drawn(sim, freqs, ports, shell, joined) as (gmsh, frame, pieces):
-            expected = _set_sizes(gmsh, frame, pieces, freqs, per_wavelength or PER_WAVELENGTH[order],
+            expected = _set_sizes(gmsh, frame, pieces, freqs, per_wavelength or _usual(sim, order),
                                   THROUGH[order], density, sizes, edges, frame.length(finest), max_elements)
             curved = any(gmsh.model.getType(d, n) not in ("Plane", "Line") for d in (1, 2)
                          for _, n in gmsh.model.getEntities(d))
@@ -1161,10 +1262,12 @@ def make(sim, freqs, *, ports=(), order: int = 2, per_wavelength: float | None =
             repeats = any("periodic" in row for row in frame.sides)
             gmsh.option.setNumber("Mesh.HighOrderOptimize", 1 if curved and not repeats else 0)
             for left in reversed(range(AGAIN + 1)):
-                _generate(gmsh)
+                _generate(gmsh, frame)
                 _refuse_more(len(gmsh.model.mesh.getElementsByType(KINDS[2 if curved else 1][0])[0]),
                              max_elements, expected, edges)
-                if curved and repeats:
+                if frame.flat:                             # what is still folded gets smaller elements
+                    pass
+                elif curved and repeats:
                     _bent_alike(gmsh, frame)
                 elif curved and len(_folded(gmsh.model)):  # rare, and several times as long as all before it
                     gmsh.model.mesh.optimize("HighOrderElastic")
@@ -1212,8 +1315,10 @@ def _drawn(sim, freqs, ports, shell, joined=False):
     """Gmsh with the geometry of a simulation: ``(gmsh, frame, pieces)``. There is one Gmsh in a process, so
     that others wait."""
     frame = Frame(sim, depth_of_layers(sim, freqs) if shell is None else shell)
-    if any(getattr(p, "turn", 0) for p in ports) and any(sim.symmetry):
-        raise NotImplementedError("turned ports cannot be used with a symmetry: solve the whole structure")
+    if any(getattr(p, "turn", 0) and any(s and a != p.voltage_axis for a, s in enumerate(sim.symmetry))
+           for p in ports):
+        raise NotImplementedError("a port that is turned takes a symmetry along its voltage axis only: solve "
+                                  "the whole structure")
     gmsh = library()
     with _GMSH:
         started = not gmsh.isInitialized()
@@ -1226,7 +1331,7 @@ def _drawn(sim, freqs, ports, shell, joined=False):
         try:
             ports = [*(on[0] for on in planes(ports)), *sim.lumped_elements]
             pieces = _cut(gmsh, sim, frame, ports, joined)
-            _check_ports(gmsh.model, pieces, ports, frame)
+            _check_ports(gmsh.model, pieces, ports, frame, min(freqs), max(freqs))
             _repeat(gmsh.model, pieces, frame)
             yield gmsh, frame, pieces
         finally:
@@ -1258,14 +1363,15 @@ def count(sim, freqs, *, ports=(), order: int = 2, density: float = 1.0, sizes: 
     def counted(joined):
         with _drawn(sim, freqs, ports, None, joined) as (gmsh, frame, pieces):
             def draw(density, limit):
-                return _set_sizes(gmsh, frame, pieces, freqs, PER_WAVELENGTH[order], THROUGH[order], density,
+                return _set_sizes(gmsh, frame, pieces, freqs, _usual(sim, order), THROUGH[order], density,
                                   sizes, edges, frame.length(finest), limit)
-            coarser = max(1.0, (draw(density, max_elements) / COUNTED) ** (1 / 3))
+            grows = 3 - len(frame.flat)
+            coarser = max(1.0, (draw(density, max_elements) / COUNTED) ** (1 / grows))
             drawn = time.perf_counter() - start
             if coarser > 1:
                 draw(density / coarser, math.inf)
             gmsh.option.setNumber("Mesh.ElementOrder", 1)
-            _generate(gmsh)
+            _generate(gmsh, frame)
             mesh = gmsh.model.mesh
 
             def triangles(faces) -> int:
@@ -1277,13 +1383,13 @@ def count(sim, freqs, *, ports=(), order: int = 2, density: float = 1.0, sizes: 
             lines = len(mesh.getNodes()[0]) + faces - cells - 1                         # Euler's formula
         free = np.array([lines - 1.5 * fixed, faces - fixed, cells]) @ [
             order, order * (order - 1), order * (order - 1) * (order - 2) / 2]
-        return round(cells * coarser ** 3), round(free * coarser ** 3), drawn
+        return round(cells * coarser ** grows), round(free * coarser ** grows), drawn
     return _or_joined(sim, counted)
 
 
 def _repeat(model, pieces: _Pieces, frame: Frame) -> None:
     """Ask for the same mesh on both of two periodic sides."""
-    for a in range(3):
+    for a in (a for a in range(3) if a not in frame.flat):    # the mesh is drawn out along the others
         sides = ([], [])
         for f, k in pieces.faces.items():
             if k == ("periodic", a):
@@ -1303,9 +1409,19 @@ def _repeat(model, pieces: _Pieces, frame: Frame) -> None:
             model.mesh.setPeriodic(2, [f for f, _ in pairs], [g for _, g in pairs], list(shift.ravel()))
 
 
-def _check_ports(model, pieces: _Pieces, ports, frame: Frame) -> None:
+def _leads(medium, *freqs) -> bool:
+    """Whether a medium that is meshed is a good conductor: its current is far above the displacement
+    current of the vacuum and of itself."""
+    eps = [complex(medium.eps_model(float(f))) for f in freqs]
+    return all(abs(e.imag) > 100 * max(1.0, abs(e.real)) for e in eps)
+
+
+def _check_ports(model, pieces: _Pieces, ports, frame: Frame, *freqs) -> None:
     """Both ends of every port and element must lie along conductors, or at two periodic sides."""
     metals = {f for f, k in pieces.faces.items() if conducts(k)}
+    for v, (medium, _) in pieces.volumes.items():          # a metal that is solved inside
+        if _leads(medium, *freqs):
+            metals |= {int(f) for f in model.getAdjacencies(3, v)[1]}
     touched = {c for f in metals for c in _curves(model, f)}
     for p in ports:
         if isinstance(p, WavePort):
@@ -1321,16 +1437,18 @@ def _check_ports(model, pieces: _Pieces, ports, frame: Frame) -> None:
         if "periodic" in frame.sides[p.voltage_axis] and box.size[p.voltage_axis] >= (1 - 1e-9) * (
                 frame.high - frame.low)[p.voltage_axis] * frame.unit:
             continue
+        height = frame.length(box.size[p.voltage_axis])
+        wide = frame.length(max(w for a, w in enumerate(box.size) if a != p.voltage_axis))
         for end, name in zip(box.bounds, ("lower", "upper")):
             level = frame.point(end)[p.voltage_axis]
-            at = [c for c in curves if np.all(np.abs(np.array(
-                model.getBoundingBox(1, c)).reshape(2, 3)[:, p.voltage_axis] - level) < 1e-5)]
-            if not at or any(c not in touched for c in at):
+            at = [c for c in curves & touched if np.all(np.abs(np.array(model.getBoundingBox(1, c)).reshape(
+                2, 3)[:, p.voltage_axis] - level) < max(1e-5, (1 - SEATED) * height))]
+            if sum(model.occ.getMass(1, c) for c in at) < SEATED * wide:
                 raise ValueError(f"the {name} end of {_key(p)[0]} {p.name!r} does not lie along a conductor: "
                                  "it spans the gap between two conductors, which must touch both of its ends")
 
 
-def _generate(gmsh) -> None:
+def _generate(gmsh, frame: Frame) -> None:
     """Let Gmsh make the mesh. An error that it raises by itself leaves it in a state in which every later
     mesh of the process fails with the same error, so it is asked to go on to its end, and what it said is
     raised here. Curved elements that stay folded are not an error yet: :func:`make` and :func:`_collect` see
@@ -1338,7 +1456,10 @@ def _generate(gmsh) -> None:
     usual = gmsh.option.getNumber("General.AbortOnError")
     gmsh.option.setNumber("General.AbortOnError", 0)
     try:
-        gmsh.model.mesh.generate(3)
+        if frame.flat:
+            extrude.generate(gmsh, frame)
+        else:
+            gmsh.model.mesh.generate(3)
     finally:
         gmsh.option.setNumber("General.AbortOnError", usual)
     said = gmsh.logger.getLastError()
@@ -1516,10 +1637,13 @@ def _look_for(sim, mesh: Mesh) -> None:
     the domain is left out, and the field would be solved as if it were not there."""
     structures, away = sim.scene.sorted_structures, AWAY * mesh.unit
     low, high = (np.asarray(c) * mesh.unit + mesh.centre for c in (mesh.low, mesh.high))
+    axes = list(mesh.flat)                       # where the mesh is as thick as it likes
+    low[axes] = high[axes] = mesh.centre[axes]
     found = []
     for i, structure in enumerate(structures):
         for one in _shapes(structure.geometry):
             points, d = _probes(one, low, high, away)
+            d += len(axes)
             if len(points) and (d == 3 or kind(structure.medium) != "solid"):
                 found.append((i, type(one).__name__, d, points))
     if not found:
@@ -1676,9 +1800,16 @@ def _collect(gmsh, frame: Frame, pieces: _Pieces, order: int, drawn: bool) -> Me
     used = np.unique(cells)                               # points no element uses are left out
     place = np.full(len(nodes), -1)
     place[used] = np.arange(len(used))
-    return Mesh(unit=frame.unit, centre=frame.centre, nodes=nodes[used], cells=place[cells], bodies=bodies,
+    nodes, cells = nodes[used], place[cells]
+    made = Mesh(unit=frame.unit, centre=frame.centre, nodes=nodes, cells=cells, bodies=bodies,
                 triangles=place[triangles], sides=sides, volumes=volumes, faces=faces, low=frame.low,
-                high=frame.high, depth=frame.depth, **_same(nodes[used], frame), planes=frame.planes)
+                high=frame.high, depth=frame.depth, **_same(nodes, frame), planes=frame.planes,
+                flat=frame.flat)
+    thin = LAYER * _lengths(nodes, cells, frame.flat).min() if frame.flat else 1.0
+    for a in frame.flat:
+        for along in (nodes[:, a], made.low[a:a + 1], made.high[a:a + 1]):
+            along *= thin * extrude.layers(frame, a) / THICK
+    return made
 
 
 def _same(nodes: np.ndarray, frame: Frame) -> dict:

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Mingdian Liu
-"""``python -m openem.migrate model.java -o model.json``, with the files that go with the project after it"""
+"""``python -m openem.migrate model.mph -o model.json``, with the files that go with the project after it"""
 
 from __future__ import annotations
 
@@ -19,9 +19,9 @@ def main(argv=None) -> int:
         "python -m openem.migrate",
         description="Turn a project of another program into an OpenEM description.",
     )
-    p.add_argument("files", nargs="+", metavar="file", help="a COMSOL model saved as \"Model File for "
-                   "Java\", a PyAEDT script or an HFSS project (.aedt). What goes with a COMSOL model follows "
-                   "it: geometry that COMSOL exported (.mphbin), its mesh as text (.mphtxt) or STEP "
+    p.add_argument("files", nargs="+", metavar="file", help="a COMSOL model (.mph, or saved as "
+                   "\"Model File for Java\"), a PyAEDT script or an HFSS project (.aedt). What goes with a "
+                   "COMSOL model follows it: geometry that COMSOL exported (.mphbin), its mesh as text (.mphtxt) or STEP "
                    "files. imp1.mphbin holds what the feature imp1 leaves, and a name that the project does "
                    "not have is the finished geometry")
     p.add_argument("--design", help="the design that is meant, where an HFSS project has several")

@@ -66,7 +66,11 @@ class Selections:
         self.count = [len(self.shape.corners), *(len(self.shape.of(d)) for d in (1, 2, 3))]
 
     def all(self, dimension: int) -> set:
-        return set(range(self.count[dimension]))
+        """Every part that has a number: those that a virtual operation ignores have none."""
+        order = self.built.numbers.get(dimension, [None])
+        if None in order:
+            return set(range(self.count[dimension]))
+        return {int(k) for one in order for k in np.atleast_1d(one)}
 
     def faces_of(self, domains) -> set:
         rows = [self.shape.domains[i] for i in domains]
@@ -85,7 +89,7 @@ class Selections:
         """The places that a selection of a feature means, in the lists of this dimension."""
         if chosen is None or not chosen:
             return set(default or ())
-        found = self._of(chosen, dimension)
+        found = self._of(chosen, dimension) & self.all(dimension)
         if self.plane and dimension == 1:                    # of a drawing, the points that it has itself
             return found
         return {j for i in found for j in self.plane.up[dimension][i]} if self.plane else found
@@ -112,7 +116,7 @@ class Selections:
         if unsure:
             raise SelectionError(f"which part of dimension {dimension} has the number {unsure[0]} is not "
                                  "known")
-        return {int(order[i - 1]) for i in items}
+        return {int(k) for i in items for k in np.atleast_1d(order[i - 1])}
 
     def named(self, name: str, dimension: int) -> set:
         if name in self._open:
@@ -276,6 +280,12 @@ class Selections:
                 good = any(inside) or bool(np.linalg.norm(np.clip(middle, lo, hi) - middle) <= r + near)
             if good:
                 out.add(i)
+        for one in self.built.numbers[dim]:                  # what counts as one part is in it as a whole
+            if isinstance(one, tuple) and out.intersection(one):
+                if how in ("inside", "allvertices") and not out.issuperset(one):
+                    out.difference_update(one)
+                else:
+                    out.update(one)
         return out
 
 

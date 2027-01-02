@@ -1262,8 +1262,9 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
         m_e2, m_u, m_h = energies()
         fl, largest = [], 0.0
         if settles:                        # as solver._run_bloch: complex runs go without it
+            named = {m.name: m for m in planes}
             fl, largest = shutoff_mod.fluxes(
-                sc, {m.name: m.dft.phasors().reshape(4, -1, *m.shape) for m in planes})
+                sc, lambda name: named[name].dft.phasors().reshape(4, -1, *named[name].shape))
         stop = pol.check(step, m_e2, m_u, fl, m_h, largest) and step > source_end and step >= guard
         stop = pol.ran_away(m_u, source_end) or stop
         trace.append((step, pol.field_decay.ratio if pol.field_decay else float("nan")))

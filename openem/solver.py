@@ -111,7 +111,7 @@ from openem.monitors_setup import (
     _tmon_batch,
     _tmon_entry,
 )
-from openem.pitch import _d2h_pinned, _plain_neighbors
+from openem.pitch import _plain_neighbors
 from openem.sources_setup import (
     _dipole_tables,
     _mode_launch_tables,
@@ -211,11 +211,10 @@ def _shutoff_check(S: SimpleNamespace, step: int, e, h) -> bool:
     m_e2, m_u, m_h = _energies(S, e, h)
     if knobs.env("SHUTOFF_DEBUG"):
         _shutoff_debug(step, pol, S.sc, e, sum(_sum2(v, a) for v, a in zip(S.vols, e)), S.nz, S.nzp)
-    # The complex value is assembled on the GPU (re + 1j·im is exactly complex(re, im), bitwise
-    # identical) so there is only one D2H. The D2H lands in a preallocated **pinned** buffer;
-    # a non-pinned one has to go through a staging buffer, measured at only 1.55 GB/s. Not a
-    # single byte changes ⇒ bitwise safe.
-    fl, largest = (shutoff_mod.fluxes(S.sc, {m["name"]: _d2h_pinned(m["re"] + 1j * m["im"], m) for m in mons})
+    # The fluxes are added up on the GPU: with a thousand frequencies on a plane of 300 x 300 cells the
+    # phasors are 3 GB, and to fetch and add them on the host took longer than the steps between two checks.
+    named = {m["name"]: m for m in mons}
+    fl, largest = (shutoff_mod.fluxes(S.sc, lambda name: named[name]["re"] + 1j * named[name]["im"])
                    if mons else ([], 0.0))
     # **The peak has to be tracked starting from step 0**, so the check runs as usual; only the
     # decision to stop is held back until source injection is over. Skipping the whole check

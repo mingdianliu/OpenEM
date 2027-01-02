@@ -14,7 +14,7 @@
 - **助手帮你建模。** 缺什么信息它会先问，然后设好源、端口和网格，还能解释结果、调整设计。我们用 30 个任务测试，
   两个语言模型各跑 180 次，全部做对（[怎么测的](evaluation/README.md)）。
 - **原来的工程可以带过来。** 能读 COMSOL 和 HFSS 的工程文件，并逐项说明每个设置怎么处理的。COMSOL 公开的 181 个射频和
-  波动光学模型，有 71 个能完整转换。用 OpenEM 自动选的网格计算，其中 55 个的结果和官方页面一致，14 个接近。
+  波动光学模型，有 84 个能完整转换。用 OpenEM 自动选的网格计算，其中 64 个的结果和官方页面一致，17 个接近。
   为 Tidy3D 写的脚本和 notebook 不用改就能跑。
 - **一块显卡就很快。** 在一块 NVIDIA H800 上，每秒更新 190 亿到 280 亿个网格，是最快的开源 FDTD 求解器之一
   （[测速](benchmarks/README.md)）。
@@ -58,6 +58,7 @@ data.to_touchstone("patch.s1p")
 
 ```bash
 pip install gmsh
+python -m openem.migrate model.mph -o model.json      # COMSOL 6.3 或更高版本：模型文件
 python -m openem.migrate model.java -o model.json     # COMSOL：另存为「Model File for Java」
 python -m openem.migrate project.aedt -o model.json   # HFSS：工程文件
 ```

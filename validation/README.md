@@ -1731,11 +1731,16 @@ is not public; it was then measured in the pictures of the page, and the docstri
 yet: the frequency doubling in the time domain, the metalens whose shape is optimized, the microstrip
 low-pass filter, the spiral with eight sides and the three-port ferrite circulator, whose reflection hangs on
 the radius of a ferrite post that its page draws and does not state: 0.03 mm decide between -12 and -33 dB.
-The sixth is the brick of jelly in a coil for magnetic resonance. Its reference point lay on the wrong side of
-the brick in our model, as the geometry file of the example shows: it belongs opposite the implant, where the
-two solvers find 1.39 W/kg (time steps) and 1.54 (`openem.fem`) for a coil with walls of 14 mm, and the page
-has 1.065. The value there still hangs on the thickness of the walls, which shifts a resonance of the coil,
-while the coil of the page is a surface without thickness. The model is being corrected.
+The sixth is the brick of jelly in a coil for magnetic resonance. Its reference point lies 20 mm from the wall
+of the brick, opposite the place of the implant, as the geometry file of the example shows; our model had it
+on the other side. The coil is now drawn as on the page, of metal without a thickness, and solved with
+`openem.fem`. One of its resonances, at 64.3 MHz, lies just above the 63.87 MHz of the page, so the value at
+that frequency says little: at the reference point we have 1.6, 1.7 and 1.8 W/kg on three meshes and the page
+1.065. At lower frequencies we have 1.8 W/kg at 60 MHz, 13 at the other resonance at 61.9 MHz, 0.94 at 63.2
+MHz and the 1.065 of the page at 63.5 MHz, which is 0.6 % lower; at the resonance above there are 41. The
+capacitors have the 29.5 pF of the page, which shows no sweep to tune them by, and nothing was fitted. In a
+coil with walls of 14 mm the resonance lies elsewhere, and the value is 1.4 W/kg (time steps) and 1.6
+(`openem.fem`).
 The other three are drawn from the pictures of their pages.
 
 The low-pass filter reflects least at 1.63 GHz in the plot of its guide and near 2.1 GHz in its text; OpenEM
