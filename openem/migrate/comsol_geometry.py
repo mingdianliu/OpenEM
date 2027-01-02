@@ -173,12 +173,13 @@ def building(geom: Node, model: Node, names: Names, shapes=None, folder=None, de
 
     A model may hold its finished geometry (``finished``). It is taken if COMSOL built it for the parameters
     that the model has. If not, the geometry is drawn again from its steps, and only if the two checks of
-    :mod:`openem.migrate.saved` hold."""
+    :mod:`openem.migrate.saved` hold. Where the file has no finished geometry, only the second check can be
+    made."""
     unit, shapes = (geom.called("lengthUnit") or ["m"])[0], dict(shapes or {})
     held, last = (None, True) if WHOLE in shapes else geom.called("finished") or (None, True)
-    changed = saved.otherwise(geom, names.within(unit, "deg"), unit) if held is not None else []
+    changed = saved.otherwise(geom, names.within(unit, "deg"), unit) if WHOLE not in shapes else []
     edited = [f.tag for f in saved.steps(geom) if f.tag != "fin" and (f.called("built") or [False])[-1]]
-    if held is None or not changed and (last or not edited):
+    if not changed and (held is None or last or not edited):
         whole = shapes if held is None else {**shapes, WHOLE: held}
         with _carried_out(geom, model, names, whole, folder, depth) as (built, solids):
             if not last:
@@ -191,14 +192,15 @@ def building(geom: Node, model: Node, names: Names, shapes=None, folder=None, de
         f"COMSOL has not built the geometry in the file again after the last change in {', '.join(edited)}")
     help_ = BUILD_ALL
     try:
-        with _carried_out(geom, model, names, {**shapes, WHOLE: held}, folder, depth) as (built, _):
-            older = built
+        if held is not None:
+            with _carried_out(geom, model, names, {**shapes, WHOLE: held}, folder, depth) as (built, _):
+                older = built
         before, values = saved.as_it_was(geom, model, names, unit)
         with _carried_out(before, model, values, shapes, folder, depth) as (built, _):
             then = built
     except GeometryError as e:
         raise GeometryError(f"{why}. {help_}. Its steps could not be carried out here: {e}") from None
-    if odd := saved.same_shape(then, older):
+    if held is not None and (odd := saved.same_shape(then, older)):
         raise GeometryError(f"{why}. {help_}. The steps, carried out here with the numbers that it was built "
                             f"with, do not give the geometry in the file: {odd}")
     with _carried_out(geom, model, names, shapes, folder, depth) as (built, solids):
@@ -206,9 +208,10 @@ def building(geom: Node, model: Node, names: Names, shapes=None, folder=None, de
             raise GeometryError(f"{why}. {help_}. With the parameters of the model its parts are counted in "
                                 "another way, and the selections in the file go by the old numbers")
         built.redrawn = True
+        same = "every part has the same number" if held is None else (
+            "the same steps give the geometry in the file, and every part has the number that it has there")
         built.notes.append(f"{why}. The geometry was drawn again from its steps, with these parameters. With "
-                           "the old numbers the same steps give the geometry in the file, and every part has "
-                           "the number that it has there")
+                           f"the old numbers {same}")
         yield built, solids
 
 

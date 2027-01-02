@@ -44,12 +44,13 @@ def entities(chosen, dimension, numbers) -> dict:
     return {"dim": str(dimension), "entities": ",".join(map(str, (len(found), *found)))}
 
 
-def selection(to, name, chosen, dimension, numbers) -> None:
-    e = SubElement(to, name, selType="GEOMDIM", flags="16" if chosen.every else "0")
+def selection(to, name, chosen, dimension, numbers) -> Element:
+    e = SubElement(to, name, selType="GEOMDIM", flags=str(16 * chosen.every + 256 * chosen.voids))
     if chosen.named:
         SubElement(e, "named").text = f"/selection/{chosen.named}"
     else:
         SubElement(e, "explicit", entities(chosen, dimension, numbers))
+    return e
 
 
 def feature(to, node, numbers, plain=True, space=3) -> Element:
@@ -68,6 +69,9 @@ def feature(to, node, numbers, plain=True, space=3) -> Element:
             SubElement(e, "propertyValue", name=f"p:{k}", valueMatrix=matrix(v))
     if (chosen := node.selections.get("")) is not None:
         selection(e, "selection", chosen, node.dimension or space, numbers)
+    for name in node.selections.keys() - {""} if plain else ():
+        more = selection(e, "extraSelections", node.selections[name], space - 1, numbers)
+        SubElement(more, "selectionName").text = name
     return e
 
 
@@ -217,11 +221,12 @@ def test_the_finished_geometry_of_a_file(tmp_path, comsol):
 
 
 def swept(comsol, tmp_path, now="6[mm]", sweep="range(10, -2, 4)", built="0.004|0.004", step=None,
-          status="EDITED", disc=2) -> tuple:
+          status="EDITED", disc=2, held=True) -> tuple:
     """A square with a disc of radius 1 in it, whose side was swept and is ``now`` in the parameters: as a
     Java file and as a saved model. That one holds the geometry with the side 4, and next to the square the
     numbers that it was built with. ``step``: the type of the square's step, if it is to be another one.
-    ``disc``: the number of the domain that the selection of the disc has found."""
+    ``disc``: the number of the domain that the selection of the disc has found. ``held``: whether the file
+    has the finished geometry."""
     import test_migrate_geometry as drawn
     to = drawn.Binary()
     drawn.frame(to, stored=True)
@@ -235,6 +240,9 @@ def swept(comsol, tmp_path, now="6[mm]", sweep="range(10, -2, 4)", built="0.004|
              *(f'model.study("std1").feature("param").set("{k}", new String[]{{"{v}"}});'
                for k, v in (("pname", "w"), ("plistarr", sweep), ("punit", "mm")))]
     root = document(*lines, stored="geometry1.mphbin", counts="8,8,2", found={"middle": [disc]})
+    if not held:
+        native = root.find("GeomList/*/GeomNative")
+        native.remove(native.find("geom"))
     for f in root.find("GeomList/*/GeomFeatureList"):
         SubElement(f, "buildStatus").text = "BUILT"
     square = root.find("GeomList/*/GeomFeatureList/*")
@@ -282,6 +290,16 @@ def test_a_geometry_that_a_sweep_left_and_that_cannot_be_drawn_again(tmp_path, c
         comsol.migrate.read(path)
 
 
+def test_steps_with_other_numbers_and_no_finished_geometry(tmp_path, comsol):
+    """The selections by number still go by the geometry that the steps gave with the old numbers."""
+    lines, path = swept(comsol, tmp_path, held=False)
+    want, have = comsol.read(tmp_path, lines, partial=True), comsol.migrate.read(path, partial=True)
+    assert comsol.bare(have.description) == comsol.bare(want.description)
+    assert "With the old numbers every part has the same number" in str(have.report)
+    with pytest.raises(comsol.ComsolError, match="its parts are counted in another way"):
+        comsol.migrate.read(swept(comsol, tmp_path, now="1[mm]", held=False)[1])
+
+
 def test_a_copy_that_does_not_say_what_becomes_of_the_original(tmp_path, comsol):
     """A saved model leaves out what is the default of the program, where a Java file says it: a copy then
     takes the place of the original."""
@@ -297,6 +315,33 @@ def test_a_copy_that_does_not_say_what_becomes_of_the_original(tmp_path, comsol)
     have = comsol.migrate.read(saved(tmp_path / "model.mph", document(*lines())), partial=True).description
     assert comsol.bare(have) == comsol.bare(want)
     assert [o["center"] for o in have["objects"]] == [[5.5, 1.5, 1.5]]
+
+
+@pytest.mark.parametrize("side, direction", [(3, "+"), (4, "-")])
+def test_the_side_that_a_wave_comes_from(tmp_path, comsol, side, direction):
+    """It is a further selection of the feature, beside the one of its domains."""
+    lines = [x for part in (
+        comsol.start(), comsol.block("blk1", (0, 0, 0), (8, 8, 30)),
+        comsol.material("air", "all()", relpermittivity="1"),
+        comsol.made(comsol.E, "ps1", "PeriodicStructure"),
+        [f'{comsol.E}.feature("ps1").selection("excitedPortSelection").set({side});'],
+        comsol.study()) for x in part]
+    have = comsol.migrate.read(saved(tmp_path / "model.mph", document(*lines))).description
+    assert have["sources"][0]["direction"] == direction
+    assert comsol.bare(have) == comsol.bare(comsol.read(tmp_path, lines).description)
+
+
+def test_an_index_that_a_search_for_modes_does_not_use():
+    """The file holds the index, and says by a list of names alone that the search for it is left off."""
+    def read(value, left):
+        e = Element("StudyFeature", tag="mode", op="ModeAnalysis")
+        for k, v in (("shift", "1"), ("shiftactive", value)):
+            SubElement(e, "propertyValue", name=f"p:{k}", value=v)
+        SubElement(e, "NodeDefaultValues").text = quoted(left)
+        return mph._feature(e, "feature").settings
+
+    assert read("off", ["p:neigs", "p:shiftactive"]) == {"shift": "1", "shiftactive": False}
+    assert read("on", ["p:neigs"]) == {"shift": "1", "shiftactive": True}
 
 
 def test_which_study_is_meant(tmp_path):
@@ -347,6 +392,8 @@ def test_selections():
     assert read(dim="2", entities="-3,0,7,1") == Chosen([7, 1], dimension=2)
     assert read(dim="3", entities="2,0,1") == Chosen([1], dimension=3, voids=True)
     assert read("16", dim="3") == Chosen(every=True, dimension=3)
+    assert read("256", dim="3") == Chosen(dimension=3, voids=True)
+    assert read("272", dim="3") == Chosen(every=True, dimension=3, voids=True)
     assert not read(dim="3")
     assert read("16", [("named", "/selection/sel1")], dim="3") == Chosen(named="sel1")
     with pytest.raises(MphError, match="the selection 'some'"):

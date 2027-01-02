@@ -40,18 +40,19 @@ UNREAD = frozenset((
     "BEMFeatureList", "EventList", "FieldList", "OdeList", "Thermodynamics", "OptSequence",
     "AppBuilderFeatureList", "GeomManagerNative", "FeatureInfoList", "InformationList",
     "SketchSnapshotDataList", "GeomObjectList", "assocMaps", "inverseAssocMaps"))
-#: The bits of a selection that say that it holds everything, and that nobody can change it.
-ALL, FIXED = 16, 1
+#: The bits of a selection that say that it holds everything, the space around, and that nobody can change it.
+ALL, VOIDS, FIXED = 16, 256, 1
 #: The lists of the file that hold features, and the names of these lists in the tree.
 LISTS = {"PhysicsList": "physics", "MaterialList": "material", "SelectionList": "selection",
          "ExprList": "variable", "FunctionFeatureList": "func", "CoordsysList": "coordSystem",
          "CplList": "cpl", "ProbeFeatureList": "probe", "MeshList": "mesh",
          "MultiphysicsCouplingList": "multiphysics"}
 
-#: Settings of a step of a geometry that have another default in the program than in the importer, which goes
-#: by the Java files: those always say it.
+#: Settings of a feature that have another default in the program than in the importer, which goes by the Java
+#: files: those always say it.
 LEFT = {"WorkPlane": {"unite": False}, "Polygon": {"source": "vectors"}, "Copy": {"keep": False},
-        "Revolve": {"angtype": "specang"}}
+        "Revolve": {"angtype": "specang"}, "ModeAnalysis": {"shiftactive": False},
+        "BoundaryModeAnalysis": {"shiftactive": False}}
 #: Settings of an instance of a part: the list with the names, and that with the values.
 PAIRS = {"inputname": "inputexpr", "seltagdom": "selcontributetodom", "seltagbnd": "selcontributetobnd"}
 
@@ -280,7 +281,7 @@ def _chosen(e: Element | None) -> Chosen | None:
         return None
     dimension = int(explicit.get("dim")) if explicit.get("dim") else None
     if explicit.get("entities") is None:
-        return Chosen(every=True, dimension=dimension) if flags & ALL else Chosen(dimension=dimension)
+        return Chosen(every=bool(flags & ALL), voids=bool(flags & VOIDS), dimension=dimension)
     found = _numbers(explicit.get("entities"))
     return Chosen([i for i in found if i > 0], dimension=dimension, voids=any(i <= 0 for i in found))
 
@@ -313,10 +314,13 @@ def _feature(e: Element, kind: str, below: str = "") -> Node:
     there from the start has no type in a Java file, and none here."""
     first = e.findtext("default") == "true"
     out = Node(kind, e.get("tag", ""), "" if first else e.get("op", ""), label=e.get("name", ""),
-               active="DISABLED" not in (e.findtext("entityFlags") or ""), settings=_settings(e))
+               active="DISABLED" not in (e.findtext("entityFlags") or ""),
+               settings=LEFT.get(e.get("op"), {}) | _settings(e))
     chosen = _chosen(e.find("selection"))
     if chosen is not None and not (first and chosen.every):
         out.selections[""] = chosen
+    for x in e.findall("extraSelections"):                   # such as the side that a wave comes from
+        out.selections[x.findtext("selectionName") or "more"] = _chosen(x)
     for x in _items(e, below) if below else ():
         out.all("feature")[x.get("tag")] = _feature(x, "feature", below)
     return out
@@ -384,7 +388,6 @@ def _steps(e: Element, out: Node) -> None:
         for p in f.findall("propertyValue"):
             if (s := p.find("Selection")) is not None and (chosen := _of_objects(s)):
                 node.selections[p.get("name", "").removeprefix("p:")] = chosen
-        node.settings = LEFT.get(node.type, {}) | node.settings
         node.settings.pop("inputvalue", None)                # what the expressions of a part gave once
         for names, values in PAIRS.items():
             if values in node.settings:                      # a list here, and entries by name in a Java file
