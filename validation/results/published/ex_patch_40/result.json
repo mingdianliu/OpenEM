@@ -7,48 +7,48 @@
  },
  "cells": 4743360,
  "time_steps": 344983,
- "seconds": 40.19,
+ "seconds": 38.29,
  "warnings": [
   "copper: a foil 0.02 mm thick is not thin against a sheet 0.1 mm wide. Such a foil carries its current over more surface than a sheet, and the loss comes out too high by about 1.5 times the thickness over the width (30 %)"
  ],
- "resonance_hz": 35313068161.37965,
- "s11_db": -37.32579346584091,
+ "resonance_hz": 35313032313.12347,
+ "s11_db": -37.31028404292612,
  "band_below_10db_hz": [
   35000000000.0,
   35650000000.0
  ],
  "far_field_hz": 35300000000.0,
- "s11_at_far_field_db": -36.21879576788433,
+ "s11_at_far_field_db": -36.212852604054895,
  "impedance_ohm": [
-  54.30323205488139,
-  -0.16429734090597425
+  54.302471683437034,
+  -0.1683816944389077
  ],
- "directivity_dbi": 7.092908039977729,
- "radiation_efficiency": 0.9060776912703911,
- "gain_dbi": 6.66456241678374,
- "realized_gain_dbi": 6.663524992033963,
- "beamwidth_xz_deg": 84.55814016758993,
- "beamwidth_yz_deg": 85.92962557296305,
+ "directivity_dbi": 7.09316686048421,
+ "radiation_efficiency": 0.9060826873407525,
+ "gain_dbi": 6.6648451840204865,
+ "realized_gain_dbi": 6.663806338450483,
+ "beamwidth_xz_deg": 84.55658110053875,
+ "beamwidth_yz_deg": 85.92409320246662,
  "far_field": [
   {
    "frequency_hz": 35300000000.0,
-   "directivity_dbi": 7.092908039977729,
+   "directivity_dbi": 7.09316686048421,
    "peak_theta_deg": 6.0,
    "peak_phi_deg": 272.99999999999994,
-   "radiated_power_w": 0.0020220117790556006,
-   "front_to_back_db": 17.533312041716428,
+   "radiated_power_w": 0.0020220222668180417,
+   "front_to_back_db": 17.534646480761246,
    "beamwidth_deg": {
-    "xz": 84.55814016758993,
-    "yz": 85.92962557296305,
-    "xy": 248.67589355821883
+    "xz": 84.55658110053875,
+    "yz": 85.92409320246662,
+    "xy": 248.64779010124374
    },
-   "radiation_efficiency": 0.9060776912703911,
-   "gain_dbi": 6.66456241678374,
-   "total_efficiency": 0.9058612770169091,
-   "realized_gain_dbi": 6.663524992033963
+   "radiation_efficiency": 0.9060826873407525,
+   "gain_dbi": 6.6648451840204865,
+   "total_efficiency": 0.9058659755344827,
+   "realized_gain_dbi": 6.663806338450483
   }
  ],
- "gain_up": 4.576052412645089,
+ "gain_up": 4.576395204397724,
  "published": {
   "far_field_hz": 35300000000.0,
   "rf_solver": {

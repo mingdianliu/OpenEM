@@ -127,6 +127,7 @@ def test_several_waves_are_the_sum_of_one_at_a_time(feed, first, tmp_path):
         assert np.array_equal(back.entering(name), data.entering(name))
     assert np.array_equal(back.reflection, data.reflection, equal_nan=True)
     assert np.array_equal(back.power_accepted(), data.power_accepted())
+    assert back.where == data.where
 
 
 def _guide_and_dipole(**more) -> dict:

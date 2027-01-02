@@ -43,8 +43,9 @@ from openem.tfsf_oblique import coord, face_terms
 BEFORE = 2
 #: Plain cells, and absorbing cells, that the column has beyond the box at both ends.
 PLAIN, ABSORBING = 12, 60
-#: The grading of the absorbing cells. The small alpha keeps waves that hardly travel along the
-#: axis from growing there (with alpha 0 they do, slowly).
+#: The grading of the absorbing cells, sigma in units of the speed of the wave over the impedance and the
+#: cell, alpha in S/m. The small alpha keeps waves that hardly travel along the axis from growing there
+#: (with alpha 0 they do, slowly).
 _GRADING = cpml.PMLParams(num_layers=ABSORBING, sigma_max=2.0, kappa_max=3.0, alpha_max=0.05)
 #: Below this ratio of the wave numbers along the axis and along the face a wave is left out.
 _GRAZING = 0.02
@@ -259,8 +260,8 @@ def tables(t: TFSFSource, dt: float, n_steps: int) -> tuple[np.ndarray, np.ndarr
     for f in ("E", "H"):
         a_, b_, k_ = np.zeros(n1), np.zeros(n1), np.ones(n1)
         for side, end in (("lo", 0), ("hi", n1 - 1)):
-            c = cpml.build(_GRADING, float(w.dl[end]), side, dt,
-                           avg_speed=1.0 / float(np.sqrt(max(w.eps[0, end], 1.0))))
+            speed = 1.0 / float(np.sqrt(max(w.eps[0, end], 1.0)))
+            c = cpml.graded(_GRADING, side, dt, speed / (cpml.ETA_0 * float(w.dl[end])), 1.0)
             here = slice(0, ABSORBING) if side == "lo" else slice(n1 - ABSORBING, n1)
             a_[here], b_[here] = getattr(c, f"a_{f}"), getattr(c, f"b_{f}")
             k_[here] = getattr(c, f"inv_kappa_{f}")

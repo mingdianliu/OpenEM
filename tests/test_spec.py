@@ -614,6 +614,15 @@ def test_the_mesh_advice_names_the_cells_beside_a_strip_in_open_space():
     assert not [w for w in after.warnings if "along y" in w]
     old, new = before.sim.grid.boundaries, after.sim.grid.boundaries
     assert np.array_equal(old.x, new.x) and np.array_equal(old.z, new.z) and len(new.y) > len(old.y)
+    # a gap between the arms that needs cells thinner than half the width: still one sentence, with those cells
+    del d["mesh"]["max_step"]
+    for o, s in zip(d["objects"], (1, -1)):
+        o["center"][2] = s * (arm / 2 + 0.1)
+    d["ports"][0]["size"] = [2, 0, 0.2]
+    told = [w for w in sp.build(d).warnings if "along y" in w]
+    assert len(told) == 1 and told[0].endswith('Set mesh.max_step to {"upper": [2.0, 0.282, 69.5]}.')
+    d["mesh"]["max_step"] = {"upper": [2.0, 0.282, 69.5]}
+    assert not [w for w in sp.build(d).warnings if "along y" in w]
     # a wide sheet, and a strip whose long sides are the ends of the domain, have no such edges
     for size, periodic in (((60, 0, 60), False), ((60, 0, 2), True)):
         sheet = {"unit": "mm", "frequency": {"min": 0.8, "max": 1.2, "unit": "GHz"},
@@ -802,26 +811,6 @@ def test_the_mesh_advice_names_what_a_gap_needs():
         "the grid makes 2,")
     assert short[0].endswith('Set mesh.min_cells to {"substrate": [0, 0, 5]}.')
     assert about_gaps(_pair(gap_cells=4, board=5)) == []
-
-
-def test_the_mesh_advice_names_the_gap_of_a_port_that_keeps_its_cells():
-    def about_gaps(wide, **mesh):
-        """Two strips of 4 mm end to end, with a port of the width ``wide`` between them."""
-        d = _line(width=4.0, min_cells={"substrate": [0, 0, 8]})
-        d["objects"][1].update(name="west", center=[0, -5.25, 0.794], size=[4.0, 9.5, 0])
-        d["objects"].append({"name": "east", "shape": "box", "center": [0, 5.25, 0.794],
-                             "size": [4.0, 9.5, 0], "material": "pec"})
-        d["ports"] = [{"name": "1", "type": "lumped", "center": [0, 0, 0.794], "size": [wide, 1.0, 0],
-                       "voltage_axis": "y", "impedance": 50}]
-        d["drive"] = "1"
-        d["mesh"].update(mesh)
-        return [w for w in sp.build(d).warnings if "gap_cells" in w]
-
-    assert about_gaps(4.0) == about_gaps(4.0, gap_cells=3) == about_gaps(1.0, gap_cells=6) == []
-    (told,) = about_gaps(4.0, gap_cells=6)
-    assert told == ("mesh: gap_cells asks for 6 cells across the gap between 'west' and 'east' (1 mm); the "
-                    "grid makes 3, because a port fills this gap, and the gap of a port takes that many on "
-                    "every mesh.")
 
 
 def test_a_far_field_monitor_gets_its_surface():

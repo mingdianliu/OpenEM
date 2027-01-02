@@ -129,6 +129,7 @@ openem/
 ├── facets.py              由三角形面围成的物体在一个平均体积里占多少体积、界面朝哪边
 ├── waveguide.py           波导模式：在 Yee 网格的一个截面上解特征值问题，直波导、弯曲波导、斜穿过截面的波导（只用 numpy 和 scipy）
 ├── waveports.py           波端口：导波模式怎么送进结构，S 参数怎么从模式振幅得到
+├── cutoff.py              波导截止频率上的振荡：记录结束以后还剩多少，从记录的后一段拟合出来（只用 numpy 和 scipy）
 ├── network.py             电路网络：传输线、电阻、电感、电容和已知 S 参数的部件连成的电路；能读 Touchstone 文件
 ├── resonance.py           从衰减的时域信号里找谐振频率和 Q
 ├── transient.py           由端口的 S 参数算出阶跃或脉冲经过结构后的样子

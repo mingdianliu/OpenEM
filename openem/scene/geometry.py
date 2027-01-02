@@ -11,7 +11,9 @@ the two computed the permittivity: the averaging volume and the mixing rule of
 :mod:`openem.mixing`; on a periodic or Bloch axis the volume on the first grid line continues at
 the far end of the domain; and towards a PML that has ``extrude_structures`` set (the default for
 PML and stable PML, not for the adiabatic absorber) the geometry is frozen two cells inside the
-layer, so that the medium does not change along its normal.
+layer, so that the medium does not change along its normal. A lumped element stays as it is drawn there:
+frozen, one within the last two cells would be gone, and one on the second line stand on every line of the
+layer as well. What else ends or begins there :mod:`openem.scene.ends` names.
 
 What is averaged:
 
@@ -52,7 +54,7 @@ from openem import mixing
 from openem.em.triangles import TriangleMesh
 from openem.facets import Facets
 from openem.scene import balls
-from openem.scene.kinds import is_a, is_own, name_of
+from openem.scene.kinds import is_a, is_own, name_of, pinned_grid
 from openem.scene.poles import is_pec_like
 from openem.scene.unread import note
 
@@ -60,7 +62,10 @@ if TYPE_CHECKING:
     import tidy3d as td
 
 #: Bump when the averaging changes, so that mode profiles kept on disk are not reused.
-VERSION = "native-13"
+VERSION = "native-14"
+
+#: The name of a structure that stands for a lumped element starts with this.
+ELEMENT = "__openem_element_"
 
 _LOCK = threading.Lock()
 _MEDIA: OrderedDict = OrderedDict()          # key -> (media, medium index of every structure)
@@ -261,12 +266,23 @@ def clip_lines(sim: td.Simulation) -> tuple:
     return tuple(out)
 
 
+def of_elements(sim: td.Simulation) -> list[bool]:
+    """Which of the volumetric structures stand for lumped elements: those with such a name, and the last
+    ones, which are there because of the elements of ``sim``."""
+    found = sim.volumetric_structures
+    out = [str(st.name or "").startswith(ELEMENT) for st in found]
+    if getattr(sim, "lumped_elements", ()):
+        rest = sim.updated_copy(lumped_elements=(), grid_spec=pinned_grid(sim)).volumetric_structures
+        out[len(rest):] = [True] * (len(found) - len(rest))
+    return out
+
+
 def _build(sim: td.Simulation, axis: int, index: list[int], ways: tuple, dual: bool = False) -> mixing.Mix:
     """The mix of one component of E, or of H with ``dual``. ``index`` is the medium index of every
     volumetric structure and ``ways`` says, per medium index, how that medium is averaged."""
     layers = []
-    for st, m in zip(sim.volumetric_structures, index):
-        layers.extend(mixing.Layer(shape, m) for shape in shapes_of(st.geometry))
+    for st, m, stays in zip(sim.volumetric_structures, index, of_elements(sim)):
+        layers.extend(mixing.Layer(shape, m, stays) for shape in shapes_of(st.geometry))
     edges = [np.asarray(getattr(sim.grid.boundaries, a), dtype=np.float64) for a in "xyz"]
     periodic = tuple(type(sim.boundary_spec[a].plus).__name__ in ("Periodic", "BlochBoundary")
                      for a in "xyz")

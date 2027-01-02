@@ -44,7 +44,7 @@ def main():
                                  freqs=[F0], name="ms"),
         ],
         run_time=2e-13,
-        boundary_spec=em.BoundarySpec.all_sides(em.PML(num_layers=8)))
+        boundary_spec=em.BoundarySpec.all_sides(em.PML()))
 
     sim_data = openem.run(sim, task_name="waveguide_mode")
 

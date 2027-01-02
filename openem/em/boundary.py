@@ -30,7 +30,12 @@ class AbsorberParams(Component):
 class PMLParams(AbsorberParams):
     """The same for a perfectly matched layer, with the stretching ``kappa`` and the frequency
     shift ``alpha`` (same units as ``sigma``) of the complex-frequency-shifted form (J. A. Roden
-    and S. D. Gedney, Microw. Opt. Technol. Lett. 27, 334 (2000)); ``alpha`` falls with depth."""
+    and S. D. Gedney, Microw. Opt. Technol. Lett. 27, 334 (2000)). All three grow with depth.
+
+    Two limits keep the layers absorbing (``openem/cpml.py``): a cell of the last layer has at most a
+    loss ``sigma dl / (eps0 c)`` of 11, which the preset reaches where the cells at the edge are about twice
+    as large as the smallest of the grid, and ``alpha`` is at most half the angular frequency of the
+    source (the lowest, if there are several) times ``eps0``."""
 
     kappa_order: int = entry(integer(0), 3)
     kappa_min: float = entry(not_negative, 0.0)
@@ -147,13 +152,13 @@ class MatchedEdge(AbsorbingEdge):
     """Layers in which the coordinate across them is stretched.
 
     ``loss`` adds a real loss, electric and magnetic alike, that rises from 0 to this value in the last
-    layer. Its unit is that of ``sigma_max``: the speed of the wave over the size of the cell. The layers
-    end on metal, and a TM wave just below the cut-off of a guide can draw power from the two together and
-    grow slowly. A loss of 0.05 / ``num_layers`` (0.004 for 12, 0.0017 for 30) stops that in the exact
-    solution for a guide with 11, 17 and 34 cells to a wavelength; coarser grids and more layers would do
-    with less, 12 layers on a finer grid may need more (tests/test_guide_layers.py). What meets 12 layers
-    head on comes back no stronger, what meets them at 45 degrees does by 4, 9 and 16 dB on these grids.
-    30 layers with the loss reflect no more than 12 without it on any of the three, and far less than an
+    layer. Its unit is the speed of the wave over the size of the cell, not that of ``sigma_max``. The
+    layers end on metal, and a TM wave just below the cut-off of a guide can draw power from the two
+    together and grow slowly. 30 layers with a loss of 0.0007 stop that in the exact solution for a guide
+    with 11, 17 and 34 cells to a wavelength, not with 68 (tests/test_guide_layers.py); 12 layers would
+    need far more of it. The price is reflection at an angle: of what meets the 30 layers head on -120 dB
+    or less comes back, at 45 degrees -92, -85 and -68 dB on these three grids, at 60 degrees -80, -70 and
+    -57 dB, where 12 layers without the loss stay below -93 dB. That is still far less than an
     :class:`Absorber`, whose 40 layers send back -14 dB of what meets them at 56 degrees with 34 cells to a
     wavelength. In a medium with a permeability the magnetic loss is smaller by that permeability."""
 
@@ -162,7 +167,8 @@ class MatchedEdge(AbsorbingEdge):
 
 @component
 class PML(MatchedEdge):
-    """A perfectly matched layer."""
+    """A perfectly matched layer. A wave that meets the usual 12 cells head on comes back with up to
+    3.4e-4 of its amplitude, from 30 cells with up to 1.3e-5 (10 to 100 cells to a wavelength)."""
 
     num_layers: int = entry(integer(1), 12)
     parameters: PMLParams = entry(instance("PMLParams"), PMLParams(
@@ -173,7 +179,13 @@ class PML(MatchedEdge):
 @component
 class StablePML(MatchedEdge):
     """A perfectly matched layer with more cells and a frequency shift, for structures that make
-    the usual one grow."""
+    the usual one grow.
+
+    It is the strength of the layers that makes such a structure grow, so here ``sigma_max`` counts less than
+    in a :class:`PML`: its unit is the speed of the wave over the size of the cell (times ``eps0``), not
+    ``2 eps0 / dt``, which is 3.5 times as much where all cells are alike. What meets the 40 layers at up to
+    60 degrees from the normal comes back with 1.6e-4 of its amplitude or less (10 to 100 cells to a
+    wavelength), at 80 degrees with up to 4.7e-2, from a :class:`PML` of 12 cells with up to 3.6e-4."""
 
     num_layers: int = entry(integer(1), 40)
     parameters: PMLParams = entry(instance("PMLParams"), PMLParams(

@@ -62,7 +62,7 @@ def make_sim(t):
             center=(-0.6, 0, 0), **plane, direction="+", mode_index=0,
             source_time=td.GaussianPulse(freq0=F0, fwidth=0.1 * F0))],
         monitors=[td.ModeMonitor(center=(0.6, 0, 0), **plane, freqs=[F0], name="m")],
-        run_time=3e-13, boundary_spec=td.BoundarySpec.all_sides(td.PML(num_layers=8)))
+        run_time=3e-13, boundary_spec=td.BoundarySpec.all_sides(td.PML()))
 
 
 def objective(t):

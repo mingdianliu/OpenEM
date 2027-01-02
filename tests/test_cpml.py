@@ -3,8 +3,9 @@
 """The CPML profile lined up against Tidy3D.
 
 What makes this file worth having: **it does not restate our own formula, it calls tidy3d's own
-``create_sfactor_f`` / ``create_sfactor_b`` / ``s_value`` and compares point by point.**
-The moment Tidy3D changes a convention, this goes red.
+``create_sfactor_f`` / ``create_sfactor_b`` and compares point by point**, and it reads the units of the
+parameters from Tidy3D's own documentation. The moment Tidy3D changes a convention, this goes red.
+How strong the layers are in a run is the business of test_pml_strength.py.
 """
 
 import numpy as np
@@ -44,7 +45,7 @@ def _our_sfactor(params, N, n_pml, dl_um, omega, avg_speed, at):
     s = np.ones(N, dtype=np.complex128)
     dl_m = dl_um / UM_PER_M
     for side, sl in (("lo", slice(0, n_pml)), ("hi", slice(N - n_pml, N))):
-        sigma, kappa, _alpha = cpml.profile(params, dl_m, side, at, avg_speed)
+        sigma, kappa, _alpha = cpml.profile(params, side, at, avg_speed / (cpml.ETA_0 * dl_m), 1.0)
         # tidy3d's s = kappa + 1j*sigma/(omega*eps0), where sigma and eps0 are both in µm units
         sigma_um = sigma / UM_PER_M
         s[sl] = kappa + 1j * sigma_um / (omega * TD_EPS_0)
@@ -57,14 +58,10 @@ def test_sfactor_matches_tidy3d(n_pml, dl_um):
     """The s-factor must agree point by point at both the E position (backward) and the H position
     (forward).
 
-    **Mind what this test actually proves.** ``create_sfactor_b/f`` comes from
-    ``tidy3d/components/mode/derivatives.py``, which is the PML of the **mode solver**, not of the
-    FDTD solver. The FDTD PML lives in the hosted solver, is invisible to the client, and **cannot
-    be checked**.
-
-    So what is locked here is "our profile formula == Tidy3D's mode-solver profile formula". It
-    does **not** license the claim that FDTD uses the same normalization. Measurement says the
-    opposite: at grazing incidence σ has to be scaled up 4x to reproduce the hosted FDTD result.
+    ``create_sfactor_b/f`` is the PML of Tidy3D's **mode solver**. What is locked here is the shape: the
+    depth of each layer, kappa, and sigma up to its unit, which there is the speed of the wave over ETA_0
+    and the cell. Our mode solver (openem/waveguide.py) uses it so; the PML of a simulation has another unit
+    (:func:`test_the_units_are_the_documented_ones`).
     """
     N = 4 * n_pml
     omega = 2 * np.pi * 3.612e14
@@ -90,6 +87,17 @@ def test_sfactor_matches_tidy3d(n_pml, dl_um):
     np.testing.assert_allclose(ours_f, theirs_f, rtol=1e-12, atol=0)
 
 
+def test_the_units_are_the_documented_ones():
+    """Tidy3D documents the sigma and alpha of a PML, and the sigma of an absorber, in 2 eps0 / dt."""
+    from tidy3d.components.boundary import AbsorberParams, PMLParams
+    for model, keys in ((PMLParams, ("sigma_max", "alpha_max")), (AbsorberParams, ("sigma_max",))):
+        for key in keys:
+            said = model.model_fields[key].json_schema_extra["units"]
+            assert said.replace("\\", "").replace("Delta ", "d") == ":math:`2epsilon_0/dt`"
+    dt = 4.766437173827506e-17
+    assert cpml.units(cpml.PMLParams(num_layers=12), 2.5e-8, dt, 0.75) == (2 * cpml.EPSILON_0 / dt,) * 2
+
+
 def test_kappa_endpoints_asymmetric():
     """Record Tidy3D's min/max asymmetry: not a bug, but a product of the backward derivative's
     staggering.
@@ -104,8 +112,8 @@ def test_kappa_endpoints_asymmetric():
     assert s_hi[0] == 0.0
     assert s_hi[-1] == pytest.approx(11 / 12)
 
-    _, kappa_lo, _ = cpml.profile(p, 2.5e-8, "lo", "E")
-    _, kappa_hi, _ = cpml.profile(p, 2.5e-8, "hi", "E")
+    _, kappa_lo, _ = cpml.profile(p, "lo", "E", 1.0, 1.0)
+    _, kappa_hi, _ = cpml.profile(p, "hi", "E", 1.0, 1.0)
     assert kappa_lo[0] == pytest.approx(p.kappa_max)
     assert kappa_hi[0] == pytest.approx(p.kappa_min)
 
@@ -113,7 +121,7 @@ def test_kappa_endpoints_asymmetric():
 def test_kappa_grading_starts_at_one():
     """κ has to grow smoothly from 1.0 at the inner side: any jump at the interface reflects."""
     p = cpml.PMLParams(num_layers=12, kappa_min=1.0, kappa_max=3.0, kappa_order=3)
-    _, kappa, _ = cpml.profile(p, 2.5e-8, "lo", "E")
+    _, kappa, _ = cpml.profile(p, "lo", "E", 1.0, 1.0)
     inner_to_outer = kappa[::-1]  # on the lo side increasing global index = outside to inside
     assert inner_to_outer[0] == pytest.approx(1.0 + 2.0 * (1 / 12) ** 3)
     assert np.all(np.diff(inner_to_outer) > 0), "κ must increase monotonically"
@@ -140,10 +148,10 @@ def test_recursion_coeffs_alpha_zero_closed_form():
 
 
 def test_sigma_min_nonzero_refuses():
-    """In Tidy3D's s_value, σ always starts from 0; σ_min != 0 has no basis, so fail closed."""
+    """A σ that does not start from 0 reflects at the first layer; fail closed."""
     p = cpml.PMLParams(num_layers=12, sigma_min=0.1)
     with pytest.raises(NotImplementedError, match="sigma_min"):
-        cpml.profile(p, 2.5e-8, "lo", "E")
+        cpml.profile(p, "lo", "E", 1.0, 1.0)
 
 
 def test_build_shapes():

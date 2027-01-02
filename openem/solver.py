@@ -169,14 +169,30 @@ def _shutoff_setup(P, policy, mons, vols, eps_dev) -> SimpleNamespace:
 def _early_stop(S: SimpleNamespace, step: int, e, h) -> bool:
     """On every step that is a multiple of ``pol.interval``, evaluate the three criteria
     (:func:`_shutoff_check`) and print the reason when the decision is to stop; every other step
-    returns False immediately."""
+    returns False immediately, after a look at the energies where :func:`openem.shutoff.looks` asks for it."""
     if step % S.pol.interval:
+        if shutoff_mod.looks(step, S.source_end, S.pol.interval):
+            S.pol.look(step, *_energies(S, e, h)[:2])
         return False
     stop = _shutoff_check(S, step, e, h)
     if stop and S.verbose:
         print(f"  early termination at step {step}: {S.pol.reason}"
               f" (stopping is only allowed after the source ends at step {S.source_end})")
     return stop
+
+
+def _energies(S: SimpleNamespace, e, h) -> tuple[float, float, float]:
+    """The volume-weighted |E|² of the domain, its whole energy and the part of that in H. Where the scene
+    asks for it (``stores``) the first is the energy of E and of the poles instead."""
+    vols = S.vols
+    m_e2 = sum(_sum2(v, a) for v, a in zip(vols, e))
+    w_e = sum(_sum2(v * ep, a) for v, ep, a in zip(vols, S.eps_dev, e))
+    if S.sc.stores:
+        w_e += _held_by_poles(S)
+        m_e2 = w_e
+    w_h = sum(_sum2(v, a) for v, a in zip(vols, h))
+    w_h += sum(_held_by_magnets(t, vols, h) for t in S.plan.permeability) + _held_by_ferrites(S)
+    return m_e2, 0.5 * (cpml.EPSILON_0 * w_e + cpml.MU_0 * w_h), 0.5 * cpml.MU_0 * w_h
 
 
 def _shutoff_check(S: SimpleNamespace, step: int, e, h) -> bool:
@@ -190,17 +206,10 @@ def _shutoff_check(S: SimpleNamespace, step: int, e, h) -> bool:
     observable itself, by turning the current phasors into a flux (when ``S.mons`` is empty this
     one is an empty array, which is what the Bloch path does).
     """
-    pol, vols, mons = S.pol, S.vols, S.mons
-    m_e2 = sum(_sum2(v, a) for v, a in zip(vols, e))
+    pol, mons = S.pol, S.mons
+    m_e2, m_u, m_h = _energies(S, e, h)
     if knobs.env("SHUTOFF_DEBUG"):
-        _shutoff_debug(step, pol, S.sc, e, m_e2, S.nz, S.nzp)
-    w_e = sum(_sum2(v * ep, a) for v, ep, a in zip(vols, S.eps_dev, e))
-    if S.sc.stores:
-        w_e += _held_by_poles(S)
-        m_e2 = w_e
-    w_h = sum(_sum2(v, a) for v, a in zip(vols, h))
-    w_h += sum(_held_by_magnets(t, vols, h) for t in S.plan.permeability) + _held_by_ferrites(S)
-    m_u = 0.5 * (cpml.EPSILON_0 * w_e + cpml.MU_0 * w_h)
+        _shutoff_debug(step, pol, S.sc, e, sum(_sum2(v, a) for v, a in zip(S.vols, e)), S.nz, S.nzp)
     # **axis must be passed**: every buffer is allocated in the shape of its own normal
     # ((n1, n2) are the two transverse axes), and the default axis=2 would multiply the
     # (ny, nz) data of an x normal by an (nx, ny) area element. The box-face monitors of
@@ -220,7 +229,7 @@ def _shutoff_check(S: SimpleNamespace, step: int, e, h) -> bool:
     # decision to stop is held back until source injection is over. Skipping the whole check
     # would miss the ramp-up part of the peak and inflate the ratio (measured on
     # test_all_pml_scene_actually_absorbs: 6e-3 turned into 1.4e-2).
-    stop = (pol.check(step, m_e2, m_u, fl, 0.5 * cpml.MU_0 * w_h) and step > S.source_end
+    stop = (pol.check(step, m_e2, m_u, fl, m_h) and step > S.source_end
             and step >= S.time_mon_guard)
     S.trace.append((step,
                     pol.field_decay.ratio if pol.field_decay else float("nan")))

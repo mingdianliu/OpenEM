@@ -22,7 +22,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from . import bodies, comsol
+from . import MOST_WORK, bodies, comsol
 from .expressions import ExpressionError, Names
 from .hfss_design import Design, Place, Step
 from .report import NotSupported, Report
@@ -55,12 +55,13 @@ class HfssError(ValueError):
 
 
 def convert(design: Design, report: Report | None = None, setup: int = 1, partial: bool = False, band=None,
-            materials=None) -> tuple:
+            materials=None, work: float = MOST_WORK) -> tuple:
     """``(description, report)`` of a design. ``setup`` counts its solution setups from 1; ``band`` is ``(low,
     high)`` or ``(low, high, points)`` in Hz, in place of its own frequencies; ``materials``: properties by
-    name, in the words of a description, for materials that the design only names."""
+    name, in the words of a description, for materials that the design only names; ``work`` as in
+    :func:`openem.migrate.read`."""
     report = report or Report()
-    out = _Model(design, report, setup, band, materials).description()
+    out = _Model(design, report, setup, band, materials, work).description()
     if report.missing and not partial:
         raise NotSupported(report)
     return out, report
@@ -335,9 +336,9 @@ def _grid(a, b) -> np.ndarray:
 class _Model(comsol._Model):
     """One design on its way to a description."""
 
-    def __init__(self, design: Design, report: Report, setup: int, band, materials):
+    def __init__(self, design: Design, report: Report, setup: int, band, materials, work: float = MOST_WORK):
         self.design, self.report, self.given, self.numbers = design, report, band, None
-        self.setup = setup
+        self.setup, self.work = setup, work
         self.values = _Values(design)
         self.names, self.unit = self.values.names, self.values.unit
         self.known = {**LIBRARY, **{k.lower(): v for k, v in design.materials.items()},

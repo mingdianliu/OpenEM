@@ -15,22 +15,22 @@
   53
  ],
  "time_steps": 393235,
- "seconds": 5.34,
- "z0_ohm": 49.89196531562952,
- "eeff_low": 2.200521726798346,
+ "seconds": 4.07,
+ "z0_ohm": 49.891964492897365,
+ "eeff_low": 2.200521540662143,
  "static": {
   "z0": 49.92435829162317,
   "eeff": 2.2
  },
  "closed_form_ohm": 50.41733324001572,
  "relative_error_to_static": {
-  "z0": -0.0006488411088718671,
-  "eeff": 0.00023714854470280322
+  "z0": -0.0006488575884457948,
+  "eeff": 0.00023706393733746722
  },
  "z0_static_on_grid_ohm": 49.89258366145453,
- "relative_error_to_static_on_grid": -1.2393541877986358e-05,
- "eeff_change_over_the_band": 0.0078923630181722,
- "z0_imag_max_ohm": 0.0006516594623654461,
- "fit_misfit_max": 3.0730670498558726e-05,
- "s11_max_db": -32.25457188369158
+ "relative_error_to_static_on_grid": -1.2410031947185374e-05,
+ "eeff_change_over_the_band": 0.007892450376327353,
+ "z0_imag_max_ohm": 0.0006231860833160871,
+ "fit_misfit_max": 3.073045108892465e-05,
+ "s11_max_db": -32.25457469359164
 }

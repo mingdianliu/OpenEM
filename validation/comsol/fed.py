@@ -17,7 +17,9 @@ from validation.comsol.shapes import antenna, box, cable, circle, cone, lofted, 
 PUBLISHED = {
     "circularly_polarized_antenna": {"gain_dbi": {1.57542: 6.79}, "axial_ratio_db": 0.3},
     "sierpinski_fractal_monopole_antenna": {"gain_dbi": {1.6: 4.98}, "s11_below_db": {1.6: -10, 3.0: -10}},
-    "biconical_antenna": {"s11_below_db": -10.0},
+    # read off the plot of S11
+    "biconical_antenna": {"s11_db": [[1.5, -10.3], [1.7, -12.6], [1.9, -16.6], [2.1, -24.7], [2.3, -30.0],
+                                     [2.5, -19.0], [2.7, -14.6], [2.9, -12.1], [3.1, -10.6]]},
     "helical_antenna": {"gain_dbi": {4.77: 10.6}, "s11_below_db": {0.385: -10, 4.77: -10}},
     "double_ridged_horn_antenna": {"directivity_dbi": {6.0: 12.9}, "standing_wave_ratio_below": 1.7},
 }
@@ -62,7 +64,10 @@ def sierpinski_fractal_monopole_antenna(fine: float = 1.0) -> dict:
 
 def biconical_antenna(fine: float = 1.0) -> dict:
     """"Biconical Antenna": two hollow cones, tip to tip and open at their wide ends, on a cable that comes
-    from the side between them. Their wall, a surface on the page, is 1 thick here and lies inside."""
+    from the side between them. Their wall, a surface on the page, is 1 thick here and lies inside. The outer
+    conductor of the cable is a surface of radius 2.05 on the page. It is one cell thick here and lies
+    outside, so that it goes to that surface with the mesh. Its end faces the tips of the cones: with finite
+    elements a wall of .5 in place of .1 shifts the match from 2.24 to 2.37 GHz."""
     slope, wall, floor = np.tan(np.radians(40)), 1.0, 3.0
     tip = 51 - 51 * slope
     hole = tip + floor * slope - wall / np.cos(np.radians(40))
@@ -74,7 +79,7 @@ def biconical_antenna(fine: float = 1.0) -> dict:
                     cone(f"inside{s}", (0, 0), (hole, hole + (52 - floor) * slope),
                          (s * (3.25 + floor), s * 55.25), "air"),
                     box(f"cutout{s}", (-10, -2), (-4.5, 4.5), sorted((s * 2, s * 5)), "air")]
-    x, z, shell, gap = (-9.0, -4.0), 1.2, 0.5, 0.5
+    x, z, shell, gap = (-9.0, -4.0), 1.2, 0.2 / fine, 0.5
     down = [(u, v, -w) for u, v, w in bend]
     objects += [rod("jacket", (x[0] - gap - shell, x[1]), (0, 0), (z, z), 2.05 + shell, "x"),
                 {**rod("filling", (x[0] - gap, x[1]), (0, 0), (z, z), 2.05, "x"), "material": "ptfe"},
@@ -84,7 +89,7 @@ def biconical_antenna(fine: float = 1.0) -> dict:
             "impedance": 50}
     return antenna("biconical_antenna", [box("middle", (-10, 3), (-3, 3), (-4, 4), "air"), *objects],
                    feed, 1.4, 3.6, 221, [1.9], 52, fine=fine,
-                   max_step={"middle": [0.4, 0.4, 0.4], "filling": [0.5, 0.4, 0.4], "cone1": [0.6, 0.6, 0.6],
+                   max_step={"middle": [0.2, 0.2, 0.2], "filling": [0.5, 0.4, 0.4], "cone1": [0.6, 0.6, 0.6],
                              "cone-1": [0.6, 0.6, 0.6]})
 
 
@@ -142,7 +147,7 @@ def double_ridged_horn_antenna(fine: float = 1.0) -> dict:
         [box("slot", (-121, -100), (-4, 4), (-slot, slot), "air"),
          flare("horn", wall, "pec"), flare("inside", 0.0, "air"), *ridges, *line],
         wave("feed", (x, 0, top), (4.6, 4.6, 0), "-"), 1.9, 6.1, 211, [2, 3, 4, 5, 6], 40, fine=fine,
-        max_step={"filling": [0.3, 0.3, 1], "slot": [1, 1, 0.3]},
+        max_step={"horn": [2, 2, 2], "filling": [0.3, 0.3, 1], "slot": [1, 1, 0.3]},
         domain={"center": [-40, 0, 0], "size": [260, 274, 218]}, conformal=True)
 
 

@@ -193,7 +193,9 @@ def test_a_resonator_that_still_rings_is_said_to(capsys):
     t, v, t_half, v_step, v_bar, t_source = rf._record(data.sim_data["p"], data.ports, band, "p")
     pulse = rf._source_transform(data.sim_data["p"].simulation, "p", t_source, band)
     np.testing.assert_array_equal(data.s[:, :, 0], ports.s_column(v_bar, pulse, np.array([5e3]), 0).T)
-    assert data.truncation["p"] == ports.truncation_error(v_step, t_half, pulse, band, np.array([5e3]), 0)
+    said = ports.truncation_error(v_step, t_half, pulse, band, np.array([5e3]), 0,
+                                  rf._over(data.sim_data["p"].simulation))
+    assert data.truncation["p"] == said
     assert data.truncation["p"] > rf.TRUNCATION_NOTE and np.isnan(data.sure["p"]) and not data.decayed["p"]
     _report("rings", truncation=data.truncation["p"])
     assert "Increase run_time" in capsys.readouterr().out
@@ -334,11 +336,35 @@ def test_a_record_too_long_to_store_is_sampled(monkeypatch):
         assert sampled.decayed[name] == full.decayed[name]
         assert sampled.truncation[name] < 3 * full.truncation[name] + 1e-9
 
-    # room for one sample in forty: the samples would not resolve the pulse, so every step is
+    # as far apart as the pulse allows, two and a half samples in a period of 15 GHz
+    most = int(1.0 / (2.5 * 15e9 * float(attached.dt)))
+    assert most > 40
+    monkeypatch.setattr(scene_monitors, "TIME_BUFFER_LIMIT_BYTES", room(most))
+    sampled = rf.solve(sim, ports, freqs, verbose=False)
+    err = np.max(np.abs(sampled.s - full.s))
+    _report("sampled_record", most=most, err=err)
+    assert steps(sampled) == {most} and err < 1e-4
+    # room for one sample in twice as many steps: the samples would not resolve the pulse, so every step is
     # asked for and the solver refuses the run
-    monkeypatch.setattr(scene_monitors, "TIME_BUFFER_LIMIT_BYTES", room(40))
+    monkeypatch.setattr(scene_monitors, "TIME_BUFFER_LIMIT_BYTES", room(2 * most))
     with pytest.raises(Exception, match="time-domain buffer"):
         rf.solve(sim, ports, freqs, verbose=False)
+
+
+def test_only_a_pulse_of_known_spectrum_is_sampled(monkeypatch):
+    """One that is not Gaussian, or starts late and so with a step, has more above the band than counted."""
+    from openem.scene import boundaries
+    from openem.scene import monitors as scene_monitors
+    sim, port, name = _line(run_time=3.0e-10), _across("a", 0.0, 50.0), ports.monitor_name("a")
+    usual = td.GaussianPulse(freq0=4e9, fwidth=2e9)
+    for pulse, sampled in ((usual, True), (usual.updated_copy(offset=4.0), False),
+                           (td.ContinuousWave(freq0=4e9, fwidth=2e9), False)):
+        run = rf.attach(sim, [port], drive="a", source_time=pulse)
+        record = next(m for m in run.monitors if m.name == name)
+        size = scene_monitors.time_buffer_bytes(run, record, boundaries.build_grid(run), 1)
+        with monkeypatch.context() as patch:
+            patch.setattr(scene_monitors, "TIME_BUFFER_LIMIT_BYTES", size // 4)
+            assert (rf.record_interval(run, [name], pulse) > 1) is sampled
 
 
 @pytest.mark.parametrize("shape", ["wire", "sheet", "block"])

@@ -32,11 +32,14 @@ FINE = (0.7, 1.0, 1.4, 2.0)
 #: Long runs, such as three cavities that ring for a microsecond.
 COARSER = {name: (0.5, 0.7, 1.0, 1.4) for name in (
     "cascaded_cavity_filter", "spiral_slot_antenna", "sierpinski_fractal_monopole_antenna",
-    "double_ridged_horn_antenna", "rcs_sphere_asymptotic")}
+    "rcs_sphere_asymptotic")}
 COARSER.update(hfss.FINE)
 COARSER["frequency_selective_surface_csrr"] = (1.0, 2.0, 3.0, 4.0)
 COARSER["helical_antenna"] = (0.5, 0.7, 1.0)
-COARSER["biconical_frame_antenna"] = COARSER["biconical_antenna"] = (0.7, 1.0, 1.4)
+COARSER["biconical_antenna"] = (0.7, 1.0, 1.4)
+COARSER["double_ridged_horn_antenna"] = (1.0, 1.4)            # on coarser ones its wall is thinner than a cell
+# on .7 their slanted wires break up on the grid
+COARSER |= {"biconical_frame_antenna": (1.0, 1.4), "anechoic_chamber": (1.0, 1.3, 1.7)}
 # what half an hour on one GPU allows
 COARSER |= {"cpw_resonator": (0.5, 0.75, 1.0), "patch_antenna": (0.7, 1.0, 1.5), "esd_test_pcb": (0.7, 1.0),
             "circuit_emiemc": (0.7, 1.0, 1.25), "mri_implant_heating": (0.7, 1.0, 1.25)}

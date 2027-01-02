@@ -15,6 +15,8 @@ from openem import cpml, knobs, waveform
 from openem.grid import ABSORBING, Axis, Grid, unravel_cells
 from openem.model import AbsorberSlab, TensorEps
 from openem.scene._util import E_KEYS
+from openem.scene.kinds import name_of
+from openem.scene.unread import note
 from openem.units import UM
 
 if TYPE_CHECKING:
@@ -101,9 +103,7 @@ def _pml_params(sim: td.Simulation, ax: int, side: str) -> cpml.PMLParams | None
 
 
 def _avg_speed(eps: np.ndarray, ax: int, side: str, n_layers: int) -> float:
-    """Mean wave speed inside the PML relative to c0, i.e. 1/n; Tidy3D's ``s_value`` uses it to
-    scale sigma.
-    """
+    """Mean wave speed inside the PML relative to c0, i.e. 1/n."""
     sl = [slice(None)] * 3
     sl[ax] = slice(0, n_layers) if side == "lo" else slice(-n_layers, None)
     return float(1.0 / np.sqrt(np.mean(eps[tuple(sl)])))
@@ -227,8 +227,7 @@ def _faces(sim: td.Simulation, grid: Grid, want: str):
     ``want="psi"`` yields the psi-PML faces (PML and StablePML; an Absorber does not count);
     ``want="absorber"`` yields the Absorber faces, raising ValueError when the layer count exceeds
     the total number of cells on that axis.
-    ``dl`` is the representative step at that end; Tidy3D's ``create_sfactor_*`` likewise passes a
-    single value, ``dls[0]`` at the min end and ``dls[-1]`` at the max end.
+    ``dl`` is the size of the cells of the layers, which is the same for all at one end.
     """
     for ax in range(3):
         axis = grid.axes[ax]
@@ -355,8 +354,7 @@ def absorber_slabs(sim: td.Simulation, grid: Grid, eps_normal: np.ndarray,
 
 
 #: The CFS alpha coefficient injected into the psi recursion when the PML band contains cells with
-#: ADE poles. Dimensionless, normalized like sigma: ``alpha(layer) = coeff * avg_speed/(eta0*dl) *
-#: step``, on the same depth profile as sigma at order 1.
+#: ADE poles. Dimensionless: ``alpha(layer) = coeff * avg_speed/(eta0*dl) * step``.
 #:
 #: **Why it is injected**: a CPML psi recursion with alpha=0 diverges at the **scheme level** over a
 #: long run against ADE poles in the same cells. A term-by-term whole-domain CPU replay of one case
@@ -366,12 +364,8 @@ def absorber_slabs(sim: td.Simulation, grid: Grid, eps_normal: np.ndarray,
 #: pathological region where 1/s(omega -> 0) -> 0 at alpha=0, and removing the pole entries inside
 #: the PML band made it entirely stable. Sweeping the pole damping gamma from 0 to 1e-2 barely
 #: changed the growth rate, because the low-frequency region uses the **quasi-static** response of
-#: the pole rather than its resonance; kappa identically 1 and a raw-alpha StablePML did not help
-#: either. A CFS alpha clamps the low-frequency stretch to a finite real number (s -> kappa +
-#: sigma/alpha), the same mechanism as tidy3d's own StablePML "for dispersive materials". But our
-#: profile copies tidy3d's s_value faithfully, where alpha is not normalized and stays in raw S/m,
-#: so 0.9 S/m amounts to nothing; here it is converted to an effective value under the sigma
-#: normalization.
+#: the pole rather than its resonance, and kappa identically 1 did not help either. A CFS alpha
+#: clamps the low-frequency stretch to a finite real number (s -> kappa + sigma/alpha).
 #:
 #: **Magnitude**: 0.05 gives alpha_max about 3.7e3 S/m on that grid, screening omega below
 #: alpha/eps0 = 4.2e14 rad/s (omega*dt about 0.02, a factor of 2.4 above the diverging mode at
@@ -417,27 +411,6 @@ def _band_has_poles(poled: np.ndarray | None, grid: Grid, ax: int,
     return bool((along[:n_layers] if side == "lo" else along[-n_layers:]).any())
 
 
-def _cfs_coeffs(params: cpml.PMLParams, dl: float, side: str, dt: float,
-                speed: float, acoef: float) -> cpml.PMLCoeffs:
-    """psi recursion coefficients after injecting a CFS alpha under the same normalization as sigma;
-    sigma and kappa are untouched.
-
-    The only difference from :func:`cpml.build` is the alpha profile,
-    ``acoef * speed/(eta0*dl) * step`` at order 1. cpml.profile stays bitwise faithful to tidy3d's
-    ``s_value``, which is why this variant lives here rather than in the cpml module.
-    """
-    out = {}
-    for at in ("E", "H"):
-        sigma, kappa, _alpha = cpml.profile(params, dl, side, at, speed)  # type: ignore[arg-type]
-        alpha = acoef * speed / (cpml.ETA_0 * dl) * cpml.steps(
-            params.num_layers, side, at)  # type: ignore[arg-type]
-        a, b = cpml.recursion_coeffs(sigma, kappa, alpha, dt)
-        out[f"a_{at}"] = a
-        out[f"b_{at}"] = b
-        out[f"inv_kappa_{at}"] = 1.0 / kappa
-    return cpml.PMLCoeffs(**out)  # type: ignore[arg-type]
-
-
 def _speed(eps_normal: np.ndarray, grid: Grid, ax: int, side: str, n_layers: int, magnets=None) -> float:
     """The mean speed of the wave in the layers over that in vacuum (:func:`_avg_speed`), in media with a
     permeability too."""
@@ -445,6 +418,11 @@ def _speed(eps_normal: np.ndarray, grid: Grid, ax: int, side: str, n_layers: int
     if magnets is not None and n_layers:
         speed /= np.sqrt(_mean_mu(magnets, grid.shape, ax, side, n_layers))
     return speed
+
+
+def _by_hand(edge) -> bool:
+    """Whether the layers have a ``sigma_max`` of the user's own."""
+    return edge.parameters.sigma_max != type(edge)().parameters.sigma_max
 
 
 def build_pml(
@@ -456,8 +434,8 @@ def build_pml(
     ``poled`` says of every cell, by its flat index, whether any component carries ADE poles
     (Dispersion together with DispersionMix). A psi-PML face whose layer band contains pole cells
     and whose user alpha_max is 0 gets a CFS alpha injected (:data:`PML_DISP_ALPHA`, the fix for
-    the scheme-level instability, at most :data:`PML_DISP_ALPHA_MOST`); every other face is bitwise
-    unchanged. ``magnets`` are the H components in media with a permeability
+    the scheme-level instability, at most :data:`PML_DISP_ALPHA_MOST`); every other face has what
+    :func:`openem.cpml.build` gives. ``magnets`` are the H components in media with a permeability
     (:class:`openem.model.Permeability`), which slow the wave down as the permittivity does.
 
     ``dl`` is the representative step at that end (see :func:`_faces`).
@@ -470,6 +448,16 @@ def build_pml(
     omega = _source_omega(sim)
     for ax, side, params, dl in _faces(sim, grid, "psi"):
         speed = _speed(eps_normal, grid, ax, side, params.num_layers, magnets)
+        edge = _boundary(sim, ax, side)
+        stable = name_of(edge) == "StablePML"
+        of_sigma, of_alpha = cpml.units(params, dl, float(sim.dt), speed, omega, stable)
+        if of_sigma < 2.0 * cpml.EPSILON_0 / float(sim.dt) and _by_hand(edge):
+            note(f"the sigma_max={params.sigma_max:g} of a {name_of(edge)} is taken as "
+                 f"{params.sigma_max * of_sigma * float(sim.dt) / 2.0 / cpml.EPSILON_0:.3g}: " + (
+                     "these layers are weaker than those of a PML, which keeps them stable "
+                     "(openem.cpml.LOSS_STABLE)" if stable else
+                     "behind cells this much larger than the smallest of the grid more of it would reflect "
+                     "(openem.cpml.LOSS_MOST)"))
         acoef = _pml_disp_alpha()
         if omega is not None:                                      # PML_DISP_ALPHA_MOST, in units of acoef
             acoef = min(acoef, PML_DISP_ALPHA_MOST * omega * dl / (cpml.C_0 * speed))
@@ -478,11 +466,9 @@ def build_pml(
                                     params.num_layers)):
             # Pole cells inside the band, so inject a CFS alpha; this is the scheme-level
             # instability between an alpha=0 psi recursion and the ADE
-            pml[(ax, side)] = _cfs_coeffs(
-                params, dl, side, float(sim.dt), speed, acoef)
-            continue
-        pml[(ax, side)] = cpml.build(
-            params, dl=dl, side=side, dt=sim.dt, avg_speed=speed)  # type: ignore[arg-type]
+            params = replace(params, alpha_max=acoef, alpha_order=1)
+            of_alpha = speed / (cpml.ETA_0 * dl)
+        pml[(ax, side)] = cpml.graded(params, side, float(sim.dt), of_sigma, of_alpha)  # type: ignore
     return pml
 
 
@@ -498,7 +484,20 @@ def build_pml(
 #: outside it at a slightly complex frequency, eps(j omega + shift), so the two differ by the shift
 #: times the slope of eps and next to nothing is reflected. Moving each pole by a share of its own
 #: frequency instead takes apart fits whose poles nearly cancel: one of them reflected 1.7e-3 of
-#: the power.
+#: the power. A conductivity in such a cell is a pole at zero and moves as well
+#: (:func:`openem.scene.dispersion._with_conduction`).
+#:
+#: **Why not in metals**, media with a negative permittivity at that frequency and at a quarter of it
+#: (:func:`openem.scene.dispersion._metal_cells`): the waves on a thin film
+#: of metal carry their energy against their phase above a certain frequency, and such a wave grows in a
+#: stretched layer (E. Becache, S. Fauqueux, P. Joly, J. Comput. Phys. 188, 399 (2003)). Moved poles make
+#: it worse. A film of 12 nm between dielectrics, with 1 nm cells, grew e-fold in 2,100 steps with a
+#: shift of 0.01, in 860 with 0.03 and in 480 with 0.1; with none its energy swelled a thousandfold in the
+#: layers and left, and it grew without end only where the two layers were close enough to send the wave back
+#: and forth. Blocks of gold and silver, half spaces and strips of
+#: a Drude metal and a sheet of graphene were quiet for 60,000 steps without it. A medium that is
+#: negative only above a resonance, or whose band lies around its plasma frequency with the middle above
+#: it, is moved: slabs of both grew without it and were quiet with it. Films of one cell grow in both ways.
 #:
 #: **Gating**: no dispersion, no psi-PML face, poles outside the band, or the environment variable
 #: set to 0, all leave everything bitwise unchanged. Absorber faces do not count as a band; they
@@ -536,11 +535,13 @@ class PoleDamping(NamedTuple):
 
     ``level`` is ``(ncell,)``, a small integer by flat cell index, 0 outside every psi-PML band;
     ``shift`` holds the distance of each level in rad/s, with ``shift[0] == 0``. There are few
-    levels, so the damped coefficients are worked out once per level and pole.
+    levels, so the damped coefficients are worked out once per level and pole. ``omega`` is the
+    angular frequency that the distance is a share of.
     """
 
     level: np.ndarray
     shift: np.ndarray
+    omega: float
 
 
 def pole_damping(sim: td.Simulation, grid: Grid) -> PoleDamping | None:
@@ -555,7 +556,7 @@ def pole_damping(sim: td.Simulation, grid: Grid) -> PoleDamping | None:
     depths = np.unique(np.concatenate([[0.0], *prof]))
     x, y, z = (np.searchsorted(depths, p).astype(np.uint16) for p in prof)
     level = np.maximum(np.maximum(x[:, None, None], y[None, :, None]), z[None, None, :])
-    return PoleDamping(level.ravel(), rel * omega * depths ** 3)
+    return PoleDamping(level.ravel(), rel * omega * depths ** 3, omega)
 
 
 def damped_poles(am1: np.ndarray, shift: np.ndarray, dt: float) -> tuple[np.ndarray, ...]:

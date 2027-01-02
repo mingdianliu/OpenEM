@@ -472,13 +472,16 @@ def moved(geometry, axis: int, position: float):
 def conducting_sheets(sim: td.Simulation) -> td.Simulation:
     """``sim`` with every sheet of the medium ``PEC2D`` as a sheet of a ``PECMedium``, on the grid
     line nearest to it, which is where both libraries put a two-dimensional medium. The grid
-    stays. A lumped element that is connected through such sheets becomes structures as well. A
-    simulation without such a sheet is returned as it is."""
+    stays. A lumped element that is connected through such sheets becomes structures as well, whose names
+    say so (:data:`openem.scene.geometry.ELEMENT`). A simulation without such a sheet is returned as it is."""
+    from openem.scene.geometry import ELEMENT
+
     def perfect(medium) -> bool:
         return name_of(medium) == "Medium2D" and name_of(medium.ss) == "PECMedium"
 
     wired = [e for e in sim.lumped_elements if getattr(e, "dist_type", "on") != "on"]
-    structures = [*sim.structures, *(st for e in wired for st in e.to_structures(sim.grid))]
+    structures = [*sim.structures, *(st.updated_copy(name=f"{ELEMENT}{e.name}_{i}") for e in wired
+                                     for i, st in enumerate(e.to_structures(sim.grid)))]
     if not any(perfect(st.medium) for st in structures):
         return sim
     lib, sts = library(sim), []

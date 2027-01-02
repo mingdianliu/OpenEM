@@ -7,23 +7,25 @@ Background: a CPML psi recursion with alpha=0 diverges at the **scheme level** o
 against ADE poles in the same cells. A term-by-term whole-domain CPU replay measured identical
 fp32 and fp64 trajectories growing exponentially at about 6.7e-4 per step, with the mode inside the
 PML band in the low-frequency region around omega*dt = 0.0084. Removing the poles from the band,
-or injecting a CFS alpha normalized like sigma, made it entirely stable. The fix: inject
+or injecting a CFS alpha, made it entirely stable. The fix: inject
 alpha = PML_DISP_ALPHA * avg_speed/(eta0*dl) * step into a psi-PML face only when its layer band
 genuinely contains pole cells and the user's alpha_max is 0.
 
 The criteria:
-1. a face with poles in its band gets coefficients bitwise equal to _cfs_coeffs, and they really do
+1. a face with poles in its band gets that alpha and no other change, and its coefficients really do
    decay more than the originals;
 2. a face of the same scene with no poles in its band is bitwise identical to cpml.build;
 3. a non-dispersive scene leaves every face bitwise unchanged;
 4. a dispersive structure shrunk into the domain center, out of the PML band, leaves every face
    bitwise unchanged;
 5. setting the environment variable to 0 restores the old behaviour bitwise;
-6. a face where the user gave an explicit CFS alpha is copied through unchanged, with no injection.
+6. a face where the user gave an explicit CFS alpha gets that one, with no injection.
 
 CPU only; no GPU needed.
 """
 from __future__ import annotations
+
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -62,6 +64,17 @@ def _sim(slab_medium, slab_z=(0.35, 2.0), pml=None):
             x=td.Boundary.periodic(), y=td.Boundary.periodic(), z=zb))
 
 
+def _with_alpha(sim, sc, side, acoef):
+    """The coefficients of that face with an alpha of ``acoef`` times the speed of the wave over ETA_0 and
+    the cell, at order 1."""
+    params = boundaries._pml_params(sim, 2, side)
+    axis, dt = sc.grid.axes[2], float(sc.dt)
+    dl = float(axis.dl[0] if side == "lo" else axis.dl[-1])
+    speed = boundaries._avg_speed(sc.eps_ez, 2, side, params.num_layers)
+    return cpml.graded(replace(params, alpha_max=acoef, alpha_order=1), side, dt,
+                       cpml.units(params, dl, dt, speed)[0], speed / (cpml.ETA_0 * dl))
+
+
 def _plain_and_cfs(sim, sc, side):
     """The expected coefficients for that face without and with injection, taking parameters by the
     same route as build_pml.
@@ -70,10 +83,8 @@ def _plain_and_cfs(sim, sc, side):
     axis = sc.grid.axes[2]
     dl = float(axis.dl[0] if side == "lo" else axis.dl[-1])
     speed = boundaries._avg_speed(sc.eps_ez, 2, side, params.num_layers)
-    plain = cpml.build(params, dl=dl, side=side, dt=float(sc.dt), avg_speed=speed)
-    cfs = boundaries._cfs_coeffs(params, dl, side, float(sc.dt), speed,
-                                 boundaries.PML_DISP_ALPHA)
-    return plain, cfs
+    plain = cpml.build(params, dl, side, float(sc.dt), speed, 2 * np.pi * FREQ0)
+    return plain, _with_alpha(sim, sc, side, boundaries.PML_DISP_ALPHA)
 
 
 def _same(c1, c2) -> bool:
@@ -138,9 +149,7 @@ def test_fine_cells_do_not_raise_alpha_above_its_limit(monkeypatch):
         2 * np.pi * FREQ0 * float(sc.grid.axes[2].dl[-1]))              # alpha/(omega*eps0) at the outer end
     assert in_units < boundaries.PML_DISP_ALPHA_MOST                     # the grids of the tests above
     monkeypatch.setattr(boundaries, "PML_DISP_ALPHA_MOST", in_units / 2)
-    params = boundaries._pml_params(sim, 2, "hi")
-    half = boundaries._cfs_coeffs(params, float(sc.grid.axes[2].dl[-1]), "hi", float(sc.dt), speed,
-                                  boundaries.PML_DISP_ALPHA / 2)
+    half = _with_alpha(sim, sc, "hi", boundaries.PML_DISP_ALPHA / 2)
     got = from_simulation(sim).pml[(2, "hi")]
     np.testing.assert_allclose(got.b_E, half.b_E, rtol=1e-12)
     np.testing.assert_allclose(got.a_H, half.a_H, rtol=1e-12)
@@ -156,9 +165,7 @@ def test_env_override_zero_restores_old(monkeypatch):
 
 
 def test_user_cfs_alpha_untouched():
-    """A face where the user gave a non-zero alpha_max copies the tidy3d parameters through
-    unchanged, with no injection.
-    """
+    """A face where the user gave a non-zero alpha_max gets that alpha, with no injection."""
     user = td.Boundary.pml(num_layers=12)
     user = td.Boundary(
         minus=td.PML(num_layers=12, parameters=td.PMLParams(
@@ -171,5 +178,5 @@ def test_user_cfs_alpha_untouched():
             alpha_order=1, alpha_min=0.0, alpha_max=0.9)))
     sim = _sim(LORENTZ, pml=user)
     sc = from_simulation(sim)
-    plain, _cfs = _plain_and_cfs(sim, sc, "hi")   # plain already carries the user's raw alpha
+    plain, _cfs = _plain_and_cfs(sim, sc, "hi")   # plain already carries the user's alpha
     assert _same(sc.pml[(2, "hi")], plain)

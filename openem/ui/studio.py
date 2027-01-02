@@ -447,6 +447,9 @@ def run_built(built, folder, progress=lambda phase, step=None, steps=None: None)
                     raise backend.DivergenceError(
                         "a port voltage ends larger than it was while the source was on")
                 _save_ports(data, folder)
+                if not built.feeds:
+                    _warn(folder, [f"port {name!r}: {note}" for name in data.driven
+                                   if (note := rf.balance_note(data, name))])
                 sims, ports = {TOGETHER: data.sim_data} if built.feeds else data.sim_data, data
             else:
                 progress(phase[0])
@@ -464,6 +467,15 @@ def run_built(built, folder, progress=lambda phase, step=None, steps=None: None)
     progress("saving")
     _monitor_data(built, sims, folder, ports)
     return out
+
+
+def _warn(folder, warnings: list) -> None:
+    """Add to ``setup.json`` what only the results show."""
+    path = pathlib.Path(folder) / "setup.json"
+    if warnings:
+        setup = json.loads(path.read_text()) if path.exists() else {"notes": [], "warnings": []}
+        setup["warnings"] += warnings
+        path.write_text(json.dumps(setup, indent=1))
 
 
 def _say_what_is_left(folder, left: float | None) -> None:
@@ -514,7 +526,7 @@ def _run_modes(built, folder, progress) -> dict:
 def _run_elements(built, folder, progress) -> dict:
     """:func:`run_built` for a description with ``"solver": "fem"``. Its results are saved as the others are,
     and the answer has no time steps: ``cells`` is the number of tetrahedra."""
-    from openem import fem
+    from openem import fem, rf
 
     t0, ports, info = time.time(), None, {}
     progress("meshing with tetrahedra")
@@ -528,6 +540,9 @@ def _run_elements(built, folder, progress) -> dict:
                 f"solving at {freq / 1e9:.5g} GHz, solution {number}"))
             if built.ports:
                 _save_ports(data, folder)
+                if not built.feeds:
+                    _warn(folder, [f"port {name!r}: {note}" for name in data.driven
+                                   if (note := rf.balance_note(data, name))])
                 sims, ports = {TOGETHER: data.sim_data} if built.feeds else data.sim_data, data
             else:
                 sims = {"": data}
@@ -1054,7 +1069,8 @@ def overview(folder) -> dict:
                 entry["lowest_reflection"]["input_impedance_ohm"] = [
                     float(np.interp(f_low, data.freqs, part)) for part in (z.real, z.imag)]
             notes = [rf.truncation_note(float("nan") if error is None else error, decayed, sure,
-                                        rf.lower_band(data.ports, data.freqs, sure)),
+                                        rf.lower_band(data.ports, data.freqs, sure),
+                                        where=data.where if _together(data) else data.where.get(name, ())),
                      rf.uneven_gap_note(data, name)]
             if any(notes):
                 entry["warning"] = ". ".join(filter(None, notes))

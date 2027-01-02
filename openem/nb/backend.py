@@ -1434,22 +1434,68 @@ GROWTH_LASTS = 0.1
 MODE_AMP2_MAX = 10.0
 
 
-def _advise_on_layers(sim) -> None:
-    """Name the remedy for a run that grew although nothing in it is wrong: some of the waves along
-    a thin metal film run backwards, and a PML makes a backward wave grow. In a scene with a film of
-    50 nm neither a thicker PML nor a frequency shift in it stopped the growth; the other two kinds
-    of layers did, and so did a film that ends before them."""
-    sides = [getattr(getattr(sim.boundary_spec, axis), side) for axis in "xyz"
-             for side in ("minus", "plus")]
-    if not sim.sources or not any(name_of(side) == "PML" for side in sides):
-        return
-    middle = float(np.mean(sim.sources[0].source_time.frequency_range()))
-    parts = [part for st in sim.structures for part in _poles.medium_parts(st.medium)
-             if hasattr(part, "pole_residue")]
-    if any(np.any(np.real(part.eps_model(middle)) < 0) for part in parts):
-        note("the fields grew in a simulation with a metal and a PML. A thin metal film that runs "
-             "into a PML can make them grow: use StablePML or Absorber there, or end the film "
-             "before the layers")
+#: The permittivities of a crystal have to differ by this share for it to be named: lithium niobate, with
+#: 4 %, was quiet for a million steps, and 6 / 4 / 5 was not.
+UNEVEN = 0.1
+
+
+def _can_grow_in(medium, freq: float) -> str | None:
+    """What a medium is called that can carry a wave whose energy runs against its crests."""
+    if name_of(medium) == "FullyAnisotropicMedium":
+        eps = np.linalg.eigvalsh(np.asarray(medium.permittivity, dtype=float))
+    else:
+        parts = [part for part in _poles.medium_parts(medium) if hasattr(part, "eps_model")
+                 and name_of(part) not in ("PECMedium", "PMCMedium", "LossyMetalMedium", "Medium2D")]
+        eps = np.array([np.min(np.real(part.eps_model(freq))) for part in parts] or [1.0])
+    if (eps < 0).any():
+        return "a metal"
+    return "an anisotropic medium" if eps.max() > (1 + UNEVEN) * eps.min() else None
+
+
+def _in_a_layer(sim) -> list[str]:
+    """The structures, each with what it is and the axes, that run into a PML or a stable PML and can carry
+    a wave that grows there. The geometry two cells before such a layer fills it."""
+    if not sim.sources:
+        return []
+    freq = float(np.mean(sim.sources[0].source_time.frequency_range()))
+    layers = sim.num_pml_layers
+    ends = {}
+    for a, axis in enumerate("xyz"):
+        lines = np.asarray(sim.grid.boundaries.to_list[a], dtype=float)
+        if sim.size[a] == 0 or lines.size < sum(layers[a]) + 6:
+            continue
+        sides = getattr(sim.boundary_spec, axis)
+        kinds = [name_of(getattr(sides, side)) in ("PML", "StablePML") for side in ("minus", "plus")]
+        ends[a] = (lines[layers[a][0] + 2] if kinds[0] else -np.inf,
+                   lines[-layers[a][1] - 3] if kinds[1] else np.inf)
+    found = []
+    for i, st in enumerate([None, *sim.structures]):
+        what = _can_grow_in(st.medium if st else sim.medium, freq)
+        if what is None:
+            continue
+        lo, hi = st.geometry.bounds if st else sim.bounds
+        axes = [a for a, (low, high) in ends.items() if lo[a] < low or hi[a] > high]
+        if axes:
+            name = "the background" if st is None else f'"{st.name}"' if st.name else f"structures[{i - 1}]"
+            found.append(f"{name} ({what}) along {' and '.join('xyz'[a] for a in axes)}")
+    return found
+
+
+def _advise_on_layers(sim) -> bool:
+    """Name the remedy for a run that grew although nothing in it is wrong: some of the waves along a thin
+    film of metal or in a crystal carry their energy against their phase, and a stretched layer makes such a
+    wave grow, whatever its number of cells (E. Becache, S. Fauqueux, P. Joly, J. Comput.
+    Phys. 188, 399 (2003)). Returns whether there was anything to name."""
+    found = _in_a_layer(sim)
+    if found:
+        more = f" and {len(found) - 3} more" if len(found) > 3 else ""
+        note("the fields grew, and these structures run into a PML: " + "; ".join(found[:3]) + more
+             + ". A thin film of metal and a crystal whose permittivity differs from axis to axis can carry "
+             "waves that grow in a PML, and often in a StablePML, instead of being absorbed, whatever its "
+             "number of cells and the time step. What helps: Absorber() as the boundary on those sides "
+             "(\"slow_absorber\" in a description, where \"absorber\" is a PML too), or a structure that ends "
+             "before them with a few cells in between")
+    return bool(found)
 
 
 #: The energy has to rise this many times from its lowest since the source stopped, and to reach this
@@ -1474,11 +1520,12 @@ def _advise_on_growth(sim, ours) -> None:
         return
     low = min(trace, key=lambda t: t[1])
     step, last = trace[-1]
-    if last >= GROWTH_TOLD * low[1] and last >= GROWTH_SEEN * max(e for _, e in whole):
+    if last >= GROWTH_TOLD * low[1] and last >= GROWTH_SEEN * max(e for _, e in whole) \
+            and not _advise_on_layers(sim):
         note("the energy of the fields rises again after the source has stopped, "
              f"{last / max(low[1], 1e-300):.2g} times from step {low[0]} to step {step}. In a guide, waves "
              "just below their cut-off can draw power from a PML, slowly and with any time step. Use "
-             "layers with a real loss on the sides where a guide leaves, em.PML(num_layers=30, loss=0.0017) "
+             "layers with a real loss on the sides where a guide leaves, em.PML(num_layers=30, loss=0.0007) "
              "or \"absorber\" in a description, or end the run earlier; more layers alone only slow the "
              "growth down")
 

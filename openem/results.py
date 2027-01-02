@@ -54,7 +54,8 @@ class Result:
     shutoff_triggered: bool
     decay_trace: list[tuple[int, float]] = field(default_factory=list)
     #: Sampled total energy as ``(step, energy)`` (shutoff.EnergyDecay.abs_history, one point every
-    #: interval steps; empty when the step count is pinned or early termination is off). The
+    #: interval steps and those of shutoff.looks while the sources inject; empty when the step count is
+    #: pinned or early termination is off). The
     #: assembling side uses it to catch divergence that is finite but growing exponentially. One
     #: optimization iteration ran the full 9,205 steps with |amp| only reaching 3.9e3, invisible to
     #: both the NaN guard and the 1e6 ceiling, yet it had already driven the objective to -69 dB

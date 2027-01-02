@@ -76,6 +76,20 @@ def test_a_project_becomes_the_description_and_its_report_a_message(tmp_path):
     assert app.handle("POST", where, {})[0] == 400
 
 
+def test_a_small_model_gets_finer_cells_by_the_speed_of_the_machine(tmp_path, monkeypatch):
+    """As much work as the machine of the page does in a minute, as its last runs went."""
+    app = Studio(tmp_path, model=lambda messages, tools: {"role": "assistant", "content": ""}, chat_wait=100)
+    project, asked = app.handle("POST", "/api/projects", {})[1]["project"]["id"], []
+    monkeypatch.setattr(importing, "convert", lambda files, options: asked.append(options["work"]) or {
+        "description": None, "report": "", "error": "none"})
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    for run in ((), (4.0e9, 10.0)):                          # before its first run, and after one
+        app._speed(*run)
+        code, _ = app.handle("POST", f"/api/projects/{project}/import", request(("slab.java", MODEL)))
+        assert code == 200
+    assert asked == [60 * 1.0e8, 60 * 4.0e8]
+
+
 def test_a_conversion_that_takes_too_long_is_stopped():
     with pytest.raises(importing.ImportFailed, match="longer than 0.01 s"):
         importing.convert({"slab.java": MODEL}, {"study": 1}, seconds=0.01)

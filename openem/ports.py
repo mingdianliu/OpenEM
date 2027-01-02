@@ -597,15 +597,22 @@ Q_CAP = 0.95
 
 
 def truncation_error(v_step: np.ndarray, t_half: np.ndarray, vs_hat: np.ndarray,
-                     freqs: np.ndarray, impedances: np.ndarray, driven: int,
+                     freqs: np.ndarray, impedances: np.ndarray, driven: int, after: float,
                      part: float = 0.1, stretches: int = 5) -> float:
     """Estimate of the largest error, over ports and frequencies, in one column of the S-matrix
     that comes from ending the record before the structure has rung down.
 
-    The end of the record is cut into ``stretches`` pieces, each ``part`` of the record long, and
-    every piece is transformed on its own. In a ringing structure each piece is smaller than the
-    one before by about the same factor ``q``, so the pieces that were never recorded add up to
-    the last one times ``q / (1 - q)``.
+    It is the transform of what follows the record, as :func:`ringing` foretells it: the middle one of three
+    fits, of all that was recorded after the pulse, and of that without its last twentieth or its last
+    eighth. Against 238 runs continued until nothing was left it is within a tenth of the error in 92 and
+    within a factor of two in 148, and 0.4 to 38 times as large in all. It is too large on short lines that
+    match their ports, where the signal has gone back and forth only once or twice when the run ends. Where
+    it is more than 5 times the error, in 32, that is below 1.3e-3.
+
+    A record that ends too soon after the pulse for a fit is cut into ``stretches`` pieces at its end, each
+    ``part`` of the record long, and every piece is transformed on its own. In a ringing structure each piece
+    is smaller than the one before by about the same factor ``q``, so the pieces that were never recorded
+    add up to the last one times ``q / (1 - q)``.
 
     ``q`` is the slope of a straight line through the logarithms of the sizes of the pieces, where
     the size of a piece is the root sum of squares of its transform over all ports and
@@ -621,10 +628,21 @@ def truncation_error(v_step: np.ndarray, t_half: np.ndarray, vs_hat: np.ndarray,
         t_half: ``(nt,)`` times of those samples.
         vs_hat: ``(nf,)`` transform of the source voltage of the driven port.
         freqs, impedances, driven: As in :func:`s_column`.
+        after: When the pulse is over, in seconds.
     """
-    r = np.asarray(impedances, dtype=np.float64)
+    r, t = np.asarray(impedances, dtype=np.float64), np.asarray(t_half, dtype=np.float64)
     scale = 2.0 * np.sqrt(r[driven] / r)[:, None] / np.abs(np.asarray(vs_hat))[None, :]
-    return float(np.max(truncation_errors(v_step, t_half, freqs, scale, part, stretches)))
+    v, free, found = np.atleast_2d(_samples(v_step)), _free(t, after, 1.0), []
+    for cut in (t.size, t.size - free // 20, t.size - free // 8):
+        try:
+            rate, size = ringing(v[:, :cut], t[:cut], after, float(np.max(freqs)), part=2, share=1.0,
+                                 slowest=-np.log(Q_CAP) / (part * float(t[cut - 1] - t[0])))
+        except (ValueError, np.linalg.LinAlgError):
+            return float(np.max(truncation_errors(v, t, freqs, scale, part, stretches)))
+        missing = (later(rate, size, float(t[cut - 1]), float(t[1] - t[0]), freqs)
+                   - transform(v[:, cut:], t[cut:], freqs))
+        found.append(float(np.max(np.abs(missing) * scale)))
+    return float(np.median(found))
 
 
 def truncation_errors(v_step: np.ndarray, t_half: np.ndarray, freqs: np.ndarray, scale: np.ndarray,
@@ -668,7 +686,8 @@ ROUNDING = 4e-7
 
 
 def ringing(v: np.ndarray, times: np.ndarray, after: float, top: float, part: int = 3,
-            to_come: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+            to_come: np.ndarray | None = None, share: float = 0.5,
+            slowest: float | None = None) -> tuple[np.ndarray, np.ndarray]:
     """The decaying exponentials with which the records of a run end.
 
     Once the pulse is over, whatever is read at a port is a sum of them, the same ones at all ports: the
@@ -683,6 +702,9 @@ def ringing(v: np.ndarray, times: np.ndarray, after: float, top: float, part: in
         part: The fit is for at most one exponential to this many samples.
         to_come: ``(n,)``, where it is known, what the integral of each record over all later times is, in
             volt seconds. The amplitudes then have it, with the least change to how they fit the samples.
+        share: The fit looks at no more than this part of the record, 1 for all that follows the pulse.
+        slowest: An exponential that does not decay is left out. With this one that grows by less than a tenth
+            over the record is kept, and taken to decay at this rate, in 1/s.
 
     Returns:
         ``(rate, amplitude)``: after the last time ``T`` of the record it goes on as
@@ -695,7 +717,7 @@ def ringing(v: np.ndarray, times: np.ndarray, after: float, top: float, part: in
 
     v, t = np.atleast_2d(_samples(v)), np.asarray(times, dtype=np.float64)
     step = float(t[1] - t[0])
-    free = _free(t, after)
+    free = _free(t, after, share)
     if free < 24:
         raise ValueError("the record ends too soon after the pulse")
     every = max(1, min(int(1.0 / (5.0 * top * step)), 4 * free // FIT_SAMPLES))
@@ -706,7 +728,8 @@ def ringing(v: np.ndarray, times: np.ndarray, after: float, top: float, part: in
         return np.zeros(0, dtype=np.complex128), np.zeros((0, len(v)), dtype=np.complex128)
     loud = np.argsort(-np.abs(thin).max(axis=1))[:FIT_PORTS]
     z = _rates(thin[loud], count // part, 1e-6)
-    rate = np.log(z[(np.abs(z) < 1.0) & (np.abs(z) > 1e-9)]) / (every * step)
+    most = 1.0 if slowest is None else 1.1 ** (1.0 / count)
+    rate = np.log(z[(np.abs(z) < most) & (np.abs(z) > 1e-9)]) / (every * step)
     # a sample is the mean over ``every`` of them; the amplitudes are those at the end of the record
     turn = np.exp(np.outer(step * every * np.arange(count), rate))
     turn = turn * np.exp(np.outer(step * np.arange(every), rate)).mean(axis=0)
@@ -717,12 +740,13 @@ def ringing(v: np.ndarray, times: np.ndarray, after: float, top: float, part: in
         r = np.linalg.qr(turn, mode="r")
         change = np.linalg.lstsq(r, np.linalg.lstsq(r.conj().T, each.conj(), rcond=None)[0], rcond=None)[0]
         amplitude = amplitude + np.outer(change, to_come - each @ amplitude) / (each @ change)
-    return rate, amplitude * at_end[:, None]
+    amplitude = amplitude * at_end[:, None]
+    return np.where(rate.real < 0.0, rate, 1j * rate.imag - (slowest or 0.0)), amplitude
 
 
-def _free(t: np.ndarray, after: float) -> int:
+def _free(t: np.ndarray, after: float, share: float = 0.5) -> int:
     """How many samples at the end of a record :func:`ringing` looks at."""
-    return t.size - max(int(np.searchsorted(t, after)), t.size // 2)
+    return min(t.size - int(np.searchsorted(t, after)), int(np.ceil(share * t.size)))
 
 
 def later(rate: np.ndarray, amplitude: np.ndarray, last: float, dt: float, freqs: np.ndarray,

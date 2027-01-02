@@ -30,8 +30,8 @@ What a structure asks of the grid:
   the cells of the sheets beside it, but none thinner than the cells normal to the sheets, or
   ``gap_cells`` of them. In these cells the edges are placed by :func:`openem.mesh.edge_reach`,
   which is the one-third rule where the cells are square; a gap that is wide against the cells
-  at its edges is left to the one-third rule, and the gap that a port fills (the feed gap
-  of a dipole) takes three cells;
+  at its edges is left to the one-third rule. A port in the gap (the feed gap of a dipole)
+  changes nothing of that;
 - ``min_cells`` adds a least number of cells across a named structure, per axis, for the layers
   and strips that are thin against the wavelength.
 """
@@ -54,11 +54,6 @@ if TYPE_CHECKING:
 
 __all__ = ["auto_grid", "crowded_edges_of", "describe", "domain_lines", "gaps_of",
            "lines_asked", "regions_of"]
-
-#: Cell across the gap between two conducting sheets that a port fills (the feed gap of a
-#: dipole, a gap in a line with an element across it), as a part of the gap: three equal cells
-#: from a third of a cell inside one sheet to a third of a cell inside the other.
-PORT_GAP_STEP = 3.0 / 7.0
 
 
 def _index(medium, freq: float) -> float | None:
@@ -272,13 +267,15 @@ def _layer(regions: list, index: list, n: int, lo, hi, above: bool) -> int | Non
 
 
 def _normal_cell(regions: list, index: list, n: int, lo, hi, air: tuple, grading: float,
-                 cells: dict | None = None) -> float:
+                 cells: dict | None = None, limits: list = ()) -> float:
     """Thickness of the cells normal to a sheet, at the rectangle ``[lo, hi]`` of its plane, as
     :func:`openem.mesh.edge_reach` takes it: on either side the cell that the dielectric there
     gets (``air = (step, permittivity)`` of the background where there is none), no more than
     ``grading`` times the cell of the other side, and the two combined by
     :func:`openem.mesh.normal_cell`. ``cells`` replaces the number of cells across a region, by
-    its position in ``regions``."""
+    its position in ``regions``. A region of ``limits`` with a largest cell along ``n`` holds on the
+    sides of the plane that it covers, wherever it lies in the plane: a grid line goes through the
+    whole domain."""
     sides = []
     for above in (False, True):
         k = _layer(regions, index, n, lo, hi, above)
@@ -292,7 +289,10 @@ def _normal_cell(regions: list, index: list, n: int, lo, hi, air: tuple, grading
         if count > 0:
             step = min(step, thickness / count)
         sides.append((step, index[k] ** 2))
-    (below, eps_below), (above, eps_above) = sides
+    held = [min((r.step[n] for r in limits if r.step is not None
+                 and (r.lo[n] <= lo[n] < r.hi[n] if above else r.lo[n] < lo[n] <= r.hi[n])),
+                default=np.inf) for above in (False, True)]
+    (below, eps_below), (above, eps_above) = [(min(s, most), eps) for (s, eps), most in zip(sides, held)]
     return mesh.normal_cell(min(below, grading * above), min(above, grading * below),
                             eps_below, eps_above)
 
@@ -316,8 +316,7 @@ def _edge_step(regions: list, d: int, edges: tuple, lo, hi, largest: float) -> f
 
 def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float = 20.0,
                min_cells: dict | None = None, edge_correction: bool = True,
-               gap_cells: int | None = None, grading: float = 1.4,
-               bridges: list = ()) -> list[mesh.Region]:
+               gap_cells: int | None = None, grading: float = 1.4) -> list[mesh.Region]:
     """One mesh region per structure of ``sim``, in the order of the structures, followed by one
     per gap between conducting sheets.
 
@@ -334,9 +333,6 @@ def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float 
             sheets are too thick for that many. By default :func:`openem.mesh.gap_cells`
             chooses. 0 leaves the gaps to the other rules. Needs ``edge_correction``.
         grading: the grading target of the grid, which limits the cells beside a thin layer.
-        bridges: the boxes of the ports, as regions. A gap that one of them spans from edge to
-            edge, and that does not go on beside it, is the gap of that port and takes three cells,
-            see :data:`PORT_GAP_STEP` and :func:`_bridged`.
     """
     if gap_cells and gap_cells < 2:
         raise ValueError(f"gap_cells is {gap_cells}; a gap takes 2 cells or more (the two that "
@@ -389,7 +385,7 @@ def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float 
     n_bg = _index(sim.medium, freq_max) or 1.0
     air = (C_UM / (freq_max * n_bg * cells_per_wavelength), n_bg * n_bg)
     for gap in _gap_plans(out, index, _gaps(boxes, sheets) if gap_cells != 0 else [], air,
-                          gap_cells, grading, bridges):
+                          gap_cells, grading):
         # equal cells from inside one sheet to inside the other, the outer two holding the edges
         step = [float("inf")] * 3
         step[gap["axis"]] = gap["cell"]
@@ -399,43 +395,14 @@ def regions_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float 
     return out + sides
 
 
-def _bridged(d: int, lo, hi, bridges: list) -> bool:
-    """Whether the gap ``[lo, hi]`` across axis ``d`` is that of a port: one of the regions ``bridges`` (the
-    boxes of the ports) reaches from one edge to the other and fills the gap along the other axes.
-
-    A gap that goes on beside its port, like a slot with a load in it, is a gap like any other: three cells
-    stay three on every mesh, and so does their error. A study: the capacitance between two strips end to
-    end, 0.5 mm apart, with a port of 1.5 mm in the gap and permittivity 2.2, on a mesh three times finer
-    than usual against one of seven times. Where the gap goes on for 2, 4, 8 and 16 times its width beside
-    the port, three cells give 1.1, 1.2, 1.4 and 1.5 % too little, the cells of any other gap 0.1 to 0.2 %;
-    on a thin board of 9.8 it is 2.2 and 2.5 % for 2 and 4 times, against 0.4 and 0.5 %. It is 0.8 and 1.6 %
-    at half the width already, so no width decides: the gap is the port's where the port fills it. In a gap of
-    0.2 mm on the usual mesh three cells give 10 % too much at 4 times, the cells of any other gap 2 %."""
-    tol = 1e-6 * (hi[d] - lo[d])
-    for r in bridges:
-        if r.step is None and abs(r.lo[d] - lo[d]) <= tol and abs(r.hi[d] - hi[d]) <= tol \
-                and all(r.lo[t] <= lo[t] + tol and r.hi[t] >= hi[t] - tol for t in range(3) if t != d):
-            return True
-    return False
-
-
 def _gap_plans(regions: list, index: list, gaps: list, air: tuple, gap_cells: int | None,
-               grading: float, bridges: list = ()) -> list[dict]:
+               grading: float, limits: list = ()) -> list[dict]:
     """What the grid does with each gap of :func:`_gaps` that gets a rule, see :func:`gaps_of`."""
     out = []
     for d, low, high, lo, hi, a, b in gaps:
         n = [t for t in range(3) if hi[t] == lo[t]][0]
         width = high - low
-        if _bridged(d, lo, hi, bridges):
-            # the gap of a port: the field in it is that of the port, not of two coupled edges,
-            # and it takes three cells whatever the cells beside it are
-            cell = float(width) * PORT_GAP_STEP
-            out.append({"axis": d, "normal_axis": n, "lo": lo, "hi": hi, "width": float(width),
-                        "between": (regions[a].name, regions[b].name), "asked": gap_cells,
-                        "cells": 3, "cell": cell, "inset": cell / 3.0, "normal": None,
-                        "limited": False, "layer": None, "port": True})
-            continue
-        thick = _normal_cell(regions, index, n, lo, hi, air, grading)
+        thick = _normal_cell(regions, index, n, lo, hi, air, grading, limits=limits)
         asked = gap_cells or mesh.gap_cells(width, thick,
                                             _edge_step(regions, d, (low, high), lo, hi, air[0]))
         if not asked:
@@ -444,12 +411,11 @@ def _gap_plans(regions: list, index: list, gaps: list, air: tuple, gap_cells: in
         plan = {"axis": d, "normal_axis": n, "lo": lo, "hi": hi, "width": float(width),
                 "between": (regions[a].name, regions[b].name), "asked": gap_cells,
                 "cells": count, "cell": cell, "inset": inset, "normal": thick,
-                "limited": inset >= mesh.INSET_MAX * cell * (1 - 1e-9), "layer": None,
-                "port": False}
+                "limited": inset >= mesh.INSET_MAX * cell * (1 - 1e-9), "layer": None}
         want = max(count, gap_cells or 0)
+        plan["needs"] = mesh.gap_normal_limit(width, want)
         if plan["limited"] or want > count:
             # the cells across the layer under (or over) the gap that would mend it
-            target = mesh.gap_normal_limit(width, want)
             for above in (False, True):
                 k = _layer(regions, index, n, lo, hi, above)
                 if k is None:
@@ -459,7 +425,8 @@ def _gap_plans(regions: list, index: list, gaps: list, air: tuple, gap_cells: in
                     [r.step[n]] + ([(r.hi[n] - r.lo[n]) / r.cells[n]] if r.cells[n] > 0 else []))
                     - 1e-9)))
                 for cells in range(now + 1, 20 * now + 20):
-                    if _normal_cell(regions, index, n, lo, hi, air, grading, {k: cells}) <= target:
+                    thinner = _normal_cell(regions, index, n, lo, hi, air, grading, {k: cells}, limits)
+                    if thinner <= plan["needs"]:
                         plan["layer"] = (r.name, cells)
                         break
                 if plan["layer"]:
@@ -470,19 +437,21 @@ def _gap_plans(regions: list, index: list, gaps: list, air: tuple, gap_cells: in
 
 def gaps_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float = 20.0,
             min_cells: dict | None = None, gap_cells: int | None = None,
-            grading: float = 1.4, bridges: list = ()) -> list[dict]:
+            grading: float = 1.4, limits: list = ()) -> list[dict]:
     """What the grid does with the gaps between perfectly conducting sheets of one plane.
 
     One entry per gap that gets its own cells, with the arguments of :func:`regions_of`:
     ``between`` (the names of the two sheets), ``axis`` (across the gap), ``normal_axis``,
     ``width``, ``cells`` (made across it), ``asked`` (``gap_cells``, None when left to the
     grid), ``cell``, ``inset``, ``normal`` (the thickness of the cells normal to the sheets
-    that the rule reckons with, in um like the rest), ``limited`` (the cells normal to the
+    that the rule reckons with, in um like the rest), ``needs`` (the thickest such cells that hold
+    the edges with the cells made or asked for), ``limited`` (the cells normal to the
     sheets are too thick for the edges to be placed where they act as drawn) and ``layer``:
     ``(name, cells)`` of the dielectric beside the gap and the number of cells across it that
     lifts the limit or makes room for the cells asked for, None when nothing is in the way.
-    ``port`` marks the gap of a port (see ``bridges`` of :func:`regions_of`), which takes three
-    cells whatever the cells beside it are.
+
+    ``limits``: regions that the grid gets besides those of the structures. Their largest cells count
+    among the cells normal to the sheets.
     """
     index = [_index(st.medium, freq_max) for st in sim.structures]
     boxes = [tuple(np.asarray(b, dtype=np.float64) for b in st.geometry.bounds)
@@ -495,7 +464,7 @@ def gaps_of(sim: td.Simulation, freq_max: float, cells_per_wavelength: float = 2
     n_bg = _index(sim.medium, freq_max) or 1.0
     air = (C_UM / (freq_max * n_bg * cells_per_wavelength), n_bg * n_bg)
     return _gap_plans(regions, index, _gaps(boxes, sheets) if gap_cells != 0 else [], air,
-                      gap_cells, grading, bridges)
+                      gap_cells, grading, limits)
 
 
 def _grid_request(sim: td.Simulation, cells_per_wavelength: float, freq_max: float | None,
@@ -507,7 +476,7 @@ def _grid_request(sim: td.Simulation, cells_per_wavelength: float, freq_max: flo
     n_bg = _index(sim.medium, freq) or 1.0
     max_step = C_UM / (freq * n_bg * cells_per_wavelength)
     regions = regions_of(sim, freq, cells_per_wavelength, min_cells, edge_correction,
-                         gap_cells, grading, extra_regions) + list(extra_regions)
+                         gap_cells, grading) + list(extra_regions)
     lo, hi = sim.bounds
     if min_step is None:
         asked = [max_step]

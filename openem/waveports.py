@@ -20,6 +20,17 @@ back: the plane has to lie :data:`ROOM` cells or more inside the domain. What th
 reflect, a part in a thousand or so, is taken out when every port is driven
 (:func:`openem.rf.collect`).
 
+**A guide rings on at its cut-off**, where a wave hardly moves along it: what the pulse has left there stays
+for long, the longer the guide the longer. Sums that stop with the run spread it over the whole band: a
+straight guide of 100 mm passes 0.963 of the power at 1.02 times its cut-off after 20 ns, and a finer grid
+does not help. What follows after the end is known, though: it falls as a power of time at a frequency that
+the mode of the guide gives (:func:`cutoffs`), and :mod:`openem.cutoff` adds it. Something else can ring at
+the frequencies next to the band. So every port is read by three sums, one to the end and two that fade out
+before it, and :func:`settled` takes at each frequency the one that has come to rest and says how far off it
+may be.
+Of a resonance in the band that has not rung down the sum to the end has more, and is taken. All this comes
+from a record of the waves in time, so it starts where the run has ended, at its ``shutoff`` too.
+
 **A closed port stands inside the domain**, as at the foot of a horn in open space: the guide ends there
 on a metal plate. The cell in front of the plate lets the mode out as if the guide went on
 (:class:`openem.em.InternalAbsorber`), the source stands a few cells further in and the waves are read
@@ -36,6 +47,7 @@ from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 
+from openem import cutoff
 from openem import ports as _core
 from openem.cpml import C_0
 from openem.units import UM
@@ -53,6 +65,12 @@ CLOSED_BAND = 0.02
 SOLVED_AT = 11
 #: Frequencies at which the source has the profile of the mode.
 SOURCE_FREQS = 3
+#: The record of the waves has at least this many samples in a period of the highest frequency.
+SAMPLES = 12
+#: Cut-offs that are this part of a turn apart by the end of the run are one.
+SAME_STOP = 0.05
+#: The logarithm by which the power that a recorded mode stands for may differ between two frequencies.
+SAME_MODE = 0.5
 
 
 @dataclass(frozen=True)
@@ -243,9 +261,12 @@ def _behind(sim, port: WavePort) -> float:
     return float(outside[SOURCE_BEHIND - 1])
 
 
-def objects(sim, port: WavePort, freqs, source_time, lib, record: bool = False) -> tuple[list, list]:
-    """``(sources, monitors)`` of one port; no source where ``source_time`` is None. With ``record`` the
-    amplitudes of its mode are kept at every step as well, for :func:`rest`."""
+def objects(sim, port: WavePort, freqs, source_time, lib, weak: bool = False) -> tuple[list, list]:
+    """``(sources, monitors)`` of one port; no source where ``source_time`` is None.
+
+    The amplitudes of its mode are recorded over time as well. Where the pulse is ``weak`` in the band,
+    :func:`rest` takes the record, of every step and of the mode at the frequency of the pulse. Elsewhere it
+    is for :func:`sums`, with the mode at the highest frequency and as few samples as its waves need."""
     read = {}
     if len(freqs) > SOLVED_AT:
         read["interp_spec"] = lib.ModeInterpSpec.cheb(SOLVED_AT)
@@ -263,10 +284,57 @@ def objects(sim, port: WavePort, freqs, source_time, lib, record: bool = False) 
                         mode_spec=port.mode_spec(lib, **read), name=monitor_name(port.name)),
         lib.FluxTimeMonitor(center=inner[0], size=inner[1], interval=1,
                             name=power_name(port.name))]
-    if record:
-        monitors.append(lib.ModeTimeMonitor(center=at, size=port.size, interval=1,
-                                            mode_spec=port.mode_spec(lib), name=record_name(port.name)))
+    top = float(np.max(freqs))
+    how = {"interval": 1} if weak else {
+        "interval": max(1, int(1 / (SAMPLES * top * float(sim.dt)))), "freq_spec": top}
+    monitors.append(lib.ModeTimeMonitor(center=at, size=port.size, mode_spec=port.mode_spec(lib),
+                                        name=record_name(port.name), **how))
     return sources, monitors
+
+
+def settled(sums: np.ndarray, size=1.0, after=(1.0, np.inf)) -> tuple[np.ndarray, np.ndarray]:
+    """``(faded, error)`` over frequency, from a quantity ``(3, nf, ...)`` by three sums, the one to the end
+    and the two that fade out (:func:`openem.cutoff.sums`): whether the one that fades early is the better
+    one, and how far off the better one may be, as a part of ``size``.
+
+    What is still missing at the end of a run changes a sum with the place where it stops. Where the sum to
+    the end differs more from the late one than the late one from the early one, what the others take out is a
+    field at other frequencies, and the early one is as good as the two agree. Where it differs less, the
+    field was running down there, and the sum to the end is the best of the three. :func:`after` says what
+    part of its last difference it may still miss, and how much at most."""
+    last, between = (np.nanmax(np.abs(a - b).reshape(a.shape[0], -1), axis=1) / size
+                     for a, b in zip(sums, sums[1:]))
+    faded = last > between
+    return faded, np.where(faded, between, np.minimum(last * after[0], after[1]))
+
+
+def after(sim_data, ports, stops) -> tuple[float, np.ndarray, float]:
+    """``(part, most, left)``: what a run may have missed by its end, from the record of the waves at ports
+    without what rings at the cut-offs ``stops``; that much of the largest wave at its end is ``left``.
+
+    With the largest wave falling by ``q`` over the last fifth of the run, the time after has ``q / (1 - q)``
+    times what that fifth had, and here no more than the same. The fall over the last tenth counts where it is
+    the slower one: a short run has its pulse in the fifth. ``most``, over frequency, is that wave at the end
+    for as long as it takes to fall by ``e``, over the largest sum of a wave at that frequency. The size of a
+    wave is that of its envelope, from its value and its slope."""
+    ends, seen, whole = np.zeros(3), 0.0, 0.0
+    for p in ports:
+        t, a, steps = _recorded(sim_data, p)
+        freqs = np.asarray(sim_data[monitor_name(p.name)].amps.coords["f"].values, dtype=np.float64)
+        seen = np.maximum(seen, np.max(np.abs(_core.transform(a * steps, t, freqs)), axis=0))
+        whole = max(whole, np.max(np.abs(a[:, int(0.95 * t.size):])))
+        a = a - cutoff.tail(a, t, t[-1], stops, [])[0]
+        slope = np.gradient(a, t, axis=1) / (2 * np.pi * np.mean(freqs))
+        size = np.max(np.hypot(np.abs(a), np.abs(slope)), axis=0)
+        for i, last in enumerate((0.8, 0.9, 1.0)):
+            ends[i] = max(ends[i], np.max(size[int((last - 0.05) * t.size):int(np.ceil(last * t.size))]))
+    if not ends[2] > 0:
+        return 0.0, np.zeros(np.shape(seen)), 0.0
+    left = min(1.0, ends[2] / whole)
+    q = max(ends[2] / ends[0], (ends[2] / ends[1]) ** 2)
+    if not q < 1:
+        return 1.0, np.full(np.shape(seen), np.inf), left
+    return min(1.0, q / (1.0 - q)), ends[2] * 0.2 * t.size / np.log(1.0 / q) / seen, left
 
 
 def waves(sim_data, port: WavePort) -> tuple[np.ndarray, np.ndarray]:
@@ -274,9 +342,8 @@ def waves(sim_data, port: WavePort) -> tuple[np.ndarray, np.ndarray]:
     it, over frequency, with ``|amplitude|^2`` in watts (those that the cells of the grid carry,
     :func:`openem.scene.guided.monitor_data`) and the time dependence ``exp(+j w t)``."""
     data = sim_data[monitor_name(port.name)]
-    there = {"+": "-", "-": "+"}[port.direction]
     enter, leave = (np.conj(np.asarray(data.amps.sel(direction=d, mode_index=int(port.mode_index)).values,
-                                       dtype=np.complex128)) for d in (port.direction, there))
+                                       dtype=np.complex128)) for d in _ways(port))
     turn = _turn(data, port)
     return enter * turn, leave / turn
 
@@ -304,6 +371,93 @@ def attenuation(sim_data, port: WavePort) -> np.ndarray | None:
     the guide change one cell behind the plane."""
     values = sim_data[monitor_name(port.name)].attenuation
     return None if values is None else np.asarray(values.sel(mode_index=port.mode_index))
+
+
+def _ways(port: WavePort) -> tuple[str, str]:
+    """The directions in which a wave enters the structure through the port and leaves it."""
+    return port.direction, {"+": "-", "-": "+"}[port.direction]
+
+
+def _recorded(sim_data, port: WavePort) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``(t, (2, nt), (nt,))``: the waves that enter and leave in time, with the time dependence
+    ``exp(+j w t)``, and the weights of the samples in an integral over the run.
+
+    The weights are 1 but for the last two samples. The run goes on after the last one, for the steps that
+    the record of the power has, of every step, and half a step more: over those the line through the two."""
+    data = sim_data[record_name(port.name)]
+    record = data.amps.sel(mode_index=int(port.mode_index))
+    t = np.asarray(record.coords["t"].values, dtype=np.float64)
+    a = np.stack([np.conj(record.sel(direction=d).values) for d in _ways(port)]).astype(np.complex128)
+    each, weights = int(data.monitor.interval), np.ones(t.size)
+    rest = (sim_data[power_name(port.name)].flux.size - 1 - (t.size - 1) * each + 0.5) / each
+    weights[-2:] += -rest ** 2 / 2, rest ** 2 / 2 + rest - 0.5
+    return t, a, weights
+
+
+def cutoffs(sim_data, ports) -> list:
+    """The cut-offs in Hz of the modes of ``ports``, in the band or up to an octave below it, each once.
+
+    Over the square of the frequency, that of ``n_eff f`` is a straight line in a hollow guide, and in any
+    guide close to its cut-off, where it crosses zero. Two modes close above it say where. A wave in the run
+    has the frequency ``f`` whose ``sin(pi f dt) / (pi dt)`` is that. Losses give it a negative imaginary
+    part."""
+    from openem import em
+
+    sim, found = sim_data.simulation, []
+    dt = float(sim.dt)
+
+    def crossing(f, n):
+        x, y = f ** 2, (n * f) ** 2
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.sqrt(x[0] - y[0] * (x[1] - x[0]) / (y[1] - y[0]))
+
+    end = float(sim_data[power_name(ports[0].name)].flux.coords["t"].values[-1])
+    for port in ports:
+        index = sim_data[monitor_name(port.name)].n_complex.sel(mode_index=int(port.mode_index))
+        f = np.asarray(index.coords["f"].values, dtype=np.float64)
+        ends = [int(np.argmin(f)), int(np.argmax(f))]
+        about = crossing(f[ends], np.asarray(index.values, dtype=np.complex128)[ends]).real
+        if not 0.5 * f.min() < about < f.max():
+            continue                                          # a line, or one frequency
+        near = about * np.array([1.02, 1.05])
+        modes = modes_at(sim, port, near, port.mode_spec(em))[1]
+        index = np.array([m.n_eff[int(port.mode_index)] for m in modes], dtype=np.complex128)
+        stop = complex(np.arcsin(np.pi * dt * crossing(near, index)) / (np.pi * dt))
+        stop = complex(stop.real, min(stop.imag, 0.0))
+        if all(abs(stop - other) * end > SAME_STOP for other in found):
+            found.append(stop)
+    return found
+
+
+def sums(sim_data, port: WavePort, stops) -> np.ndarray:
+    """``(3, 2, nf)``: the :func:`waves` of a port by the three sums of :func:`openem.cutoff.sums`, with the
+    cut-offs ``stops`` of the structure.
+
+    A frequency monitor adds up to the end. What the others leave out, and what rings on at a cut-off after
+    the run, comes from the record of the waves in time. That belongs to the mode at one frequency, whose E
+    and H carry the same power in another proportion than those at the others, so the part that goes with E
+    and the one that goes with H are each put on the scale of the monitor by what the two have to the end.
+    Where the recorded mode is another one than that of the monitor, as their order can change with the
+    frequency, all three are the first."""
+    data = sim_data[monitor_name(port.name)]
+    freqs = np.asarray(data.amps.coords["f"].values, dtype=np.float64)
+    whole, turn = np.stack(waves(sim_data, port)), _turn(data, port)
+    there = np.stack([turn, 1 / turn])
+    t, a, steps = _recorded(sim_data, port)
+    end = t[-1] + (steps[-2:].sum() - 1.5) * (t[1] - t[0])
+    sides = np.array([[1, 1], [1, -1]])                       # with E, with H
+    seen, both = sides @ _core.transform(a * steps, t, freqs), sides @ (whole / there)
+    pulse = _core.transform(np.real(sim_data.simulation.sources[0].source_time.amp_time(t)), t, freqs)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        scale = both / seen
+        power = np.abs(scale[0] * scale[1] * pulse ** 2)
+        same = np.isfinite(power) & (np.abs(np.log(power / np.nanmedian(power))) < SAME_MODE)
+    scale = np.where(same, scale, 0.0)
+    found = []
+    for out, rest in cutoff.sums(a, t, end, stops, freqs):
+        more = rest / (t[1] - t[0]) - _core.transform(out * steps, t, freqs)
+        found.append(whole + sides @ (scale * (sides @ more)) / 2 * there)
+    return np.stack(found)
 
 
 def ringing(sim_data, ports, fwidth: float, part: float = 0.1, stretches: int = 5) -> tuple[float, float]:
@@ -389,5 +543,6 @@ def rest(sim_data, ports, freqs, after: float, balanced: bool = False) -> np.nda
     return out
 
 
-__all__ = ["ROOM", "SOURCE_BEHIND", "WavePort", "absorbers", "monitor_name", "objects", "power_name",
-           "read_at", "record_name", "rest", "ringing", "source_name", "waves"]
+__all__ = ["ROOM", "SOURCE_BEHIND", "WavePort", "absorbers", "after", "cutoffs", "monitor_name", "objects",
+           "power_name", "read_at", "record_name", "rest", "ringing", "settled", "source_name", "sums",
+           "waves"]

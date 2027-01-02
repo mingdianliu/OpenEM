@@ -408,23 +408,57 @@ def _crosses_itself(v: np.ndarray) -> bool:
     return False
 
 
+def _past_edge(p: np.ndarray, q: np.ndarray, p1, q1, p2, q2) -> tuple:
+    """Whether a ray from each point along ``+p`` crosses an edge, and whether the point lies on it."""
+    dp, dq = p2 - p1, q2 - q1
+    # twice the area of the triangle between the edge and the point
+    area = dp * (q - q1) - dq * (p - p1)
+    crossed = ((q1 > q) != (q2 > q)) & ((area > 0) == (dq > 0))
+    reach = np.abs(dp) + np.abs(dq)
+    slack = ROUNDING * (reach + np.abs(p1) + np.abs(q1))
+    touched = ((np.abs(area) <= slack * reach)
+               & (p >= np.minimum(p1, p2) - slack) & (p <= np.maximum(p1, p2) + slack)
+               & (q >= np.minimum(q1, q2) - slack) & (q <= np.maximum(q1, q2) + slack))
+    return crossed, touched
+
+
 def _in_polygon(p: np.ndarray, q: np.ndarray, corners_p, corners_q) -> np.ndarray:
     """Whether points lie in a polygon or on its edge: the edges that a ray along ``+p`` crosses
     are counted. The corners may themselves be arrays, one polygon per point."""
+    if np.ndim(p) == np.ndim(q) == 1 and np.ndim(corners_p[0]) == 0:
+        return _in_one_polygon(p, q, corners_p, corners_q)
     odd = np.zeros(np.broadcast(p, q, corners_p[0]).shape, dtype=bool)
     edge = np.zeros_like(odd)
     for i in range(len(corners_p)):
-        p1, q1, p2, q2 = corners_p[i - 1], corners_q[i - 1], corners_p[i], corners_q[i]
-        dp, dq = p2 - p1, q2 - q1
-        # twice the area of the triangle between the edge and the point
-        area = dp * (q - q1) - dq * (p - p1)
-        odd ^= ((q1 > q) != (q2 > q)) & ((area > 0) == (dq > 0))
-        reach = np.abs(dp) + np.abs(dq)
-        slack = ROUNDING * (reach + np.abs(p1) + np.abs(q1))
-        edge |= ((np.abs(area) <= slack * reach)
-                 & (p >= np.minimum(p1, p2) - slack) & (p <= np.maximum(p1, p2) + slack)
-                 & (q >= np.minimum(q1, q2) - slack) & (q <= np.maximum(q1, q2) + slack))
+        crossed, touched = _past_edge(p, q, corners_p[i - 1], corners_q[i - 1], corners_p[i], corners_q[i])
+        odd ^= crossed
+        edge |= touched
     return odd | edge
+
+
+def _in_one_polygon(p: np.ndarray, q: np.ndarray, corners_p, corners_q) -> np.ndarray:
+    """The same for one polygon and points in a row: for few points all edges at once. Of many points only
+    those between the two ends of an edge along q can lie on it or have it on their ray, so they are sorted
+    by q and each edge looks at its own."""
+    if p.size <= 2 * len(corners_p):
+        ends = [np.asarray(c, dtype=np.float64)[:, None] for c in (corners_p, corners_q)]
+        crossed, touched = _past_edge(p, q, *(np.roll(c, 1, axis=0) for c in ends), *ends)
+        return (crossed.sum(axis=0) % 2 == 1) | touched.any(axis=0)
+    order = np.argsort(q)
+    p, q = p[order], q[order]
+    odd, out = np.zeros(p.size, dtype=bool), np.empty(p.size, dtype=bool)
+    edge = np.zeros_like(odd)
+    for i in range(len(corners_p)):
+        p1, q1, p2, q2 = corners_p[i - 1], corners_q[i - 1], corners_p[i], corners_q[i]
+        slack = ROUNDING * (abs(p2 - p1) + abs(q2 - q1) + abs(p1) + abs(q1))
+        a = np.searchsorted(q, min(q1, q2) - slack, "left")
+        b = np.searchsorted(q, max(q1, q2) + slack, "right")
+        if a < b:
+            crossed, touched = _past_edge(p[a:b], q[a:b], p1, q1, p2, q2)
+            odd[a:b] ^= crossed
+            edge[a:b] |= touched
+    out[order] = odd | edge
+    return out
 
 
 @component

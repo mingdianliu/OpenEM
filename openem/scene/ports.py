@@ -21,6 +21,7 @@ from openem import waveform
 from openem.grid import Grid, ravel_cells
 from openem.model import PointDipole
 from openem.scene._util import E_KEYS
+from openem.units import UM
 
 if TYPE_CHECKING:
     import tidy3d as td
@@ -41,6 +42,116 @@ class PortPlan(NamedTuple):
     ports: list
     drive: str | tuple | None
     skip_sources: frozenset
+
+
+#: How far a port may be moved to stand on its conductors, in diagonals of a cell, and in which steps.
+REACH, STEPS = 1.0, 12
+
+
+class _Ground:
+    """What the ports of a simulation stand on: its grid, and the edges of the grid that conduct."""
+
+    def __init__(self, sim: td.Simulation):
+        from openem.scene import boundaries, conformal, media
+
+        self.grid = boundaries.build_grid(sim)
+        self.margins = media.surface_margins(sim)
+        self.cuts = conformal.wanted(sim)
+        self.parts = conformal.conductors(sim, self.margins)
+
+    def kind(self, at: list) -> np.ndarray:
+        """The kind of conductor at points of the grid, 0 for none, asked beside them as for the fields."""
+        from openem.scene import conformal
+
+        beside = ([x + s * m for x, s, m in zip(at, signs, self.margins)] for signs in conformal.BESIDE)
+        return np.max([conformal._kind_at(self.parts, *points) for points in beside], axis=0)
+
+    def columns(self, port) -> tuple[int, int]:
+        """How many columns of cells ``port`` has, and how many of them end on a conductor at both ends: on
+        one of the four edges of the grid that meet there, as in :func:`openem.ports.terminal_report`. With
+        the conformal treatment an edge that leaves its conductor is cut, and no end for a port."""
+        from openem.scene import conformal
+
+        grid, on = self.grid, ports_core.locate(self.grid, port)
+        ax, (u, v) = on.axis, port.across
+        at = on.indices()
+        at = at[at[:, ax] == on.lo[ax]]
+        good = np.ones(len(at), dtype=bool)
+        for plane, wall in ((on.lo[ax], grid.axes[ax].boundary_lo),
+                            (on.lo[ax] + on.n[ax], grid.axes[ax].boundary_hi)):
+            if plane in (0, grid.shape[ax]) and wall == "PECBoundary":
+                continue
+            found = np.zeros(len(at), dtype=bool)
+            for along, other in ((u, v), (v, u)):
+                for back in (0, 1):
+                    i = at[:, along] - back
+                    within = i >= 0
+                    i = np.maximum(i, 0)
+                    here = [None] * 3
+                    here[ax] = np.full(len(at), grid.axes[ax].edges[plane] / UM)
+                    here[other] = grid.axes[other].edges[at[:, other]] / UM
+                    low, high = grid.axes[along].edges[i] / UM, grid.axes[along].edges[i + 1] / UM
+                    here[along] = 0.5 * (low + high)
+                    held = self.kind(here)
+                    ok = held > 0
+                    if self.cuts and np.any(solid := held == conformal.SOLID):
+                        for end in (low, high):
+                            here[along] = end
+                            ok &= ~solid | (self.kind(here) > 0)
+                    found |= ok & within
+            good &= found
+        return len(good), int(good.sum())
+
+
+def standing(sim: td.Simulation, ports: list) -> list:
+    """For every port of ``ports`` how many columns of cells it has and how many of them end on conductors."""
+    ground = _Ground(sim) if ports else None
+    return [ground.columns(port) for port in ports]
+
+
+def seated(sim: td.Simulation, ports: list) -> list:
+    """The ports, each where all of its columns of cells end on its conductors, if that is no more than a cell
+    away.
+
+    The edge of a conductor that lies across the axes runs in steps, and of a port on that edge some columns
+    stand beyond them, in the air. They take no part in the current, but count in the voltage and in the
+    resistance, which then takes more power than the voltage and the current of the port tell. So such a port
+    moves by the least that brings all columns onto the conductors: along its normal, or along both its sides
+    if it has a thickness. A port that stands already, or hangs in the air as a whole, or finds no such place,
+    is returned as it is."""
+    ground, out = None, []
+    for port in ports:
+        if isinstance(port, ports_core.LumpedPort):
+            ground = ground or _Ground(sim)
+            port = _moved(ground, port)
+        out.append(port)
+    return out
+
+
+def _moved(ground: _Ground, port):
+    """``port``, or its copy at the nearest place where all of its columns end on conductors."""
+    grid, (u, v) = ground.grid, port.across
+    many, good = ground.columns(port)
+    if good in (0, many):
+        return port
+    near = [int(np.clip(np.searchsorted(grid.axes[d].centers, port.center[d] * UM), 0, grid.axes[d].n - 1))
+            for d in (u, v)]
+    cell = float(np.hypot(*(grid.axes[d].dl[i] for d, i in zip((u, v), near)))) / UM
+    c, s = np.cos(np.radians(port.turn)), np.sin(np.radians(port.turn))
+    ways = [way for way, side in (((c, s), port.size[v]), ((-s, c), port.size[u])) if float(side) > 0]
+    for n in range(1, STEPS + 1):
+        for shift in (REACH * cell * n / STEPS, -REACH * cell * n / STEPS):
+            for way in ways:
+                center = [float(x) for x in port.center]
+                center[u], center[v] = center[u] + shift * way[0], center[v] + shift * way[1]
+                there = dataclasses.replace(port, center=tuple(center))
+                try:
+                    many, good = ground.columns(there)
+                except (ValueError, IndexError):             # beyond the domain
+                    continue
+                if good == many:
+                    return there
+    return port
 
 
 def plan(sim: td.Simulation) -> PortPlan | None:

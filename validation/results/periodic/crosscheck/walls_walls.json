@@ -2,8 +2,8 @@
  "case": "periodic_walls",
  "s": {
   "S11": {
-   "max_difference": 0.0024556120021072252,
-   "rms_difference": 0.0019749769434040556
+   "max_difference": 0.002081441310735932,
+   "rms_difference": 0.0018655645798415794
   }
  },
  "resonance": {},
@@ -12,7 +12,7 @@
   "openems": 83752
  },
  "seconds": {
-  "openem": 0.27,
+  "openem": 0.2,
   "openems": 0.93
  }
 }

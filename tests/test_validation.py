@@ -162,6 +162,17 @@ def test_the_loss_integral_of_a_strip_over_a_ground_plane():
         conductors.strip_on_lines(x, z + 0.1, width, height)
 
 
+def test_a_case_keeps_the_stricter_end_of_its_run():
+    """The runs whose attenuation is a difference end late; a line that asks for less still gets what it asks."""
+    from validation import run
+
+    assert "run" not in run.describe("microstrip")
+    assert run.describe("microstrip", end=run.SETTLED)["run"]["shutoff"] == run.SETTLED
+    for case in ("coplanar", "stripline"):
+        asked = run.describe(case)["run"]
+        assert asked["shutoff"] < run.SETTLED and run.describe(case, end=run.SETTLED)["run"] == asked
+
+
 def test_the_rims_of_a_foil_in_the_loss_integral_of_a_strip():
     """The 50 ohm line on duroid on a mesh of the plan, 12 cells across the strip and 6 across
     the board: by the rule of the solver on its static field, the strip loses 37 % too little

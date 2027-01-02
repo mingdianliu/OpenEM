@@ -37,6 +37,11 @@ from .report import NotSupported, Report
 __all__ = ["Migrated", "NotSupported", "Report", "read"]
 
 
+#: The work of a run, in cells times time steps, up to which a small model gets finer cells than usual: a
+#: minute or two on a large graphics card.
+MOST_WORK = 3e11
+
+
 @dataclass
 class Migrated:
     """A description, and the report on how it came about."""
@@ -45,7 +50,7 @@ class Migrated:
 
 
 def read(path, study: int = 1, partial: bool = False, band=None, numbers=None,
-         shapes=None, materials=None, design=None) -> Migrated:
+         shapes=None, materials=None, design=None, work: float = MOST_WORK) -> Migrated:
     """Read a project. ``study`` counts the solutions that a COMSOL file works out, from 1: what it changes in
     its model after the first belongs to the next. ``band``: ``(low, high)`` or ``(low, high, points)`` in Hz,
     for a project that does not say its frequencies, or to use others. ``numbers``: a list of the faces and
@@ -53,7 +58,8 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None,
     they are found by a rule. ``shapes``: STEP files by the tag of a feature of the geometry, each with
     what that feature leaves, for bodies that the project does not hold (imported ones, parts of a library) or
     that are not drawn here; ``{"geometry": file}`` brings the whole finished geometry, as a
-    STEP file or as the exported mesh (``.mphtxt``).
+    STEP file or as the exported mesh (``.mphtxt``). ``work``: the cells times time steps that the runs of
+    the model may take for the sake of finer cells than usual, where it is small; 0 leaves the usual ones.
 
     Of an HFSS design ``study`` counts the solution setups, and ``materials`` gives the properties of
     materials that it only names, as ``{"FR408": {"permittivity": 3.7, "loss_tangent": 0.012}}``.
@@ -66,14 +72,14 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None,
         raise ValueError("materials are given by hand for HFSS designs, a COMSOL model holds its own")
     if kind == ".java":
         from . import comsol
-        return Migrated(*comsol.read(path, study, partial, band, numbers, shapes))
+        return Migrated(*comsol.read(path, study, partial, band, numbers, shapes, work))
     if kind in (".aedt", ".aedtz"):
         from . import aedt, hfss
         if numbers is not None or shapes:
             raise ValueError("lists of numbers and files with shapes are for COMSOL models")
         report = Report()
         found = aedt.read(path, report, design)
-        return Migrated(*hfss.convert(found, report, study, partial, band, materials))
+        return Migrated(*hfss.convert(found, report, study, partial, band, materials, work))
     if kind == ".py":
         from . import hfss, pyaedt
         from .script import ScriptError
@@ -87,7 +93,7 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None,
                 report.refused("the rest was not read", str(e))
                 raise NotSupported(report) from None
             raise
-        return Migrated(*hfss.convert(design, report, study, partial, band, materials))
+        return Migrated(*hfss.convert(design, report, study, partial, band, materials, work))
     if kind == ".mph":
         raise ValueError(
             f'{path.name} is a model in COMSOL\'s own format: save it there as a "Model File for Java"'

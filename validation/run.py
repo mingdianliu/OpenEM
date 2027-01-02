@@ -27,11 +27,23 @@ C0 = 299_792_458.0
 def describe(case: str, **options) -> dict:
     """The description a case simulates: the model itself, without the monitors that a case adds
     for its own measurement. The option ``loss`` is the entry of that name of the description
-    ("wideband": the losses hold over the whole band)."""
+    ("wideband": the losses hold over the whole band). The option ``end`` is the field energy, over
+    its peak, at which the run may end, where the usual one leaves too much; a model that asks for less
+    keeps what it asks for."""
     o = dict(options)
-    loss = o.pop("loss", None)
+    loss, end = o.pop("loss", None), o.pop("end", None)
     description = _describe(case, o)
+    if end is not None:
+        run = description.get("run", {})
+        description = {**description, "run": {**run, "shutoff": min(end, run.get("shutoff", end))}}
     return description if loss is None else {**description, "loss": loss}
+
+
+#: Where the runs of a line end whose small attenuation is the difference of two runs. At the usual
+#: 1e-6 what still rings moves the attenuation of a run by as much as the metal causes. That drops out
+#: only when all runs end at the same step, and a lossy one may end a check earlier: one pair of lines
+#: had four times its attenuation at the lowest frequency. At 1e-8 it is .3 % of it.
+SETTLED = 1e-8
 
 
 def _describe(case: str, o: dict) -> dict:
@@ -1405,9 +1417,9 @@ def microstrip_loss(out, conductivity: float = 5.8e7, foil: float = 0.035, rim: 
     block = options.get("block", 0)
     shape = {"foil": foil} if block else {}
     metal = {"conductivity": conductivity, **({"foil": foil} if rim or block else {})}
-    runs = {"ideal": microstrip(out / "ideal", **shape, **options)}
+    runs = {"ideal": microstrip(out / "ideal", end=SETTLED, **shape, **options)}
     for part in parts:
-        runs[part] = microstrip(out / part, lossy=part, **metal, **options)
+        runs[part] = microstrip(out / part, end=SETTLED, lossy=part, **metal, **options)
     curves = {name: np.load(out / name / "curves.npz") for name in runs}
     freq = curves["ideal"]["freq"]
     mid = freq.size // 2                           # the middle of the band, as in the model
@@ -1457,7 +1469,7 @@ def microstrip_loss(out, conductivity: float = 5.8e7, foil: float = 0.035, rim: 
         narrow = {k: v for k, v in options.items() if k != "loss"}
         for part in parts:
             runs[f"{part}_narrowband"] = microstrip(out / f"{part}_narrowband", lossy=part,
-                                                    **metal, **narrow)
+                                                    end=SETTLED, **metal, **narrow)
         one = {part: np.load(out / f"{part}_narrowband" / "curves.npz")["gamma"].real
                - curves["ideal"]["gamma"].real for part in parts}
         grow = np.sqrt(freq / freq[mid])
@@ -1508,10 +1520,10 @@ def coupled_loss(out, conductivity: float = 5.8e7, foil: float = 0.035, **option
 
     out = pathlib.Path(out)
     parts, modes = ("both", "strip", "ground"), ("even", "odd")
-    runs = {"ideal": coupled(out / "ideal", **options)}
+    runs = {"ideal": coupled(out / "ideal", end=SETTLED, **options)}
     for part in parts:
         runs[part] = coupled(out / part, lossy=part, conductivity=conductivity, foil=foil,
-                             **options)
+                             end=SETTLED, **options)
     curves = {name: np.load(out / name / "curves.npz") for name in runs}
     freq = curves["ideal"]["freq"]
     mid = freq.size // 2
@@ -1583,10 +1595,10 @@ def coplanar_loss(out, conductivity: float = 5.8e7, foil: float = 0.035, **optio
 
     out = pathlib.Path(out)
     parts = ("all", "strip", "sheets", "ground")
-    runs = {"ideal": coplanar(out / "ideal", **options)}
+    runs = {"ideal": coplanar(out / "ideal", end=SETTLED, **options)}
     for part in parts:
         runs[part] = coplanar(out / part, lossy=part, conductivity=conductivity, foil=foil,
-                              **options)
+                              end=SETTLED, **options)
     curves = {name: np.load(out / name / "curves.npz") for name in runs}
     freq = curves["ideal"]["freq"]
     mid = freq.size // 2                           # the middle of the band, as in the model
@@ -1716,10 +1728,10 @@ def stripline_loss(out, conductivity: float = 5.8e7, foil: float = 0.035, **opti
 
     out = pathlib.Path(out)
     parts = ("all", "strip", "planes")
-    runs = {"ideal": stripline(out / "ideal", **options)}
+    runs = {"ideal": stripline(out / "ideal", end=SETTLED, **options)}
     for part in parts:
         runs[part] = stripline(out / part, lossy=part, conductivity=conductivity, foil=foil,
-                               **options)
+                               end=SETTLED, **options)
     curves = {name: np.load(out / name / "curves.npz") for name in runs}
     freq = curves["ideal"]["freq"]
     mid = freq.size // 2                           # the middle of the band, as in the model
@@ -1787,10 +1799,11 @@ def board_loss(out, loss_tangent: float = 0.02, line: str = "microstrip", **opti
 
     out = pathlib.Path(out)
     along = {"microstrip": microstrip, "stripline": stripline}[line]
-    runs = {"ideal": along(out / "ideal", **options),
-            "narrowband": along(out / "narrowband", loss_tangent=loss_tangent, **options),
+    runs = {"ideal": along(out / "ideal", end=SETTLED, **options),
+            "narrowband": along(out / "narrowband", loss_tangent=loss_tangent, end=SETTLED,
+                                **options),
             "wideband": along(out / "wideband", loss_tangent=loss_tangent, loss="wideband",
-                              **options)}
+                              end=SETTLED, **options)}
     curves = {name: np.load(out / name / "curves.npz") for name in runs}
     description = describe(line, **options)
     band = description["frequency"]

@@ -4,25 +4,25 @@
  "options": {},
  "cells": 305368,
  "time_steps": 52962,
- "seconds": 2.05,
- "resonance_hz": 2381375238.912411,
+ "seconds": 2.01,
+ "resonance_hz": 2381375309.0473347,
  "far_field": [
   {
    "frequency_hz": 2450000000.0,
-   "directivity_dbi": 6.766358073278664,
+   "directivity_dbi": 6.7663813948980245,
    "peak_theta_deg": 0.0,
    "peak_phi_deg": 0.0,
-   "radiated_power_w": 0.0005984458542298313,
-   "front_to_back_db": 12.96427983366651,
+   "radiated_power_w": 0.0005986926587541177,
+   "front_to_back_db": 12.964646032776379,
    "beamwidth_deg": {
-    "xz": 84.26357831503836,
-    "yz": 92.88316639113282,
+    "xz": 84.26354594792704,
+    "yz": 92.88312428037045,
     "xy": null
    },
-   "radiation_efficiency": 1.0023176344873657,
-   "gain_dbi": 6.776411786047288,
-   "total_efficiency": 0.2393783416919325,
-   "realized_gain_dbi": 0.5572066137993419
+   "radiation_efficiency": 1.0036158677458398,
+   "gain_dbi": 6.7820565863295394,
+   "total_efficiency": 0.23947706350164708,
+   "realized_gain_dbi": 0.5590206362166859
   }
  ],
  "ground": []

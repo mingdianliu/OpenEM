@@ -107,8 +107,9 @@ def monopole_antenna_array(out, fine: float = 1.0) -> dict:
 
 def radome_antenna(fine: float = 1.0) -> dict:
     """"Radome Antenna": a patch on a round board in a housing of PTFE, under a half sphere of quartz glass,
-    over a metal cavity that PTFE fills."""
-    h, z = BOARD, -40 + BOARD / 2
+    over a metal cavity that PTFE fills. The cavity, a surface on the page, has a wall one cell thick here,
+    outside that surface: thinner than a cell it has openings on the grid and the directivity is .6 dB low."""
+    h, z, shell = BOARD, -40 + BOARD / 2, 3 / fine
     half = [(1.5, -25), (1.5, -8), (6.5, -8), (6.5, -25), (25.5, -25), (25.5, 25)]
     outline = half + [(-u, v) for u, v in half[::-1]]
 
@@ -120,12 +121,12 @@ def radome_antenna(fine: float = 1.0) -> dict:
 
     out = antenna(
         "radome_antenna",
-        [ball("dome", 100, "ptfe"), ball("lens", 70, "quartz"), drum("cavity", 102, -87, -65),
+        [ball("dome", 100, "ptfe"), ball("lens", 70, "quartz"), drum("cavity", 100 + shell, -85 - shell, -65),
          drum("wall", 100, -85, 15, "ptfe"), drum("inside", 70, -65, 15, "air"),
          drum("board", 50, z - h, z, "board"),
          drum("ground", 50, z - h, z - h), sheet("patch", outline, z)],
         port("feed", (0, -25, z - h / 2), (3, 0, h)), 1.5, 1.75, 101, [1.6, 1.61, 1.62, 1.63, 1.64, 1.65], 45,
-        fine=fine, max_step={"patch": (1, 1, 100), "board": (100, 100, 0.4)})
+        fine=fine, max_step={"patch": (1, 1, 100), "board": (100, 100, 0.4), "cavity": (3, 3, 3)})
     out["materials"]["quartz"] = {"permittivity": 4.2}
     return out
 

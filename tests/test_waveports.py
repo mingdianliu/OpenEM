@@ -79,6 +79,9 @@ def test_an_empty_guide_and_its_file(tmp_path):
     back = rf.PortData.load(data.save(tmp_path / "s.npz"))
     assert back.ports == data.ports and np.allclose(back.s, data.s, equal_nan=True)
     assert np.allclose(back.power_accepted("in"), data.power_accepted("in"))
+    assert back.where == data.where == {"in": ()}
+    some = replace(data, where={"in": (1e9, 2e9)}).save(tmp_path / "w.npz")
+    assert rf.PortData.load(some).where == {"in": (1e9, 2e9)}
 
 
 @pytest.mark.parametrize("high", [2, 3])
@@ -137,6 +140,7 @@ def test_a_cable_with_a_lumped_port_at_its_end():
     assert np.max(np.abs(data.s_param("cable", "load") - data.s_param("load", "cable"))) < 5e-3
     assert np.max(np.abs(np.sum(np.abs(data.s) ** 2, axis=1) - 1)) < 5e-3
     assert np.min(np.abs(data.s_param("load", "cable"))) > 0.9
+    assert waveports.cutoffs(data.sim_data["cable"], ports[:1]) == []                  # a cable has none
 
 
 def test_what_is_refused():
@@ -187,7 +191,7 @@ def test_an_absorber_stands_behind_a_wave_port_as_a_pml_does():
     ends = {"boundaries": {"x": "pec", "y": "pec", "z": "absorber"}}
     built = spec.build(_described(**ends))
     edge = built.sim.boundary_spec.z
-    assert edge.minus == edge.plus == em.PML(num_layers=30, loss=0.05 / 30)
+    assert edge.minus == edge.plus == em.PML(num_layers=30, loss=0.02 / 30)
     data = rf.solve(built.sim, built.ports, built.freqs, drive="1", verbose=False)
     want = _slab(built.freqs, 2.5, 5715.0, 18000.0)
     assert np.max(np.abs(np.abs(data.s_param("1", "1")) - np.abs(want[0]))) < 0.02

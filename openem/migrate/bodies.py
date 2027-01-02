@@ -17,6 +17,8 @@ from .solids import Shape
 SAME = 1e-6
 #: Two areas or volumes are the same when they differ by less than this part.
 EQUAL = 1e-5
+#: A flat shape is a strip when it is so many times as long as wide, along x, y or z.
+SLENDER = 4
 
 
 def points_of(shape: Shape, edges) -> np.ndarray:
@@ -112,6 +114,45 @@ def narrowest(uv, near: float) -> float:
         apart = np.diff(at)
         out = min([out, *apart[apart > near]])
     return float(out)
+
+
+def shortest(uv, axis: int) -> float:
+    """The shortest way through a flat shape along one of its two axes, for a shape with sides along them."""
+    a, b = np.asarray(uv, float), np.roll(uv, -1, axis=0)
+    at, out = np.unique(a[:, 1 - axis]), np.inf
+    for y in (at[1:] + at[:-1]) / 2:                         # the sides it crosses, two by two
+        x = np.sort(a[(a[:, 1 - axis] < y) != (b[:, 1 - axis] < y), axis])
+        out = min([out, *(x[1::2] - x[::2])])
+    return float(out)
+
+
+def strip(uv, near: float) -> float:
+    """The least width of a flat shape between two sides of it along an axis that have only the shape between
+    them and run beside each other for :data:`SLENDER` times as long as they are apart. inf where there are none."""
+    uv = straight(uv)
+    to, out = np.roll(uv, -1, axis=0) - uv, np.inf
+    for d in (0, 1):
+        on = np.abs(to[:, d]) <= near
+        at, ends = uv[on, d], np.sort(np.stack([uv[on, 1 - d], (uv + to)[on, 1 - d]]), axis=0)
+        first = to[on, 1 - d] * area(uv) * (2 * d - 1) > 0       # the shape goes on from it to higher places
+        for i in np.nonzero(first)[0]:
+            apart = at - at[i]
+            beside = np.minimum(ends[1], ends[1, i]) - np.maximum(ends[0], ends[0, i])
+            out = min([out, *apart[~first & (apart > near) & (beside > SLENDER * apart)]])
+    return float(out)
+
+
+def slender(outlines: list, near: float) -> float:
+    """The width of a flat strip with round or slanted sides, or of a slot in the shape if that is narrower: the
+    area over half of the rim. inf where every side runs along an axis, and for a shape or a hole that is not
+    :data:`SLENDER` times as long as wide, such as a disc or the hole around a pin."""
+    parts = [np.asarray(uv, float) for uv in outlines]
+    sides = [np.roll(uv, -1, axis=0) - uv for uv in map(straight, parts)]
+    if all(np.all(np.abs(to).min(axis=1) <= near) for to in sides):
+        return np.inf
+    areas, rims = [abs(area(uv)) for uv in parts], [np.linalg.norm(to, axis=1).sum() for to in sides]
+    widths = [2 * (areas[0] - sum(areas[1:])) / sum(rims), *(2 * a / r for a, r in zip(areas[1:], rims[1:]))]
+    return float(min((w for w, uv in zip(widths, parts) if SLENDER * w < np.ptp(uv, axis=0).max()), default=np.inf))
 
 
 def neat(x: float, near: float) -> float:

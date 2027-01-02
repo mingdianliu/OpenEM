@@ -17,32 +17,32 @@
  "warnings": [
   "mesh: 'side' (copper block) is a box 17.78 um thick: a foil drawn with its thickness. On a 50 ohm microstrip line such a strip loses a third to nearly a half too little, as a sheet without a thickness does, because nothing stands for the current that crowds at the edges of a box. Its impedance also comes out below that of a sheet, by 8 % with 6 cells across the strip and 2 % with 24, because the mesh places the free edges of a sheet with a correction and leaves those of a box on the grid lines. Draw a sheet instead: size 0 along the thin side, on the face that carries the current (the face towards the board), and give the material \"thickness\": 17.78."
  ],
- "seconds": 23.85,
+ "seconds": 21.57,
  "notches": [
   [
-   35794775812.56726,
-   -12.253205561731283
+   35794665078.10398,
+   -12.252753344920327
   ],
   [
-   38937017538.56158,
-   -15.474369879802463
+   38937104778.69655,
+   -15.47753550382588
   ]
  ],
  "s21_db": {
-  "10": -0.07305204294677492,
-  "20": -0.12297620585346802,
-  "33": -0.6336062612427371,
-  "37": -4.150453422090811
+  "10": -0.07304458723148133,
+  "20": -0.12299804618787974,
+  "33": -0.6335762125571499,
+  "37": -4.150032807067078
  },
  "s21_lowest": [
   38900000000.0,
-  -15.359253497620532
+  -15.361826854281485
  ],
  "s21_ends_db": [
-  0.009159706728760538,
-  -3.598063393833826
+  0.009127407179945049,
+  -3.5980232982482696
  ],
- "s11_max_db": -2.087372753400756,
+ "s11_max_db": -2.0867283417448195,
  "published": {
   "notches": [
    [

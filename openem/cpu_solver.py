@@ -1226,8 +1226,8 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
         for m in boxes:
             m.dft.add(n, np.stack([f[m.index] for f in e]), np.stack([f[m.index] for f in h]))
 
-    def check(step: int) -> bool:
-        """The three early-termination criteria on the state after ``step`` steps."""
+    def energies() -> tuple[float, float, float]:
+        """As ``solver._energies``, on the state as it is."""
         m_e2 = sum(_sum2(v, a) for v, a in zip(vols, e))
         w_e = sum(_sum2(v * ep, a) for v, ep, a in zip(vols, eps32, e))
         if sc.stores:
@@ -1239,14 +1239,18 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
         if ferrites is not None:
             w_h += float(np.sum(ferrite_holds[0] * ferrites.mag.ravel() ** 2)
                          - np.sum(ferrite_holds[1] * ferrites.s ** 2))
-        m_u = 0.5 * (cpml.EPSILON_0 * w_e + cpml.MU_0 * w_h)
+        return m_e2, 0.5 * (cpml.EPSILON_0 * w_e + cpml.MU_0 * w_h), 0.5 * cpml.MU_0 * w_h
+
+    def check(step: int) -> bool:
+        """The three early-termination criteria on the state after ``step`` steps."""
+        m_e2, m_u, m_h = energies()
         if planes and not cplx:            # as solver._run_bloch: complex runs go without it
             fl = np.concatenate([
                 flux_mod.plane_flux(m.dft.phasors().reshape(4, -1, *m.shape), sc.grid, axis=m.axis)
                 for m in planes])
         else:
             fl = np.zeros(0)
-        stop = pol.check(step, m_e2, m_u, fl, 0.5 * cpml.MU_0 * w_h) and step > source_end and step >= guard
+        stop = pol.check(step, m_e2, m_u, fl, m_h) and step > source_end and step >= guard
         trace.append((step, pol.field_decay.ratio if pol.field_decay else float("nan")))
         if verbose and len(trace) % 25 == 0:
             print(f"  step {step:7d} / {n_total}  {pol.summary()}", flush=True)
@@ -1266,7 +1270,10 @@ def run(sc: Scene, num_steps: int | None = None, use_shutoff: bool = True, verbo
         plane_time.sample(n + 1, ftmons, e, h)
         accumulate(n)
         steps_run = n + 1
-        if steps_run % pol.interval == 0:
+        if steps_run % pol.interval:
+            if use_shutoff and shutoff_mod.looks(steps_run, source_end, pol.interval):
+                pol.look(steps_run, *energies()[:2])
+        else:
             if progress is not None:
                 progress(steps_run, n_total)
             if use_shutoff and check(steps_run):

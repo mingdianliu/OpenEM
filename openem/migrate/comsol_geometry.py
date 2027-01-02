@@ -40,6 +40,12 @@ MESH = ".mphtxt"
 WHOLE = "geometry"
 #: Corners closer together than this part of the size of a shape count as having the same coordinate.
 SAME = 1e-6
+#: The first direction of a work plane on the face of a body, by the axis that the face looks along and whether
+#: that is towards its high end. It looks away from the body, so the second direction follows. The published
+#: models show these three: on a front side the second port has to meet its line, on a left side the feed of a
+#: patch has to lead to its port, and on a top side the pulse that a step in a line sends back has to come at
+#: the time of the page. There the drawing stands on its head.
+ON_A_FACE = {(0, False): (0, 1, 0), (1, False): (0, 0, 1), (2, True): (-1, 0, 0)}
 
 
 class GeometryError(ValueError):
@@ -802,7 +808,11 @@ class _Sequence:
                 raise GeometryError(
                     "a work plane on a face that does not lie along the axes is not supported"
                 )
-            x = np.eye(3)[(int(np.argmax(np.abs(z))) + 1) % 3]   # found from the files: the next axis in turn
+            axis = int(np.argmax(np.abs(z)))
+            if (axis, z[axis] > 0) not in ON_A_FACE:
+                raise GeometryError(f"how a work plane lies on a face that looks along {'-+'[int(z[axis] > 0)]}"
+                                    f"{'xyz'[axis]} is not known. Give the plane by its coordinates")
+            x = np.array(ON_A_FACE[axis, bool(z[axis] > 0)], float)
             turn = math.radians(self.angles(f.get("rot", 0))[0])
             x = math.cos(turn) * x + math.sin(turn) * np.cross(z, x)
             return np.array(face["center"]) + self.length(f.get("offset", 0)) * z, x, z

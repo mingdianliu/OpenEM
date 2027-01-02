@@ -58,6 +58,7 @@ __all__ = ["Studio"]
 MAX_MESSAGE = 8000         # characters of one chat message
 CHAT_WAIT = 20.0           # seconds a chat request waits for the answer before it returns
 CELL_BYTES = 200           # memory of a cell of FDTD, by which the limits in cells hold for finite elements
+FINER_SECONDS = 60.0       # an imported model gets finer cells than usual if it still runs in this time here
 PLOT_CURVES = 4            # curves of one chart of the results chat
 #: A run is not started when the disk that holds the projects has less than this left: the
 #: results of a run take megabytes, and a full disk hurts everything else on the machine.
@@ -466,7 +467,7 @@ class Studio:
 
         def work(turn):
             with self._importing:
-                out = importing.convert(files, options)
+                out = importing.convert(files, {**options, "work": FINER_SECONDS * self._speed()})
             description, said = out["description"], []
             if description is None:
                 said.append(f"The project was not imported: {out['error']}")

@@ -151,7 +151,9 @@ class _Flux(Monitor):
 @component
 class FluxMonitor(_Flux, FreqMonitor):
     """Power through a plane towards ``normal_dir`` along its normal, or out of a box, at given
-    frequencies. Faces of a box named in ``exclude_surfaces`` (``"x-"`` ...) do not count."""
+    frequencies. Faces of a box named in ``exclude_surfaces`` (``"x-"`` ...) do not count. A plane
+    larger than the domain also counts the power in the absorbing layers that it runs through; one of
+    the size of the domain ends at them."""
 
 
 @component

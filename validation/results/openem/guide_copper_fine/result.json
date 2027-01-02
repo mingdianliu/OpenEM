@@ -16,7 +16,7 @@
  ],
  "time_steps": 643893,
  "same_mesh": true,
- "seconds": 85.38,
+ "seconds": 82.22,
  "surface_resistance_ohm": 0.026089506942234865,
  "freq_ghz": {
   "low": 8.0,
@@ -24,9 +24,9 @@
   "high": 12.0
  },
  "alpha_np_per_m": {
-  "low": 0.019018127654518626,
-  "mid": 0.012498293349906282,
-  "high": 0.010324414027364998
+  "low": 0.019016534242060786,
+  "mid": 0.012498284683903385,
+  "high": 0.01032433795286079
  },
  "alpha_closed_form_np_per_m": {
   "low": 0.019003433950972204,
@@ -34,12 +34,12 @@
   "high": 0.01029874517258774
  },
  "alpha_relative_error": {
-  "low": 0.0007732130721389563,
-  "mid": 0.0016004017020836425,
-  "high": 0.0024924254700058324
+  "low": 0.0006893644128940224,
+  "mid": 0.0015997072175055749,
+  "high": 0.0024850386958956694
  },
- "alpha_relative_error_max": 0.0024924254700058324,
- "through_perfect_walls_error_max": 3.8755918252419974e-08,
+ "alpha_relative_error_max": 0.0024850386958956694,
+ "through_perfect_walls_error_max": 3.1208623241241185e-08,
  "constant_resistance_error": {
   "low": 0.1180339887498949,
   "mid": 0.0,

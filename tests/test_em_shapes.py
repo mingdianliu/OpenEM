@@ -73,7 +73,12 @@ def test_points_far_from_a_polygon():
         x, y = np.concatenate([corners, edge, far, rim] + [q * (1 + s * 2e-16) for q in (corners, edge, rim)
                                                             for s in (-4, -1, 1, 4)]).T
         z = RNG.choice([-2.0, -1.0, 0.0, 1.0], x.size)
-        every = geometry._in_polygon(x, y, *slab.reference_polygon.T) & (np.abs(z) <= 1)
+        # points in two dimensions are held against one edge after the other
+        every = geometry._in_polygon(x[None], y[None], *slab.reference_polygon.T)[0]
+        for some in (slice(None), slice(0, None, 100), slice(200)):       # many and few points in a row
+            got = geometry._in_polygon(x[some], y[some], *slab.reference_polygon.T)
+            np.testing.assert_array_equal(got, every[some])
+        every &= np.abs(z) <= 1
         np.testing.assert_array_equal(slab.inside(x, y, z), every)
         assert 0.05 < every.mean() < 0.9
         x, y, z = x[:400, None, None], y[None, 300:600, None], np.array([-2.0, 0.0])

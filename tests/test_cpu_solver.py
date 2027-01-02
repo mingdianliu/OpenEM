@@ -312,7 +312,7 @@ def test_the_run_stops_once_the_field_has_decayed():
     assert res.steps_run > res.source_end > 0
     assert seen[0] == (400, 6000) and seen[-1][0] == res.steps_run
     assert [s for s, _ in res.decay_trace] == [s for s, _ in seen]
-    energy = [v for _, v in res.energy_trace]
+    energy = [v for s, v in res.energy_trace if s % cpu_solver.SHUTOFF_INTERVAL == 0]
     assert len(energy) == len(seen) and all(b < a for a, b in zip(energy, energy[1:]))
     assert res.time_slots["t"] == res.steps_run
     pinned = cpu_solver.run(sc, num_steps=800, use_shutoff=False, verbose=False)

@@ -558,7 +558,7 @@ class Viewer {
     // the walls of the domain: a conducting wall is a heavy line, a periodic side a dashed one
     const bnd = pv.description.boundaries;
     const side = (kind, x0, y0, x1, y1) => {
-      if (kind === "pml" || kind === "absorber") return;
+      if (!["pec", "pmc", "periodic"].includes(kind)) return;
       g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1);
       g.strokeStyle = kind === "periodic" ? css("--accent") : ink; g.lineWidth = kind === "periodic" ? 1.5 : 3;
       g.setLineDash(kind === "periodic" ? [6, 4] : []); g.stroke(); g.setLineDash([]);

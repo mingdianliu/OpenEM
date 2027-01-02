@@ -99,18 +99,18 @@ if __name__ == "__main__":
 格数           : 156600  (30, 30, 174)
 T(λ=1µm)       : 0.8310   解析 0.8373
 R(λ=1µm)       : 0.1689   解析 0.1627
-T+R 全频点     : min 1.0000  max 1.0001
-|T−解析|/解析  : max 8.21e-03
-xz 面 max|Ex|  : 64.5887   数组形状 (31, 1, 175, 1)
+T+R 全频点     : min 1.0000  max 1.0000
+|T−解析|/解析  : max 8.22e-03
+xz 面 max|Ex|  : 64.5888   数组形状 (31, 1, 175, 1)
 ```
 
 怎么读这几个数：
 
-- **先看 T+R。** 无损介质，能量必须守恒，11 个频点上 T+R 都是 1.0000～1.0001。这一条不过，
+- **先看 T+R。** 无损介质，能量必须守恒，11 个频点上 T+R 都是 1.0000。这一条不过，
   后面所有数字都不用看了——它同时检查了源注入、两个通量面的口径和符号。
 - **再看 T 对解析值。** 0.8310 对 0.8373，相对差 0.75%（全频点最大 0.82%）。这个差来自网格：
   `dl=0.02` µm，板内波长是 λ/n = 0.5 µm，一个波长只有 25 格。把 `dl` 改成 `0.01` 重跑，
-  T = **0.8372**，解析 0.8373——离散误差按预期收敛掉了。
+  T = **0.8371**，解析 0.8373——离散误差按预期收敛掉了。
 - **频域场的绝对值不用对着 1 看。** `max|Ex| = 64.6` 是按源谱归一化之后的量，大小取决于脉冲谱本身。
 
 ---
@@ -152,7 +152,7 @@ def main():
                                  freqs=[F0], name="ms"),
         ],
         run_time=2e-13,
-        boundary_spec=em.BoundarySpec.all_sides(em.PML(num_layers=8)))
+        boundary_spec=em.BoundarySpec.all_sides(em.PML()))
 
     sim_data = openem.run(sim, task_name="waveguide_mode")
 
@@ -177,10 +177,10 @@ if __name__ == "__main__":
 跑出来：
 
 ```
-格数              : 200704  (56, 64, 56)
+格数              : 294912  (64, 72, 64)
 n_eff (f0)        : mode0 2.3884   mode1 1.3049
 |amp+|² mode0     : 0.9998  0.9994  0.9988
-|amp+|² mode1     : 1.109e-30  1.518e-30  9.777e-32
+|amp+|² mode1     : 1.123e-30  1.584e-30  1.438e-31
 总通量 (f0)       : 0.9994
 |amp0|²/通量 (f0) : 1.0000
 ```
@@ -234,7 +234,7 @@ def design(p):
             source_time=em.GaussianPulse(freq0=F0, fwidth=0.1 * F0))],
         monitors=[em.ModeMonitor(center=(0.6, 0, 0), **plane, freqs=[F0], name="out")],
         run_time=6e-13, shutoff=1e-7,        # 等场衰减干净，差分才可靠
-        boundary_spec=em.BoundarySpec.all_sides(em.PML(num_layers=8)))
+        boundary_spec=em.BoundarySpec.all_sides(em.PML()))
 
 
 def power(data):
@@ -261,18 +261,18 @@ if __name__ == "__main__":
 跑出来：
 
 ```
-透射功率    : 0.932463
+透射功率    : 0.932444
 每 µm     :     伴随       差分
-length      :   -2.2975     -2.3132
-width       :   -2.3657     -2.3810
-gap         :   -0.1084     -0.1107
+length      :   -2.3017     -2.3154
+width       :   -2.3696     -2.3827
+gap         :   -0.1081     -0.1113
 ```
 
 怎么读：
 
 - **伴随一共只跑了两个仿真**：原来的一个，再加一个从监视器往回发同一个模式的。参数再多也是两个；
   差分则是每个参数两个，这里一共六个。
-- **两列差不到 1%**；间隙那一项本身接近零，差 0.002。
+- **两列差不到 1%**；间隙那一项本身接近零，差 0.003。
 - **长度和宽度的导数是负的**：在这个位置，把硅块缩短、变窄都能提高透射。
 
 目标函数可以由模式振幅、通量、点线面体上的场、衍射级次组成，也可以用端口的量（`ports=gradient.Ports(...)`）和远场
@@ -318,9 +318,10 @@ with this medium combination ...; rebuilding with subpixel=False`），以及 `L
 
 ### 场越来越大，提示求解发散了
 
-先看有没有**金属薄膜伸进 PML**。金属薄膜上有些波的相位和能量朝相反的方向走，PML 会把这样的波越放越大。试过的一个例子是
-50 nm 厚的金属膜：把 PML 加厚、改它的参数都没用，换成 `em.StablePML()` 或 `em.Absorber()`，或者让薄膜在 PML 之前结束，场就正常衰减。
-OpenEM 发现场在增大、仿真里又同时有金属和 PML 时，会打印这条建议。
+先看有没有**金属薄膜或者各向异性很强的材料伸进 PML**。这些材料里有些波的相位和能量朝相反的方向走，PML 会把这样的波越放越大，
+加厚几层没有用，换成 `em.StablePML()` 只对一部分有用。能解决的办法是把这几个面换成 `em.Absorber()`，或者让物体在 PML 之前结束。
+OpenEM 发现场在增大时会打印这条建议，并且写明是哪个物体、碰到了哪几个方向的吸收层。如果没有这样的材料，它会提醒另一种情况：
+波导里刚好低于截止频率的波，给吸收层加一点损耗就行（`em.PML(num_layers=30, loss=0.0007)`）。
 
 ### 显存不够
 
@@ -456,5 +457,5 @@ print(found.freq, found.q, found.amplitude, found.error)
 
 ### 还想看什么
 
-- 123 本官方 notebook 的逐本对照结果：[validation.md](validation.md)
+- 122 本官方 notebook 的逐本对照结果：[validation.md](validation.md)
 - 代码结构与模块职责：[architecture.md](architecture.md)

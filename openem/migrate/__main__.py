@@ -9,7 +9,7 @@ import json
 import os
 import sys
 
-from . import NotSupported, read
+from . import MOST_WORK, NotSupported, read
 from .files import sort_out
 from .hfss_design import given
 
@@ -45,6 +45,8 @@ def main(argv=None) -> int:
                    "is not supported; may be given more than once")
     p.add_argument("--material", action="append", default=[], metavar="NAME=PERMITTIVITY[,LOSS_TANGENT]",
                    help="a material that an HFSS design only names; may be given more than once")
+    p.add_argument("--quick", action="store_true", help="for a first quick run: leave the usual cells to a small "
+                   "model too, which gets finer ones otherwise")
     a = p.parse_args(argv)
     if a.band and len(a.band) not in (2, 3):
         p.error("--band takes two or three numbers")
@@ -57,7 +59,7 @@ def main(argv=None) -> int:
     try:
         project, shapes = sort_out(a.files)
         out = read(project, a.study, a.partial, band, a.numbers, {**shapes, **named}, given(a.material),
-                   a.design)
+                   a.design, 0.0 if a.quick else MOST_WORK)
     except NotSupported as e:
         print(e.report)
         print(f"error: {e}", file=sys.stderr)

@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from openem.em import TriangleMesh
+from openem.em.triangles import by_square
 from openem.facets import Facets
 from openem.mixing import Box, Lattice, Layer, Prism, Sampled, mix
 from openem.scene.mirror import _Plane
@@ -190,6 +191,51 @@ def test_one_ray_finds_the_same_points():
     assert np.array_equal(cube.encloses(*points), cube.inside(*points))
     lines = [np.sort(p[:40]) for p in points]
     assert np.array_equal(cube.inside_meshgrid(*lines, once=True), cube.inside_meshgrid(*lines))
+
+
+def _fan(turns, n=60):
+    """A cone of long narrow triangles, cut by a slanted plane. Their corners run one way round, or not."""
+    at = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    rim = np.stack([np.cos(at), 0.8 * np.sin(at), 0.9 + 0.3 * np.cos(at)], axis=1)
+    beside, tip, top = np.roll(rim, -1, axis=0), np.zeros((n, 3)), np.tile([0, 0, 0.9], (n, 1))
+    lid = (rim, beside, top) if turns else (beside, rim, top)
+    return TriangleMesh.from_triangles(np.concatenate([np.stack(t, axis=1)
+                                                       for t in ((beside, rim, tip), lid)]))
+
+
+@pytest.mark.parametrize("body", [_turned(0.0), _turned(33.0), _fan(True), _fan(False)],
+                         ids=["cube", "turned cube", "cone", "unordered cone"])
+def test_a_point_away_from_the_surface_takes_one_ray(body):
+    """The same answers as with all rays for every point, where a step across them matters as well: on the
+    triangles, their edges and corners, and a little beside these."""
+    rng, t = np.random.default_rng(0), body.triangles
+    share = rng.dirichlet(np.ones(3), (40, len(t)))
+    share[10:20, :, 0], share[20:30] = 0.0, np.eye(3)[rng.integers(0, 3, (10, len(t)))]
+    share /= share.sum(axis=2, keepdims=True)
+    points = np.einsum("nti,tid->ntd", share, t).reshape(-1, 3)
+    size = np.ptp(t.reshape(-1, 3), axis=0).max()
+    beside = [points + size * off * rng.uniform(-1, 1, points.shape) for off in (0, 1e-12, 1e-9, 3e-9, 1e-6)]
+    at = np.concatenate([*beside, rng.uniform(*np.array(body.bounds), (20000, 3))]).T
+    assert np.array_equal(body.inside(*at), body._near_inside(*at))
+    away = at[:, -20000:]
+    doubtful = np.zeros(20000, dtype=bool)
+    list(body._crossings(*away[:2], doubtful))
+    assert doubtful.mean() < 0.01
+
+
+def test_a_square_lists_the_triangles_that_reach_into_it():
+    """Long triangles across the squares: each is listed wherever one of its points is, and hardly anywhere
+    else."""
+    rng, n = np.random.default_rng(0), 40
+    start, along = rng.uniform(5, 35, (200, 1, 2)), rng.normal(0, 8, (200, 1, 2))
+    corners = np.clip(start + along * [[-1], [1], [1]] + rng.normal(0, 0.05, (200, 3, 2)), 0, n)
+    first, listed = by_square(corners, n)
+    share = rng.dirichlet(np.ones(3), (20000, len(corners)))
+    place = np.minimum(np.einsum("nti,tid->ntd", share, corners).astype(int), n - 1)
+    reached = np.unique((place[..., 0] * n + place[..., 1]) * len(corners) + np.arange(len(corners)))
+    found = np.repeat(np.arange(n * n), np.diff(first)) * len(corners) + listed
+    assert len(np.unique(found)) == len(found) and np.all(np.isin(reached, found))
+    assert len(found) < 1.1 * len(reached)
 
 
 def test_a_mesh_of_tidy3d_is_read_as_ours():

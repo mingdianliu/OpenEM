@@ -1095,7 +1095,7 @@ def make(sim, freqs, *, ports=(), order: int = 2, per_wavelength: float | None =
         gmsh.option.setNumber("Mesh.ElementOrder", 2 if curved else 1)
         repeats = any("periodic" in row for row in frame.sides)
         gmsh.option.setNumber("Mesh.HighOrderOptimize", 1 if curved and not repeats else 0)
-        gmsh.model.mesh.generate(3)
+        _generate(gmsh)
         if curved and repeats:
             _bent_alike(gmsh, frame)
         elif curved and _folded(gmsh.model):     # rare, and several times as long as all before it
@@ -1161,7 +1161,7 @@ def count(sim, freqs, *, ports=(), order: int = 2, density: float = 1.0, sizes: 
         if coarser > 1:
             draw(density / coarser, math.inf)
         gmsh.option.setNumber("Mesh.ElementOrder", 1)
-        gmsh.model.mesh.generate(3)
+        _generate(gmsh)
         mesh = gmsh.model.mesh
 
         def triangles(faces) -> int:
@@ -1223,6 +1223,23 @@ def _check_ports(model, pieces: _Pieces, ports, frame: Frame) -> None:
             if not at or any(c not in touched for c in at):
                 raise ValueError(f"the {name} end of {_key(p)[0]} {p.name!r} does not lie along a conductor: "
                                  "it spans the gap between two conductors, which must touch both of its ends")
+
+
+def _generate(gmsh) -> None:
+    """Let Gmsh make the mesh. An error that it raises by itself leaves it in a state in which every later
+    mesh of the process fails with the same error, so it is asked to go on to its end, and what it said is
+    raised here. Curved elements that stay folded are not an error yet: :func:`make` and :func:`_collect` see
+    to them."""
+    usual = gmsh.option.getNumber("General.AbortOnError")
+    gmsh.option.setNumber("General.AbortOnError", 0)
+    try:
+        gmsh.model.mesh.generate(3)
+    finally:
+        gmsh.option.setNumber("General.AbortOnError", usual)
+    said = gmsh.logger.getLastError()
+    if said and "Optimization failed" not in said:
+        raise RuntimeError(f"Gmsh could not make the mesh: {said.strip()}. Another density, or sizes for "
+                           "thin parts, often help")
 
 
 def _bent_alike(gmsh, frame: Frame) -> None:

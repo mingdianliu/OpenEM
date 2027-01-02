@@ -2,8 +2,8 @@
 
 One hundred and seventy-nine simulations of microwave structures whose answer is known from a closed
 form, from a static solution of the cross section, from theory or from a published measurement, or
-is checked by the balance of power. A case takes 0.6 to 84 seconds on one GPU, all of them together
-about twenty-five minutes. Thirty-three of them are also solved by a second, independent solver on the
+is checked by the balance of power. A case takes 0.5 to 87 seconds on one GPU, all of them together
+about twenty-one minutes. Thirty-three of them are also solved by a second, independent solver on the
 same grid, and so is an antenna array with up to 256 driven elements (the section on the array).
 Forty-two runs of cells with periodic sides, with a plane wave at an angle or a phase between
 the cells, are checked against formulas, against each other and against the second solver (the
@@ -66,7 +66,7 @@ across the substrate.
 | Cells (strip × substrate) | 4 × 2 | 6 × 3 | 8 × 4 | 12 × 6 | 16 × 8 | 24 × 12 |
 |---|---|---|---|---|---|---|
 | Error of Z0 with the edge correction | −0.92 % | −0.56 % | −0.44 % | −0.38 % | −0.28 % | −0.26 % |
-| Error of Z0 without it | −13.29 % | −9.16 % | −7.00 % | −4.75 % | −3.63 % | −2.48 % |
+| Error of Z0 without it | −13.29 % | −9.16 % | −7.00 % | −4.75 % | −3.64 % | −2.48 % |
 
 The edge correction places the grid lines around the edge of a conducting sheet so that the sheet
 acts as wide as it is drawn (`openem/mesh.py`). Narrow lines need cells across the substrate
@@ -89,7 +89,7 @@ holds over the whole band instead (Losses over a band, below).
 | Cells (strip × substrate) | 6 × 3 | 8 × 4 | 12 × 6 | 16 × 8 | 24 × 12 | without the gap rule, 6 × 3 |
 |---|---|---|---|---|---|---|
 | Error of the odd-mode impedance | −1.40 % | −0.90 % | −0.75 % | −0.66 % | −0.48 % | −15.1 % |
-| Near-end coupling, model −14.59 dB | −14.37 | −14.46 | −14.45 | −14.45 | −14.47 | −11.71 |
+| Near-end coupling, model −14.59 dB | −14.37 | −14.49 | −14.45 | −14.45 | −14.47 | −11.71 |
 
 The gap between two sheets of one plane gets cells of its own whose two outer ones hold the
 edges. Where each edge has to sit inside its cell follows from how far a sheet that ends on a
@@ -181,12 +181,16 @@ from 5.582 to 5.598 GHz and its notch from 8.203 to 8.240 GHz; the coupler split
 
 | Antenna | Resonance | Resistance | Directivity | Theory | Radiation efficiency |
 |---|---|---|---|---|---|
-| Strip dipole, 0.47 wavelengths | 0.9856 GHz | 73.3 Ω | 2.149 dBi | 2.102 dBi | 0.998 |
+| Strip dipole, 0.47 wavelengths | 0.9841 GHz | 72.9 Ω | 2.150 dBi | 2.102 dBi | 0.998 |
 | Strip monopole on a ground plane | 0.9871 GHz | 36.9 Ω | 5.159 dBi | 5.112 dBi | 0.998 |
 | Line-fed patch | 7.592 GHz | | 7.44 dBi | | 0.997 |
-| Probe-fed patch | 2.381 GHz | | 6.77 dBi | | 1.002 |
+| Probe-fed patch | 2.381 GHz | | 6.77 dBi | | 1.004 |
 
-Between 20 and 40 cells per wavelength the resonance of the dipole moves from 0.982 to 0.989 GHz.
+Between 20 and 40 cells per wavelength the resonance of the dipole moves from 0.980 to 0.988 GHz. That is
+1.5 to 2.3 % too low: finite elements of third order give 1.0026 GHz and 71.8 Ω, and a run with cells of
+0.06 mm at the strip 1.0019 GHz and 72.0 Ω. The cells normal to the strip are the cause, 5 to 10 mm beside a
+strip of 2 mm. The builder says so, and with the `mesh.max_step` it names the dipole resonates at 0.9966 GHz
+and its impedance from 0.6 to 1.4 GHz is off by 3.6 % on average, in place of 25 %.
 
 ## The same models in openEMS
 
@@ -211,12 +215,12 @@ transforms to frequency and to the far field are independent.
 
 | Structures | Cases | S-parameters, largest difference over the band | What else agrees |
 |---|---|---|---|
-| Dipole and monopole, three meshes each | 6 | 0.0001 to 0.007 | resonance within 0.05 %, resistance within 0.13 Ω, directivity within 0.02 dB |
+| Dipole and monopole, three meshes each | 6 | 0.0001 to 0.0005 | resonance within 0.01 %, resistance within 0.02 Ω, directivity within 0.02 dB |
 | Probe-fed and line-fed patch | 2 | 0.003 and 0.027 | notch of S11 within 0.01 %, directivity within 0.012 dB |
 | Microstrip lines on three boards, two of them lossy | 8 | 0.016 to 0.053 | level of S21 within 0.13 dB |
 | Coupled lines on two boards | 8 | 0.017 to 0.053 | level of S21 within 0.08 dB, null of the coupling within 0.3 % |
 | Low-pass filter, three meshes | 3 | 0.026 to 0.064 | notch of S21 within 0.01 %, best match within 0.05 % |
-| Branch-line coupler, three meshes | 3 | 0.014 to 0.025 | best match within 0.11 %, notch of the isolated port within 0.12 % |
+| Branch-line coupler, three meshes | 3 | 0.014 to 0.025 | best match within 0.11 %, notch of the isolated port within 0.13 % |
 | Line through a square via, two meshes | 2 | 0.055 and 0.059 | level of S21 within 0.03 dB up to 10 GHz (the next section) |
 
 The difference is that of the complex S-parameter, the largest over the band and over the
@@ -224,22 +228,22 @@ entries of the matrix; 0.01 is −40 dB.
 
 | Antenna | Cells per wavelength | Resonance, OpenEM / openEMS | Resistance | Directivity |
 |---|---|---|---|---|
-| Strip dipole | 20 | 0.9819 / 0.9824 GHz | 74.39 / 74.52 Ω | 2.154 / 2.164 dBi |
-| | 30 | 0.9856 / 0.9858 GHz | 73.29 / 73.36 Ω | 2.149 / 2.154 dBi |
-| | 40 | 0.9888 / 0.9890 GHz | 72.77 / 72.82 Ω | 2.146 / 2.148 dBi |
+| Strip dipole | 20 | 0.9796 / 0.9795 GHz | 73.77 / 73.76 Ω | 2.154 / 2.164 dBi |
+| | 30 | 0.9841 / 0.9840 GHz | 72.92 / 72.91 Ω | 2.150 / 2.154 dBi |
+| | 40 | 0.9876 / 0.9876 GHz | 72.51 / 72.49 Ω | 2.146 / 2.148 dBi |
 | Strip monopole | 20 | 0.9844 / 0.9844 GHz | 37.56 / 37.55 Ω | 5.164 / 5.181 dBi |
-| | 30 | 0.9871 / 0.9871 GHz | 36.85 / 36.85 Ω | 5.159 / 5.171 dBi |
+| | 30 | 0.9871 / 0.9871 GHz | 36.86 / 36.85 Ω | 5.159 / 5.171 dBi |
 | | 40 | 0.9898 / 0.9898 GHz | 36.55 / 36.55 Ω | 5.156 / 5.166 dBi |
 | Probe-fed patch | | 2.3814 / 2.3813 GHz | | 6.766 / 6.764 dBi |
-| Line-fed patch | | 7.5918 / 7.5921 GHz | | 7.442 / 7.453 dBi |
+| Line-fed patch | | 7.5918 / 7.5921 GHz | | 7.441 / 7.453 dBi |
 
 | Circuit of Sheen et al. | Cells (strip × substrate) | Notch of S21, OpenEM / openEMS | Best match, OpenEM / openEMS |
 |---|---|---|---|
-| Low-pass filter | 6 × 3 | 8.2027 / 8.2024 GHz | 5.0169 / 5.0185 GHz |
+| Low-pass filter | 6 × 3 | 8.2029 / 8.2024 GHz | 5.0169 / 5.0185 GHz |
 | | 10 × 4 | 8.2306 / 8.2309 GHz | 5.0203 / 5.0227 GHz |
 | | 14 × 6 | 8.2399 / 8.2402 GHz | 5.0267 / 5.0264 GHz |
-| Branch-line coupler (port 2 is the isolated one) | 6 × 3 | 6.7746 / 6.7824 GHz | 6.7899 / 6.7850 GHz |
-| | 10 × 4 | 6.7919 / 6.7981 GHz | 6.8060 / 6.8037 GHz |
+| Branch-line coupler (port 2 is the isolated one) | 6 × 3 | 6.7739 / 6.7824 GHz | 6.7899 / 6.7850 GHz |
+| | 10 × 4 | 6.7921 / 6.7981 GHz | 6.8060 / 6.8037 GHz |
 | | 14 × 6 | 6.7931 / 6.7981 GHz | 6.8039 / 6.7967 GHz |
 
 Two things have to be the same on both sides before the numbers can be compared.
@@ -248,8 +252,8 @@ Two things have to be the same on both sides before the numbers can be compared.
 field around it. OpenEM takes the current in the resistor and the source, which also charges
 the port's own cells. `openems` adds the current of that capacitance, known from the grid (27 to
 206 fF here), to the current openEMS measured; it keeps the S-matrix as openEMS measured it in
-`s_own`. As measured, the reflection of the dipole differs by 0.048 instead of 0.006 and the
-filter by 0.166 instead of 0.026.
+`s_own`. As measured, the reflection of the dipole differs by 0.038 instead of 0.0005 and the
+filter by 0.167 instead of 0.027.
 
 What then remains between the two solvers belongs to the ports and not to the lines. The
 transmission through a line differs by a fixed delay of 0.2 to 1.2 ps, and it is the same when
@@ -268,7 +272,7 @@ taken out, the transmission of the sixteen lines and pairs differs by 0.001 to 0
 **The box of the far field.** openEMS integrates over the box it chooses itself, one cell inside
 the absorber, and OpenEM over a box half way between the antenna and the absorber. The radiated
 power is the far field integrated over all directions on both sides. With these boxes the
-radiated power is 0.997 to 1.002 of the power the port delivers in OpenEM and 0.993 to 1.011 in
+radiated power is 0.996 to 1.004 of the power the port delivers in OpenEM and 0.993 to 1.011 in
 openEMS. (When we gave openEMS the closer box, its far field carried 9.6 % more power than its
 port delivered, for the dipole; we did not look for the cause.)
 
@@ -547,21 +551,21 @@ what the rims of such a foil lose (`openem/scene/rim.py`).
 | Cells (strip × substrate) | 6 × 3 | 12 × 6 | 24 × 6 | 24 × 12 | 12 × 6 at 1.5 GHz |
 |---|---|---|---|---|---|
 | **Sheet without thickness** | | | | | |
-| Attenuation with both conductors of copper | 0.0705 Np/m | 0.0747 Np/m | 0.0773 Np/m | 0.0789 Np/m | 0.0383 Np/m |
-| Strip, against the line with a strip 35 µm thick | −42.7 % | −36.4 % | −33.3 % | −30.3 % | −37.3 % |
-| Both conductors, against the same | −28.9 % | −24.5 % | −22.4 % | −20.1 % | −26.2 % |
-| Strip, against the same rule on the static field | +1.6 % | +1.4 % | +1.3 % | +1.3 % | +0.1 % |
+| Attenuation with both conductors of copper | 0.0705 Np/m | 0.0747 Np/m | 0.0773 Np/m | 0.0789 Np/m | 0.0384 Np/m |
+| Strip, against the line with a strip 35 µm thick | −42.7 % | −36.4 % | −33.3 % | −30.3 % | −37.0 % |
+| Both conductors, against the same | −28.9 % | −24.5 % | −22.4 % | −20.1 % | −25.9 % |
+| Strip, against the same rule on the static field | +1.6 % | +1.4 % | +1.3 % | +1.3 % | +0.5 % |
 | **Foil of 35 µm** | | | | | |
-| Attenuation with both conductors of copper | 0.1031 Np/m | 0.1027 Np/m | 0.1025 Np/m | 0.1028 Np/m | 0.0530 Np/m |
-| Strip, against the line with a strip 35 µm thick | +3.0 % | +3.0 % | +1.8 % | +3.3 % | +2.1 % |
-| Both conductors, against the same | +4.0 % | +3.8 % | +2.8 % | +4.0 % | +2.1 % |
-| Strip, against the same rule on the static field | +0.9 % | +0.9 % | +0.8 % | +0.9 % | −0.0 % |
+| Attenuation with both conductors of copper | 0.1031 Np/m | 0.1027 Np/m | 0.1024 Np/m | 0.1028 Np/m | 0.0531 Np/m |
+| Strip, against the line with a strip 35 µm thick | +3.0 % | +3.0 % | +1.8 % | +3.2 % | +2.5 % |
+| Both conductors, against the same | +4.0 % | +3.8 % | +2.8 % | +4.0 % | +2.5 % |
+| Strip, against the same rule on the static field | +0.9 % | +0.9 % | +0.8 % | +0.8 % | +0.4 % |
 | **Either way** | | | | | |
-| Ground plane, against the line with a strip 35 µm thick | +6.4 % | +5.9 % | +5.4 % | +5.9 % | +2.1 % |
-| Ground plane, against the same rule on the static field | +4.7 % | +4.7 % | +4.7 % | +4.7 % | +1.0 % |
+| Ground plane, against the line with a strip 35 µm thick | +6.4 % | +5.9 % | +5.4 % | +5.8 % | +2.5 % |
+| Ground plane, against the same rule on the static field | +4.7 % | +4.7 % | +4.7 % | +4.7 % | +1.4 % |
 
-- **The solver does what its model says.** At 1.5 GHz the loss of the strip is within 0.1 % and
-  that of the ground plane within 1.0 % of the same rule applied to the static field, with the
+- **The solver does what its model says.** At 1.5 GHz the loss of the strip is within 0.5 % and
+  that of the ground plane within 1.4 % of the same rule applied to the static field, with the
   foil and without it. At 5.5 GHz the fields have drawn together under the strip, and both
   conductors lose a little more than the static field says.
 - **The loss of the ground plane is right**, within 6.4 % of that of the line as it is built.
@@ -571,7 +575,7 @@ what the rims of such a foil lose (`openem/scene/rim.py`).
   the size of a cell. So the loss of the strip rises slowly with the number of cells, from
   0.0408 Np/m with 6 cells to 0.0495 Np/m with 24, and stays below that of the foil. The
   conductors of the whole line lose 20 to 29 % too little at 50 Ω.
-- **With the thickness of the foil the strip is within 3.3 % and the whole line within 4.0 %.**
+- **With the thickness of the foil the strip is within 3.2 % and the whole line within 4.0 %.**
   A foil with a square end loses what the two faces of a sheet lose when the integral is cut off
   at the thickness over 290.8 from the rim (Lewin 1984; Holloway and Kuester 1994). The grid cuts
   it off at about 0.07 of a cell, so what it misses is known: 38 % of the loss of the strip for
@@ -580,17 +584,17 @@ what the rims of such a foil lose (`openem/scene/rim.py`).
   the two leading terms of the field at the rim both come out right. The numbers it needs are
   those of the edge of a half plane on the cells around the rim, solved in the static limit
   once for each arrangement of cells that occurs. The loss then hardly depends on the mesh:
-  0.1025 to 0.1031 Np/m from 6 to 24 cells across the strip.
+  0.1024 to 0.1031 Np/m from 6 to 24 cells across the strip.
 
 Other lines and other foils, each against the line with a strip as thick as the foil:
 
 | Line | Cells (strip × substrate) | Foil | Strip without the thickness | Strip with it | Both conductors without | Both with it |
 |---|---|---|---|---|---|---|
-| 94 Ω, strip as wide as the substrate is thick | 12 × 12 | 35 µm | −38.1 % | +4.8 % | −31.6 % | +4.8 % |
-| 25 Ω, strip eight times as wide | 24 × 6 | 35 µm | −21.6 % | +3.2 % | −10.7 % | +4.5 % |
+| 94 Ω, strip as wide as the substrate is thick | 12 × 12 | 35 µm | −37.7 % | +5.5 % | −31.1 % | +5.5 % |
+| 25 Ω, strip eight times as wide | 24 × 6 | 35 µm | −21.6 % | +3.2 % | −10.8 % | +4.4 % |
 | 50 Ω | 12 × 6 | 17.5 µm | | +1.8 % | | +2.7 % |
 | 50 Ω | 12 × 6 | 35 µm | −36.4 % | +3.0 % | −24.5 % | +3.8 % |
-| 50 Ω | 12 × 6 | 70 µm | | +5.0 % | | +5.6 % |
+| 50 Ω | 12 × 6 | 70 µm | | +5.0 % | | +5.7 % |
 
 What is left has three parts of a few per cent. The model takes the foil as thin against the
 strip. A foil that is not carries its current over more surface and loses less, by 1.5 to 2 times
@@ -616,13 +620,13 @@ is its resistance per length over twice the impedance that the run has in that m
 |---|---|---|---|---|---|---|
 | Cells across the gap | 2 | 2 | 3 | 4 | 2 | 6 |
 | **Even mode** | | | | | | |
-| Attenuation with all conductors of copper | 0.1002 Np/m | 0.1004 Np/m | 0.1002 Np/m | 0.1001 Np/m | 0.1003 Np/m | 0.1000 Np/m |
-| Strips, against two strips 35 µm thick | +1.9 % | +3.2 % | +2.9 % | +2.8 % | +2.7 % | +2.9 % |
-| All conductors, against the same | +2.8 % | +3.9 % | +3.7 % | +3.7 % | +3.3 % | +3.6 % |
-| Strips, against the same rule on the static field | +0.1 % | +0.8 % | +0.8 % | +0.9 % | −0.0 % | +0.5 % |
+| Attenuation with all conductors of copper | 0.1008 Np/m | 0.1008 Np/m | 0.1005 Np/m | 0.1004 Np/m | 0.1009 Np/m | 0.1005 Np/m |
+| Strips, against two strips 35 µm thick | +2.8 % | +3.3 % | +3.0 % | +2.8 % | +3.6 % | +3.2 % |
+| All conductors, against the same | +3.7 % | +4.0 % | +3.8 % | +3.6 % | +4.3 % | +3.9 % |
+| Strips, against the same rule on the static field | +0.9 % | +0.9 % | +0.9 % | +0.9 % | +0.9 % | +0.9 % |
 | **Odd mode** | | | | | | |
 | Attenuation with all conductors of copper | 0.1447 Np/m | 0.1421 Np/m | 0.1419 Np/m | 0.1419 Np/m | 0.1408 Np/m | 0.1409 Np/m |
-| Strips, against two strips 35 µm thick | +1.4 % | +0.4 % | +0.0 % | −0.1 % | −0.1 % | −0.5 % |
+| Strips, against two strips 35 µm thick | +1.4 % | +0.4 % | +0.0 % | −0.0 % | −0.1 % | −0.5 % |
 | All conductors, against the same | +2.3 % | +1.5 % | +1.0 % | +0.8 % | +1.1 % | +0.5 % |
 | Strips, against the same rule on the static field | +0.2 % | +0.2 % | +0.2 % | +0.2 % | +0.2 % | +0.2 % |
 
@@ -631,24 +635,24 @@ Other gaps, and the gap of 0.4 mm with a single cell across it:
 | Gap | 0.2 mm | 0.2 mm | 0.8 mm | 1.6 mm | 0.4 mm |
 |---|---|---|---|---|---|
 | Cells (strip × substrate), cells across the gap | 12 × 6, two | 24 × 12, four | 12 × 6, five | 12 × 6, seven | 6 × 3, one |
-| Even mode: strips / all conductors, against two strips 35 µm thick | +2.3 % / +3.2 % | +1.6 % / +2.4 % | +3.1 % / +3.9 % | +2.8 % / +3.7 % | −5.8 % / −2.1 % |
-| Odd mode: strips / all conductors, against the same | −2.5 % / −1.5 % | −4.7 % / −3.6 % | +1.7 % / +2.5 % | +2.6 % / +3.1 % | −43.0 % / −40.3 % |
-| Odd mode: strips, against the same rule on the static field | +0.1 % | −0.0 % | +0.4 % | +0.5 % | +0.4 % |
+| Even mode: strips / all conductors, against two strips 35 µm thick | +2.9 % / +3.7 % | +2.9 % / +3.8 % | +3.0 % / +3.8 % | +2.7 % / +3.6 % | −5.5 % / −1.7 % |
+| Odd mode: strips / all conductors, against the same | −2.5 % / −1.5 % | −4.5 % / −3.5 % | +1.7 % / +2.5 % | +2.6 % / +3.1 % | −43.0 % / −40.4 % |
+| Odd mode: strips, against the same rule on the static field | +0.1 % | +0.1 % | +0.4 % | +0.5 % | +0.4 % |
 | Odd mode: impedance without the board, the sheets against the strips 35 µm thick | +5.3 % | +5.6 % | +2.2 % | +1.5 % | −12.2 % |
 
 - **The solver does what its model says where two rims face each other.** With one to seven
-  cells across the gap the strips lose what the same rule gives on the static field within 0.9 %
-  in the even mode and 0.6 % in the odd mode. The ground plane loses 2.7 to 4.8 % more than the
+  cells across the gap the strips lose what the same rule gives on the static field within 1.1 %
+  in the even mode and 0.5 % in the odd mode. The ground plane loses 2.7 to 4.7 % more than the
   rule, as it does under the single line at 5.5 GHz, and the parts add up to the whole within
   5 × 10⁻⁵.
 - **Across two to seven cells the pair is as good as the single line.** At 0.4 mm the strips are
-  between 0.5 % low and 1.4 % high in the odd mode and 1.9 to 3.2 % high in the even mode, which
-  is the single line again; all conductors are 0.5 to 2.3 % and 2.8 to 3.9 % high. How many cells
+  between 0.5 % low and 1.4 % high in the odd mode and 2.8 to 3.6 % high in the even mode, which
+  is the single line again; all conductors are 0.5 to 2.3 % and 3.6 to 4.3 % high. How many cells
   lie across the gap hardly matters: with 12 cells across the strip, the odd mode loses 0.1421,
   0.1419 and 0.1419 Np/m with two, three and four of them.
 - **A foil that is not thin against the gap loses more than the model says.** The foil has walls
   that face each other across the gap, and a sheet has none. At 0.2 mm, less than six times the
-  foil, the strips lose 2.5 to 4.7 % too little in the odd mode. The same walls lower the
+  foil, the strips lose 2.5 to 4.5 % too little in the odd mode. The same walls lower the
   impedance of the odd mode: without the board the sheets on these meshes have 2.6 to 4.5 % more
   of it than the strips 35 µm thick at 0.4 mm and 5.3 to 5.6 % more at 0.2 mm, against less than
   1 % more in the even mode.
@@ -672,14 +676,14 @@ takes 63 %, the sheets 33 % and the ground plane 5 % at 0.2 mm.
 |---|---|---|---|---|---|
 | Cells (strip × substrate) | 8 × 4 | 12 × 6 | 24 × 12 | 12 × 6 | 16 × 8 |
 | Cells across a gap | 2 | 2 | 3 | 3 | 2 |
-| Attenuation with all conductors of copper | 0.2196 Np/m | 0.2178 Np/m | 0.2111 Np/m | 0.1420 Np/m | 0.3811 Np/m |
+| Attenuation with all conductors of copper | 0.2196 Np/m | 0.2177 Np/m | 0.2111 Np/m | 0.1420 Np/m | 0.3811 Np/m |
 | Strip / sheets / ground plane alone, Np/m | 0.1367 / 0.0706 / 0.0123 | 0.1365 / 0.0690 / 0.0123 | 0.1352 / 0.0636 / 0.0123 | 0.0976 / 0.0267 / 0.0178 | 0.2224 / 0.1526 / 0.0062 |
 | **Against the same rule on the static field** | | | | | |
 | All conductors | +0.2 % | +0.3 % | +0.3 % | +0.6 % | +0.2 % |
-| Strip / sheets / ground plane | +0.3 % / −0.3 % / +3.4 % | +0.3 % / −0.3 % / +3.5 % | +0.3 % / −0.4 % / +3.1 % | +0.4 % / −0.9 % / +3.7 % | +0.3 % / +0.1 % / +2.9 % |
+| Strip / sheets / ground plane | +0.3 % / −0.3 % / +3.4 % | +0.3 % / −0.3 % / +3.5 % | +0.3 % / −0.4 % / +3.1 % | +0.4 % / −0.9 % / +3.7 % | +0.3 % / +0.1 % / +3.0 % |
 | **Against a strip and sheets 35 µm thick** | | | | | |
 | All conductors | −0.0 % | −0.5 % | −3.2 % | +0.8 % | −3.7 % |
-| Strip / sheets / ground plane | −0.4 % / −1.6 % / +16.1 % | −0.2 % / −3.5 % / +16.6 % | −0.9 % / −10.7 % / +16.5 % | +1.4 % / −6.6 % / +10.2 % | −2.7 % / −5.9 % / +30.5 % |
+| Strip / sheets / ground plane | −0.4 % / −1.6 % / +16.1 % | −0.2 % / −3.5 % / +16.6 % | −0.9 % / −10.7 % / +16.4 % | +1.4 % / −6.6 % / +10.2 % | −2.7 % / −5.9 % / +30.5 % |
 | The rule on the static field against the same: strip / sheets / ground plane | −0.7 % / −1.3 % / +12.3 % | −0.5 % / −3.1 % / +12.7 % | −1.1 % / −10.3 % / +12.9 % | +1.0 % / −5.8 % / +6.3 % | −3.0 % / −6.0 % / +26.8 % |
 | Impedance without the board, the sheets against the foil | +5.5 % | +6.0 % | +6.5 % | +3.1 % | +12.7 % |
 
@@ -724,10 +728,10 @@ conductors of copper and with the strip and the planes of copper alone.
 | Attenuation with all conductors of copper | 0.1574 Np/m | 0.1565 Np/m | 0.1565 Np/m | 0.1560 Np/m | 0.1653 Np/m | 0.1561 Np/m |
 | Strip / planes alone, Np/m | 0.1280 / 0.0295 | 0.1273 / 0.0293 | 0.1273 / 0.0292 | 0.1265 / 0.0295 | 0.1360 / 0.0293 | 0.1269 / 0.0292 |
 | **Against the same rule on the static field** | | | | | | |
-| All conductors / strip / planes | +0.36 % / +0.36 % / +0.36 % | +0.36 % / +0.36 % / +0.36 % | +0.36 % / +0.35 % / +0.37 % | +0.36 % / +0.36 % / +0.36 % | +0.36 % / +0.36 % / +0.36 % | +0.09 % / +0.09 % / +0.09 % |
+| All conductors / strip / planes | +0.36 % / +0.36 % / +0.36 % | +0.36 % / +0.36 % / +0.36 % | +0.35 % / +0.35 % / +0.36 % | +0.36 % / +0.36 % / +0.36 % | +0.36 % / +0.36 % / +0.36 % | +0.09 % / +0.08 % / +0.09 % |
 | **Against a strip with the thickness of the foil** | | | | | | |
 | All conductors | +6.0 % | +5.1 % | +5.0 % | +3.5 % | +3.1 % | +4.8 % |
-| Strip / planes | +6.9 % / +2.6 % | +5.9 % / +1.5 % | +5.9 % / +1.4 % | +4.0 % / +1.0 % | +3.6 % / +1.1 % | +5.7 % / +1.3 % |
+| Strip / planes | +6.9 % / +2.6 % | +5.9 % / +1.5 % | +5.9 % / +1.4 % | +4.0 % / +1.0 % | +3.6 % / +1.1 % | +5.6 % / +1.3 % |
 | The rule on the static field against the same: strip | +6.5 % | +5.6 % | +5.5 % | +3.7 % | +3.2 % | +5.6 % |
 | Impedance of the run, and of the line with the thick strip | 50.09 and 47.65 Ω | 49.93 and 47.65 Ω | 49.89 and 47.65 Ω | 49.33 and 47.65 Ω | 49.93 and 48.66 Ω | 49.93 and 47.65 Ω |
 | Attenuation against that of the line with the thick strip, each with its own impedance | +0.9 % | +0.3 % | +0.3 % | −0.1 % | +0.5 % | +0.0 % |
@@ -845,14 +849,14 @@ plates, closed at its ends, whose nine modes lie 1.1 GHz apart (`boards.py`):
 
 | | Loss | 1 GHz | 5.5 GHz | 10 GHz | Largest in the band |
 |---|---|---|---|---|---|
-| Line on FR4: attenuation, error against the closed form of the model | at the middle | −1.3 % | +3.1 % | +5.0 % | 5.0 % |
-| | over the band | −0.7 % | +3.2 % | +4.9 % | 4.9 % |
+| Line on FR4: attenuation, error against the closed form of the model | at the middle | −1.3 % | +3.1 % | +4.9 % | 4.9 % |
+| | over the band | −1.2 % | +3.1 % | +4.8 % | 4.8 % |
 | The same, over a board with a loss tangent of 0.02 at every frequency | at the middle | 5.44 | 1.03 | 0.58 | |
 | | over the band | 0.98 | 1.03 | 1.05 | |
-| Line on the board of 2.2: error against the closed form of the model | at the middle | −1.2 % | +0.0 % | +1.2 % | 1.2 % |
-| | over the band | −2.2 % | −0.0 % | +1.2 % | 5.9 % |
+| Line on the board of 2.2: error against the closed form of the model | at the middle | −1.3 % | +0.0 % | +1.2 % | 1.3 % |
+| | over the band | −0.9 % | +0.0 % | +1.2 % | 1.2 % |
 | The same, over a board with a loss tangent of 0.01 at every frequency | at the middle | 5.44 | 1.00 | 0.56 | |
-| | over the band | 0.97 | 1.00 | 1.01 | |
+| | over the band | 0.98 | 1.00 | 1.01 | |
 | Stripline in FR4: error against the closed form of the model | at the middle | −0.4 % | +0.2 % | +0.6 % | 0.6 % |
 | | over the band | −0.2 % | +0.2 % | +0.6 % | 0.6 % |
 | The same, over a board with a loss tangent of 0.02 at every frequency | at the middle | 5.49 | 1.00 | 0.55 | |
@@ -879,8 +883,9 @@ plates, closed at its ends, whose nine modes lie 1.1 GHz apart (`boards.py`):
   and the fall of the permittivity. The resonances follow the permittivity: the lowest lies 0.95
   % lower and the highest 0.40 % higher than with the conductivity, each within 0.002 % of what
   the two models say.
-- The 5.9 % of the board of 2.2 are at 1.5 GHz, where the 60 mm of the line lose less than 0.1 dB
-  in the board.
+- The board of 2.2 loses less than 0.1 dB on the 60 mm of its line at 1.5 GHz. Such a small loss is the
+  difference of two runs, so both go on until the energy is 10⁻⁸ of its peak: ended at 10⁻⁶ the line was
+  5.9 % off there, and now 1.2 % is the most from 1 to 10 GHz.
 
 **Conductors.** A strip of air 1.6 mm high between two plates of 10⁵ S/m, closed at its ends,
 with nine modes 1.1 GHz apart (`conductors.plates`); the waveguides and the coaxial line of the
@@ -891,16 +896,16 @@ section above; and the 50 Ω line of 35 µm copper foil with 12 × 6 cells:
 | Two plates: quality factor of the modes at 1.1 / 5.5 / 9.9 GHz | at the middle | 14.91 | 74.50 | 133.74 | 0.35 % from the closed form |
 | | over the band | 33.83 | 74.95 | 100.42 | 0.21 % from the closed form |
 | Waveguide of copper, 8 / 10 / 12 GHz: attenuation, error against the closed form of the model | at the middle | +0.04 % | +0.41 % | +0.77 % | 0.77 % |
-| | over the band | +0.01 % | +0.49 % | +0.77 % | 0.77 % |
+| | over the band | +0.02 % | +0.49 % | +0.77 % | 0.77 % |
 | The same, over the waveguide of copper as it is | at the middle | 1.118 | 1.004 | 0.920 | |
 | | over the band | 1.000 | 1.005 | 1.008 | |
-| Waveguide of 10⁵ S/m: error against the closed form of the model | over the band | −0.57 % | +0.24 % | +0.64 % | 0.64 % |
+| Waveguide of 10⁵ S/m: error against the closed form of the model | over the band | −0.56 % | +0.24 % | +0.64 % | 0.64 % |
 | Coaxial line of copper, 4 / 6 / 8 GHz: the same | at the middle | −5.47 % | −5.02 % | −4.38 % | 5.47 % |
 | | over the band | −5.38 % | −5.11 % | −4.28 % | 5.42 % |
-| Line of copper foil, 1 / 5.5 / 10 GHz: both conductors, error against the rule on the static field | at the middle | −0.8 % | +1.9 % | +4.2 % | 4.2 % |
-| | over the band | −2.0 % | +1.8 % | +3.9 % | 3.9 % |
-| The same, over the line of copper as it is | at the middle | 2.326 | 1.019 | 0.773 | |
-| | over the band | 0.980 | 1.018 | 1.039 | |
+| Line of copper foil, 1 / 5.5 / 10 GHz: both conductors, error against the rule on the static field | at the middle | +0.5 % | +1.9 % | +4.2 % | 4.2 % |
+| | over the band | −0.1 % | +1.8 % | +3.9 % | 3.9 % |
+| The same, over the line of copper as it is | at the middle | 2.357 | 1.019 | 0.773 | |
+| | over the band | 0.999 | 1.018 | 1.039 | |
 
 - **The quality factor of a real metal goes as the root of the frequency; with one resistance it
   goes as the frequency.** Between the two plates that is 0.44 of the right value at 1.1 GHz and
@@ -915,7 +920,7 @@ section above; and the 50 Ω line of 35 µm copper foil with 12 × 6 cells:
   on the static field, with the resistance of each frequency, is off by nearly the same amount
   for both models, most at 10 GHz, where the current has drawn together under the strip and the
   static field is no longer the field of the line. Frequency by frequency the line over the band
-  loses what the line of one frequency loses times √(f / 5.5 GHz), within 1.2 % for the strip,
+  loses what the line of one frequency loses times √(f / 5.5 GHz), within 0.8 % for the strip,
   the ground plane and both.
 
 What the option does not do:
@@ -1084,8 +1089,9 @@ Forty-two runs of cells with periodic sides (`periodic.py`): a plane wave that c
 angle, a phase between one cell and the next, and the diffraction orders that carry the power
 away. The structures are descriptions in the format of the chat interface and are run the way
 that interface runs them, so the numbers below are the ones its page shows. A run has 3,672 to
-113,390 cells and takes 0.3 to 4.1 seconds on one GPU, all of them together under 45 seconds;
-the numpy solver takes up to 42 seconds for one and under seven minutes for all.
+113,390 cells and takes 0.2 to 14 seconds on one GPU, all of them together a minute and a half;
+the numpy solver took up to 97 seconds for one and 14 minutes for all, on eight cores that other
+programs used too.
 
 ```bash
 python -m validation.periodic run out                           # forty-two runs
@@ -1104,9 +1110,11 @@ available from the port.
 
 **An empty cell.** Nine runs of a wave through a cell of air: along x, y and z, in both
 directions, in both polarizations, tilted towards either axis across it, at 27° to 82°. Less
-than 5 × 10⁻⁷ of the power comes back, and all of it goes on within 1.2 × 10⁻⁴. The diffraction
+than 4 × 10⁻⁷ of the power comes back, and all of it goes on within 4 × 10⁻⁵ up to 77° and within
+2.4 × 10⁻⁴ at 78.5° to 82°. That last distance is what still travels when the run ends, at 10⁻⁶ of its
+peak energy: ended at 10⁻⁸ it is 2 × 10⁻⁵. The diffraction
 monitor finds the one order, at the angle of the wave to the six decimals that the page keeps
-and with the power that the flux monitor has: within 2 × 10⁻⁵ up to 64°, within 3.3 × 10⁻⁴ at
+and with the power that the flux monitor has: within 2 × 10⁻⁵ up to 64°, within 3.4 × 10⁻⁴ at
 73° to 77° and within 2.1 × 10⁻³ at 78.5° to 82°.
 
 **A slab.** A slab of permittivity 4, 10 mm thick, at 40° and at 60°; the same with a loss
@@ -1117,17 +1125,17 @@ share of the power from the formula; behind the wall nothing passes.
 
 | Cell | Polarization | 20 cells per wavelength, reflected / passed | 40 cells per wavelength, reflected / passed |
 |---|---|---|---|
-| slab, 40° | s | 0.0043 / 0.0041 | 0.0008 / 0.0009 |
-| slab, 40° | p | 0.0010 / 0.0009 | 0.0001 / 0.0002 |
-| slab, 60° | s | 0.0050 / 0.0052 | 0.0012 / 0.0012 |
-| slab, 60° | p | 0.0008 / 0.0008 | 0.0002 / 0.0002 |
-| lossy slab, 40° | s | 0.0033 / 0.0030 | 0.0006 / 0.0007 |
-| lossy slab, 40° | p | 0.0008 / 0.0015 | 0.0001 / 0.0004 |
-| lossy slab on a wall, 40° | s | 0.0158 | 0.0044 |
-| lossy slab on a wall, 40° | p | 0.0109 | 0.0030 |
+| slab, 40° | s | 0.0040 / 0.0040 | 0.0010 / 0.0011 |
+| slab, 40° | p | 0.0009 / 0.0009 | 0.0002 / 0.0002 |
+| slab, 60° | s | 0.0048 / 0.0048 | 0.0014 / 0.0012 |
+| slab, 60° | p | 0.0008 / 0.0008 | 0.0001 / 0.0002 |
+| lossy slab, 40° | s | 0.0031 / 0.0030 | 0.0008 / 0.0008 |
+| lossy slab, 40° | p | 0.0007 / 0.0015 | 0.0002 / 0.0004 |
+| lossy slab on a wall, 40° | s | 0.0161 | 0.0044 |
+| lossy slab on a wall, 40° | p | 0.0110 | 0.0029 |
 
-Every entry falls by a factor of 3.5 or more when the cells are halved, as the second order of
-the scheme has it. Without loss the two shares add up to one within 3.7 × 10⁻⁴. The loss tangent
+Every entry falls by a factor of 3.4 or more when the cells are halved, as the second order of
+the scheme has it. Without loss the two shares add up to one within 3.0 × 10⁻⁴. The loss tangent
 of these slabs holds over the band (`"loss": "wideband"`). A material can do that only with a
 real part that falls with the frequency: here from 4.013 to 3.988 with a loss tangent of 0.05
 and from 4.025 to 3.977 with 0.1. The formula is given the permittivity that the material has
@@ -1146,8 +1154,8 @@ to 0.20. Largest distances over the band:
 
 | Cells per wavelength | Cells | Back of s against on of p, order (0, 0) | On of s against back of p, order (0, 0) | Order (−1, 0), s against p | Order (−1, 0), one side against the other | All orders against the whole | Orders against the flux monitors |
 |---|---|---|---|---|---|---|---|
-| 20 | 9,522 | 0.0039 | 0.0018 | 0.0013 | 0.00011 | 0.00041 | 0.000062 |
-| 40 | 62,376 | 0.0021 | 0.0010 | 0.00059 | 0.00015 | 0.00030 | 0.000014 |
+| 20 | 9,522 | 0.0037 | 0.0018 | 0.0011 | 0.00006 | 0.00019 | 0.000063 |
+| 40 | 62,376 | 0.0023 | 0.0011 | 0.00065 | 0.00004 | 0.00006 | 0.000014 |
 
 **A cell of a phased array.** A patch of 10 by 8 mm, 2 mm over a ground plane and fed by a
 probe, in a cell of 16 mm, 8 to 12 GHz, with a phase between a cell and the next. Nothing in
@@ -1157,11 +1165,11 @@ phase of φ degrees along one axis, and the two axes add up like the sides of a 
 
 | Phase between the cells | Orders that travel | 1 − \|S11\|² over the band | Orders against it | Left by the end of the record |
 |---|---|---|---|---|
-| none | (0, 0) | 0.216 to 0.791 | 0.0018 | 9.2 × 10⁻⁷ |
-| 60° along x | (0, 0) | 0.237 to 0.793 | 0.0018 | 1.3 × 10⁻⁴ |
-| 120° along x | (0, 0) | 0.276 to 0.704 | 0.0044 | 0.011 |
-| 60° along x, 90° along y | (0, 0) | 0.290 to 0.844 | 0.0020 | 4.7 × 10⁻⁴ |
-| 150° along x, cells of 24 mm | (−1, 0), (0, 0) | 0.247 to 0.787 | 0.0018 | 0.019 |
+| none | (0, 0) | 0.216 to 0.791 | 0.0018 | 6.3 × 10⁻⁷ |
+| 60° along x | (0, 0) | 0.237 to 0.793 | 0.0018 | 1.9 × 10⁻⁵ |
+| 120° along x | (0, 0) | 0.275 to 0.702 | 0.0016 | 1.8 × 10⁻⁴ |
+| 60° along x, 90° along y | (0, 0) | 0.290 to 0.844 | 0.0019 | 7.6 × 10⁻⁵ |
+| 150° along x, cells of 24 mm | (−1, 0), (0, 0) | 0.247 to 0.787 | 0.0016 | 3.7 × 10⁻⁴ |
 
 The angles agree with the formula to the six decimals that the page keeps: the beam of the cell
 with 60° goes from 22.98° at 8 GHz to 15.08° at 12 GHz, and order (−1, 0) of the wide cell from
@@ -1176,15 +1184,15 @@ reflection of the single cell with a phase φ between the cells is the sum of th
 one driven port to the six, the one to the m-th cell turned by m φ, for every φ that is a
 multiple of 60°. The element is a block of metal on a port. With a box of air over every cell
 the mesher gives the row the grid of the single cell six times over and the same time step, and
-both run for 20 ns, 10,492 steps, without an earlier end, so the two computations differ in
+both run for 80 ns, 41,962 steps, without an earlier end, so the two computations differ in
 nothing but the boundary.
 
 | Phase between the cells | \|S11\| from 10 to 12 GHz | The cell against the row |
 |---|---|---|
-| none | 1.000 | 4.6 × 10⁻⁸ |
-| 60° | 0.952 to 0.961 | 3.5 × 10⁻⁸ |
-| 120° | 0.661 to 0.769 | 2.4 × 10⁻⁸ |
-| 180° | 0.588 to 0.695 | 2.5 × 10⁻⁸ |
+| none | 1.000 | 1.6 × 10⁻⁸ |
+| 60° | 0.952 to 0.961 | 8 × 10⁻⁹ |
+| 120° | 0.654 to 0.770 | 4.2 × 10⁻⁸ |
+| 180° | 0.604 to 0.696 | 1.2 × 10⁻⁸ |
 
 That is the rounding of single precision. (Without a phase the port gets everything back: the
 one order that travels leaves straight up, where the current of a cell that is the same on all
@@ -1194,12 +1202,12 @@ sides of its port does not radiate.)
 plane, in a cell of 24 mm whose neighbours along x and along y are driven in antiphase, 13 to
 15 GHz. Half way between two monopoles the field along the border of the cell vanishes, so the
 cell is the one between four conducting walls: a model without any phase, which OpenEM runs on
-the same grid, and which openEMS can be given as well. S11 goes from −5.21 dB to −1.85 dB.
+the same grid, and which openEMS can be given as well. S11 goes from −5.22 dB to −1.85 dB.
 
 | | |
 |---|---|
-| S11 with the phase against S11 between the walls | 3.2 × 10⁻⁹ |
-| S11 between the walls, OpenEM against openEMS on the same 83,752 cells | within 0.0025, 0.0020 rms |
+| S11 with the phase against S11 between the walls | 4.1 × 10⁻⁹ |
+| S11 between the walls, OpenEM against openEMS on the same 83,752 cells | within 0.0021, 0.0019 rms |
 | the four orders together over 1 − \|S11\|² | 1.0008 to 1.0010 |
 | one order against another | less than 10⁻⁶ |
 
@@ -1218,19 +1226,18 @@ share. Where the balance of power counts, as in a radiation efficiency, a port s
 wider than the field across it is even.
 
 **The two solvers.** All forty-two runs were repeated on the numpy solver
-(`results/periodic/cpu`). The S-parameters and the flux are the same within 5 × 10⁻⁸. The
+(`results/periodic/cpu`). The S-parameters and the flux are the same within 6 × 10⁻⁸. The
 power of an order is kept to six decimals by the page, and differs by one step of that at most.
 
 **The frequency at which an order starts to travel.** There the wave of the order runs along
 the cell, parallel to the absorber, which takes up nothing of it. Next to such a frequency the
 field of a cell dies away slowly, and at it the standard absorber can even feed the field: in
-the cell with the block and 60° between cells of 16 mm, driven from 8 to 12 GHz for a fixed
-24 ns, the voltage of the port grew again after the first third of the record, at 3.12 GHz,
-where the beam of the cell starts to travel, far below its band; over 40 ns the run diverged.
-With a conducting lid in place of the absorber the voltage did not grow, and neither did it
-with the `StablePML` of Tidy3D. A band that holds such a frequency gives curves that are wrong
-next to it: a patch cell with 180° between cells of 16 mm, from 8 to 12 GHz, where an order
-starts at 9.37 GHz, came out with |S11| up to 1.12. Three things are done about it. The builder
+the cell with the block and 60° between cells of 16 mm, driven from 8 to 12 GHz, what was left at
+the port grew from 9 × 10⁻⁵ of its peak after 24 ns to 2 × 10⁻⁴ after 160 ns, at 3.13 GHz, where
+the beam of the cell starts to travel, far below its band; over 640 ns the run diverged. A band
+that holds such a frequency gives curves that are wrong next to it: a patch cell with 180° between
+cells of 16 mm, from 8 to 12 GHz, where an order starts at 9.37 GHz, came out with |S11| up to
+1.011. Three things are done about it. The builder
 names these frequencies in a warning when they lie in the band or within reach of the pulse;
 five cells of this section have one next to their band and none has one in it. A run of the
 chat interface whose field grows ends with an error and without results. And the guide of the
@@ -1256,8 +1263,8 @@ python -m validation.published show validation/results/published   # the tables,
 
 The files are in `results/published/`: `<case>/` for the sixty-four runs, `scripts/<tutorial>/`
 for the six scripts, `openems/<case>/` and `crosscheck/<case>.json` for the fourteen runs on the
-same grid. A run takes 2 to 155 seconds on one NVIDIA H800, the finest sphere 369 seconds,
-and all of them together forty minutes.
+same grid. A run takes 2 to 130 seconds on one NVIDIA H800, the finest sphere 324 seconds,
+and all of them together thirty-seven minutes.
 
 The descriptions of the tutorials have the dimensions of the scripts (openEMS is under the GPL,
 as OpenEM is). Those of the examples of Tidy3D take the dimensions and the materials from the
@@ -1300,20 +1307,20 @@ exception, whose walls the two draw differently (below the table):
 
 | Case | Cells | S-parameters, largest difference | Of their magnitudes | Notch or dip, OpenEM / openEMS | Directivity |
 |---|---|---|---|---|---|
-| Patch | 413,712 | 0.0031 | 0.0031 | 2.4421 / 2.4420 GHz | within 0.012 dB |
-| Horn | 2,962,080 | 0.1174 | 0.1173 | 10.6866 / 10.5744 GHz | within 0.39 dB |
-| Monopole | 794,880 | 0.0039 | 0.0022 | 4.7074 / 4.7028 GHz | within 0.023 dB |
-| Notch filter | 514,176 | 0.0105 | 0.0048 | 3.6770 / 3.6756 GHz | |
+| Patch | 413,712 | 0.0028 | 0.0028 | 2.4421 / 2.4420 GHz | within 0.012 dB |
+| Horn | 2,962,080 | 0.1174 | 0.1173 | 10.6864 / 10.5744 GHz | within 0.39 dB |
+| Monopole | 794,880 | 0.0039 | 0.0022 | 4.7074 / 4.7028 GHz | within 0.022 dB |
+| Notch filter | 514,176 | 0.0105 | 0.0048 | 3.6771 / 3.6756 GHz | |
 | Transition | 484,848 | 0.0221 | 0.0070 | | |
 | Edge-fed patch of Tidy3D, perfect conductors | 1,072,500 | 0.0239 | 0.0060 | 35.1986 / 35.1963 GHz | within 0.013 dB |
-| Hybrid filter of Tidy3D, perfect conductors | 2,314,088 | 0.0471 | 0.0131 | 5.1001 / 5.0991 GHz | |
-| Coupled-line filter of Tidy3D, as published | 807,840 | 0.0748 | 0.0147 | 7.0030 / 7.0120 GHz | |
-| Coupled-line filter of Tidy3D, optimized | 835,380 | 0.0759 | 0.0160 | 5.6245 / 5.6258 GHz | |
-| Circularly polarized patch of Tidy3D | 4,225,296 | 0.0020 | 0.0016 | 2.4216 / 2.4207 GHz | within 0.009 dB |
-| Coplanar line of Tidy3D without vias, perfect conductors | 467,712 | 0.0299 | 0.0161 | 71.6561 / 71.5849 GHz | |
-| The same line with its fence of vias | 589,680 | 0.0251 | 0.0137 | 14.2599 / 14.2525 GHz | |
-| The same line as it was built | 434,484 | 0.0200 | 0.0145 | 36.1058 / 36.1063 GHz | |
-| As it was built, 30 cells per wavelength | 874,417 | 0.0172 | 0.0057 | 36.0802 / 36.0820 GHz | |
+| Hybrid filter of Tidy3D, perfect conductors | 2,314,088 | 0.0472 | 0.0132 | 5.1001 / 5.0991 GHz | |
+| Coupled-line filter of Tidy3D, as published | 807,840 | 0.0748 | 0.0146 | 7.0031 / 7.0120 GHz | |
+| Coupled-line filter of Tidy3D, optimized | 835,380 | 0.0760 | 0.0161 | 5.6243 / 5.6258 GHz | |
+| Circularly polarized patch of Tidy3D | 4,225,296 | 0.0020 | 0.0016 | 2.4216 / 2.4207 GHz | within 0.008 dB |
+| Coplanar line of Tidy3D without vias, perfect conductors | 467,712 | 0.0299 | 0.0162 | 71.6559 / 71.5849 GHz | |
+| The same line with its fence of vias | 589,680 | 0.0251 | 0.0137 | 14.2600 / 14.2525 GHz | |
+| The same line as it was built | 434,484 | 0.0200 | 0.0146 | 36.1058 / 36.1063 GHz | |
+| As it was built, 30 cells per wavelength | 874,417 | 0.0172 | 0.0057 | 36.0801 / 36.0820 GHz | |
 
 The largest differences, those of the two coupled-line filters, are differences of phase where
 nearly all the power is reflected: the magnitudes differ by 0.016 at most. One delay fitted to
@@ -1405,7 +1412,7 @@ centred at 6 GHz.
 | Page: optimized | | | 6.0 GHz | about −30 dB | | |
 | OpenEM, 40 cells per wavelength | 0.84 million | 5.101 to 6.762 GHz | 5.932 GHz | −31.7 dB | 18.3 dB | −0.30 dB |
 | 60 | 2.23 million | 5.128 to 6.790 GHz | 5.959 GHz | −31.7 dB | 19.1 dB | −0.29 dB |
-| 80 | 4.62 million | 5.141 to 6.802 GHz | 5.972 GHz | −31.8 dB | 18.8 dB | −0.29 dB |
+| 80 | 4.62 million | 5.141 to 6.802 GHz | 5.972 GHz | −31.9 dB | 18.8 dB | −0.29 dB |
 
 The dimensions the page finds with its own solver also centre the band in OpenEM, 0.5 % below
 6 GHz on the finest mesh, and bring the reflection at 6 GHz down from −14 dB to −32 dB. The band
@@ -1501,12 +1508,12 @@ The board without vias, with the depth of each notch in brackets:
 | Page | | 45.75 (−4.6), 55.05 (−10.7), 62.65 (−21.5), 70.60 (−23.4), 80.15 (−19.8), 91.95 (−23.4) |
 | OpenEM, sheets, 20 cells per wavelength | 0.47 million | 46.24 (−4.9), 55.23 (−8.6), 63.36 (−21.1), 71.56 (−25.9), 80.87 (−21.8), 92.84 (−19.6) |
 | 30 | 1.15 million | 46.26 (−4.8), 55.24 (−8.5), 63.40 (−21.0), 71.62 (−25.6), 80.94 (−22.0), 92.98 (−18.3) |
-| 40 | 2.23 million | 46.25 (−4.8), 55.24 (−8.4), 63.40 (−20.9), 71.64 (−25.6), 80.96 (−22.2), 93.01 (−18.1) |
+| 40 | 2.23 million | 46.25 (−4.8), 55.24 (−8.4), 63.40 (−21.0), 71.64 (−25.6), 80.96 (−22.2), 93.01 (−18.1) |
 | Blocks, 20 | 0.50 million | 45.27 (−4.7), 54.60 (−12.3), 62.28 (−23.4), 70.15 (−24.7), 79.77 (−20.6), 91.27 (−27.9) |
 | 30 | 1.23 million | 45.54 (−4.7), 54.83 (−11.8), 62.58 (−22.9), 70.46 (−25.5), 80.02 (−20.8), 91.73 (−26.6) |
-| 40 | 2.31 million | 45.67 (−4.7), 54.98 (−11.9), 62.74 (−23.3), 70.56 (−25.4), 80.15 (−20.4), 91.93 (−21.3) |
+| 40 | 2.31 million | 45.67 (−4.7), 54.98 (−11.9), 62.74 (−23.4), 70.56 (−25.5), 80.15 (−20.4), 91.93 (−21.3) |
 | 60 | 6.35 million | 45.78 (−4.7), 55.07 (−11.5), 62.86 (−22.7), 70.72 (−25.8), 80.26 (−20.9), 92.11 (−18.8) |
-| Sheets, perfect conductors, 20 | 0.47 million | 46.32 (−5.2), 55.27 (−11.7), 63.47 (−27.7), 71.66 (−30.4), 80.96 (−28.4), 92.90 (−22.9) |
+| Sheets, perfect conductors, 20 | 0.47 million | 46.32 (−5.2), 55.27 (−11.7), 63.47 (−27.7), 71.66 (−30.4), 80.96 (−28.5), 92.90 (−22.9) |
 
 All six notches of the page are there. With sheets they have settled, moving by less than
 0.04 % in the last step, 0.33 % to 1.47 % above the page's. A sheet leaves out the side walls
@@ -1522,7 +1529,7 @@ The board with the fence:
 | | Cells | S21 at 50, 60, 70, 80, 90 and 99 GHz |
 |---|---|---|
 | Page | | −0.22, −0.28, −0.39, −0.39, −0.84, −1.01 dB |
-| OpenEM, sheets, 20 cells per wavelength | 0.59 million | −0.31, −0.38, −0.42, −0.48, −0.82, −1.05 dB |
+| OpenEM, sheets, 20 cells per wavelength | 0.59 million | −0.32, −0.38, −0.42, −0.48, −0.82, −1.05 dB |
 | 30 | 1.39 million | −0.31, −0.38, −0.42, −0.47, −0.83, −1.05 dB |
 | 40 | 2.68 million | −0.32, −0.39, −0.42, −0.48, −0.83, −1.06 dB |
 | Perfect conductors, 20 | 0.59 million | −0.08, −0.10, −0.10, −0.12, −0.44, −0.62 dB |
@@ -1542,15 +1549,15 @@ The board that was built:
 | OpenEM, sheets, square posts, 20 cells per wavelength | 0.43 million | 36.07 (−14.2), 39.15 (−13.0) | −0.11, −0.20, −0.72, −5.27 dB |
 | 30 | 0.87 million | 36.03 (−14.3), 39.11 (−13.1) | −0.11, −0.20, −0.73, −5.17 dB |
 | 40 | 1.61 million | 36.02 (−14.3), 39.09 (−13.1) | −0.11, −0.21, −0.74, −5.13 dB |
-| Blocks, square posts, 20 | 0.46 million | 35.76 (−12.1), 38.90 (−15.7) | −0.07, −0.12, −0.60, −4.04 dB |
+| Blocks, square posts, 20 | 0.46 million | 35.76 (−12.1), 38.90 (−15.7) | −0.07, −0.12, −0.60, −4.03 dB |
 | 30 | 1.04 million | 35.79 (−12.3), 38.94 (−15.5) | −0.07, −0.12, −0.63, −4.15 dB |
 | 40 | 1.77 million | 35.81 (−12.2), 38.96 (−15.5) | −0.07, −0.12, −0.66, −4.18 dB |
-| 60 | 4.28 million | 35.82 (−12.3), 38.98 (−15.5) | −0.07, −0.13, −0.67, −4.24 dB |
+| 60 | 4.28 million | 35.82 (−12.3), 38.98 (−15.5) | −0.07, −0.13, −0.67, −4.23 dB |
 | Sheets, round vias in steps, 20 | 0.44 million | 36.12 (−14.3), 39.20 (−12.9) | −0.11, −0.20, −0.72, −5.49 dB |
 | 30 | 0.89 million | 36.09 (−14.3), 39.15 (−12.9) | −0.11, −0.20, −0.73, −5.34 dB |
 | 40 | 1.54 million | 36.05 (−14.2), 39.12 (−12.9) | −0.11, −0.20, −0.74, −5.27 dB |
 | 60 | 3.76 million | 36.02 (−14.3), 39.09 (−13.0) | −0.11, −0.20, −0.75, −5.19 dB |
-| Sheets, square posts, perfect conductors, 20 | 0.43 million | 36.11 (−19.2), 39.21 (−17.7) | −0.02, −0.06, −0.46, −4.95 dB |
+| Sheets, square posts, perfect conductors, 20 | 0.43 million | 36.11 (−19.3), 39.21 (−17.7) | −0.02, −0.06, −0.46, −4.95 dB |
 | 30 | 0.87 million | 36.08 (−19.0), 39.18 (−17.5) | −0.02, −0.06, −0.47, −4.86 dB |
 
 Both notches of the page are there in every row. On the finest mesh of each series of copper

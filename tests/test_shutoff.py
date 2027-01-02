@@ -196,3 +196,41 @@ def test_a_run_waits_for_the_wave_to_reach_the_far_monitor(monkeypatch, tmp_path
     data = openem.run(sim, verbose=False)
     near, far = (float(data[name].flux.values[0]) for name in ("near", "far"))
     assert near == pytest.approx(1.0, abs=0.01) and far == pytest.approx(near, rel=1e-3)
+
+
+def test_the_peak_is_looked_for_while_a_short_source_injects():
+    """Eight looks for a source that is over within eight checks, none where the checks come as often."""
+    assert [n for n in range(1, 1200) if shutoff.looks(n, 243, 400)] == list(range(31, 244, 31))
+    assert [n for n in range(1, 1200) if shutoff.looks(n, 1, 400)] == [1]
+    assert not any(shutoff.looks(n, end, 400) for n in range(1, 9000) for end in (0, 3200, 8000))
+    pol = shutoff.default_policy(1e-5)
+    pol.look(100, 1.0, 2.0)
+    assert pol.check(400, 1e-6, 1e-6, np.zeros(0))
+    assert pol.energy_decay.abs_history == [(100, 2.0), (400, 1e-6)]
+    assert pol.field_decay.history == [(400, 1e-6)]
+
+
+@pytest.mark.parametrize("engine", ["cpu", "gpu"])
+def test_a_pulse_over_before_the_first_check_does_not_keep_a_run_going(engine):
+    """A dipole whose pulse has left the domain after some 200 steps: what it leaves behind does not pass for
+    the peak of the energy, and the run ends at the first check."""
+    import openem.em as em
+    from openem.scene import from_simulation
+
+    if engine == "gpu":
+        pytest.importorskip("cupy")
+        from openem import solver
+        from openem.device import Kernels
+        more = {"kernels": Kernels()}
+    else:
+        from openem import cpu_solver as solver
+        more = {}
+    sc = from_simulation(em.Simulation(
+        size=(1.5, 1.5, 1.5), run_time=3e-13, grid_spec=em.GridSpec.uniform(dl=0.1),
+        boundary_spec=em.BoundarySpec.all_sides(em.PML()), sources=[em.PointDipole(
+            polarization="Ex", source_time=em.GaussianPulse(freq0=3e14, fwidth=1.5e14))]))
+    end = shutoff.source_end_step(sc)
+    res = solver.run(sc, verbose=False, **more)
+    assert end < 100 and res.shutoff_triggered and res.steps_run == 400
+    peak, last = max(v for _, v in res.energy_trace), res.energy_trace[-1]
+    assert last[0] == 400 and last[1] < 1e-5 * peak

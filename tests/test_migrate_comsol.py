@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
 
 import numpy as np
 import pytest
 
 from openem import em, migrate, rf, spec
-from openem.migrate import bodies
+from openem.migrate import bodies, comsol
 from openem.migrate.__main__ import main
 from openem.migrate.comsol import ComsolError
 from openem.migrate.solids import Solids
@@ -24,6 +25,15 @@ from openem.ui import studio
 from test_migrate import wrap
 
 pytest.importorskip("gmsh")
+
+FINER = comsol.FINER
+
+
+@pytest.fixture(autouse=True)
+def _usual_cells(monkeypatch):
+    """The cells before a small model is made finer all over, for which there is a test."""
+    monkeypatch.setattr(comsol, "FINER", ())
+
 
 C = 'model.component("comp1")'
 G = f'{C}.geom("geom1")'
@@ -132,6 +142,101 @@ def test_a_line_with_two_ports(tmp_path):
     assert [(p["center"], p["size"], p["voltage_axis"]) for p in d["ports"]] == [
         ([0, 0, 0.5], [0, 2, 1], "z"), ([20, 0, 0.5], [0, 2, 1], "z")]
     assert d["drive"] == ["port 1"] and len(built.ports) == 2
+
+
+def test_the_first_mesh_holds_narrow_conductors_and_the_run_narrow_resonances(tmp_path):
+    """A second strip, 0.4 mm wide, gets the cells that the builder asks for, and no more is asked. The
+    frequencies are 10 MHz apart, so the run may take 200 ns."""
+    parts = line()
+    out = read(tmp_path, *parts[:4], plate("wp4", "xy", 1, (5, 3), (10, 0.4)), *parts[4:-1],
+               within("thin", (5, 3, 1), (15, 3.4, 1)),
+               condition("pec3", "PerfectElectricConductor", 'named("thin")'),
+               study("range(1[GHz],10[MHz],5[GHz])"))
+    d, built = out.description, spec.build(out.description)
+    thin = next(o["name"] for o in d["objects"] if o["size"] == [10, 0.4, 0])
+    assert d["mesh"]["min_cells"][thin][1] == 4 and not built.mesh_asks
+    assert d["mesh"]["max_step"][thin][2] == pytest.approx(0.1)          # its field reaches as far as it is wide
+    alone = json.loads(json.dumps(d))
+    del alone["mesh"]["min_cells"], alone["run"]
+    before = spec.build(alone)
+    assert before.mesh_asks["min_cells"][thin][1] == 4
+    assert any("Set mesh.min_cells" in text for text in before.warnings)
+    assert d["run"]["time"] == pytest.approx(2e-7) and before.sim.run_time < 2e-7
+    said = [text for text in out.report.remarks if repr(thin) in text and "million cells" in text]
+    assert len(said) == 1 and " x ".join(map(str, built.sim.grid.num_cells)) in said[0]
+    assert "before the warnings on its mesh were followed" in said[0]
+    assert any("200 ns" in text for text in out.report.remarks)
+
+
+def test_a_small_model_is_made_finer_all_over(tmp_path, monkeypatch):
+    """By as much as the work that its runs may take allows, and the report says so."""
+    def work(d):
+        sim = spec.build(d).sim
+        return math.prod(sim.grid.num_cells) * sim.run_time / sim.dt
+
+    usual = read(tmp_path, *line()).description
+    monkeypatch.setattr(comsol, "FINER", FINER)
+    most = migrate.MOST_WORK
+    for r in (2, 1.5, 1):
+        out = read(tmp_path, *line(), work=most)
+        d, said = out.description, [text for text in out.report.remarks if "times finer" in text]
+        assert d["mesh"]["cells_per_wavelength"] == 20 * r and work(d) <= most
+        most = 0.99 * work(d)                                # too little for this, enough for the next
+        for name, three in usual["mesh"]["min_cells"].items():
+            assert d["mesh"]["min_cells"][name] == [math.ceil(r * n) for n in three]
+        for name, three in usual["mesh"].get("max_step", {}).items():
+            assert np.array(d["mesh"]["max_step"][name]) == pytest.approx(np.array(three) / r, rel=2e-3)
+        if r == 1:
+            assert d == usual and not said
+        else:
+            assert len(said) == 1 and " x ".join(map(str, spec.build(d).sim.grid.num_cells)) in said[0]
+
+
+def test_the_command_for_a_first_quick_run(tmp_path, monkeypatch, capsys):
+    """The report of a model that was made finer names the option that leaves its usual cells."""
+    usual = read(tmp_path, *line()).description
+    monkeypatch.setattr(comsol, "FINER", FINER)
+    path, out = tmp_path / "model.java", tmp_path / "model.json"
+    for more, cells in (([], 40), (["--quick"], 20)):
+        assert main([str(path), "-o", str(out), *more]) == 0
+        made, said = json.loads(out.read_text()), capsys.readouterr().out
+        assert made["mesh"]["cells_per_wavelength"] == cells and ("with --quick" in said) == (not more)
+    assert made["mesh"] == usual["mesh"]
+
+
+@pytest.mark.parametrize("radius, long, step", [(4, 20, [1, 1, 1]), (1, 20, [0.375] * 3), (4, 60, [1, 1, 3]),
+                                                (40, 20, None)])
+def test_cells_across_round_metal(tmp_path, radius, long, step):
+    """Eight across it, but no more than eight in one of the usual cells, which have 3 mm here, and along it where it
+    ends inside the model."""
+    wide = 30 if radius < 30 else 50
+    d = read(tmp_path, start(), block("blk1", (-wide, -wide, -30), (wide, wide, 30)),
+             made(G, "cyl1", "Cylinder", r=str(radius), h=str(long), pos=["0", "0", str(-long / 2)]),
+             material("air", "all()", relpermittivity="1"), material("copper", "set(2)", relpermittivity="1",
+                                                                      electricconductivity="6e7[S/m]"),
+             study("range(1[GHz],1[GHz],5[GHz])")).description
+    rod = next(o["name"] for o in d["objects"] if o["shape"] == "cylinder")
+    assert d["mesh"].get("max_step", {}).get(rod) == (step and pytest.approx(step, rel=2e-3))
+
+
+def test_the_width_of_a_strip_along_the_axes():
+    fork = [(0, 0), (2.5, 0), (2.5, 10), (1.5, 10), (1.5, 2), (1, 2), (1, 10), (0, 10)]
+    for turned in (fork, fork[::-1], [(v, u) for u, v in fork]):
+        assert bodies.strip(turned, 1e-9) == pytest.approx(1)            # a prong, not the slot of 0.5
+    assert bodies.strip([(0, 0), (10, 0), (10, 2), (5, 2), (5, 2.1), (0, 2.1)], 1e-9) == np.inf
+    assert bodies.strip([(0, 0), (10, 0), (10, 1), (5, 1), (5, 1.1), (0, 1.1)], 1e-9) == pytest.approx(1)
+
+
+def test_the_width_of_a_strip_with_round_sides():
+    turn = np.linspace(0, 2 * np.pi, 361)[:-1]
+    circle = np.column_stack([np.cos(turn), np.sin(turn)])
+    arc = np.concatenate([10 * circle[:300], 9 * circle[299::-1]])
+    wide = [[-20, -20], [20, -20], [20, 20], [-20, 20]]
+    assert bodies.slender([arc], 1e-6) == pytest.approx(1, rel=0.02)
+    assert bodies.slender([10 * circle, 9 * circle], 1e-6) == pytest.approx(1, rel=0.001)   # a closed ring
+    assert bodies.slender([wide, arc], 1e-6) == pytest.approx(1, rel=0.02)                   # a slot
+    for shape in ([circle], [wide, circle], [wide]):         # a disc, a hole for a pin, a plate
+        assert bodies.slender(shape, 1e-6) == np.inf
 
 
 def together(tmp_path, first: dict, second: dict, **options):
@@ -533,9 +638,12 @@ def test_a_tube_without_a_thickness_becomes_a_closed_body(tmp_path):
     assert d["mesh"]["conformal"]
 
 
-def test_a_coaxial_port_closes_its_cable(tmp_path):
-    """A rod over a ground plane, fed by a cable from below; the air goes on around the cable."""
-    shapes = (made(G, "cyl1", "Cylinder", r="0.5", h="16", pos=["0", "0", "-4"])
+@pytest.mark.parametrize("low, end", [(-6, -4.84), (-4.9, -4.9)])
+def test_a_coaxial_port_closes_its_cable(tmp_path, low, end):
+    """A rod over a ground plane, fed by a cable from below; the air goes on around the cable. The wall behind
+    the port ends at the height of a foot that stands close by, without a thin cell between the two."""
+    shapes = (block("foot", (12, 12, low), (15, 15, -3))
+              + made(G, "cyl1", "Cylinder", r="0.5", h="16", pos=["0", "0", "-4"])
               + made(G, "cyl2", "Cylinder", r="1.7", h="4", pos=["0", "0", "-4"])
               + plate("wp1", "xy", 0, (-10, -10), (20, 20)))
     numbers = {"rod1": ((-0.5, -0.5, -4), (0.5, 0.5, 0)), "rod2": ((-0.5, -0.5, 0), (0.5, 0.5, 12))}
@@ -557,6 +665,8 @@ def test_a_coaxial_port_closes_its_cable(tmp_path):
         ],
         material("air", "all()", relpermittivity="1"),
         material("teflon", 'named("fill")', relpermittivity="2.1"),
+        within("stand", (12, 12, low), (15, 15, -3), 3),
+        material("resin", 'named("stand")', relpermittivity="4"),
         within("all", (-10, -10, -4), (10, 10, 0)),
         within("face", (-1.7, -1.7, -4), (1.7, 1.7, -4)),
         within("in", (-0.5, -0.5, -4), (0.5, 0.5, 0)),
@@ -580,8 +690,10 @@ def test_a_coaxial_port_closes_its_cable(tmp_path):
         condition("sctr1", "Scattering", 'named("out")'),
         study(),
     ).description
-    spec.build(d)
+    grid = spec.build(d).sim.grid.boundaries
     parts = {name: named(d, name) for name in ("end", "gap", "pin")}
+    assert parts["end"]["center"][2] - parts["end"]["length"] / 2 == pytest.approx(end)
+    assert np.diff(grid.z).min() > 50                        # um, and the gap is 420
     assert (parts["gap"]["radius"], parts["pin"]["radius"]) == (1.7, 0.5)
     assert d["materials"][parts["gap"]["material"]]["permittivity"] == 2.1
     assert d["ports"][0]["center"][:2] == [0, 0] and d["ports"][0]["center"][2] < -4
@@ -682,6 +794,23 @@ def test_the_eigenfrequency_and_the_quality_factor_of_a_cavity(tmp_path, monkeyp
     lost = rs / 2 * (2 * hx**2 * a * h / 2 + 2 * hy**2 * b * h / 2 + 2 * (hx**2 + hy**2) * a * b / 4) * 1e-6
     q = 2 * np.pi * f * 8.8541878128e-12 * a * b * h * 1e-9 / 8 / lost
     assert found["quality_factor"] == pytest.approx(q, rel=0.03)
+
+
+@pytest.mark.parametrize("hollow", [False, True])
+def test_a_round_cavity_rings_as_by_its_formula(tmp_path, monkeypatch, hollow):
+    """The TM010 mode of a round box, which is a hole in the block of metal around it. Drawn as a tube with a
+    rod in it, the hole is two bodies. With these cells it rings .05 percent too low, and with a wall in steps
+    .4 percent too high."""
+    monkeypatch.setenv("OPENEM_ENGINE", "cpu")
+    monkeypatch.setattr(backend, "WORK_DIR", tmp_path / "work")
+    parts = [made(G, f"cyl{i}", "Cylinder", r=str(r), h="9") for i, r in enumerate((14, 6)[:1 + hollow], 1)]
+    d = read(tmp_path, start(), *parts, material("air", "all()", relpermittivity="1"),
+             eigen(shift="8[GHz]", neigsactive=True, neigs=1), band=(7.4e9, 9e9)).description
+    assert d["mesh"]["conformal"] and "pec" in [o["material"] for o in d["objects"]]
+    d["mesh"]["cells_per_wavelength"] = 40
+    studio.run(d, tmp_path)
+    found, = studio.results(tmp_path)["rings"]
+    assert found["frequency_hz"] == pytest.approx(2.404826 * 299.792458e9 / (2 * np.pi * 14), rel=1.5e-3)
 
 
 def test_a_link_without_a_target_is_the_first_material_of_the_model(tmp_path):
@@ -1139,6 +1268,28 @@ def picked(tag, *names) -> list:
     return [f'{G}.feature("{tag}").selection("input").set({listed});']
 
 
+@pytest.mark.parametrize("face, corner", [(4, (4, 1, 12)), (3, (2, 0, 7)), (2, (0, 6, 2))])
+def test_a_drawing_on_a_face_of_a_block(face, corner):
+    """A rectangle of 1 x 2 from the point (1, 2) of the plane on, whose origin is the middle of the face."""
+    plane = made(G, "wp1", "WorkPlane", planetype="faceparallel")
+    plane.append(f'{G}.feature("wp1").selection("face").set("blk1", {face});')
+    made_of = modelled(block("blk1", (0, 0, 0), (12, 10, 12)),
+                       [*plane, *made(G + '.feature("wp1").geom()', "r1", "Rectangle", size=[1, 2], pos=[1, 2])])
+    (_, i), = made_of.objects["wp1"]
+    found = made_of.shape.faces[i]
+    size = {4: (1, 2, 0), 3: (2, 0, 1), 2: (0, 1, 2)}[face]
+    assert found["low"] == pytest.approx(corner, abs=1e-6)
+    assert np.subtract(found["high"], found["low"]) == pytest.approx(size, abs=1e-6)
+
+
+def test_a_drawing_on_a_face_whose_directions_are_not_known():
+    plane = made(G, "wp1", "WorkPlane", planetype="faceparallel")
+    plane.append(f'{G}.feature("wp1").selection("face").set("blk1", 1);')
+    with pytest.raises(ValueError, match="looks along -z is not known"):
+        modelled(block("blk1", (0, 0, 0), (12, 10, 12)),
+                 [*plane, *made(G + '.feature("wp1").geom()', "r1", "Rectangle", size=[1, 2])])
+
+
 @pytest.mark.parametrize("formula, area", [
     ("sq1*(c1-c2)", 3 * np.pi / 4), ("sq1*c1-c2", 3 * np.pi / 4), ("c2+sq1", 4 + 3 * np.pi / 4),
     ("c1-(sq1+c2)", 9 * np.pi / 4)])
@@ -1268,6 +1419,24 @@ def test_a_thin_bent_wire_gets_cells_that_do_not_miss_it(tmp_path):
     z = np.asarray(spec.build(d).sim.grid.boundaries.z) / 1000
     there = (z[1:] > 9.8) & (z[:-1] < 10.2)
     assert np.diff(z)[there].max() < 0.105 and np.diff(z).max() > 1
+
+
+@pytest.mark.parametrize("length, step", [(4, 1), (1.2, None), (8, None)])
+def test_a_line_that_gets_wider_in_steps_has_cells_across_its_parts(tmp_path, length, step):
+    """A line of 2 mm with a wide part, where a cell of the wave in the board is 1.6 mm: four across what is
+    between one and four of them, here the width of the line and the wide part if it is 4 mm long."""
+    hat = [(0, 0), (4, 0), (4, 1), (3, 1), (3, 3), (1, 3), (1, 1), (0, 1)]
+    assert [bodies.shortest(hat, d) for d in (0, 1)] == [2, 1]
+    parts = list(line())
+    parts[3] = parts[3] + plate("wp4", "xy", 1, (10 - length / 2, -4), (length, 8))
+    parts[6] = within("strip", (0, -4, 1), (20, 4, 1))
+    d = read(tmp_path, *parts).description
+    sheet, = (o for o in d["objects"] if o["shape"] == "polygon")
+    steps = d["mesh"]["max_step"][sheet["name"]]
+    assert steps[1] == 0.5 and (steps[0] == step if step else steps[0] >= 3)
+    x = np.asarray(spec.build(d).sim.grid.boundaries.x) / 1000
+    there = (x[1:] > 10 - length / 2) & (x[:-1] < 10 + length / 2)
+    assert step is None or np.diff(x)[there].max() <= 1.001
 
 
 @pytest.mark.parametrize("unite", [True, False])
@@ -1586,6 +1755,27 @@ def test_a_port_on_the_mode_that_the_study_looks_for(tmp_path):
         read(tmp_path, *silver())
     with pytest.raises(NotImplementedError, match="is the one that it looks for near the index 1.1"):
         read(tmp_path, *silver(shift="1.1", eigwhich="li"))
+
+
+@pytest.mark.parametrize("thick, kind, index", [(12, "slow_absorber", 1.23), (40, "pml", 1.05)])
+def test_a_thin_film_of_metal_leaves_through_a_slow_absorber(tmp_path, thick, kind, index):
+    """The same metal at 290 nm, 0.87 and 2.9 skin depths thick, in air."""
+    low, high = (0, -400), (800, 400)
+    out = read(tmp_path,
+               drawing(rectangle("r1", low, high), rectangle("r2", (0, 0), (800, thick)), unit="nm"),
+               edges("left", low, (0, 400)), edges("right", (800, -400), high),
+               flat("film", (0, 0), (800, thick)),
+               material("air", "all()", relpermittivity="1"),
+               material("metal", 'named("film")', relpermittivity="-11.225-1.5705*j"),
+               *(condition(f"port{n}", "Port", f'named("{tag}")', 1, PortType="Numeric", PortName=str(n),
+                           PortExcitation="on" if n == 1 else "off")
+                 for n, tag in enumerate(("left", "right"), 1)),
+               steps(*(("BoundaryModeAnalysis", {"PortName": str(n), "modeFreq": "1034[THz]",
+                                                 "shift": str(index)})
+                       for n in (1, 2)), ("Frequency", {"plist": "1034[THz]"})))
+    assert out.description["boundaries"]["x"] == [kind, kind]
+    told = [text for text in out.report.remarks if "the sides x-, x+ are a \"slow_absorber\"" in text]
+    assert len(told) == (kind == "slow_absorber")
 
 
 def test_a_port_of_a_usual_guide_needs_no_index(tmp_path):

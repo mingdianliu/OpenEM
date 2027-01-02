@@ -4,11 +4,11 @@
   "phase_x": 0.0
  },
  "cells": 6510,
- "time_steps": 11319,
- "seconds": 0.67,
+ "time_steps": 181087,
+ "seconds": 1.58,
  "engine": "cpu",
  "truncation": {
-  "feed": 9.248180948098372e-07
+  "feed": 6.34864736471128e-07
  },
  "freq_hz": [
   8000000000.0,
@@ -21,10 +21,10 @@
   ]
  ],
  "kept": [
-  0.21628992944300018,
-  0.7905875266747044
+  0.21630558735526262,
+  0.7906133566405514
  ],
- "balance_off": 0.0017844733252955214,
+ "balance_off": 0.0017836433594485834,
  "orders_travel_alike": true,
  "order_angle_off_deg": 0.0,
  "angle_deg": {

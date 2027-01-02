@@ -76,7 +76,8 @@ def test_the_lowest_frequency_to_trust():
         if good:
             assert off.max() < 2e-3
             continue
-        assert data.truncation["1"] > max(off.max(), rf.TRUNCATION_NOTE)
+        # an estimate, not a bound: it may be below the error, but not by a factor of two
+        assert data.truncation["1"] > max(0.5 * off.max(), rf.TRUNCATION_NOTE)
         assert band[0] < sure < 4e6 and np.all(off[band >= 2 * sure] < rf.TRUNCATION_NOTE)
         note = rf.truncation_note(data.truncation["1"], data.decayed["1"], sure)
         assert note.startswith(f"below {sure / 1e9:.3g} GHz the S-parameters are not reliable")
@@ -97,6 +98,28 @@ def test_a_load_slower_than_the_run(load, capsys):
     said = capsys.readouterr().out
     assert "the S-parameters are not reliable" in said
     assert f"solve 0.001 to {data.sure['1'] / 1e9:.3g} GHz as a band of its own, with a run_time" in said
+
+
+def test_a_resonance_does_not_move_the_frequency_to_trust():
+    """The fits differ from each other below 30 MHz, where the pulse is weak, and by more than is said in a
+    resonance at 1.1 GHz. The frequency is that of the weak part whether or not one of those asked for meets
+    the resonance, which the one note names as well. With the resonance alone it is the length of the run that
+    is at fault."""
+    sim, ports = _cable("capacitor", lumped=True)
+    for points in (61, 241):
+        band = np.geomspace(1e6, 10e9, points)
+        run = rf.attach(sim, ports, drive="1", source_time=rf.default_source_time(band, em))
+        low, high = np.where(band < 3e7, 0.05, 0.0), 0.02 * (np.abs(band - 1.1e9) < 3e7)
+        error, sure, where = rf._judged(run, band, np.stack([low + high] * 2)[:, None])
+        assert error == pytest.approx(0.1, rel=0.1) and sure == band[band >= 3e7].min()
+        assert all(abs(f - 1.1e9) < 3e7 for f in where) and len(where) == 2 * high.any()
+        note = rf.truncation_note(error, True, sure, where=where)
+        assert note.startswith("below 0.03")
+        assert ("still ring, as they do between 1.08" in note) == bool(where)
+    assert high.any()
+    error, sure, where = rf._judged(run, band, np.stack([high] * 2)[:, None])
+    assert error == pytest.approx(0.04, rel=0.1) and np.isnan(sure)
+    assert "0.04 between 1.08 and 1.122 GHz. Lower" in rf.truncation_note(error, True, sure, where=where)
 
 
 @pytest.mark.parametrize("lumped", [False, True])
@@ -131,9 +154,20 @@ def test_a_run_shorter_than_its_pulse():
 
 
 def test_a_band_in_which_the_pulse_is_strong_is_left_alone():
-    """No more is recorded there than before, and the estimate is the one from the power."""
+    """The record of a port has as few samples there as its waves need, and nothing is added to S. Where the
+    pulse is weak at one frequency it has every step."""
     sim, ports = _cable("through")
-    for band, count in ((np.linspace(6e9, 10e9, 5), 0), (np.array([1e6, 10e9]), 2)):
+    for band, weak in ((np.linspace(6e9, 10e9, 5), False), (np.array([1e6, 10e9]), True)):
         pulse = rf.default_source_time(band, em, ports)
         there = rf.attach(sim, ports, drive="1", source_time=pulse, freqs=band)
-        assert sum(isinstance(m, em.ModeTimeMonitor) for m in there.monitors) == count
+        a, b = (m.interval for m in there.monitors if isinstance(m, em.ModeTimeMonitor))
+        assert a == b and (a == 1 if weak else a > 10 and a * there.dt <= 1 / (12 * 10e9))
+
+
+def test_what_is_said_of_a_run_hardly_longer_than_its_pulse():
+    """From 1 GHz on the pulse is strong and S is off by 0.004 where the run stops at the usual shutoff. The
+    waves fall fast until the pulse has passed and slowly afterwards: the slow fall is the one that counts."""
+    sim, ports = _cable("capacitor")
+    data = rf.solve(sim, ports, np.geomspace(1e9, 10e9, 9), verbose=False)
+    off = np.max(np.abs(np.abs(data.s[:, 0, 0]) - 1))
+    assert off < data.truncation["1"] < 10 * off

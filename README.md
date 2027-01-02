@@ -73,7 +73,7 @@ print("transmission =", float(sim_data["T"].flux.values[0]))
 ```
 
 ```
-transmission = 0.8310044973694676
+transmission = 0.8310067544691807
 ```
 
 The analytic single-layer thin-film formula gives 0.8373 for this slab. `examples/01_slab_planewave.py`
@@ -164,9 +164,13 @@ The pieces behind the page also work on their own from Python:
   error, not a silent omission. So far it reads models with ports, periodic cells lit by a plane wave, a plane
   wave that falls on a body, also on or in layers without end, a beam or a wave that comes in through an open
   side, and studies for eigenfrequencies, in three dimensions, in a plane (one cell deep) or drawn in a plane
-  and turned around an axis (a quarter of the turned body). That is 64 of the 181 public RF and wave optics
-  models as a whole (five of them, whose files give no frequencies, need `--band`); finding faces needs `pip
-  install gmsh`. Bodies that the file does not hold
+  and turned around an axis (a quarter of the turned body). Of the 181 public RF and wave optics models, 67
+  convert as a whole from the file alone; five of them have a file that names no frequencies, so the band
+  has to be given with `--band`. Solved on the mesh that the importer chooses, all of them run to a result:
+  51 agree with the published page (a frequency within 0.5 %, a gain or an S-parameter within about 0.3 dB,
+  or a whole curve within 0.03 on average), 14 show the same behaviour with a larger difference, and for two
+  the page has no number to compare with. Of a sweep or an optimization the converted model has the first or the
+  starting design. Finding faces needs `pip install gmsh`. Bodies that the file does not hold
   (imported ones, parts of a library) or that the importer does not draw come from STEP files:
   `--shape imp1=body.step` for what one feature leaves, `--geometry all.step` for the whole geometry. COMSOL writes STEP files with its CAD
   Import Module, its Design Module or a LiveLink for a CAD program. Without those, `--geometry mesh.mphtxt` takes
@@ -272,11 +276,11 @@ quietly substituting something else.
 
 **Optical examples, with the results of Tidy3D's solver as the reference.**
 
-- **123 notebooks** from the Tidy3D example library, each run end to end and compared number by number
-  and figure by figure with the reference output: **87 agree**, **16 agree within a wider band**, and
+- **122 notebooks** from the Tidy3D example library, each run end to end and compared number by number
+  and figure by figure with the reference output: **86 agree**, **16 agree within a wider band**, and
   **20 differ only in the trajectory** a non-convex optimizer walks (forward results and the first-step
   gradient still line up). The per-notebook table, with the actual numbers, is in
-  [`docs/validation.md`](docs/validation.md); 16 further notebooks are held back and the reasons are
+  [`docs/validation.md`](docs/validation.md); 17 further notebooks are held back and the reasons are
   listed there too.
 - **23 golden simulations** (`tools/golden.py`) compared **bit for bit** against the baseline. Only the
   flux-objective gradient carries a tolerance, for the reason under Limitations.
@@ -292,7 +296,7 @@ quietly substituting something else.
 **Lines, circuits and antennas, against closed forms, a measurement and a second solver.**
 [`validation/`](validation/README.md) holds 179 simulations of microwave structures, written in the
 description format of the chat interface and meshed by OpenEM itself. All of them together take
-about twenty-five minutes on one GPU.
+about twenty-one minutes on one GPU.
 
 - **Microstrip lines.** The characteristic impedance of a 50 Ω line is 0.92 % from the closed form
   with four cells across the strip and 0.26 % with 24 (13.3 % and 2.5 % without the mesh rule for the
@@ -310,7 +314,7 @@ about twenty-five minutes on one GPU.
   0.002 % of the static field on the grid lines of the run: what is left is the mesh, not the
   solver.
 - **Circuits and antennas.** The line-fed patch of Sheen et al. resonates at 7.592 GHz; the
-  measurement in the paper is 7.5 GHz. A strip dipole and a monopole have a directivity of 2.149 and
+  measurement in the paper is 7.5 GHz. A strip dipole and a monopole have a directivity of 2.150 and
   5.159 dBi, against 2.102 and 5.112 dBi from thin-wire theory, and a radiation efficiency of 0.998.
 - **A line through a via.** A 50 Ω line changes sides of its ground plane through a via, from 1 to
   20 GHz. From cells of 0.2 mm around the via to cells of 0.025 mm the S-parameters move by 0.021.
@@ -330,9 +334,9 @@ about twenty-five minutes on one GPU.
   On a 50 Ω
   microstrip line the loss in the ground plane is within 6.4 % of that of the line as it is
   built. The loss in the strip hangs on its two rims, where the thickness of the foil stops the
-  current: with the thickness of the foil given (35 µm) it is within 3.3 % on 6 to 24 cells
+  current: with the thickness of the foil given (35 µm) it is within 3.2 % on 6 to 24 cells
   across the strip, and the conductors of the whole line within 4.0 %. Two such lines 0.4 mm
-  apart, whose rims face each other across two to six cells, are within 4 % of the pair as it
+  apart, whose rims face each other across two to six cells, are within 4.3 % of the pair as it
   is built in the even mode and within 2.4 % in the odd mode. The conductors of a coplanar line
   over a ground plane, whose strip faces a sheet across 0.1 to 0.4 mm on either side, are within
   3.7 % together, though the sheets alone lose up to 11 % too little. A stripline of that foil
@@ -342,7 +346,7 @@ about twenty-five minutes on one GPU.
   microstrip line loses 30 to 43 % too little (see Limitations).
 - **A second solver.** Thirty-three of the cases were solved again by
   [openEMS](https://www.openems.de), an FDTD code written independently, on the same grid lines.
-  The resonances of the antennas agree within 0.05 %, their directivities within 0.02 dB, and the
+  The resonances of the antennas agree within 0.01 %, their directivities within 0.02 dB, and the
   complex S-parameters of all thirty-three within 0.0001 to 0.064 over the band.
 - **An array with every element driven.** The patch set 2 × 2 to 16 × 16 times on one board, all
   ports driven in one run and steered by delays (`rf.solve_together`). The gain stays within
@@ -353,13 +357,13 @@ about twenty-five minutes on one GPU.
   8 times as long.
 - **Structures that repeat.** Forty-two more runs are cells with periodic sides: a plane wave
   at 27° to 82°, a phase between the cells of an array, and the diffraction orders. What a slab
-  reflects and passes at an angle is within 0.0052 of the formula of a layer with 20 cells per
-  wavelength and within 0.0012 with 40. A grating of strips as wide as its gaps does to the two
+  reflects and passes at an angle is within 0.0049 of the formula of a layer with 20 cells per
+  wavelength and within 0.0014 with 40. A grating of strips as wide as its gaps does to the two
   polarizations what Babinet's principle says, within 0.0024 with 40 cells per wavelength. The
   reflection of a cell with a phase between the cells is the one that a row of six cells with
   plain periodic sides gives, within 5 × 10⁻⁸, and a monopole between neighbours in antiphase is
   within 0.0025 of openEMS on the same cell between four conducting walls. The numpy solver
-  gives the same S-parameters and fluxes within 5 × 10⁻⁸.
+  gives the same S-parameters and fluxes within 6 × 10⁻⁸.
 - **Structures that other programs publish.** Six of the tutorials of openEMS and five microwave
   examples from the pages of Tidy3D (patches, filters, a transition, a horn, a sphere, a
   coplanar line with a fence of vias): sixty-four runs on two to four meshes each, set beside
@@ -477,7 +481,17 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   loads that discharge slowly: for 10 nF behind 50 ohm it says 100 MHz, while S is good from 5 MHz on. A
   discharge that takes longer than some tens of microseconds cannot be told from the rounding of single
   precision. The note also always comes where the pulse has less than 4e-5 of its largest spectrum, even when
-  S is right.
+  S is right. With a strong pulse, too, the lowest frequencies are the least exact ones when their period is
+  longer than the run: on a transition between two lines S11 was off by 0.0009 at 0.1 GHz. A smaller
+  `run.shutoff` helps.
+- **A wave port on an open line reads a reflection that is not there.** The mode of a microstrip or a
+  coplanar line is solved in a window and its source ends at the rim of the window, so charge collects there;
+  its field reaches the plane where the port reads. The error grows toward low frequencies as 1/f and with
+  finer cells along the line, which bring the source nearer. On straight lines that should send nothing back:
+  a coplanar line in a window of 13 by 8 mm read 0.023 at 0.5 GHz with cells of 2.7 mm and 0.11 with 0.45 mm; a
+  microstrip 3 mm wide on 1.5 mm read up to 0.21 from 1 GHz on in a window of 9 by 5 mm, 0.063 in 15 by 8 and
+  0.013 in 24 by 12. Make the window eight times as wide as the strip, or feed the line with a lumped port.
+  Ports in closed guides and cables have no such rim.
 - **Magnetic media** are refused where a part of the program takes the medium for a dielectric one:
   plane waves, beams and boxes of incident waves that start in them, far fields through them, layered
   media with a fixed angle, and gradients. A permeability that depends on the frequency and a ferrite
@@ -590,18 +604,48 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
   mode of a round cavity comes out 1.3 % low with 30 cells across it. A wall named `pec` in the boundaries has no loss, and neither has a metal sheet that lies on the upper of the
   two walls across it, where the wall holds the field; the builder warns. A plane that is to lose
   power lies on the lower wall, or a cell or more inside the domain.
-- **A resonance without loss can grow slowly behind a perfectly matched layer.** A field that no absorber reaches
-  keeps ringing, and with the default 12 layers it can gain about 3 % in 4 ns. In a waveguide it is a TM wave
+- **Twelve layers send a little back at normal incidence as well.** A wave that meets them head on comes back with
+  up to 3.4 × 10⁻⁴ of its amplitude (-69 dB), from `em.PML(num_layers=30)` with up to 1.3 × 10⁻⁵ (-98 dB); with
+  only 8 layers the mode of a silicon guide came back with 6.9 × 10⁻⁴. Against 40 layers the gradients of such a
+  guide are off by up to 0.1 % with 12 layers and by up to 1 % with 8.
+- **A resonance without loss can grow slowly behind a perfectly matched layer.** A field that no absorber
+  reaches keeps ringing, and it can gain from the layers. In a waveguide it is a TM wave
   just below its cut-off that does so, held by a piece of dielectric or a wider place close to the layers: they
   end on metal, and together they act on such a wave as a negative resistance. The exact solution for a guide
-  with such layers grows at the rate of the solver, some 0.1 to 1 % per period and faster the closer the wave is
-  held to the layers, so neither a shorter time step nor double precision changes it. 30 layers or a `StablePML`
-  slow it down. A little real loss in the layers stops it: `em.PML(num_layers=30, loss=0.0017)`, which is also
-  what "absorber" means in a description. They reflect less than the usual 12 layers up to 34 cells to a
-  wavelength. In 12 layers it takes `loss=0.004`, and waves at 45 degrees come back 4 to 16 dB stronger.
+  with such layers grows at the rate of the solver, up to 1.3 % per period with 12 layers and 0.3 % with 30, and
+  faster the closer the wave is held to the layers, so neither a shorter time step nor double precision changes
+  it. A little real loss in the layers stops it, up to 34 cells to a wavelength:
+  `em.PML(num_layers=30, loss=0.0007)`, which is also what "absorber" means in a description. They send back
+  more than layers without loss: -85 dB at 45 degrees with 17 cells to a wavelength and -68 dB with 34, where 12
+  layers without loss send back -95 dB. In 12 layers it takes `loss=0.017`, and then it is -44 and -36 dB.
   `Absorber` stops the growth as well, but on such fine grids it sends back much of what does not meet it head
   on, as in a guide near its cut-off. A run that ends soon after its pulse hardly sees the growth; where the
   energy does rise again, the run says so.
+- **A wave that carries its energy against its phase grows in a perfectly matched layer.** That follows from
+  the stretched coordinates and not from the grid (E. Becache, S. Fauqueux and P. Joly, J. Comput. Phys. 188,
+  399, 2003), so no number of cells helps. `StablePML`, whose layers are weaker, holds some of it: behind films
+  of gold of 50 to 200 nm in cells of 50 nm and of 10 nm in cells of 5 nm, and behind the first crystal below,
+  it was quiet for 40,000 steps; behind films of 10, 30 and 50 nm in cells of 2.5, 5 and 10 nm it was not. It
+  pays at grazing angles, with up to 1.6e-4 of the amplitude back at 60 degrees from the normal and 4.7e-2 at
+  80. Two things have such waves: a film of metal, a few nanometres or one or two cells thick, above a certain
+  frequency, and a crystal whose three permittivities differ much. A slab with 12, 3 and 6 along the axes blew
+  up after 9,000 steps and one with 6, 4 and 5 within a million; lithium niobate, nearly uniaxial, was quiet
+  for a million. The run names the film or the crystal when its fields grow. Use `Absorber` on the sides where
+  it leaves, or end it before the layers. In a description that side is `"slow_absorber"`; `"absorber"` is a PML
+  with a little loss and does not help here. The builder says so when a film of metal thinner than 1.5 skin
+  depths leaves through another kind of side, and a converted model gets that side by itself.
+  A film of 12 nm between two layers that are only 220 nm apart grew by a factor of e in 690 steps, and in 190
+  with 55 nm; with 820 nm it did not grow. Keep the layers a wavelength apart or more.
+- **Leave three cells between the end of a body and an absorbing layer.** From the second grid line before a layer
+  on, the grid has what stands on that line, so that a guide drawn up to the edge of the domain runs on through the
+  layer. A film or a dielectric body that ends within those two cells is continued through the layer as well, and
+  one that begins there is left out. The run names it and says how far to move the edge of the domain. Lumped
+  elements, ports and perfect conductors stay as they are drawn.
+- **A flux plane that runs through the side layers counts the power in them.** With `size=(em.inf, em.inf, 0)`
+  and absorbing sides the plane reaches into the layers, where a field that is being absorbed still carries
+  power. Tidy3D counts it too: for an archived grating antenna our flux agrees within 3e-4 with that power and
+  would be 2.2 % off without it. How much it is depends on the layers and not on the structure, 15 % in one small
+  domain. Give the plane the size of the domain where the power through the domain is meant.
 - **An absorbing plane gives way to a guide that changes in front of it.** `ModeABCBoundary` and
   `InternalAbsorber`, and the wave ports that end in one, could give power to waves below their cut-off where
   the conductors are not the same all along the guide: a horn, a step, a round wall made of triangles. The
@@ -618,19 +662,14 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 - **Setting up a large grid takes long.** Turning the objects of a simulation into material
   arrays is done on the processor, once for a simulation: about a minute for 216 million cells
   (`benchmarks/README.md`), and longer than that where very many round shapes have to be averaged.
-- **A run of millions of time steps can grow slowly in the absorbing layers.** In a domain with
-  absorbing layers on all six sides and no conductivity in it, what is left of the field after
-  the pulse stops falling after 0.3 to 0.6 million time steps and then grows, its energy by 2.5
-  to 4.8 × 10⁻⁶ per step in three trials (air, a board of 4.4, and that board with its loss held
-  over the band); in the board that is more than six orders of magnitude in four million steps.
-  A closed box does not grow, and neither does the board with its loss as a conductivity. The
-  runs of the validation set with absorbing layers take up to 767,000 steps; the longer
-  ones, up to 3.6 million, are closed cavities. The same frequency shift in every layer, a
-  hundredth of the lowest angular frequency of the band, removed the growth in a trial of four
-  million steps; it is not in the solver, because it changes every result a little. That layers
-  without such a shift let the field grow over long times, and that the shift ends it, is known
-  (Bécache, Petropoulos and Gedney, IEEE Trans. Antennas Propag. 52, 1335-1342, 2004); the
-  growth described there is linear in time, the one seen here is exponential.
+- **What rings without loss can grow over hundreds of thousands of time steps.** With absorbing layers on all
+  six sides, four million steps were quiet with nothing but air, with a board of 4.4, with that board and its
+  loss held over the band, and with a slab of gold: what is left after the pulse stayed at 1e-12 of its energy or
+  less. A medium with a resonance without loss grew from two and a half million steps on, by 4 × 10⁻⁶ per step.
+  Where periodic sides keep a wave in the domain that nothing absorbs, as the guided waves of a slab of silicon,
+  the run diverged after 440,000 steps; with `em.PML(num_layers=30, loss=0.0007)` or `StablePML` it was quiet for
+  a million. The runs of the validation set with absorbing layers take up to 767,000 steps; the longer ones, up
+  to 3.6 million, are closed cavities, which do not grow.
 - fp32 throughout.
 - Code comments and docstrings are English; the pages under `docs/` are still Chinese.
 
@@ -642,8 +681,8 @@ runners, every record and how to read them are in [`benchmarks/README.md`](bench
 | [`docs/chat.md`](docs/chat.md) | the chat interface of `openem serve`, the simulation description format, lumped ports, the mesher, OpenEM's own subpixel averaging, running without a GPU and sharing one machine behind a site's sign-in |
 | [`docs/finite_elements.md`](docs/finite_elements.md) | the finite element solver `openem.fem`: when to use it, how, what it supports and how it works |
 | [`docs/architecture.md`](docs/architecture.md) | directory tree, one line per module, and the import boundaries the tests lock down |
-| [`docs/validation.md`](docs/validation.md) | the 123-notebook comparison, one row per notebook |
-| [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 5,870 paired numbers and 1,112 figures, one page and one JSON file per notebook |
+| [`docs/validation.md`](docs/validation.md) | the 122-notebook comparison, one row per notebook |
+| [`docs/comparisons/`](docs/comparisons/) | the same comparison in full: every one of the 5,870 paired numbers and 1,102 figures, one page and one JSON file per notebook |
 | [`docs/performance.md`](docs/performance.md) | the time of every example beside that of Tidy3D, and the time of complete runs |
 | [`validation/README.md`](validation/README.md) | 179 lines, circuits, via transitions, antennas, metal walls and losses over a band against closed forms, a measurement and the balance of power, 33 of them also against openEMS; 42 runs of periodic cells (plane waves at an angle, phased-array cells, diffraction orders) against formulas, a row of cells and openEMS; 64 more runs of structures from the tutorials of openEMS and the example pages of Tidy3D; models of 198 structures from the public pages of COMSOL and HFSS, 194 of them compared with the pages so far |
 | [`evaluation/README.md`](evaluation/README.md) | the assistant of the chat interface measured on 30 tasks with two language models |

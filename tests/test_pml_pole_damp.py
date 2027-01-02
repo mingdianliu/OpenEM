@@ -16,7 +16,9 @@ The criteria:
 4. setting the environment variable to 0 restores the old behaviour bitwise;
 5. an Absorber face does not count as a psi-PML band, so swapping in an Absorber leaves the same
    scene bitwise unchanged;
-6. the layer keeps the permittivity of the medium, also where strong poles nearly cancel, and
+6. the conductivity of free carriers moves with their pole; in a metal nothing moves, and the waves on
+   its surface and on a thin film leave through the layers;
+7. the layer keeps the permittivity of the medium, also where strong poles nearly cancel, and
    reflects next to nothing.
 
 CPU only; no GPU needed.
@@ -30,7 +32,9 @@ import pytest
 td = pytest.importorskip("tidy3d")
 
 import openem
-from openem.scene import from_simulation
+from openem import cpml
+from openem.scene import boundaries, from_simulation
+from openem.scene._util import E_KEYS
 
 FREQ0 = 2e14
 LORENTZ = td.Lorentz(eps_inf=2.0, coeffs=[(1.5, 5e14, 0.0)])
@@ -173,6 +177,94 @@ def test_the_layer_keeps_the_permittivity():
     assert 0.0 < off < 0.2 * abs(6.0 + outside[0])
 
 
+METALS = {"metal": (td.Drude(eps_inf=5.0, coeffs=[(2.1e15, 2e13)]), True),
+          "transparent": (td.Drude(eps_inf=5.0, coeffs=[(1.0e14, 2e13)]), False),
+          "line": (td.Lorentz(eps_inf=2.1, coeffs=[(1.0, 1.9e14, 1e12)]), False)}
+
+
+@pytest.mark.parametrize("name", METALS)
+def test_the_medium_in_the_layer_is_the_medium_at_the_moved_frequency(name):
+    """Free carriers are held as a conductivity and a pole that nearly cancel; in the layer both move. With
+    the pole alone moved the square of the plasma frequency would be twice as large there. In a metal
+    nothing moves, but a resonance just below the source, which makes the permittivity negative too, does."""
+    medium, metal = METALS[name]
+    assert (medium.eps_model(FREQ0).real < 0) == (name != "transparent")
+    sim = _sim(medium)
+    sc = from_simulation(sim)
+    d, damping = sc.dispersion, boundaries.pole_damping(sim, sc.grid)
+    at = [sc.__dict__.get("sigma_" + E_KEYS[c]) for c in range(3)]
+    sigma = np.array([0.0 if at[c] is None else at[c].reshape(-1)[k] for c, k in zip(d.comp, d.cell)])
+    z = np.exp(2j * np.pi * FREQ0 * sc.dt)
+    s = 2 / sc.dt * (z - 1) / (z + 1)                          # j omega as the trapezoidal rule has it
+    A, B = d.am1 + 1.0, d.b
+    chi = np.add.reduceat(B * (z + 1) / (z - A) + np.conj(B) * (z + 1) / (z - np.conj(A)), d.pole_ofs[:-1])
+    chi = chi + sigma / (cpml.EPSILON_0 * s)
+    inside = _band_mask(sc, d)
+    assert inside.any()
+    moved = s + (0.0 if metal else damping.shift[damping.level[d.cell]])
+    np.testing.assert_allclose(chi + medium.eps_inf, _permittivity(medium, moved), rtol=1e-8)
+    if name != "line":
+        assert (sigma[~inside] > 0).all() and ((sigma[inside] > 0) == metal).all()
+
+
+def _permittivity(medium, s):
+    """That of a Drude or a Lorentz medium at the complex frequency ``s``, rad/s."""
+    ((a, f, g),) = medium.coeffs if isinstance(medium, td.Lorentz) else ((1.0, *medium.coeffs[0]),)
+    w, g = 2 * np.pi * f, 2 * np.pi * g
+    if isinstance(medium, td.Lorentz):
+        return medium.eps_inf + a * w ** 2 / (w ** 2 + 2 * g * s + s ** 2)
+    return medium.eps_inf + w ** 2 / (s * (s + g))
+
+
+def _rest(sim, engine, monkeypatch, tmp_path) -> float:
+    """What is left of Ez in the last tenth of a run, over its peak."""
+    if engine == "gpu":
+        pytest.importorskip("cupy")
+    monkeypatch.setenv("OPENEM_ENGINE", engine)
+    monkeypatch.setenv("OPENEM_WORK_DIR", str(tmp_path))
+    field = np.abs(openem.run(sim)["at"].Ez.values.ravel())
+    return field[-field.size // 10:].max() / field.max()
+
+
+@pytest.mark.parametrize("engine", ["cpu", "gpu"])
+def test_the_wave_on_a_metal_leaves_through_the_layers(engine, monkeypatch, tmp_path):
+    """The wave on a surface of silver, 40 cells to a wavelength. Where the metal in the layers was another
+    one than outside, with the double of its plasma frequency squared, the field grew without limit."""
+    f0 = td.C_0 / 0.4
+    metal = td.Drude(eps_inf=1.0, coeffs=[(f0 * np.sqrt(5.42), 0.039 * f0)])
+    sides = td.Boundary.pml(num_layers=12)
+    sim = td.Simulation(
+        size=(0.6, 0, 1.2), grid_spec=td.GridSpec.uniform(dl=0.01), run_time=3e-13, shutoff=0,
+        boundary_spec=td.BoundarySpec(x=sides, y=td.Boundary.periodic(), z=sides),
+        structures=[td.Structure(geometry=td.Box.from_bounds((-td.inf, -td.inf, -5), (td.inf, td.inf, 0)),
+                                 medium=metal)],
+        sources=[td.PointDipole(center=(-0.1, 0, 0.02), polarization="Ez",
+                                source_time=td.GaussianPulse(freq0=f0, fwidth=f0 / 5))],
+        monitors=[td.FieldTimeMonitor(center=(0.2, 0, 0.02), size=(0, 0, 0), name="at", fields=["Ez"])])
+    assert _rest(sim, engine, monkeypatch, tmp_path) < 1e-4
+
+
+def test_the_wave_on_a_thin_film_leaves_through_the_layers(monkeypatch, tmp_path):
+    """A film of 12 nm between two thin dielectrics. Its waves carry their energy against their phase: in the
+    layers it swells a thousandfold and then leaves. A run is refused for that, so the check is off here.
+    With a shift of the poles in the layers the field grew without end, e-fold every 480 steps."""
+    monkeypatch.setenv("OPENEM_NB_ALLOW_NONFINITE", "1")
+    f0 = td.C_0 / 0.29
+    metal = td.Drude(eps_inf=1.0, coeffs=[(3.53 * f0, 0.128 * f0)])
+    sim = td.Simulation(
+        size=(0.82, 0, 0.12), run_time=12_000 * 3.07e-18, shutoff=0,
+        grid_spec=td.GridSpec(grid_x=td.UniformGrid(dl=2.74e-3), grid_y=td.UniformGrid(dl=2.74e-3),
+                              grid_z=td.UniformGrid(dl=1e-3)),
+        boundary_spec=td.BoundarySpec(x=td.Boundary.pml(num_layers=12), y=td.Boundary.periodic(),
+                                      z=td.Boundary.pec()),
+        structures=[td.Structure(geometry=td.Box(size=(td.inf, td.inf, high)), medium=medium)
+                    for high, medium in ((0.02, td.Medium(permittivity=4.0)), (0.012, metal))],
+        sources=[td.PointDipole(center=(-0.1, 0, 0.01), polarization="Ez",
+                                source_time=td.GaussianPulse(freq0=f0, fwidth=f0))],
+        monitors=[td.FieldTimeMonitor(center=(0.2, 0, 0.007), size=(0, 0, 0), name="at", fields=["Ez"])])
+    assert _rest(sim, "gpu", monkeypatch, tmp_path) < 0.1
+
+
 @pytest.mark.parametrize("name", ["silicon", "resonance"])
 def test_the_layer_does_not_reflect(name, monkeypatch, tmp_path):
     """A plane wave in a uniform medium, 12 layers: what comes back, as a share of the power."""
@@ -184,7 +276,8 @@ def test_the_layer_does_not_reflect(name, monkeypatch, tmp_path):
     freqs = f0 * np.array([0.8, 1.0, 1.25])
     sim = td.Simulation(
         size=(0, 0, 1.5), medium=medium, run_time=1e-13, shutoff=1e-8, grid_spec=td.GridSpec.uniform(dl=dl),
-        boundary_spec=td.BoundarySpec(x=td.Boundary.periodic(), y=td.Boundary.periodic(), z=td.Boundary.pml(num_layers=12)),
+        boundary_spec=td.BoundarySpec(x=td.Boundary.periodic(), y=td.Boundary.periodic(),
+                                      z=td.Boundary.pml(num_layers=12)),
         sources=[td.PlaneWave(center=(0, 0, -0.404), size=(td.inf, td.inf, 0), direction="+",
                               source_time=td.GaussianPulse(freq0=f0, fwidth=0.35 * f0))],
         monitors=[td.FluxMonitor(center=(0, 0, -0.6), size=(td.inf, td.inf, 0), freqs=freqs, name="back")])

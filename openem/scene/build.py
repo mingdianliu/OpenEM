@@ -19,8 +19,9 @@ from openem import normalize, tilted
 from openem.grid import unravel_cells
 from openem.model import Scene
 from openem.scene import (
-    boundaries, conformal, dispersion, gyrotropy, magnetic, media, mirror, modulation, monitors, nonlinear,
-    oneway, permeability, ports, sources, surface, thin, unread, wavespeed, wideband,
+    boundaries, conformal, dispersion, ends, gyrotropy, magnetic, media, mirror, modulation,
+    monitors, nonlinear, oneway, permeability, ports, sources, surface, thin, unread, wavespeed,
+    wideband,
 )
 from openem.scene._util import E_KEYS
 from openem.scene.kinds import is_own
@@ -294,13 +295,15 @@ def from_simulation(sim: td.Simulation) -> Scene:
         NotImplementedError: physics that is not supported yet. **Always fail closed**: degrading
             silently would leave later deviations impossible to attribute to anything.
     """
-    if said := thin.say(sim):
-        warnings.warn(said, stacklevel=2)
+    given = sim
     sim = mirror.complete(media.conducting_sheets(sim))
     sim, magnetic_cells = magnetic.take_out(sim)
     media.refuse_unsupported(sim)
     unread.check(sim)
     wavespeed.check(sim)
+    for said in (thin.say(given), ends.say(given)):
+        if said:
+            warnings.warn(said, stacklevel=2)
     # This has to be aligned explicitly, the default will not do: both directions fail silently.
     # **Set it and do not restore it** (it must not be wrapped in local_subpixel): within one
     # cloud_emulation scope, the readout code that runs after the scene is built (_perm_data in

@@ -47,11 +47,13 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from openem import cutoff
 from openem import ports as _core
 from openem import transient
 from openem.network import renormalize
 from openem.ports import LumpedPort  # noqa: F401  (part of this module's interface)
 from openem.scene.kinds import is_own, library, name_of
+from openem.scene.ports import seated
 from openem.units import UM
 from openem.waveform import share as pulse_share
 from openem import waveports as _waves
@@ -94,11 +96,14 @@ def default_source_time(freqs, lib=None, ports=()):
 
 #: When the port voltages are recorded every few steps (:func:`record_interval`), the samples have
 #: to resolve everything the pulse excites. The spectrum of a Gaussian pulse is counted up to
-#: ``SPECTRUM_REACH`` standard deviations above its centre, where it has fallen to exp(-32) of
-#: its peak, and there have to be ``SAMPLES_PER_PERIOD`` samples in a period of that frequency:
-#: twice what the sampling theorem asks for.
-SPECTRUM_REACH = 8.0
-SAMPLES_PER_PERIOD = 4.0
+#: ``SPECTRUM_REACH`` standard deviations above its centre, where it has fallen to exp(-15) of
+#: its peak, and there have to be ``SAMPLES_PER_PERIOD`` samples in a period of that frequency; the
+#: sampling theorem asks for two. What lies above half the sampling rate folds back. Into a band up to one
+#: deviation above the centre comes what lies 13 or more above it: exp(-84) of the peak, and from the step
+#: with which a pulse begins ``offset`` deviations before its middle, whose spectrum falls as one over the
+#: distance, ``exp(-offset^2 / 2) / (13 sqrt(2 pi))``, 1.1e-7 at the usual 5.
+SPECTRUM_REACH = 5.5
+SAMPLES_PER_PERIOD = 2.5
 
 
 def record_interval(sim, names, source_time) -> int:
@@ -118,13 +123,13 @@ def record_interval(sim, names, source_time) -> int:
     Args:
         sim: The simulation with its port monitors.
         names: Names of the port monitors.
-        source_time: The pulse; anything other than a Gaussian pulse is recorded at every step.
+        source_time: The pulse. One of another shape, or a Gaussian one that starts less than 5 standard
+            deviations before its middle, is recorded at every step: its spectrum reaches further.
     """
     from openem.scene import boundaries
     from openem.scene import monitors as scene_monitors
 
-    f0, fwidth = getattr(source_time, "freq0", None), getattr(source_time, "fwidth", None)
-    if f0 is None or fwidth is None:
+    if name_of(source_time) != "GaussianPulse" or float(source_time.offset) < 5.0:
         return 1
     try:
         grid = boundaries.build_grid(sim)
@@ -138,7 +143,7 @@ def record_interval(sim, names, source_time) -> int:
 
     if not mons or need(1) <= limit:
         return 1
-    top = float(f0) + SPECTRUM_REACH * float(fwidth)
+    top = float(source_time.freq0) + SPECTRUM_REACH * float(source_time.fwidth)
     most = int(1.0 / (SAMPLES_PER_PERIOD * top * float(sim.dt)))
     step = -(-need(1) // limit)
     while step <= most and need(step) > limit:
@@ -444,12 +449,19 @@ class PortData:
             (:func:`openem.ports.truncation_error`, :func:`openem.waveports.ringing`). The curves carry
             ripple of about this size. Where the pulse is weak at one of the frequencies (:data:`WEAK`), what
             is missing comes from a fit of the last part of the record (:func:`openem.ports.foretold`). It is
-            added to ``s``, ``v`` and ``i``, and this is how far the sum can be off.
+            added to ``s``, ``v`` and ``i``, and this is how far the sum can be off. Elsewhere, with wave
+            ports, what rings on at the cut-off of a guide is added (:mod:`openem.cutoff`), ``s`` is at every
+            frequency that of the sum over the run that has come to rest, and the estimate is for that one
+            (:func:`openem.waveports.settled`).
         sure: ``{driven port: float}`` the frequency in Hz from which on the error stays below
             :data:`TRUNCATION_NOTE`; NaN where that is not known.
         decayed: ``{driven port: bool}`` True when the run stopped early because the field had
             decayed to the simulation's ``shutoff`` level, False when it ran to ``run_time``. It
             tells which of the two to change when ``truncation`` is too large.
+        where: ``{driven port: (low, high)}`` the lowest and the highest frequency in Hz at which the
+            estimate is above :data:`TRUNCATION_NOTE`; empty where there is none. Where the pulse is weak at
+            one of the frequencies, of those further up at which something rings. Without wave ports and with
+            a strong pulse the estimate is one number for all frequencies, and this is empty.
         sim_data: ``{driven port: SimulationData}`` of each run.
     """
 
@@ -463,6 +475,7 @@ class PortData:
     truncation: dict = field(default_factory=dict)
     decayed: dict = field(default_factory=dict)
     sure: dict = field(default_factory=dict)
+    where: dict = field(default_factory=dict)
     sim_data: dict = field(default_factory=dict)
     incident: dict = field(default_factory=dict)
     line: dict = field(default_factory=dict)
@@ -615,6 +628,7 @@ class PortData:
             data[f"truncation_{k}"] = np.float64(self.truncation.get(name, np.nan))
             data[f"decayed_{k}"] = np.bool_(self.decayed.get(name, False))
             data[f"sure_{k}"] = np.float64(self.sure.get(name, np.nan))
+            data[f"where_{k}"] = np.array(self.where.get(name, ()), dtype=np.float64)
         for name, values in self.line.items():
             data[f"line_{self.index(name)}"] = values
         for name, values in self.loss.items():
@@ -644,6 +658,7 @@ class PortData:
                 out.truncation[name] = (float(z[f"truncation_{k}"])
                                         if f"truncation_{k}" in z.files else float("nan"))
                 out.decayed[name] = bool(z[f"decayed_{k}"]) if f"decayed_{k}" in z.files else False
+                out.where[name] = tuple(z[f"where_{k}"].tolist()) if f"where_{k}" in z.files else ()
         return out
 
 
@@ -684,6 +699,7 @@ class ActiveData:
             the structure had rung down, as in :class:`PortData`.
         sure: The frequency in Hz from which on that error stays below :data:`TRUNCATION_NOTE`; NaN where
             that is not known.
+        where: The lowest and the highest frequency at which it is above that, as in :class:`PortData`.
         waves: ``{wave port: (2, nf)}`` the waves of its mode that enter the structure and leave it at its
             plane, in the square root of a watt.
     """
@@ -701,6 +717,7 @@ class ActiveData:
     sim_data: object = None
     truncation: float = float("nan")
     sure: float = float("nan")
+    where: tuple = ()
     waves: dict = field(default_factory=dict)
 
     @property
@@ -787,7 +804,8 @@ class ActiveData:
                 "freqs": self.freqs, **_ports_to_arrays(self.ports),
                 "reflection": self.reflection, "source": self.source, "v": self.v, "i": self.i,
                 "tail": np.float64(self.tail), "truncation": np.float64(self.truncation),
-                "decayed": np.bool_(self.decayed), "sure": np.float64(self.sure)}
+                "decayed": np.bool_(self.decayed), "sure": np.float64(self.sure),
+                "where": np.array(self.where, dtype=np.float64)}
         if self.voltage_time:
             data["t"], data["vt"] = self.voltage_time
         for name, both in self.waves.items():
@@ -806,6 +824,7 @@ class ActiveData:
                        voltage_time=(z["t"], z["vt"]) if "t" in z.files else (), tail=float(z["tail"]),
                        truncation=float(z["truncation"]), decayed=bool(z["decayed"]),
                        sure=float(z["sure"]) if "sure" in z.files else float("nan"),
+                       where=tuple(z["where"].tolist()) if "where" in z.files else (),
                        waves={p.name: z[f"waves_{k}"] for k, p in enumerate(ports)
                               if f"waves_{k}" in z.files})
 
@@ -990,8 +1009,16 @@ def _lasted(data, name: str) -> float:
     return float(record[0][-1]) if len(record) and len(record[0]) else float("nan")
 
 
+def _off_between(freqs, error) -> tuple:
+    """``(low, high)``: the lowest and the highest of ``freqs`` at which the estimated ``error`` is above
+    :data:`TRUNCATION_NOTE`; empty where there is none."""
+    bad = freqs[error > TRUNCATION_NOTE]
+    return (float(bad.min()), float(bad.max())) if bad.size else ()
+
+
 def truncation_note(error: float, decayed: bool, sure: float = float("nan"),
-                    lower: tuple[float, float] | None = None, lasted: float = float("nan")) -> str | None:
+                    lower: tuple[float, float] | None = None, lasted: float = float("nan"),
+                    where: tuple = ()) -> str | None:
     """What to tell the user when a run ended before the structure had rung down, or None.
 
     ``error`` is :attr:`PortData.truncation`. A run that ends at a ``shutoff`` of 1e-6 (the
@@ -1000,11 +1027,16 @@ def truncation_note(error: float, decayed: bool, sure: float = float("nan"),
     two thousandths for a patch antenna, while the power that leaves a low-pass filter without loss sums to
     1.0055, and to 1.0005 at a shutoff of 1e-8. At Tidy3D's default of 1e-5 it is several thousandths.
     Nothing is said below :data:`TRUNCATION_NOTE`. Which setting to change depends on what ended the run.
-    ``sure`` is :attr:`PortData.sure`, the frequency above which there is nothing to say, ``lower`` the band
-    below it (:func:`lower_band`), and ``lasted`` how long the run was, in seconds.
+    ``sure`` is :attr:`PortData.sure`, the frequency below which the pulse is too weak, ``lower`` the band
+    below it (:func:`lower_band`), and ``lasted`` how long the run was, in seconds. ``where`` is
+    :attr:`PortData.where`, the frequencies that the error belongs to.
     """
     if not error > TRUNCATION_NOTE:
         return None
+    at = ""
+    if where:
+        low, high = (f"{f / 1e9:.4g}" for f in where)
+        at = f" at {low} GHz" if low == high else f" between {low} and {high} GHz"
     if np.isfinite(sure):
         below = "the frequencies below as a band of their own, which takes a longer run"
         if lower is not None:
@@ -1014,12 +1046,13 @@ def truncation_note(error: float, decayed: bool, sure: float = float("nan"),
                 below += f", {lower[1] / lasted:.2g} times as long as this run"
         return (f"below {sure / 1e9:.3g} GHz the S-parameters are not reliable, they can be off by up to "
                 f"{error:.2g}: the pulse has hardly anything there. Start the band at {sure / 1e9:.3g} GHz, "
-                f"or solve {below}. A lower shutoff helps as long as the fields still ring")
+                f"or solve {below}. A lower shutoff helps as long as the fields still ring"
+                + (f", as they do{at}" if at else ""))
     if decayed:
         return ("the run stopped at its shutoff level before the structure had rung down; the "
-                f"S-parameters are off by up to about {error:.2g}. Lower shutoff")
+                f"S-parameters are off by up to about {error:.2g}{at}. Lower shutoff")
     return ("the run reached run_time before the structure had rung down; the S-parameters are "
-            f"off by up to about {error:.2g}. Increase run_time")
+            f"off by up to about {error:.2g}{at}. Increase run_time")
 
 
 #: Part of a high impedance that the resistor of a port may hide before something is said about it.
@@ -1052,6 +1085,56 @@ def uneven_gap_note(data, name: str) -> str | None:
     return (f"its resistor of {float(port.impedance):g} ohm fills the gap evenly and takes more than V^2/R "
             f"where the field there is uneven: the {size[k]:.3g} ohm at {data.freqs[k] / 1e9:.4g} GHz may be "
             f"too low by a part of about {share[k]:.2g}. Give the port {lower:.2g} ohm or less")
+
+
+#: By how much the powers at the ports may miss what goes in, as a part of it, before something is said.
+BALANCE_NOTE = 0.05
+
+
+def _keeps_its_power(sim, freqs) -> bool:
+    """Whether nothing in ``sim`` but its ports can take power: no medium with a loss, no lumped element, and
+    no boundary that absorbs. False also for a kind of medium that is not looked into."""
+    from openem.scene.boundaries import boundary_types
+    from openem.scene.media import is_lossy_metal
+    from openem.scene.poles import is_pec_like
+
+    closed = {"PECBoundary", "PMCBoundary", "Periodic", "BlochBoundary"}
+    if not all(side in closed for sides in boundary_types(sim) for side in sides) or any(
+            getattr(sim, name, ()) for name in ("internal_absorbers", "lumped_elements")):
+        return False
+    for medium in {id(m): m for m in (sim.medium, *(s.medium for s in sim.structures))}.values():
+        if is_lossy_metal(medium):
+            return False
+        if is_pec_like(medium):
+            continue
+        if name_of(medium) not in ("Medium", "Sellmeier", "Lorentz", "PoleResidue") or np.any(
+                np.asarray(getattr(medium, "magnetic_conductivity", 0.0))):
+            return False
+        eps = np.array([complex(np.mean(medium.eps_model(float(f)))) for f in np.ravel(freqs)[[0, -1]]])
+        if np.any(np.abs(eps.imag) > 1e-9 * np.abs(eps)):
+            return False
+    return True
+
+
+def balance_note(data, name: str) -> str | None:
+    """What to tell the user when the powers that leave through the ports do not add up to what goes in
+    through the driven port ``name``, or None. They must where nothing else takes power
+    (:func:`_keeps_its_power`), and in no passive structure do they add up to more. ``data`` is a
+    :class:`PortData`; without its simulations the sum is only held against the latter."""
+    power = (np.abs(data.s[:, :, data.index(name)]) ** 2).sum(axis=1)
+    if not np.all(np.isfinite(power)):
+        return None
+    allowed = max(BALANCE_NOTE, 4 * np.nan_to_num(float(data.truncation.get(name, 0.0))))
+    off = power - 1
+    if name not in data.sim_data or not _keeps_its_power(data.sim_data[name].simulation, data.freqs):
+        off = np.maximum(off, 0)
+    k = int(np.argmax(np.abs(off)))
+    if not abs(off[k]) > allowed:
+        return None
+    why = "nothing else in this model takes power" if off[k] < 0 else "a passive structure returns no more"
+    return (f"the powers at all ports add up to {power[k]:.3g} times what goes in, at "
+            f"{data.freqs[k] / 1e9:.4g} GHz, and {why}: the S-parameters are wrong by about the difference. "
+            "Look at how the ports stand on their conductors, and try smaller cells there")
 
 
 def _nominal_samples(sim, monitor: str) -> int:
@@ -1099,6 +1182,15 @@ def _record(data, ports, freqs, run: str) -> tuple:
         v_bar = _core.sampled_average_transform(v, t, dt, freqs)
         t_source = (np.arange((t.size - 1) * every) + 0.5) * dt
     return t, v, t_half, v_step, v_bar, t_source
+
+
+def _sums(record: tuple, dt: float, freqs, stops) -> np.ndarray:
+    """``(3, nport, nf)``: the ``v_bar`` of a :func:`_record` by the three sums of
+    :func:`openem.cutoff.sums`, with the cut-offs ``stops`` of the guides."""
+    t, v, _, _, v_bar, _ = record
+    return np.stack([v_bar + np.cos(np.pi * freqs * dt) / dt * rest
+                     - _core.sampled_average_transform(out, t, dt, freqs)
+                     for out, rest in cutoff.sums(v, t, t[-1], stops, freqs)])
 
 
 def _source_transform(sim, name: str, t_source, freqs) -> np.ndarray:
@@ -1162,21 +1254,26 @@ def _judged(sim, freqs, others) -> tuple:
         others: ``(2, n, nf)`` how much they differ with two other fits (:func:`openem.ports.foretold`).
 
     Returns:
-        ``(error, sure)``: the largest error, and the frequency from which on it is below
-        :data:`TRUNCATION_NOTE`, NaN if it is not at the highest. That frequency holds within a factor of
+        ``(error, sure, where)``: the largest error, the frequency from which on it is below
+        :data:`TRUNCATION_NOTE`, NaN if it is not at the highest, and the lowest and the highest frequency of
+        a resonance further up, where the pulse is strong and the error larger again. This does not move the
+        second. That frequency holds within a factor of
         about 2 where the end of the record shows what still rings. A load that discharges more slowly than
         that makes it too high: behind 50 ohm in a band from 1 MHz to 10 GHz it is 100 MHz with 10 nF and 34
-        MHz with 100 uH, where S is good from 4.6 MHz and 1.2 MHz on. So does a resonance at which the fits
-        differ: with 1 nF it is 29 MHz, or 1.1 GHz where one of ``freqs`` meets it. The error is an estimate
+        MHz with 100 uH, where S is good from 4.6 MHz and 1.2 MHz on. The error is an estimate
         and not a bound: a microstrip transition from 0.1 GHz on is off by 6.3e-4 there and it says 3.0e-4. A
         run that ends before its pulse does tells nothing: an error of 1 or more."""
-    rounding = _core.ROUNDING / pulse_share(sim.sources[0].source_time, freqs)
-    error = np.hypot(2.0 * np.max(np.abs(others), axis=(0, 1)), rounding)
+    share = pulse_share(sim.sources[0].source_time, freqs)
+    error = np.hypot(2.0 * np.max(np.abs(others), axis=(0, 1)), _core.ROUNDING / share)
     if _over(sim) > float(sim.run_time) - 3.0 * float(sim.dt):
         error = np.maximum(error, 1.0)
-    bad = freqs[~(error <= TRUNCATION_NOTE)]
-    above = freqs[freqs > bad.max()] if bad.size else freqs
-    return float(error.max()), float(above.min()) if above.size else float("nan")
+    good = error <= TRUNCATION_NOTE
+    low = (share < WEAK) | (freqs < np.min(freqs[good], initial=np.inf))
+    edge = np.max(freqs[~good & low], initial=0.0)
+    above = freqs[freqs > edge]
+    known = above.size > 0 and (edge > 0.0 or bool(good.all()))
+    return (float(error.max()), float(above.min()) if known else float("nan"),
+            _off_between(freqs, np.where(low, 0.0, error)))
 
 
 def _rung_down(sim, t, v, v_step, t_half, v_bar, pulses, driven, freqs, r) -> tuple:
@@ -1190,16 +1287,16 @@ def _rung_down(sim, t, v, v_step, t_half, v_bar, pulses, driven, freqs, r) -> tu
         driven: The places of the driven ports among those of ``v``.
 
     Returns:
-        ``(v_bar, errors, sure)``: the estimated error of the S-parameters for every driven port, and the
-        frequency from which on it stays below :data:`TRUNCATION_NOTE`, NaN where that is not known.
+        ``(v_bar, errors, sure, where)``: the estimated error of the S-parameters for every driven port,
+        and the two others of :func:`_judged`, NaN and empty where the pulse is strong.
     """
     if not _weak(sim.sources[0].source_time, freqs):
-        return v_bar, [_core.truncation_error(v_step, t_half, hat, freqs, r, j)
-                       for hat, j in zip(pulses, driven)], [float("nan")] * len(driven)
+        return v_bar, [_core.truncation_error(v_step, t_half, hat, freqs, r, j, _over(sim))
+                       for hat, j in zip(pulses, driven)], [float("nan")] * len(driven), [()] * len(driven)
     lack = _rest_of_volts(sim, t, v, v_step, t_half, freqs)
     scales = [2.0 * np.sqrt(r[j] / r)[:, None] / np.abs(hat) for hat, j in zip(pulses, driven)]
-    errors, sure = zip(*(_judged(sim, freqs, lack[1:] * s) for s in scales))
-    return v_bar + lack[0], list(errors), list(sure)
+    errors, sure, where = zip(*(_judged(sim, freqs, lack[1:] * s) for s in scales))
+    return v_bar + lack[0], list(errors), list(sure), list(where)
 
 
 def _rest_of_volts(sim, t, v, v_step, t_half, freqs) -> np.ndarray:
@@ -1261,61 +1358,76 @@ def _collect_waves(ports, freqs, sim_data: dict) -> PortData:
         loss = _waves.attenuation(first, ports[k])
         if loss is not None:
             out.loss[names[k]] = loss
-    enter, leave = (np.zeros((nf, n, len(sim_data)), dtype=np.complex128) for _ in range(2))
+    enter, leave = (np.zeros((3, nf, n, len(sim_data)), dtype=np.complex128) for _ in range(2))
+    volts, ring = {}, {}
+    faint = [_weak(data.simulation.sources[0].source_time, freqs) for data in sim_data.values()]
+    stops = [] if all(faint) else _waves.cutoffs(first, [ports[k] for k in guides])
     for run, (name, data) in enumerate(sim_data.items()):
         j, sim = names.index(name), data.simulation
-        by_wave = j in guides
+        by_wave, weak = j in guides, faint[run]
         for k in guides:
-            enter[:, k, run], leave[:, k, run] = _waves.waves(data, ports[k])
+            # where the pulse is weak the three sums are one, and the rest of the record is added to it
+            found = np.stack(_waves.waves(data, ports[k])) if weak else _waves.sums(data, ports[k], stops)
+            enter[..., k, run], leave[..., k, run] = np.moveaxis(np.broadcast_to(found, (3, 2, nf)), 1, 0)
         tails, errors = zip(_waves.ringing(data, [ports[k] for k in guides], _width(sim)))
-        record = _waves.power_name(ports[guides[0]].name)
-        out.decayed[name] = bool(data[record].flux.size < _nominal_samples(sim, record))
-        recorded = _waves.record_name(names[guides[0]]) in {m.name for m in sim.monitors}
+        flux = _waves.power_name(ports[guides[0]].name)
+        out.decayed[name] = bool(data[flux].flux.size < _nominal_samples(sim, flux))
         lack = np.zeros((3, 2, n, nf), dtype=np.complex128)        # what the waves that enter and leave lack
-        if recorded:
+        if weak:
             lack[:, :, guides] = _waves.rest(data, [ports[k] for k in guides], freqs, _over(sim),
                                              _balanced(sim, freqs))
         if lumped:
-            t, v, t_half, v_step, v_bar, t_source = _record(data, [ports[k] for k in lumped], freqs, name)
+            record = _record(data, [ports[k] for k in lumped], freqs, name)
+            t, v, t_half, v_step, v_bar, t_source = record
             pulse = next(s for s in sim.sources if s.name == (
                 _waves.source_name(name) if by_wave else _core.source_name(name)))
             vs = np.real(np.asarray(pulse.source_time.amp_time(t_source))).astype(np.float64)
             per_volt = _core.transform(vs, t_source, freqs)[None, :]
-            volts = v_bar / per_volt
-            if recorded:
-                lack[:, 1, lumped] = (_rest_of_volts(sim, t, v, v_step, t_half, freqs)
-                                      / per_volt / np.sqrt(2.0 * r)[:, None])
-            leave[:, lumped, run] = (volts / np.sqrt(2.0 * r)[:, None]).T
+            found = v_bar if weak else _sums(record, float(sim.dt), freqs, stops)
+            found = np.broadcast_to(found, (3, *v_bar.shape))
+            if weak:
+                more = _rest_of_volts(sim, t, v, v_step, t_half, freqs)
+                lack[:, 1, lumped] = more / per_volt / np.sqrt(2.0 * r)[:, None]
+                found = found + more[0]
+            volts[name] = found / per_volt
+            leave[:, :, lumped, run] = np.swapaxes(volts[name] / np.sqrt(2.0 * r)[:, None], 1, 2)
             tails += (_tail(v),)
             if not by_wave:
-                here = lumped.index(j)
-                enter[:, j, run] = 1.0 / np.sqrt(8.0 * r[here])
-                leave[:, j, run] -= enter[:, j, run]
-                whole = np.full((n, nf), np.nan, dtype=np.complex128)
-                cur = whole.copy()
-                whole[lumped] = volts
-                cur[lumped] = ((np.arange(r.size) == here)[:, None] - volts) / r[:, None]
-                out.v[name], out.i[name], out.voltage_time[name] = whole, cur, (t, v)
-        if recorded:
-            enter[:, :, run] += lack[0, 0].T
-            leave[:, :, run] += lack[0, 1].T
-            fed = enter[:, j, run]
-            others = (lack[1:, 1] - leave[:, :, run].T / fed * lack[1:, 0, j:j + 1]) / fed
-            *errors, out.sure[name] = _judged(sim, freqs, others)
-            if name in out.v:
-                more = lack[0, 1, lumped] * np.sqrt(2.0 * r)[:, None]
-                out.v[name][lumped] += more
-                out.i[name][lumped] -= more / r[:, None]
-        if by_wave:
-            out.incident[name] = np.abs(enter[:, j, run]) ** 2
-        out.tail[name], out.truncation[name] = max(tails), max(errors)
+                enter[:, :, j, run] = 1.0 / np.sqrt(8.0 * r[lumped.index(j)])
+                leave[:, :, j, run] -= enter[:, :, j, run]
+                out.voltage_time[name] = (t, v)
+        if weak:
+            enter[:, :, guides, run] += lack[0, 0, guides].T
+            leave[:, :, guides, run] += lack[0, 1, guides].T
+            fed = enter[0, :, j, run]
+            others = (lack[1:, 1] - leave[0, :, :, run].T / fed * lack[1:, 0, j:j + 1]) / fed
+            out.truncation[name], out.sure[name], out.where[name] = _judged(sim, freqs, others)
+        out.tail[name], ring[name] = max(tails), max(errors)
         out.sim_data[name] = data
+    s = np.full((3, nf, n, n), np.nan, dtype=np.complex128)
     if set(sim_data) == set(names):
-        out.s = np.linalg.solve(np.swapaxes(enter, 1, 2), np.swapaxes(leave, 1, 2)).swapaxes(1, 2)
+        s[:] = np.linalg.solve(np.swapaxes(enter, 2, 3), np.swapaxes(leave, 2, 3)).swapaxes(2, 3)
     else:
         for run, name in enumerate(sim_data):
             j = names.index(name)
-            out.s[:, :, j] = leave[:, :, run] / enter[:, j, run][:, None]
+            s[:, :, :, j] = leave[:, :, :, run] / enter[:, :, j, run][:, :, None]
+    faded, _ = _waves.settled(s)
+    taken = np.where(faded, 2, 0), np.arange(nf)
+    out.s = s[taken]
+    for run, name in enumerate(sim_data):
+        j = names.index(name)
+        if name not in out.truncation:
+            *most, left = _waves.after(sim_data[name], [ports[k] for k in guides], stops)
+            apart = _waves.settled(s[..., j], after=most)[1]
+            apart = np.where(faded, apart, np.maximum(apart, left * ring[name]))
+            out.truncation[name], out.where[name] = float(np.max(apart)), _off_between(freqs, apart)
+        if j in guides:
+            out.incident[name] = np.abs(enter[(*taken, j, run)]) ** 2
+            continue
+        whole, cur = (np.full((n, nf), np.nan, dtype=np.complex128) for _ in range(2))
+        whole[lumped] = np.swapaxes(volts[name], 1, 2)[taken].T
+        cur[lumped] = ((np.arange(r.size) == lumped.index(j))[:, None] - whole[lumped]) / r[:, None]
+        out.v[name], out.i[name] = whole, cur
     return out
 
 
@@ -1340,7 +1452,8 @@ def collect(ports, freqs, sim_data: dict) -> PortData:
         sim = data.simulation
         t, v, t_half, v_step, v_bar, t_source = _record(data, ports, freqs, name)
         vs_hat = _source_transform(sim, name, t_source, freqs)          # (nf,)
-        v_bar, (error,), (sure,) = _rung_down(sim, t, v, v_step, t_half, v_bar, [vs_hat], [j], freqs, r)
+        v_bar, (error,), (sure,), (where,) = _rung_down(sim, t, v, v_step, t_half, v_bar, [vs_hat], [j],
+                                                        freqs, r)
         out.s[:, :, j] = _core.s_column(v_bar, vs_hat, r, j).T
         cur = -v_bar / r[:, None]
         cur[j] = (vs_hat - v_bar[j]) / r[j]
@@ -1348,7 +1461,7 @@ def collect(ports, freqs, sim_data: dict) -> PortData:
         out.i[name] = cur / vs_hat[None, :]
         out.voltage_time[name] = (t, v)
         out.tail[name] = _tail(v)
-        out.truncation[name], out.sure[name] = error, sure
+        out.truncation[name], out.sure[name], out.where[name] = error, sure, where
         out.decayed[name] = bool(t.size < _nominal_samples(sim, _core.monitor_name(name)))
         out.sim_data[name] = data
     return out
@@ -1386,7 +1499,7 @@ def solve(sim, ports, freqs, drive=None, source_time=None, task_name: str = "por
         run: The function that solves one simulation, ``run(sim, task_name=..., verbose=...)``.
             The default is :func:`openem.run`.
     """
-    ports = list(ports)
+    ports = seated(sim, list(ports))
     names = [p.name for p in ports]
     todo = names if drive is None else ([drive] if isinstance(drive, str) else list(drive))
     for name in todo:
@@ -1413,8 +1526,9 @@ def solve(sim, ports, freqs, drive=None, source_time=None, task_name: str = "por
         for name in out.tail:
             sure = out.sure.get(name, float("nan"))
             for note in (truncation_note(out.truncation[name], out.decayed[name], sure,
-                                         lower_band(ports, out.freqs, sure), _lasted(out, name)),
-                         uneven_gap_note(out, name)):
+                                         lower_band(ports, out.freqs, sure), _lasted(out, name),
+                                         out.where.get(name, ())),
+                         uneven_gap_note(out, name), balance_note(out, name)):
                 if note:
                     print(f"[openem] port '{name}': {note}")
     return out
@@ -1437,17 +1551,37 @@ def collect_together(ports, freqs, data) -> ActiveData:
                                   for _ in range(4))
     out = ActiveData(ports=ports, freqs=freqs, driven=driven, reflection=reflection, source=source, v=v,
                      i=cur, sim_data=data)
-    tails, errors, sure = [], [], []
+    tails, errors, sure, where = [], [], [], []
+    taken = np.zeros(freqs.size, dtype=int), np.arange(freqs.size)          # which sum at each frequency
+    settle = bool(guides) and not _weak(sim.sources[0].source_time, freqs)
     if lumped:
         r = np.array([float(ports[k].impedance) for k in lumped])
-        t, volts, t_half, v_step, v_bar, t_source = _record(data, [ports[k] for k in lumped], freqs,
-                                                            "+".join(driven))
+        record = _record(data, [ports[k] for k in lumped], freqs, "+".join(driven))
+        t, volts, t_half, v_step, v_bar, t_source = record
         pulses = _source_transforms(sim, driven, t_source, freqs)           # (ndriven, nf)
         fed = [(hat, lumped.index(names.index(n))) for n, hat in zip(driven, pulses)
                if names.index(n) in lumped]
         if fed:
-            v_bar, errors, sure = _rung_down(sim, t, volts, v_step, t_half, v_bar, *zip(*fed), freqs, r)
+            v_bar, errors, sure, where = _rung_down(sim, t, volts, v_step, t_half, v_bar, *zip(*fed),
+                                                    freqs, r)
         reference = pulses[0]
+    if guides:
+        waves = np.stack([_waves.waves(data, p) for p in guides], axis=1)[None]           # (1, 2, guides, nf)
+    if settle:
+        # the waves at every port by each of the three sums, and the largest of those that enter
+        stops = _waves.cutoffs(data, guides)
+        waves = np.stack([_waves.sums(data, p, stops) for p in guides], axis=2)
+        there, size = [waves.reshape(3, -1, freqs.size)], [np.max(np.abs(waves[0, 0]), axis=0)]
+        if lumped:
+            bars = _sums(record, float(sim.dt), freqs, stops)
+            there.append(bars / reference / np.sqrt(2.0 * r)[:, None])
+            size += [np.abs(hat / reference) / np.sqrt(8.0 * r[j]) for hat, j in fed]
+        *most, left = _waves.after(data, guides, stops)
+        faded, apart = _waves.settled(np.swapaxes(np.concatenate(there, axis=1), 1, 2), np.max(size, axis=0),
+                                      most)
+        taken = np.where(faded, 2, 0), taken[1]
+    if lumped:
+        v_bar = np.swapaxes(bars, 1, 2)[taken].T if settle else v_bar
         source[lumped] = 0.0
         amps = -v_bar / r[:, None]
         for name, vs_hat in zip(driven, pulses):
@@ -1464,20 +1598,21 @@ def collect_together(ports, freqs, data) -> ActiveData:
     if guides:
         # the data are those for the first source being 1 but for the phase of its carrier, see _delayed
         phase = np.exp(1j * float(getattr(sim.sources[0].source_time, "phase", 0.0)))
-        both = np.stack([_waves.waves(data, p) for p in guides], axis=1)                    # (2, guides, nf)
+        both = np.moveaxis(np.moveaxis(waves, 3, 1)[taken], 0, 2)                           # (2, guides, nf)
         tail, error = _waves.ringing(data, guides, _width(sim))
         tails.append(tail)
-        if _waves.record_name(guides[0].name) in {m.name for m in sim.monitors}:
+        if not settle:
             lack = _waves.rest(data, guides, freqs, _over(sim), _balanced(sim, freqs))
             both = both + lack[0]
             for k in (k for k, p in enumerate(guides) if p.name in driven):
                 inward, back = both[:, k]
-                e, f = _judged(sim, freqs,
-                               (lack[1:, 1, k] - back / inward * lack[1:, 0, k])[:, None] / inward)
-                errors.append(e)
-                sure.append(f)
+                others = (lack[1:, 1, k] - back / inward * lack[1:, 0, k])[:, None] / inward
+                for found, one in zip((errors, sure, where), _judged(sim, freqs, others)):
+                    found.append(one)
         else:
             errors.append(error)
+            apart = np.where(faded, apart, np.maximum(apart, left * max(errors)))
+            errors, where = [float(np.max(apart))], [_off_between(freqs, apart)]
         for k, p in enumerate(guides):
             out.waves[p.name] = both[:, k] * phase
             if p.name in driven:
@@ -1486,6 +1621,8 @@ def collect_together(ports, freqs, data) -> ActiveData:
         out.decayed = bool(data[record].flux.size < _nominal_samples(sim, record))
     out.tail, out.truncation = max(tails), max(errors)
     out.sure = float(np.max(sure)) if sure else float("nan")
+    ends = [f for both in where for f in both]
+    out.where = (min(ends), max(ends)) if ends else ()
     return out
 
 
@@ -1526,7 +1663,7 @@ def solve_together(sim, ports, freqs, drive=None, delays: dict | None = None, so
         run: The function that solves one simulation, ``run(sim, task_name=..., verbose=...)``.
             The default is :func:`openem.run`.
     """
-    ports = list(ports)
+    ports = seated(sim, list(ports))
     names = [p.name for p in ports]
     todo = names if drive is None else ([drive] if isinstance(drive, str) else list(drive))
     freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
@@ -1539,7 +1676,7 @@ def solve_together(sim, ports, freqs, drive=None, delays: dict | None = None, so
                       freqs=freqs), task_name=f"{task_name}-together", verbose=verbose)
     out = collect_together(ports, freqs, data)
     note = truncation_note(out.truncation, out.decayed, out.sure, lower_band(ports, out.freqs, out.sure),
-                           _lasted(out, out.driven[0])) if verbose else None
+                           _lasted(out, out.driven[0]), out.where) if verbose else None
     if note:
         print(f"[openem] ports {', '.join(out.driven)}: {note}")
     for name in out.driven if verbose else ():

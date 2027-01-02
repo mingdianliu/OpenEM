@@ -235,12 +235,14 @@ def anechoic_chamber(out, fine: float = 1.0) -> dict:
         permittivity=em.SpatialDataArray(np.ones(foam.shape), coords=coords), interp_method="linear",
         conductivity=em.SpatialDataArray(0.5 / M * foam, coords=coords)))
     room = {**alone, "domain": {"center": [0, 0, 0], "size": [3900, 3900, 3300]},
-            "boundaries": dict.fromkeys("xyz", "pec")}
+            "boundaries": dict.fromkeys("xyz", "pec"),
+            "mesh": {**alone["mesh"], "max_cells": 2e8}}       # of a grid that the one below replaces
     steps = np.array([1.75, 2.5, 6, 20]) / fine
     values, curves = {}, {}
     for name, description, ends in (("in the open", alone, (800, 1000)), ("in the room", room, (1950, 1650))):
         x = _both(*zip((0, 3.5, 12.5, 410, ends[0]), (*steps, 1)))
-        z = _both(*zip((0, 2.5, 25, 685, ends[1]), (*steps, 1)))
+        # with planes on both sides of the plates at the ends of the antenna
+        z = _both(*zip((0, 2.5, 25, 667.5, 672.5, 685, ends[1]), (*steps[:3], 2.5 / fine, *steps[2:], 1)))
         record, planes = farfield.box("far", [f0], (-6e5, -6e5, -8e5), (6e5, 6e5, 8e5), origin=(0, 0, 0))
         built = sp.build(description)
         sim = built.sim.updated_copy(monitors=planes, run_time=2.5e-7, **_grid(1e3 * x, 1e3 * x, 1e3 * z))

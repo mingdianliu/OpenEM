@@ -10,7 +10,7 @@ tests/test_ports_solver.py.
 import numpy as np
 import pytest
 
-from openem import ports
+from openem import ports, rf
 from openem.grid import Axis, Grid, ravel_cells
 from openem.ports import LumpedPort
 
@@ -283,7 +283,11 @@ def test_a_voltage_sampled_every_few_steps_gives_the_same_transform():
     want = ports.transform(ports.half_step_average(v), t[:-1] + 0.5 * dt, freqs)
     np.testing.assert_allclose(ports.sampled_average_transform(v, t, dt, freqs), want,
                                rtol=0, atol=1e-9 * np.max(np.abs(want)))
-    for every in (2, 8, 50):                       # 50 steps: 100 GHz sampling for a 9 GHz band
+    # the last has the fewest samples that attach takes for the first pulse, whose deviation is 0.64 GHz
+    top = 5e9 + rf.SPECTRUM_REACH / (2 * np.pi * 2.5e-10)
+    fewest = int(1 / (rf.SAMPLES_PER_PERIOD * top * dt))
+    assert fewest > 200
+    for every in (2, 8, 50, fewest):
         got = ports.sampled_average_transform(v[:, ::every], t[::every], dt, freqs)
         assert np.max(np.abs(got - want)) < 1e-9 * np.max(np.abs(want)), every
     # a record that ends while the voltage is still there: the end terms keep it right
@@ -740,40 +744,68 @@ def test_truncation_error_tracks_what_ending_early_costs():
         n = int((t_src + tau_amp * np.log(1.0 / left)) / dt)
         short, vs_hat = s11(n)
         actual = float(np.max(np.abs(short - truth)))
-        est = ports.truncation_error(step[:, :n], t_half[:n], vs_hat, freqs, np.array([r]), 0)
-        assert 0.5 * actual < est < 2.0 * actual, (left, actual, est)
+        est = ports.truncation_error(step[:, :n], t_half[:n], vs_hat, freqs, np.array([r]), 0, t_src)
+        assert est == pytest.approx(actual, rel=0.02), (left, actual, est)
         assert 0.5 * left < actual < 3.0 * left          # about what is left of the ringing
     # a record that holds nothing at the end costs nothing
     quiet = np.concatenate([step[0, :2000], np.zeros(4000)])[None, :]
     th = (np.arange(6000) + 0.5) * dt
     vs_long = np.concatenate([vs[:2000], np.zeros(4000)])
     assert ports.truncation_error(quiet, th, ports.transform(vs_long, th, freqs), freqs,
-                                  np.array([r]), 0) == 0.0
+                                  np.array([r]), 0, 2000 * dt) == 0.0
 
 
 def test_truncation_error_holds_when_several_resonances_ring_at_once():
-    """Two resonances that decay together beat against each other, so what one stretch of the
-    record adds at one frequency goes up and down from stretch to stretch. The estimate takes the
-    decay from several stretches and from all frequencies at once and stays within a factor of
-    three of the real error wherever the record is cut; taken from the last two stretches at one
-    frequency it is ten times off at some of these cuts."""
+    """Resonances that decay together beat against each other, so what one stretch of the record adds at one
+    frequency goes up and down from stretch to stretch. The fit sees all of them, and its estimate is the
+    error wherever the record is cut. That from the stretches at the end, for a record that ends too soon
+    after the pulse, stays within a factor of three of it."""
     dt, tau = 1e-12, 1.2e-9
     t = (np.arange(40000) + 0.5) * dt
     rec = np.exp(-t / tau) * (np.cos(2 * np.pi * 7.1e9 * t) + 0.8 * np.cos(2 * np.pi * 9.4e9 * t + 1.0)
                               + 0.5 * np.cos(2 * np.pi * 12.3e9 * t + 2.0))
     freqs = np.linspace(5e9, 15e9, 201)
     one = np.ones(freqs.size)
-    ratios = []
+    ratios = {0.0: [], 1.0: []}                                       # the pulse is over at once, or never
     for n in range(3000, 12001, 250):
         actual = 2.0 * float(np.max(np.abs(ports.transform(rec[n:], t[n:], freqs))))
-        est = ports.truncation_error(rec[None, :n], t[:n], one, freqs, np.array([50.0]), 0)
-        ratios.append(est / actual)
-    assert 1 / 3 < min(ratios) and max(ratios) < 3.0, (min(ratios), max(ratios))
+        for after, found in ratios.items():
+            est = ports.truncation_error(rec[None, :n], t[:n], one, freqs, np.array([50.0]), 0, after)
+            found.append(est / actual)
+    assert ratios[0.0] == pytest.approx(np.ones(len(ratios[0.0])), rel=0.01)
+    assert 1 / 3 < min(ratios[1.0]) and max(ratios[1.0]) < 3.0, ratios[1.0]
     # a record that is not decaying gets the cap, however it is cut
     steady = np.cos(2 * np.pi * 7.1e9 * t[:8000])[None, :]
     last = 2.0 * float(np.max(np.abs(ports.transform(steady[:, 7200:], t[7200:8000], freqs))))
-    assert ports.truncation_error(steady, t[:8000], one, freqs, np.array([50.0]), 0) \
+    assert ports.truncation_error(steady, t[:8000], one, freqs, np.array([50.0]), 0, 1.0) \
         == pytest.approx(last * ports.Q_CAP / (1 - ports.Q_CAP), rel=1e-6)
+    # and no less than a tenth of that from the fit, in both precisions, also where a loud start covers it
+    least = 0.1 * last * ports.Q_CAP / (1 - ports.Q_CAP)
+    loud = steady * (1 + 50 * np.exp(-t[:8000] / 5e-10))
+    for rec in (steady, steady.astype(np.float32), loud.astype(np.float32)):
+        assert ports.truncation_error(rec, t[:8000], one, freqs, np.array([50.0]), 0, 0.0) > least
+
+
+def test_truncation_error_of_a_pulse_that_goes_back_and_forth():
+    """On a short line between ports that match it almost, the record is a row of pulses, each a small part
+    of the one before. What the stretches at its end show depends on whether the run stopped between two
+    pulses or within one, and the estimate from them can be a hundred times too large or too small. The fit
+    is right wherever it stops, once two pulses have followed the one of the source."""
+    dt, apart, each = 1e-12, 1.0e-9, 0.12
+    t = (np.arange(20000) + 0.5) * dt
+    shape = lambda s: np.exp(-(s / 1.1e-10) ** 2 / 2) * np.cos(2 * np.pi * 5e9 * s)
+    rec = sum(each ** k * shape(t - 0.6e-9 - k * apart) for k in range(18))[None, :]
+    freqs = np.linspace(3e9, 7e9, 81)
+    source = ports.transform(shape(t - 0.6e-9), t, freqs)
+    fitted, cut = [], []
+    for n in range(3300, 6300, 100):
+        actual = 2.0 * np.max(np.abs(ports.transform(rec[:, n:], t[n:], freqs) / source))
+        for after, found in ((1.2e-9, fitted), (1.0, cut)):
+            said = ports.truncation_error(rec[:, :n], t[:n], source, freqs, np.array([50.0]), 0, after)
+            found.append(said / actual)
+    print("fitted", min(fitted), max(fitted), "from the end", min(cut), max(cut))
+    assert 0.5 < min(fitted) and max(fitted) < 2.0
+    assert max(cut) > 10.0
 
 
 def test_the_note_on_ending_early_depends_on_what_ended_the_run():
@@ -786,6 +818,8 @@ def test_the_note_on_ending_early_depends_on_what_ended_the_run():
     assert "Lower shutoff" in rf.truncation_note(3e-2, decayed=True)
     assert "Increase run_time" in rf.truncation_note(3e-2, decayed=False)
     assert rf.truncation_note(float("nan"), decayed=False) is None
+    assert "0.03 at 6.6 GHz. Increase" in rf.truncation_note(3e-2, False, where=(6.6e9, 6.6e9))
+    assert "0.03 between 6.6 and 6.65 GHz. Lower" in rf.truncation_note(3e-2, True, where=(6.6e9, 6.65e9))
 
 
 # --- the resistor of a port in an uneven gap --------------------------------------------------------------

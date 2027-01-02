@@ -141,8 +141,54 @@ def _side_by_side(parts: list, n: int) -> np.ndarray:
     return np.concatenate(parts, axis=-1)
 
 
-def _table(groups: list[_Cells], damping, dt: float) -> Dispersion:
-    """The groups of all three components, one after the other, as one :class:`Dispersion`. The
+def _metal_cells(t: dict, w: np.ndarray, mixp: dict | None, omega: float, dt: float) -> np.ndarray:
+    """Which cells of a component, flat, hold some of a metal: a medium whose permittivity is negative at
+    ``omega`` and still at a quarter of it, unlike one that is negative above a resonance only. A pulse whose
+    middle lies above the plasma frequency therefore never makes a medium a metal, however wide it is."""
+    z = np.exp(1j * np.array([omega, 0.25 * omega]) * dt)[:, None, None]
+    there = np.zeros(w[0].size, dtype=bool)
+    for i, *poles in t["disp"]:
+        own = isinstance(poles[0], graded.Graded)
+        am1, b = (np.atleast_2d(a) for a in ((poles[0].am1, poles[0].b) if own else poles))
+        chi = (z + 1.0) * (b / (z - 1.0 - am1) + np.conj(b) / (z - 1.0 - np.conj(am1)))
+        eps = (poles[0].eps_inf if own else t["eps_inf_of"][i]) + chi.sum(axis=-1).real    # (2, rows)
+        metal = (eps < 0.0).all(axis=0)
+        if own:
+            there[poles[0].cells[metal]] = True
+        elif metal[0]:
+            there |= np.abs(w[i].reshape(-1)) > WEIGHT_FLOOR
+            if mixp is not None:
+                there[mixp["cells"][np.abs(mixp["frac"][:, i]) > WEIGHT_FLOOR]] = True
+    return there
+
+
+def _with_conduction(groups: list[_Cells], sigma: np.ndarray, damping, dt: float) -> list[_Cells]:
+    """``groups`` with the conductivity of their cells inside the absorbing layers as one more pole, at
+    zero; it is taken out of ``sigma``, in place.
+
+    There the poles are moved (:data:`boundaries.PML_POLE_DAMP`), and the conductivity has to move with them.
+    Free carriers, ``wp^2 / (s (s + gamma))``, are a conductivity and a pole at ``-gamma`` that nearly cancel:
+    with the pole alone moved by ``a`` their ``wp^2`` grows by ``(gamma + a) / gamma``, the double or more.
+    """
+    am1, b = trap_coeffs([(0.0, 1.0 / (2.0 * cpml.EPSILON_0))], dt)
+    flat, out = sigma.reshape(-1), []
+    for gr in groups:
+        moved = (damping.level[gr.cells] > 0) & (flat[gr.cells] != 0.0)
+        for part, more in ((~moved, False), (moved, True)):
+            if not part.any():
+                continue
+            media = [tuple(a[part] if a.ndim == 2 else a for a in m) for m in gr.media]
+            strength = gr.strength[:, part]
+            if more:
+                media, strength = [*media, (am1, b)], np.vstack([strength, flat[gr.cells[part]]])
+            out.append(_Cells(gr.comp, gr.cells[part], media, strength))
+        flat[gr.cells[moved]] = 0.0
+    return out
+
+
+def _table(groups: list[_Cells], dampings: list, dt: float) -> Dispersion:
+    """The groups of all three components, one after the other, as one :class:`Dispersion`; ``dampings``
+    holds the :class:`boundaries.PoleDamping` of each component, or None. The
     arrays are allocated once and written in place: they take several GB in a large scene."""
     n_pole = [sum(am1.shape[-1] for am1, _ in gr.media) for gr in groups]
     n = sum(gr.cells.size for gr in groups)
@@ -156,6 +202,7 @@ def _table(groups: list[_Cells], damping, dt: float) -> Dispersion:
         rows, slots = slice(e, e + m), slice(p, p + m * k)
         comp[rows], cell[rows] = gr.comp, gr.cells
         ofs[e + 1:e + m + 1] = p + k * np.arange(1, m + 1)
+        damping = dampings[gr.comp]
         level = damping.level[gr.cells] if damping is not None else None
         b_rows = b[slots].reshape(m, k)
         _write_poles(am1[slots].reshape(m, k), b_rows,
@@ -417,7 +464,8 @@ def build(
     constant media are multiples of one another. That case is exactly what the already-verified
     static extraction handles, so it calls :func:`openem.scene.media.eps_and_sigma` directly.
 
-    Inside the psi-PML bands the poles get a damping on top (:data:`boundaries.PML_POLE_DAMP`).
+    Inside the psi-PML bands the poles get a damping on top, but not those of a metal
+    (:data:`boundaries.PML_POLE_DAMP`).
 
     ``dt`` is the time step of the run. It has to be given when ``sim`` is a copy with some of its
     media taken out, whose own step may be another one.
@@ -451,7 +499,8 @@ def build(
     sigma: dict[str, np.ndarray | None] = {}
     groups_of: list[_Cells] = []
     mparts: list[dict] = []
-    damping = boundaries.pole_damping(sim, grid)
+    everywhere = boundaries.pole_damping(sim, grid)
+    dampings = [everywhere] * 3
     for c, key in enumerate(E_KEYS):
         t = axes[c]
         if t is None:
@@ -474,15 +523,20 @@ def build(
             eps[key].reshape(-1)[cells] += part[cells] * at.eps_inf
             sig.reshape(-1)[cells] += part[cells] * at.sigma
             t["disp"].append((i, at))
-        sigma[key] = sig if float(np.max(np.abs(sig))) > 0.0 else None
         # Harmonic cells take no part in the E form: the solver fills their ca/cb with 0/1
-        groups_of += _dispersive_cells(c, w, harm, t["disp"], pole_scale)
+        groups = _dispersive_cells(c, w, harm, t["disp"], pole_scale)
+        if everywhere is not None:
+            metal = _metal_cells(t, w, mixp, everywhere.omega, dt)
+            damping = dampings[c] = everywhere._replace(level=np.where(metal, 0, everywhere.level))
+            groups = _with_conduction(groups, sig, damping, dt)
+        groups_of += groups
+        sigma[key] = sig if float(np.max(np.abs(sig))) > 0.0 else None
         if mixp is not None:
             mparts.append(_mix_entries(c, mixp, t["kept"], t["sigma_of"],
                                        t["eps_inf_of"], t["zeta_of"],
-                                       dt, damping))
+                                       dt, dampings[c]))
 
-    d = _table(groups_of, damping, dt)
+    d = _table(groups_of, dampings, dt)
     d.validate(grid.shape)
     mm = None
     if mparts:

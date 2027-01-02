@@ -448,7 +448,7 @@ def _axis(name: str, lines, k0: float, symmetry: int, upper: int, npml: int, ind
             cells = slice(0, npml) if side == "lo" else slice(n - npml, n)
             size = float(d[0] if side == "lo" else d[-1])
             for at in stretch:
-                sigma, kappa, _ = profile(PMLParams(npml), size, side, at, 1.0 / n_mean)
+                sigma, kappa, _ = profile(PMLParams(npml), side, at, 1.0 / (n_mean * ETA_0 * size), 1.0)
                 stretch[at][cells] = kappa + 1j * sigma / (k0 * C_0 * EPSILON_0)
     if not npml:
         stretch = {at: s.real for at, s in stretch.items()}

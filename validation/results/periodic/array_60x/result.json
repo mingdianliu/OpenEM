@@ -2,11 +2,11 @@
  "case": "periodic_array",
  "options": {},
  "cells": 6510,
- "time_steps": 11319,
- "seconds": 1.45,
+ "time_steps": 181087,
+ "seconds": 4.04,
  "engine": "gpu",
  "truncation": {
-  "feed": 0.0001345597354906844
+  "feed": 1.8598865491106992e-05
  },
  "freq_hz": [
   8000000000.0,
@@ -19,10 +19,10 @@
   ]
  ],
  "kept": [
-  0.2365795459942137,
-  0.7929619613504393
+  0.23653141864827465,
+  0.7930419969469811
  ],
- "balance_off": 0.0017880386495606748,
+ "balance_off": 0.0017690030530189693,
  "orders_travel_alike": true,
  "order_angle_off_deg": 4.6150375965225976e-07,
  "angle_deg": {

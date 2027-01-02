@@ -154,7 +154,8 @@ def array_cell(phase_x: float = 60.0, phase_y: float = 0.0, period: float = 16.0
     2 mm above a conducting floor, fed by a probe to the floor 3 mm from its middle. Every cell
     along x is driven ``phase_x`` degrees later than the one before it, and likewise along y.
     The cell is 22 mm high, which leaves the patch 20 mm of air, half a wavelength at the low
-    end of the band; a diffraction monitor lies 12 mm above the floor."""
+    end of the band; a diffraction monitor lies 12 mm above the floor. Near the frequency at which an
+    order starts to travel the field leaves slowly, so the run gets 320 ns and a tighter shutoff."""
     phase = {a: v for a, v in (("x", phase_x), ("y", phase_y)) if v}
     return {
         "title": f"Cell of a phased array, {phase_x:g} and {phase_y:g} degrees between cells",
@@ -168,10 +169,11 @@ def array_cell(phase_x: float = 60.0, phase_y: float = 0.0, period: float = 16.0
         "domain": {"center": [0, 0, 11.0], "size": [period, period, 22.0]},
         "boundaries": {"x": "periodic", "y": "periodic", "z": ["pec", "pml"],
                        **({"phase": phase} if phase else {})},
-        "mesh": {"cells_per_wavelength": cells}}
+        "mesh": {"cells_per_wavelength": cells},
+        "run": {"time": 320e-9, "shutoff": 1e-7}}
 
 
-def post_cell(phase_x: float = 0.0, count: int = 1, period: float = 16.0, time: float = 20.0,
+def post_cell(phase_x: float = 0.0, count: int = 1, period: float = 16.0, time: float = 80.0,
               band=(10.0, 12.0), cells: int = 20, points: int = 41) -> dict:
     """``count`` cells side by side along x, ``period`` mm wide both ways: in each a block of
     metal 4 mm each way, 1 mm above a conducting floor, fed across that 1 mm under its middle by

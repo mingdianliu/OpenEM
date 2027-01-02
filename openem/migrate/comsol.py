@@ -14,13 +14,15 @@ from __future__ import annotations
 
 import cmath
 import copy
+import json
 import math
 import os
 
 import numpy as np
 
+from .. import films
 from ..spec import ANGLE_MAX
-from . import bodies
+from . import MOST_WORK, bodies
 from .comsol_geometry import GeometryError, axisymmetric, building, listed
 from .comsol_selections import SelectionError, Selections
 from .expressions import ExpressionError, Names, Value, unit
@@ -74,6 +76,17 @@ WALL_CELLS = 1000
 #: What a mesh gets to begin with.
 CELLS_PER_WAVELENGTH = 20
 CELLS_ACROSS = 4
+#: Cells across a round conductor, and the most of them in one usual cell: what a wire far thinner than the
+#: cells does to the field around it depends on its thickness by a logarithm alone.
+CELLS_ACROSS_ROUND = 8
+#: So many times the mesh is made with what the builder asked for the time before.
+MESH_ROUNDS = 5
+#: A run may take at least so many periods of the step between the frequencies of the study.
+RINGS = 2.0
+#: A small model is made so many times finer all over, by the first of these numbers with which its
+#: runs stay below the work that they may take. The error of a strip or a narrow gap goes down with the
+#: size of the cells, and no faster.
+FINER = (2.0, 1.5)
 #: The gap behind a coaxial port, as a part of the space between its conductors, and the wall behind it.
 PORT_GAP = 0.35
 SIDES = ("x-", "x+", "y-", "y+", "z-", "z+")
@@ -83,11 +96,13 @@ class ComsolError(ValueError):
     """A model that cannot be turned into a description. The message says what is in the way."""
 
 
-def read(path, study: int = 1, partial: bool = False, band=None, numbers=None, shapes=None) -> tuple:
+def read(path, study: int = 1, partial: bool = False, band=None, numbers=None, shapes=None,
+         work: float = MOST_WORK) -> tuple:
     """``(description, report)`` of a COMSOL model as it is when its study number ``study`` is solved.
     ``band``: the lowest and the highest frequency in Hz and how many there are, in place of those of the
     study. ``numbers``: the file that ``comsol_numbers.java`` wrote in COMSOL. ``shapes``: files with what
-    features of the geometry leave, or with all of it, as :func:`openem.migrate.read` takes them."""
+    features of the geometry leave, or with all of it, and ``work`` how much the runs may take for finer
+    cells, as :func:`openem.migrate.read` takes them."""
     with open(path, encoding="utf-8", errors="replace") as f:
         done = calls(f.read())
     model, solved, geometries = grow(done, study)
@@ -112,7 +127,7 @@ def read(path, study: int = 1, partial: bool = False, band=None, numbers=None, s
         )
     component, geom = solid[0]
     out = _Model(model, component, geom, geometries, report, band, numbers,
-                 shapes, os.path.dirname(os.path.abspath(path))).description()
+                 shapes, os.path.dirname(os.path.abspath(path)), work).description()
     titles = [chain[0][1][0] for _, chain in done
               if len(chain) == 1 and chain[0][0] == "title" and chain[0][1]]
     if titles:                                               # given at the end of the file, after every study
@@ -174,8 +189,8 @@ class _Model:
     narrow = ()                          # the names of the objects whose own shape asks for finer cells
 
     def __init__(self, model: Node, component: Node, geom: Node, geometries: list, report: Report,
-                 band=None, numbers=None, shapes=None, folder=None):
-        self.given, self.numbers, self.shapes, self.folder = band, numbers, shapes, folder
+                 band=None, numbers=None, shapes=None, folder=None, work: float = MOST_WORK):
+        self.given, self.numbers, self.shapes, self.folder, self.work = band, numbers, shapes, folder, work
         self.model, self.component, self.geom, self.report = model, component, geom, report
         self.geometries = geometries
         self.names = Names({k: v for p in model.all("param").values() for k, v in p.settings.items()})
@@ -320,23 +335,15 @@ class _Model:
             mesh["min_cells"] = self.across
         if self.finer:
             mesh["max_step"] = self.finer
-        if any(o["shape"] in ("cylinder", "sphere", "mesh", "polygon") and self._metal(o["material"])
-               and bodies_thick(o) for o in self.objects):
+        if any(self._round_wall(i) for i in range(len(self.objects))):
             mesh["conformal"] = True
         out["mesh"] = mesh
         if self.walls == ("periodic",) and self.cross is None:
             mesh["one_cell"] = "z"
         if self.turned and self.walls:
             self._quarter(out)
+        self._fine_enough(out)
         self._modes_meant(out)
-        if self.narrow:
-            from openem import spec
-            try:
-                n = spec.build(out).sim.grid.num_cells
-                size = f"{math.prod(n) / 1e6:.2g} million cells ({n[0]} x {n[1]} x {n[2]})"
-            except ValueError as error:                      # too many, for one
-                size = f"no mesh yet: {error}"
-            self.report.remark(f"with the finer cells at {', '.join(map(repr, self.narrow))} the model has {size}")
         self.report.remark(
             "the mesh is a first guess: the settings of a mesh of tetrahedra say nothing about a grid. "
             "Refine it until the result stays"
@@ -2242,6 +2249,10 @@ class _Model:
         back = -1.0 if lean > 0 else 1.0                     # away from the structure
         gap = _round(PORT_GAP * (outer - inner))
         wall, at = gap, float(low[axis])
+        # the wall ends where the model has a corner close by, which would leave a very thin cell between them
+        for level in back * (self.shape.corners[:, axis] - at) - gap:
+            if abs(level - gap) < gap / 2:
+                wall = float(level)
         name = self._port_name(f)
 
         def along(label, start, end, radius, material):
@@ -2298,6 +2309,87 @@ class _Model:
             along = np.delete(np.subtract(*self.shape.corners[points[::-1]]), axis)
             port["polarization"] = _round(math.degrees(math.atan2(along[1], along[0])), 9) % 180.0
         return port
+
+    def _fine_enough(self, out: dict) -> None:
+        """As many cells at narrow strips and gaps as the builder asks for in its warnings, and time enough to
+        tell the frequencies of the study apart: a resonance as narrow as the step between them has faded to
+        exp(-2 pi) after RINGS / step."""
+        from openem import spec
+        mesh, built, first = out["mesh"], None, 0
+        for _ in range(MESH_ROUNDS):
+            try:
+                built = spec.build(out)
+            except ValueError as error:                      # too many cells, for one
+                self.report.remark(f"the mesh is not ready: {error}")
+                return
+            first = first or math.prod(built.sim.grid.num_cells)
+            before, cells = json.dumps(mesh), mesh.setdefault("min_cells", {})
+            for name, three in built.mesh_asks.get("min_cells", {}).items():
+                cells[name] = [max(a, b) for a, b in zip(three, cells.get(name, three))]
+                self.narrow += (name,) if name not in self.narrow else ()
+            for name, step in built.mesh_asks.get("max_step", {}).items():
+                mesh.setdefault("max_step", {})[name] = step
+                self.narrow += (name,) if name not in self.narrow else ()
+            if "gap_cells" in built.mesh_asks:
+                mesh["gap_cells"] = built.mesh_asks["gap_cells"]
+            if not cells:
+                del mesh["min_cells"]
+            if json.dumps(mesh) == before:
+                break
+        if built.side_asks:
+            out["boundaries"].update(built.side_asks)
+            at = [a + "-+"[i] for a, pair in built.side_asks.items() for i in (0, 1) if pair[i] == "slow_absorber"]
+            self.report.remark(f"the sides {', '.join(at)} are a \"slow_absorber\": a film of metal thinner than "
+                               f"{films.THIN:g} skin depths leaves there, and a wave along it can grow in any other")
+        if self.narrow:
+            n = built.sim.grid.num_cells
+            more = f", {first / 1e6:.2g} before the warnings on its mesh were followed" * (math.prod(n) != first)
+            self.report.remark(f"with the finer cells at {', '.join(map(repr, self.narrow))} the model has "
+                               f"{math.prod(n) / 1e6:.2g} million cells ({n[0]} x {n[1]} x {n[2]}){more}")
+        band = out["frequency"]
+        if band["points"] > 1 and "resonances" not in out and "modes" not in out:
+            step = (band["max"] - band["min"]) / (band["points"] - 1) * 1e9
+            time = min(RINGS / step, (spec.MOST_STEPS - 2) * built.sim.dt)
+            if time > built.sim.run_time:
+                out["run"] = {"time": _round(time)}
+                self.report.remark(f"the run may take {time * 1e9:.4g} ns, {RINGS:g} periods of the step between "
+                                   "the frequencies of the study, so that resonances as narrow as this step "
+                                   "fade. It ends earlier where the field has faded")
+        self._finer_all_over(out, built)
+
+    def _finer_all_over(self, out: dict, built) -> None:
+        """Smaller cells everywhere in a model that stays quick to run with them, see :data:`FINER`."""
+        from openem import spec
+
+        def work(built) -> float:
+            sim, runs = built.sim, 1 if built.feeds else max(1, len(built.drive))
+            time = float(out.get("run", {}).get("time", sim.run_time))
+            return math.prod(sim.grid.num_cells) * time / sim.dt * runs
+
+        for r in FINER:
+            if work(built) * r ** 3 > self.work:             # the cells of a plane, and the steps
+                continue
+            mesh = dict(out["mesh"], cells_per_wavelength=_round(out["mesh"]["cells_per_wavelength"] * r))
+            for key, change in (("min_cells", lambda v: math.ceil(v * r)),
+                                ("max_step", lambda v: _round(v / r, 3))):
+                if key in mesh:
+                    mesh[key] = {
+                        name: [change(v) for v in three] if isinstance(three, list) else change(three)
+                        for name, three in mesh[key].items()
+                    }
+            if isinstance(mesh.get("gap_cells"), int):
+                mesh["gap_cells"] = math.ceil(mesh["gap_cells"] * r)
+            try:
+                finer = spec.build({**out, "mesh": mesh})
+            except ValueError:                               # too many cells, for one
+                continue
+            if work(finer) <= self.work:
+                out["mesh"], n, was = mesh, finer.sim.grid.num_cells, built.sim.grid.num_cells
+                self.report.remark(f"the model is small, so its cells are {r:g} times finer than usual: "
+                                   f"{math.prod(n) / 1e6:.2g} million ({n[0]} x {n[1]} x {n[2]}), "
+                                   f"{math.prod(was) / 1e6:.2g} otherwise. For a first quick run convert it "
+                                   "with --quick (work=0 in Python), which leaves the usual cells")
+                return
 
     def _modes_meant(self, out: dict) -> None:
         """Takes the mode of a wave port that the study looks for near an index. Where that is not the mode
@@ -2401,6 +2493,27 @@ class _Model:
                            "size": _clean(high - low), "material": material})
         self.objects = self._distinct(plates + self.objects)
 
+    def _round_wall(self, i: int) -> bool:
+        """Whether an object gives metal a round or slanted surface: as a body of metal, or as the hole that it
+        cuts into one before it. In steps, the wall of a round cavity stands up to half a cell too far out."""
+        from openem.spec import bounds
+        o = self.objects[i]
+        if o["shape"] not in ("cylinder", "sphere", "mesh", "polygon") or not bodies_thick(o):
+            return False
+        if self._metal(o["material"]):
+            return True
+        if o["shape"] == "polygon" and not any(map(self._slanted, [o["vertices"], *o.get("holes", ())])):
+            return False
+        low, high = bounds(o)
+        return self._metal(self.background) or any(
+            self._metal(q["material"]) and np.all(bounds(q)[0] <= low + self.near)
+            and np.all(bounds(q)[1] >= high - self.near) for q in self.objects[:i])
+
+    def _slanted(self, uv) -> bool:
+        """Whether an outline has a side that does not lie along an axis."""
+        uv = np.array(uv)
+        return bool(np.any(np.abs(np.roll(uv, -1, axis=0) - uv).min(axis=1) > self.near))
+
     def _wavelength(self, ghz: float | None = None) -> float:
         """That in free space at a frequency, by default the shortest one, in the unit of the drawing."""
         return C0 / ((ghz or self.band["max"]) * 1e9) / self.names.within("1")(f"1[{self.unit}]").to("m")
@@ -2420,6 +2533,19 @@ class _Model:
             if "sheet_resistance" in self.materials.get(o["material"], {}):
                 self._cells_of_a_film(o, cell)
                 continue
+            if self._metal(o["material"]) and o["shape"] != "mesh" and o["name"] not in self.finer:
+                self._cells_at_round_metal(o, cell)
+            if self._metal(o["material"]) and o["shape"] == "polygon" and o["range"][0] == o["range"][1]:
+                # the builder looks after the sides along x, y and z
+                step = bodies.slender([o["vertices"], *o.get("holes", ())], self.near) / CELLS_ACROSS
+                if step < cell:
+                    self.finer[o["name"]] = step = _round(step, 3)
+                    self.narrow += (o["name"],)
+                    self.report.remark(f"the cells at {o['name']!r} are at most {step:g} {self.unit}, {CELLS_ACROSS} "
+                                       "across its width or that of a slot in it")
+            if self._metal(o["material"]) and o["shape"] != "mesh" and o["name"] not in self.finer and 0 in _sizes(o):
+                self._cells_over_a_strip(o, cell)
+                self._cells_between_steps(o, cell)
             if self._metal(o["material"]) or o["shape"] == "mesh" or eps < 1:
                 continue                     # below 1 a description has small cells of its own
             lam = self._wavelength() / math.sqrt(eps)
@@ -2429,6 +2555,55 @@ class _Model:
                 thin[2] = 0  # nothing changes along the depth of a plane model
             if any(thin):
                 self.across[o["name"]] = thin
+
+    def _cells_at_round_metal(self, o: dict, cell: float) -> None:
+        """Cells across a body of metal with round or slanted sides, or across such a hole in it, and as many along
+        it where it ends inside the model."""
+        size, outlines = _sizes(o), [o["vertices"], *o.get("holes", ())] if o["shape"] == "polygon" else []
+        if 0.0 in size or o["shape"] == "box":
+            return
+        widths = [float(np.ptp(np.array(uv), axis=0).min()) for uv in outlines if self._slanted(uv)]
+        if o["shape"] != "polygon":
+            widths = [2 * o["radius"]]
+        step = max(min(widths, default=np.inf), cell) / CELLS_ACROSS_ROUND
+        if step < cell:
+            through = [d for d in range(3) if size[d] >= (self.high - self.low)[d] - self.near]
+            self.finer[o["name"]] = [_round(cell if d in through else step, 3) for d in range(3)]
+            self.narrow += (o["name"],)
+
+    def _cells_over_a_strip(self, o: dict, cell: float) -> None:
+        """Cells above and below a narrow strip, whose field reaches about as far as it is wide. The builder asks
+        for those across it, and for these where a ground plane is near."""
+        size = _sizes(o)
+        axis = size.index(0.0)
+        plane = [s for d, s in enumerate(size) if d != axis]
+        width = bodies.strip(o["vertices"], self.near) if o["shape"] == "polygon" else min(plane) if (
+            o["shape"] == "box" and bodies.SLENDER * min(plane) < max(plane)) else np.inf
+        if width / CELLS_ACROSS < cell:
+            self.finer[o["name"]] = [_round(width / CELLS_ACROSS if d == axis else cell, 3) for d in range(3)]
+            self.narrow += (o["name"],)
+
+    def _cells_between_steps(self, o: dict, cell: float) -> None:
+        """Cells across the parts of a sheet that gets wider and narrower in steps. The narrow part of a line
+        begins on the grid at the last line of the wide one, so with cells half as large as its parts are long
+        the frequencies of a filter come out 5 % low. What is narrower than a cell is left to the builder."""
+        from openem.spec import bounds
+        if o["shape"] != "polygon" or len(bodies.straight(o["vertices"])) <= 4 or bodies.slender(
+                [o["vertices"], *o.get("holes", ())], self.near) < np.inf:
+            return
+        low, high = bounds(o)
+        free = cell
+        for other in self.objects:                           # the cells of the densest medium at the sheet
+            lo, hi = bounds(other)
+            if np.all(lo <= high + self.near) and np.all(hi >= low - self.near):
+                eps = self.materials.get(other["material"], {}).get("permittivity", 1.0)
+                cell = min(cell, self._wavelength() / CELLS_PER_WAVELENGTH / math.sqrt(max(eps, 1.0)))
+        plane = [d for d in range(3) if d != "xyz".index(o["axis"])]
+        for d, width in zip(plane, (bodies.shortest(o["vertices"], i) for i in (0, 1))):
+            if cell < width < CELLS_ACROSS * cell:
+                steps = self.finer.setdefault(o["name"], [_round(s or free, 3) for s in high - low])
+                steps[d] = min(steps[d], _round(width / CELLS_ACROSS, 3))
+                self.narrow += (o["name"],) if o["name"] not in self.narrow else ()
 
     def _cells_of_a_film(self, o: dict, cell: float) -> None:
         """Cells across the narrowest part of a film that ends inside the model: what flows along its edge has

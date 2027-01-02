@@ -35,6 +35,16 @@ as open and with it a whole cell beyond the wall, so it is taken as conducting h
 (:meth:`_Window._tips`). Square tubes turned by 45 degrees resonated up to 1.5 % low with 22 cells a side,
 and a round guide 15 cells wide had its cut-off 1.8 % low.
 
+**A thin wall.** A wall across the grid can pass through two opposite corners of a face and leave the two
+others outside, one on either side of it. One value of H for what is outside on both sides would be a hole in
+the wall: behind a wall of one cell at 45 degrees there was a field, and behind its staircase none. So the
+smaller of the two parts is closed, with the two edges around it (:meth:`_Window._across_walls`), and a wall
+is as tight as its staircase: from the largest of ``|nx|``, ``|ny|``, ``|nz|`` on, in cells across it, with
+``n`` normal to it. Where not the conductor but the space between two conductors goes from corner to corner,
+the face stays whole. And where the two parts meet around the conductor within the next cell, beside the
+widest place of a round wire or at the rim of a plate, there is no wall: nothing is closed, and the face has
+the area of both parts.
+
 **Which conductors.** Perfect ones, and metals with a loss whose treatment gives up the time step this
 takes (``SurfaceImpedance.timestep_reduction`` above 0; 0.3 is what it needs). Without it a metal with
 a loss stays a staircase. The loss of the surface that is cut is in :mod:`openem.scene.cut_loss`.
@@ -97,6 +107,7 @@ from openem.scene._util import E_KEYS
 from openem.scene.boundaries import PERIODIC, boundary_types
 from openem.scene.kinds import is_a
 from openem.scene.poles import is_pec_like
+from openem.units import UM
 
 if TYPE_CHECKING:
     import tidy3d as td
@@ -119,6 +130,9 @@ _EXACT = contextvars.ContextVar("openem_conformal_exact", default=False)
 
 #: With a loss, an edge is made slower only when at least this part of it is outside.
 ALONG = 0.8
+
+#: At so many places between two corners of a face a wall is looked for.
+ACROSS = 15
 
 #: How often the place of a cut is halved.
 HALVINGS = 30
@@ -216,6 +230,20 @@ def _parts(sim: td.Simulation, margins) -> list:
     return out
 
 
+#: A medium with this conductivity in S/m or more conducts like a metal, also where its inside is solved.
+CONDUCTS = 1e4
+
+
+def conductors(sim: td.Simulation, margins) -> list:
+    """The structures as :func:`_parts` gives them, with a medium of a high conductivity as a conductor that
+    stays a staircase: what a port can stand on, and what closes a wall."""
+    bodies = [s for s in sim.scene.sorted_structures if not is_a(s.medium, "Medium2D")]
+    # the conductivity of a medium that varies in space may be None
+    sigma = [getattr(s.medium, "conductivity", None) for s in bodies]
+    return [p._replace(kind=OTHER) if p.kind == FREE and v is not None and np.max(v) / UM >= CONDUCTS else p
+            for v, p in zip(sigma, _parts(sim, margins))]
+
+
 def _last_at(parts: list, x, y, z) -> np.ndarray:
     """The place in ``parts`` of the last structure that holds each point; -1 for none."""
     found = np.full(np.shape(x), -1, dtype=np.int32)
@@ -272,7 +300,7 @@ def _boxes(parts: list, lines: list, margins, within=None) -> list:
 BESIDE = {signs: 1 << i for i, signs in enumerate(itertools.product((-1, 1), repeat=3))}
 
 
-def _open_area(corner: list, la0, la1, lb0, lb1) -> np.ndarray:
+def _open_area(corner: list, la0, la1, lb0, lb1, wall=False) -> np.ndarray:
     """The part of a face outside the conductor, whose surface is straight between its cuts. An edge that is
     open between two corners in the conductor crosses a gap of one cell: there the conductor is at each of
     the two by itself.
@@ -282,6 +310,7 @@ def _open_area(corner: list, la0, la1, lb0, lb1) -> np.ndarray:
             (0, 1) of their places along the axes ``a`` and ``b`` of the face.
         la0, la1: the parts outside of the two edges along ``a``, before and after the face.
         lb0, lb1: those of the two edges along ``b``.
+        wall: where the conductor goes from corner to corner, so that what is outside are two triangles.
     """
     pair = [(la0, lb0), (la0, lb1), (la1, lb1), (la1, lb0)]   # the edges at a corner
     n_in = sum(p.astype(np.int8) for p in corner)
@@ -294,7 +323,7 @@ def _open_area(corner: list, la0, la1, lb0, lb1) -> np.ndarray:
     area = np.where(n_in == 2, np.where(along_a, 0.5 * (lb0 + lb1),
                                         np.where(along_b, 0.5 * (la0 + la1),
                                                  1.0 - clipped)), area)
-    area = np.where(n_in == 3, left, area)
+    area = np.where((n_in == 3) | wall, left, area)
     gap = np.any([p & q & (part > 0.0) for p, q, part in (
         (corner[0], corner[1], la0), (corner[3], corner[2], la1),
         (corner[0], corner[3], lb0), (corner[1], corner[2], lb1))], axis=0)
@@ -361,6 +390,8 @@ class _Window:
         held: per axis, the edges along a wall that are conducting whatever the staircase says of
             them: where the ``margins`` are wider than those of the staircase (``wide``).
         tips: per axis, the edges that the corner of a hollow pokes through (:meth:`_tips`).
+        wall: per axis, the faces across it that a conductor passes through from corner to corner.
+        closed: per axis, the edges that are closed behind such a wall (:meth:`_across_walls`).
         part: per axis, the outside part of every edge.
     """
 
@@ -390,6 +421,7 @@ class _Window:
         none = (np.zeros(0, dtype=np.int64),) * 3
         self.held = [self._beside_middle(parts, a) if wide else none for a in range(3)]
         self.tips = self._tips(parts)
+        self.wall, self.closed = self._across_walls(parts, other)
         self.part = [None, None, None]
 
     def _cut(self, parts: list, other: np.ndarray, a: int) -> tuple:
@@ -452,6 +484,86 @@ class _Window:
                                  | (_take(last, {b: LO}) & ~_take(inside, {b: HI})))
         return [np.nonzero(t) for t in tips]
 
+    def _across_walls(self, parts: list, other: np.ndarray) -> tuple[list, list]:
+        """Per axis the faces across it with two opposite corners in a conductor that fills the line between
+        them, and the edges that are closed there: the two around the smaller one of the parts outside.
+        Where the conductor does not fill that line, the other two corners see each other through a gap.
+
+        Nothing is closed where these two corners are joined by free nodes around the face, over the plane of
+        nodes before or behind it. At a wall that is tight on the steps they never are: every edge is shorter
+        across it than the wall is thick, so none has its two ends on either side. ``other``: the nodes in
+        other conductors."""
+        part, cut = [], []
+        for a, (index, of) in enumerate(self.cuts):
+            part.append(np.zeros([n - (d == a) for d, n in enumerate(self.solid.shape)]))
+            cut.append(np.zeros(part[a].shape, dtype=bool))
+            part[a][index], cut[a][index] = of, True
+        walls, closed = [], [np.zeros(p.shape, dtype=bool) for p in part]
+        for c in range(3):
+            a, b = (c + 1) % 3, (c + 2) % 3
+            low = _take(self.solid, {a: LO, b: LO})
+            index = np.nonzero(np.logical_and.reduce(
+                [_take(cut[of], {to: side}) for of, to in ((a, b), (b, a)) for side in (LO, HI)])
+                & (low == _take(self.solid, {a: HI, b: HI})))
+            wall = np.zeros(low.shape, dtype=bool)
+            walls.append(wall)
+            if not index[0].size:
+                continue
+            rising = low[index]                                     # the line from (0, 0) to (1, 1)
+            at = [self.at[d][index[d]][:, None] for d in range(3)]
+            along = (np.arange(ACROSS) + 0.5) / ACROSS
+            for d, way in ((a, along), (b, np.where(rising[:, None], along, 1.0 - along))):
+                first, size = self.coords[d][index[d]], np.diff(self.coords[d])[index[d]]
+                at[d] = first[:, None] + way * size[:, None]
+            at = np.broadcast_arrays(*at)
+            filled = np.zeros(at[0].shape, dtype=bool)
+            for side in (-1, 1):                                    # the face may lie on a surface
+                beside = [x + side * self.margins[d] * (d == c) for d, x in enumerate(at)]
+                filled |= _kind_at(parts, *beside) != FREE
+            held = filled.all(axis=1)
+            wall[index] = held
+            held &= ~self._joined_around(~self.solid & ~other, c, index, rising)
+            index, rising = tuple(i[held] for i in index), rising[held]
+            # the two corners outside: at the low and at the high end along b
+            ends = [[], []]
+            for of, to, high in ((a, b, (0, 1)), (b, a, (rising, ~rising))):
+                for end in (0, 1):
+                    node = list(index)
+                    node[to] = node[to] + np.asarray(high[end], dtype=np.int64)
+                    ends[end].append((of, tuple(node)))
+            size = [np.prod([part[of][node] for of, node in end], axis=0) for end in ends]
+            for end, smaller in zip(ends, (size[0] < size[1], size[0] >= size[1])):
+                for of, node in end:
+                    closed[of][tuple(i[smaller] for i in node)] = True
+        for a, edges in enumerate(closed):
+            for d in self.wrap:
+                if d != a:                              # the first and the last node are one
+                    ends = np.moveaxis(edges, d, 0)
+                    ends[[0, -1]] = ends[0] | ends[-1]
+        return walls, closed
+
+    def _joined_around(self, free: np.ndarray, c: int, index: tuple, rising: np.ndarray) -> np.ndarray:
+        """Whether the two free corners of the faces ``index`` across the axis ``c`` are joined by free nodes
+        in the plane of nodes before or behind them. ``rising``: the corners (0, 0) and (1, 1) along the other
+        two axes are in the conductor, and not (0, 1) and (1, 0)."""
+        a, b = (c + 1) % 3, (c + 2) % 3
+        joined, n = np.zeros(rising.shape, dtype=bool), free.shape[c]
+        for side in (-1, 1):
+            plane = index[c] + side
+            if c in self.wrap:
+                plane = plane % (n - 1)                             # the first and the last node are one
+            there = (plane >= 0) & (plane < n)
+
+            def at(high_a, high_b):
+                node = [None] * 3
+                node[a], node[b], node[c] = index[a] + high_a, index[b] + high_b, np.clip(plane, 0, n - 1)
+                return free[tuple(node)]
+
+            corners = [at(0, rising.astype(int)), at(1, (~rising).astype(int))]            # the free ones
+            between = at(0, (~rising).astype(int)) | at(1, rising.astype(int))
+            joined |= there & corners[0] & corners[1] & between
+        return joined
+
     def outside(self, parts: list, a: int, index: tuple, low_in: np.ndarray, aside=(0, 0, 0),
                 halvings: int = HALVINGS) -> np.ndarray:
         """The part outside the conductor of edges along ``a``: ``index`` are their lower nodes and
@@ -503,6 +615,7 @@ class _Window:
         part[index] = cut
         part[self.held[a]] = 0.0
         part[self.tips[a]] = 0.0
+        part[self.closed[a]] = 0.0
         mask[self.cells(a)] = self.once(part, a) == 0.0
         self.part[a] = part
 
@@ -595,7 +708,7 @@ class Cut:
                 corner = [_take(w.solid, {a: s, b: t})
                           for s, t in ((LO, LO), (HI, LO), (HI, HI), (LO, HI))]
                 n_in = sum(p.astype(np.int8) for p in corner)
-                area = _open_area(corner, la0, la1, lb0, lb1)
+                area = _open_area(corner, la0, la1, lb0, lb1, w.wall[c])
                 cut = (n_in >= 1) & (n_in <= 3)
                 # Q times the part of the face
                 ga, gb = weight[a] * (b not in w.flat_axes), weight[b] * (a not in w.flat_axes)

@@ -459,10 +459,8 @@ def via_fence_line(model: str = "fence", cells_per_wavelength: int = 20, refine:
     each of them that much further out.
 
     The cells are a sixth of the board, of the gap and of a via across, and 25 along the
-    line, two to a port; ``refine`` divides them. A gap that a port bridges from edge to edge
-    is the gap of that port to the mesh generator and takes three cells, which is meant for
-    the feed gap of a dipole and not for 6 mm of line. The ports here therefore reach 0.01
-    over the edge of each sheet: they take the same cells, and the gap keeps ``gap_cells``.
+    line, two to a port; ``refine`` divides them. The ports reach 0.01 over the edge of each
+    sheet; the stored results were made that way, and the gap keeps ``gap_cells`` either way.
     """
     board = FENCE_BOARDS[model]
     h, half, inner, length, radius = 101.6, 88.9, 190.5, 6000.0, 76.2

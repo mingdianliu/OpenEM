@@ -17,6 +17,11 @@ from openem.em.geometry import Geometry, GeometryGroup
 ON_SURFACE = 1e-9
 #: Pairs of a point and a triangle that are looked at together
 CHUNK = 4_000_000
+#: A point is close to an edge or to the surface within so many times :data:`ON_SURFACE`: more than the steps
+#: that are taken around it reach
+CLOSE = 4.0
+#: A triangle this close to a square, in units of its side, reaches into it: far more than rounding moves one
+BESIDE = 1e-5
 
 
 @component
@@ -163,8 +168,9 @@ class TriangleMesh(Geometry):
     @cached_property
     def _edges(self) -> tuple:
         """What the crossings need of every triangle that does not stand upright: ``(corners, slope
-        of p along each edge, the plane z = a + b p + c q, whether it leaves)``. An edge runs from the
-        end with the lower ``q``, so that both of its triangles find a point on the same side of it."""
+        of p along each edge, the plane z = a + b p + c q, whether it leaves, how far from an edge along p
+        a point is close to it)``. An edge runs from the end with the lower ``q``, so that both of its
+        triangles find a point on the same side of it."""
         flat = np.abs(self._across[:, 2]) > 1e-12 * np.linalg.norm(self._across, axis=1)
         t, across = self.triangles[flat], self._across[flat]
         start, end = t, np.roll(t, -1, axis=1)
@@ -176,7 +182,9 @@ class TriangleMesh(Geometry):
         b, c = -across[:, 0] / across[:, 2], -across[:, 1] / across[:, 2]
         a = t[:, 0, 2] - b * t[:, 0, 0] - c * t[:, 0, 1]
         leaves = np.sign(across[:, 2]) if self._turns else np.ones(len(t))
-        return low[..., :2], high[..., 1], slope, np.stack([a, b, c], axis=1), leaves
+        close = np.where(rise > 0, CLOSE * self._near * (1 + np.abs(slope)),
+                         high[..., 0] - low[..., 0] + CLOSE * self._near)
+        return low[..., :2], high[..., 1], slope, np.stack([a, b, c], axis=1), leaves, close
 
     @cached_property
     def _bins(self) -> tuple:
@@ -185,21 +193,23 @@ class TriangleMesh(Geometry):
         flat = np.abs(self._across[:, 2]) > 1e-12 * np.linalg.norm(self._across, axis=1)
         t = self.triangles[flat][..., :2]
         # squares smaller than a triangle, so that few triangles reach into each of them
-        n = int(np.clip(3 * np.sqrt(len(t)), 1, 1000))
+        n = int(np.clip(10 * np.sqrt(len(t)), 1, 1000))
         corner = np.array(self.bounds[0][:2]) - 10 * self._near
         size = (np.array(self.bounds[1][:2]) + 10 * self._near - corner) / n
-        starts, triangles = by_square(np.clip(((t.min(axis=1) - corner) / size).astype(int), 0, n - 1),
-                                      np.clip(((t.max(axis=1) - corner) / size).astype(int), 0, n - 1), n)
-        return corner, size, n, starts, triangles
+        return corner, size, n, *by_square((t - corner) / size, n)
 
-    def _crossings(self, p: np.ndarray, q: np.ndarray):
+    def _crossings(self, p: np.ndarray, q: np.ndarray, doubtful: np.ndarray | None = None):
         """Where the lines along z through the points ``(p, q)`` cross the surface: pieces of
-        ``(number of the point, z, 1 where the line leaves a body and -1 where it enters)``, the last
-        always 1 when the corners do not say which."""
+        ``(number of the point, z, 1 where the line leaves a body and -1 where it enters, by how much z may
+        change with a step across it)``, the third always 1 when the corners do not say which. In ``doubtful``
+        the points are marked whose line may cross other triangles after a step of ``_shifts``: those close to
+        an edge, seen along z."""
         corner, size, n, starts, triangles = self._bins
-        low, top, slope, plane, leaves = self._edges
-        square = np.stack([(p - corner[0]) / size[0], (q - corner[1]) / size[1]])
-        square = np.floor(square)
+        low, top, slope, plane, leaves, close = self._edges
+        place = np.stack([(p - corner[0]) / size[0], (q - corner[1]) / size[1]])
+        square = np.floor(place)
+        if doubtful is not None:
+            doubtful |= np.any(np.abs(place - np.round(place)) < BESIDE, axis=0)
         near = np.flatnonzero(np.all((square >= 0) & (square < n), axis=0))
         at = (square[0, near] * n + square[1, near]).astype(int)
         many = starts[at + 1] - starts[at]
@@ -208,11 +218,17 @@ class TriangleMesh(Geometry):
             who, k = counted(many[part])
             point, t = near[part][who], triangles[starts[at[part][who]] + k]
             u, v = p[point][:, None], q[point][:, None]
-            crossed = ((low[t, :, 1] <= v) & (v < top[t])
-                       & (u < low[t, :, 0] + (v - low[t, :, 1]) * slope[t]))
+            under, over, left, rise = low[t, :, 1], top[t], low[t, :, 0], slope[t]
+            crossed = (under <= v) & (v < over) & (u < left + (v - under) * rise)
+            if doubtful is not None:
+                level = np.clip(v, under, over)
+                beside = ((np.abs(v - level) <= CLOSE * self._near)
+                          & (np.abs(u - left - (level - under) * rise) <= close[t]))
+                doubtful[point[beside.any(axis=1)]] = True
             hit = np.sum(crossed, axis=1) % 2 == 1
             point, t = point[hit], t[hit]
-            yield point, plane[t, 0] + plane[t, 1] * p[point] + plane[t, 2] * q[point], leaves[t]
+            yield (point, plane[t, 0] + plane[t, 1] * p[point] + plane[t, 2] * q[point], leaves[t],
+                   1 + np.abs(plane[t, 1]) + np.abs(plane[t, 2]))
 
     def _shifts(self):
         """Four small steps in the x-y plane: a point on the surface is inside after one of them.
@@ -222,16 +238,28 @@ class TriangleMesh(Geometry):
     def inside(self, x, y, z) -> np.ndarray:
         x, y, z = np.broadcast_arrays(*(np.asarray(v, dtype=np.float64) for v in (x, y, z)))
         p, q, h = x.ravel(), y.ravel(), z.ravel()
+        # away from the surface and from every edge, seen along z, all steps say the same
+        doubtful, count, (dp, dq) = np.zeros(p.size, dtype=bool), np.zeros(p.size), self._shifts()[0]
+        for point, height, leaves, steep in self._crossings(p + dp, q + dq, doubtful):
+            above = height > h[point]
+            count += np.bincount(point[above], weights=leaves[above], minlength=p.size)
+            doubtful[point[np.abs(height - h[point]) <= CLOSE * self._near * steep]] = True
+        out = self._is_in(count)
+        out[doubtful] = self._near_inside(p[doubtful], q[doubtful], h[doubtful])
+        return out.reshape(x.shape)
+
+    def _near_inside(self, p: np.ndarray, q: np.ndarray, h: np.ndarray) -> np.ndarray:
+        """``inside`` for points that may lie on the surface."""
         out = np.zeros(p.size, dtype=bool)
         for dp, dq in self._shifts():
             found = list(self._crossings(p + dp, q + dq))
             for up in (-self._near, self._near):
                 count = np.zeros(p.size)
-                for point, height, leaves in found:
+                for point, height, leaves, _ in found:
                     above = height > h[point] + up
                     count += np.bincount(point[above], weights=leaves[above], minlength=p.size)
                 out |= self._is_in(count)
-        return out.reshape(x.shape)
+        return out
 
     def encloses(self, x, y, z) -> np.ndarray:
         """``inside`` for a quarter of the work: a point closer to the surface than a billionth of the
@@ -240,7 +268,7 @@ class TriangleMesh(Geometry):
         h = z.ravel()
         count = np.zeros(h.size)
         dp, dq = self._shifts()[0]
-        for point, height, leaves in self._crossings(x.ravel() + dp, y.ravel() + dq):
+        for point, height, leaves, _ in self._crossings(x.ravel() + dp, y.ravel() + dq):
             above = height > h[point]
             count += np.bincount(point[above], weights=leaves[above], minlength=h.size)
         return self._is_in(count).reshape(x.shape)
@@ -256,7 +284,7 @@ class TriangleMesh(Geometry):
             for up in (0.0,) if once else (-self._near, self._near):
                 # a crossing changes the side of every point of the line that lies below it
                 count = np.zeros(p.size * (z.size + 1))
-                for point, height, leaves in found:
+                for point, height, leaves, _ in found:
                     below = np.searchsorted(z[order] + up, height, side="left")
                     count += np.bincount(point * (z.size + 1) + below, weights=leaves, minlength=count.size)
                 above = np.cumsum(count.reshape(p.size, -1)[:, ::-1], axis=1)[:, ::-1]
@@ -264,14 +292,32 @@ class TriangleMesh(Geometry):
         return out.reshape(x.size, y.size, z.size)
 
 
-def by_square(first: np.ndarray, last: np.ndarray, n: int) -> tuple:
-    """A list of the triangles that reach into each of ``n`` x ``n`` squares, where triangle ``t``
-    reaches from the square ``first[t]`` to ``last[t]``: ``(first entry of each square, triangles)``."""
+def by_square(corners: np.ndarray, n: int) -> tuple:
+    """A list of the triangles that reach into each of ``n`` x ``n`` squares, from their ``corners``
+    ``(t, 3, 2)`` in units of the side of a square: ``(first entry of each square, triangles)``."""
+    first, last = (np.clip(of(corners, axis=1).astype(int), 0, n - 1) for of in (np.min, np.max))
     count = last - first + 1
-    which, k = counted(count.prod(axis=1))
-    i, j = first[which, 0] + k // count[which, 1], first[which, 1] + k % count[which, 1]
-    order = np.argsort(i * n + j, kind="stable")
-    return np.searchsorted((i * n + j)[order], np.arange(n * n + 1)), which[order]
+    squares = count.prod(axis=1)
+    ends = np.searchsorted(np.cumsum(squares), np.arange(CHUNK, squares.sum(), CHUNK))
+    found = [np.zeros((0, 2), dtype=int)]
+    for part in np.split(np.arange(len(squares)), np.unique(ends) + 1):
+        which, k = counted(squares[part])
+        which = part[which]
+        i, j = first[which, 0] + k // count[which, 1], first[which, 1] + k % count[which, 1]
+        # a long triangle that runs across the squares reaches into few of those in the box around it: it is
+        # apart from the others along the direction across one of its edges
+        for a in range(3):
+            along = corners[:, (a + 1) % 3] - corners[:, a]
+            across = np.stack([-along[:, 1], along[:, 0]], axis=1)
+            at = np.einsum("tkd,td->tk", corners, across)
+            middle = across[which, 0] * (i + 0.5) + across[which, 1] * (j + 0.5)
+            reach = (0.5 + BESIDE) * np.abs(across).sum(axis=1)[which]
+            near = (middle + reach >= at.min(axis=1)[which]) & (middle - reach <= at.max(axis=1)[which])
+            which, i, j = which[near], i[near], j[near]
+        found.append(np.stack([i * n + j, which], axis=1))
+    square, which = np.concatenate(found).T
+    order = np.argsort(square, kind="stable")
+    return np.searchsorted(square[order], np.arange(n * n + 1)), which[order]
 
 
 def counted(count: np.ndarray) -> tuple:

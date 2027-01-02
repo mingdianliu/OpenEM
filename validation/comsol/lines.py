@@ -80,8 +80,7 @@ def polarized_circular_ports(out, fine: float = 1.0) -> dict:
     """"Polarized Circular Ports": a round guide of 10 mm of radius and 100 mm of length with two ports on
     either end, one for each of its two modes TE11. Those of one end are turned by 45 degrees against those of
     the other, so that either takes half of the power: -3.01 dB. The band begins at 1.02 times the cut-off of
-    these modes, 8.79 GHz, where the guide rings on for long: a run that ends at the usual shutoff passes 1.03
-    of the power at 9 GHz."""
+    these modes, 8.79 GHz, where the guide rings on for longer than any run."""
     from validation import run as cases
 
     wide = (-11, 11)
@@ -92,7 +91,7 @@ def polarized_circular_ports(out, fine: float = 1.0) -> dict:
         [{**wave(name, (0, 0, z), (22, 22, 0), d), "polarization": turn}
          for name, z, d, turn in (("1", -50, "+", 0), ("2", -50, "+", 90),
                                   ("3", 50, "-", 45), ("4", 50, "-", 135))],
-        9, 15, 61, ("pec", "pec", "pml"), fine=fine, time=6e-8, shutoff=0, conformal=True)
+        9, 15, 61, ("pec", "pec", "pml"), fine=fine, time=2e-8, conformal=True)
     built, data, seconds = cases.solve(description, out)
     back, on = (np.array([[data.s_param(o, i) for i in "12"] for o in ends]) for ends in ("12", "34"))
     passed = np.sum(np.abs(on) ** 2, axis=0)

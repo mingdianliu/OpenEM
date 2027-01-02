@@ -36,6 +36,10 @@ class FieldDecay:
     ratio: float = float("nan")
     history: list[tuple[int, float]] = field(default_factory=list)
 
+    def look(self, step: int, metric: float) -> None:
+        """Take a value between two checks into the maximum."""
+        self.peak = max(self.peak, metric)
+
     def update(self, step: int, metric: float) -> bool:
         self.peak = max(self.peak, metric)
         self.ratio = metric / self.peak if self.peak > 0 else 0.0
@@ -67,6 +71,11 @@ class EnergyDecay:
     #: Absolute total energy ``(step, energy)``, which the divergence guard on the assembly side
     #: needs (the ratio loses the fact that it grew back after the source stopped)
     abs_history: list[tuple[int, float]] = field(default_factory=list)
+
+    def look(self, step: int, energy: float) -> None:
+        """Take a value between two checks into the maximum and into the trace."""
+        self.abs_history.append((step, float(energy)))
+        self.peak = max(self.peak, energy)
 
     def update(self, step: int, energy: float) -> bool:
         self.abs_history.append((step, float(energy)))
@@ -180,6 +189,13 @@ class Policy:
     #: The energy that still moves over the peak of the energy, at every check
     moving: list[float] = field(default_factory=list)
 
+    def look(self, step: int, e2_weighted: float, energy: float) -> None:
+        """Take the energies at a step between two checks into the maxima, and decide nothing."""
+        if self.field_decay is not None:
+            self.field_decay.look(step, e2_weighted)
+        if self.energy_decay is not None:
+            self.energy_decay.look(step, energy)
+
     def check(
         self, step: int, e2_weighted: float, energy: float, flux: np.ndarray, magnetic: float | None = None
     ) -> bool:
@@ -217,10 +233,11 @@ class Policy:
     def left(self, source_end: int) -> float:
         """How much of its largest energy still moved when the run ended: the most of the last four checks,
         since a standing wave has all of it in one of its two fields twice in a period. It is nan where the
-        largest is not known: with fewer than four checks while the source was on, the pulse can have gone
-        by between two of them."""
+        largest is not known: with fewer than four values while the source was on, the pulse can have gone
+        by between two of them. It is nan as well where the run ended before its first check."""
         seen = [] if self.energy_decay is None else self.energy_decay.abs_history
-        return max(self.moving[-4:]) if sum(step <= source_end for step, _ in seen) >= 4 else float("nan")
+        known = self.moving and sum(step <= source_end for step, _ in seen) >= 4
+        return max(self.moving[-4:]) if known else float("nan")
 
     def summary(self) -> str:
         parts = []
@@ -319,3 +336,12 @@ def source_end_step(sc) -> int:
         if live.size:
             end = max(end, int(live[-1]))
     return end
+
+
+def looks(step: int, source_end: int, interval: int) -> bool:
+    """Whether to look for the peak of the energies at ``step``, between two checks: eight times while the
+    sources inject, where the checks are farther apart than that.
+
+    The field of a pulse that is over before the first check has left by then. The little that stays would be
+    taken for the peak, and the run would never end by itself."""
+    return step <= source_end < 8 * interval and step % max(1, -(-source_end // 8)) == 0

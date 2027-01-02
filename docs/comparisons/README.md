@@ -1,6 +1,6 @@
 # Per-notebook comparison data
 
-One page per notebook, 123 in all, holding every number and every figure that was compared between the reference implementation and OpenEM. Across the set that is **5,870 paired numbers** (5,108 of them compared; the rest are near-zero) and **1,112 figures**.
+One page per notebook, 122 in all, holding every number and every figure that was compared between the reference implementation and OpenEM. Across the set that is **5,870 paired numbers** (5,108 of them compared; the rest are near-zero) and **1,102 figures**.
 
 The notebooks belong to Flexcompute and are **not** redistributed here. Each page links to the notebook on the official example library; what this directory contains is our own measurement of the difference between the two runs.
 
@@ -33,13 +33,13 @@ The numbers below are **scraped automatically** from printed output. That is a s
 2. **The value is not a physical quantity.** `GeneticAlgorithmReflector` prints the index and bit string of each individual in a genetic algorithm. All 97 of its over-5% entries are those listings, which are stochastic by construction and carry no physics.
 3. **It is a per-iteration value of a non-convex optimization.** `grad_norm` and `objective` printed each iteration follow the optimization trajectory, and two trajectories separate even when the solver agrees step for step. The notebooks where this happens are judged on the first step: `Autograd5BoundaryGradients` on its initial objective, 0.722 against 0.721, and `Autograd21GaPLightExtractor` on its first-step objective, 9.46 against 9.463.
 
-Concretely: of the 87 notebooks judged **agree**, 10 contain at least one scraped number over 5%, and every one of those traces to a cause above. The conclusion quantity of each, which is what the verdict is set on, is in its row of [`../validation.md`](../validation.md) together with a note on what was found.
+Concretely: of the 86 notebooks judged **agree**, 10 contain at least one scraped number over 5%, and every one of those traces to a cause above. The conclusion quantity of each, which is what the verdict is set on, is in its row of [`../validation.md`](../validation.md) together with a note on what was found.
 
 ## The verdicts
 
 | Verdict | Notebooks | Meaning |
 |---|---:|---|
-| **agree** | 87 | largest relative difference at most 5% on every comparable number and conclusion quantity, with no real difference in any figure |
+| **agree** | 86 | largest relative difference at most 5% on every comparable number and conclusion quantity, with no real difference in any figure |
 | **close** | 16 | between 5% and 20%, or the difference sits on near-zero quantities or on a metric that does not itself converge |
 | **trajectory divergence** | 20 | the forward solve, and the first-step gradient where there is one, match, but after a full non-convex optimization or a random search the two sides reach different designs; this kind is inherently incomparable |
 
@@ -92,7 +92,6 @@ Concretely: of the 87 notebooks judged **agree**, 10 contain at least one scrape
 | [AnisotropicMetamaterialBroadbandPBS](AnisotropicMetamaterialBroadbandPBS.md) | agree | 2 | 0.07% | 8 | 11.21% |
 | [Bandstructure](Bandstructure.md) | agree | 2 | 318% | 5 | 1.15% |
 | [BilayerSiNSiGC](BilayerSiNSiGC.md) | close | 271 | 180% | 10 | 7.85% |
-| [BilevelPSR](BilevelPSR.md) | agree | 0 | - | 10 | 16.40% |
 | [BiosensorGrating](BiosensorGrating.md) | agree | 0 | - | 3 | 0.69% |
 | [BistablePCCavity](BistablePCCavity.md) | agree | 6 | 3.28% | 10 | 9.03% |
 | [BraggGratings](BraggGratings.md) | agree | 0 | - | 3 | 2.93% |

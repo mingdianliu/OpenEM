@@ -115,6 +115,9 @@ class _Zone:
             return layers
         out = []
         for layer in layers:
+            if layer.fixed:
+                out.append(layer)
+                continue
             shapes = [layer.shape]
             for d, value in self.cuts:
                 shapes = [piece for shape in shapes for piece in shape.sliced(d, value)]
@@ -141,7 +144,8 @@ class Lattice:
             image of what lies before it, so the volume there is the upper half.
         clip: per axis ``(lo, hi)``, grid line indices or None. Below line ``lo`` and above line
             ``hi`` the geometry is frozen: every shape is replaced there by its cross-section at
-            that line, extruded outwards. A pair that leaves nothing in between is ignored.
+            that line, extruded outwards, unless its layer is ``fixed``. A pair
+            that leaves nothing in between is ignored.
     """
 
     def __init__(self, edges, axis: int, periodic=(False, False, False), clip=None,
@@ -210,6 +214,16 @@ class Lattice:
             i1 = int(np.searchsorted(lo_b, hi[d], side="left"))
             out.append(slice(i0, max(i0, i1)))
         return tuple(out)
+
+    def reach(self, layer) -> tuple[slice, slice, slice]:
+        """The index ranges in which a layer can hold the position of the component. A fixed one is looked for
+        by the positions: a sheet on a seam has no part of the half volume above it."""
+        lo, hi = layer.shape.lo, layer.shape.hi
+        if not layer.fixed:
+            return self.window(lo, hi)
+        return tuple(slice(int(np.searchsorted(self.node[d], lo[d] - ON_FACE, side="left")),
+                           int(np.searchsorted(self.node[d], hi[d] + ON_FACE, side="right")))
+                     for d in range(3))
 
     def volumes(self, i, j, k) -> Volumes:
         idx = (np.asarray(i), np.asarray(j), np.asarray(k))
@@ -816,10 +830,12 @@ class Layer:
     Attributes:
         shape: one of the shapes above.
         medium: index of its medium, 1 or larger (0 is the background).
+        fixed: whether it stays as it is drawn beyond the lines at which the lattice freezes the geometry.
     """
 
     shape: object
     medium: int
+    fixed: bool = False
 
 
 @dataclass
@@ -1138,7 +1154,7 @@ def mix(lat: Lattice, layers: list[Layer], n_media: int | None = None, staircase
             # no volume); a cell that holds nothing but a staircased medium is right as it is
             held = np.zeros(zone.lat.shape, dtype=bool)
             for layer in stack:
-                win = zone.lat.window(layer.shape.lo, layer.shape.hi)
+                win = zone.lat.reach(layer)
                 if not flagged[layer.medium] or any(w.stop <= w.start for w in win):
                     continue
                 x, y, z = _grid_arrays(zone.lat.node, win)
@@ -1170,7 +1186,7 @@ def _node_media(lat: Lattice, layers: list[Layer], mask: np.ndarray, out: np.nda
         return
     out[mask] = 0
     for layer in layers:
-        win = lat.window(layer.shape.lo, layer.shape.hi)
+        win = lat.reach(layer)
         if any(w.stop <= w.start for w in win):
             continue
         ijk = np.argwhere(mask[win])

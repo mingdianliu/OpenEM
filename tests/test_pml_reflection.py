@@ -6,8 +6,7 @@ This locks the calibration of sigma and kappa. A weakened PML fails **silently**
 not diverge and the result is not obviously wrong, there is simply a little more reflection, which
 then contaminates every flux criterion.
 
-**Normal incidence only.** Grazing incidence, i.e. a periodic structure above its Rayleigh anomaly,
-is a different matter: there our 12 layers are worth about 24 of Tidy3D's.
+Normal incidence only; for waves at an angle see test_pml_strength.py.
 """
 
 from __future__ import annotations

@@ -2,24 +2,24 @@
  "case": "microstrip",
  "s": {
   "S11": {
-   "max_difference": 0.021102418947169223,
-   "rms_difference": 0.009822971691133033,
+   "max_difference": 0.021057415246944485,
+   "rms_difference": 0.009878305413157998,
    "dip_hz": [
-    8900936312.525087,
+    8900937228.33191,
     8899067915.091825
    ],
    "dip_db": [
-    -35.887039581631235,
+    -35.85324537060107,
     -37.556133221238966
    ],
-   "dip_relative_difference": -0.0002099102125506791
+   "dip_relative_difference": -0.00021001307976131756
   },
   "S21": {
-   "max_difference": 0.03925022086057771,
-   "rms_difference": 0.020626938041160708,
-   "through_db_difference": 0.07103803725834079,
-   "delay_difference_s": 5.920054919473732e-13,
-   "max_difference_without_delay": 0.007702899022314817
+   "max_difference": 0.039199429004460024,
+   "rms_difference": 0.020648811402989437,
+   "through_db_difference": 0.07067464206293472,
+   "delay_difference_s": 5.945438735924845e-13,
+   "max_difference_without_delay": 0.0077133816998652925
   }
  },
  "resonance": {},
@@ -28,7 +28,7 @@
   "openems": 245640
  },
  "seconds": {
-  "openem": 1.49,
+  "openem": 1.71,
   "openems": 14.07
  }
 }

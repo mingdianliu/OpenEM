@@ -249,7 +249,8 @@ def faces(cut: conformal.Cut, grid, pec: dict, rs: dict, metal: list) -> list[Fa
                 count = sum(h.astype(np.int8) for h in held)
                 r = sum(h * at_node[cells.node(of)] for h, of in zip(held, at)) / np.maximum(count, 1)
                 line = np.hypot((lb1 - lb0) * d[b], (la1 - la0) * d[a])
-                sides[c, side] = (conformal._open_area(held, la0, la1, lb0, lb1), r * line,
+                wall = w.wall[c][cells.node(corner(c, side, 0, 0))]
+                sides[c, side] = (conformal._open_area(held, la0, la1, lb0, lb1, wall), r * line,
                                   [e[1] for e in around], sum(e[2] for e in around) > 0.0)
         # the area of the wall in every cell, as a vector
         wall = [(sides[a, 1][0] - sides[a, 0][0]) * d[(a + 1) % 3] * d[(a + 2) % 3] for a in range(3)]

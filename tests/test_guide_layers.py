@@ -13,7 +13,7 @@ from openem import scene as scene_mod
 from openem.nb import backend
 from openem.scene import unread
 
-CELL, WIDE, FILLED, FREE, EPS = 1e-3, 12, 12, 6, 1.05                         # m, and cells
+CELL, WIDE, FILLED, FREE, EPS = 1e-3, 12, 8, 3, 1.1                           # m, and cells
 CUTOFF = np.sqrt(2) * 2 / CELL * np.sin(np.pi / 2 / WIDE)                     # of TM11 on the grid, in rad/m
 
 
@@ -70,7 +70,7 @@ def _sim(far) -> em.Simulation:
 
 
 @pytest.mark.parametrize("far, grows", [
-    (em.PML(num_layers=10), True), (em.PML(num_layers=10, loss=0.005), False), (em.Absorber(), False)])
+    (em.PML(num_layers=10), True), (em.PML(num_layers=10, loss=0.01), False), (em.Absorber(), False)])
 def test_a_wave_below_cut_off_grows_without_a_real_loss(far, grows, monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("OPENEM_ENGINE", "cpu")
     monkeypatch.setattr(backend, "WORK_DIR", tmp_path)

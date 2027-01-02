@@ -46,7 +46,7 @@ def design(p):
             source_time=em.GaussianPulse(freq0=F0, fwidth=0.1 * F0))],
         monitors=[em.ModeMonitor(center=(0.6, 0, 0), **plane, freqs=[F0], name="out")],
         run_time=6e-13, shutoff=1e-7,        # the differences need a run that has died out
-        boundary_spec=em.BoundarySpec.all_sides(em.PML(num_layers=8)))
+        boundary_spec=em.BoundarySpec.all_sides(em.PML()))
 
 
 def power(data):

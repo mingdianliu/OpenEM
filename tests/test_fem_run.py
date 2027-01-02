@@ -405,6 +405,34 @@ def test_elements_shrink_at_the_edges_of_metals():
         mesh.make(_sim((4, 4, 4)), em.C_0 / 0.01)
 
 
+def test_a_mesh_too_coarse_for_a_round_layer_says_what_helps():
+    """Large elements cannot follow both circles of a coat of 0.1 um around a rod of 1 um. Gmsh itself says
+    only that its optimization failed."""
+    _gmsh()
+    rods = [em.Structure(geometry=em.Cylinder(radius=r, length=0.5, axis=2), medium=medium)
+            for r, medium in ((1.1, em.Medium(permittivity=4.0)), (1.0, em.PECMedium()))]
+    sim = _sim((4, 4, 2), rods, boundary_spec=PEC_WALLS)
+    with pytest.raises(RuntimeError, match="folded over: raise the density"):
+        mesh.make(sim, em.C_0 / 8, density=0.25)
+    assert len(mesh.make(sim, em.C_0 / 8, density=0.5).cells) > 500
+
+
+def test_a_mesh_that_fails_does_not_spoil_the_next_one():
+    """A disk of 28 sides almost as large as the ball of glass around it: with elements this large the flat
+    triangles on the ball cut through the disk. Gmsh then refused every later mesh of the process with the
+    same words."""
+    _gmsh()
+    around = 4.8 * np.exp(2j * np.pi * (np.arange(28) + 0.5) / 28)
+    glass = em.Structure(geometry=em.Sphere(radius=5), medium=em.Medium(permittivity=9.5))
+    disk = em.Structure(geometry=em.PolySlab(vertices=np.stack([around.real, around.imag], axis=1), axis=2,
+                                             slab_bounds=(0, 0)), medium=em.PEC)
+    ball, both = (_sim((32, 32, 32), s, boundary_spec=PEC_WALLS) for s in ([glass], [glass, disk]))
+    before = len(mesh.make(ball, em.C_0 / 8, density=0.5).cells)
+    with pytest.raises(RuntimeError, match="Gmsh could not make the mesh: .*Another density"):
+        mesh.make(both, em.C_0 / 8, density=0.12, edges=0)
+    assert len(mesh.make(ball, em.C_0 / 8, density=0.5).cells) == before > 500
+
+
 def _cable(length=10e3):
     """A coaxial line along x through a block of metal, and a ring port at either end."""
     structures = [em.Structure(geometry=em.Box(size=(em.inf, em.inf, em.inf)), medium=em.PEC),

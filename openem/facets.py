@@ -43,7 +43,7 @@ class Facets(Sampled):
         self._n = int(np.clip(3 * np.sqrt(len(self._corners)), 1, 1000))
         self._origin = np.array(mesh.bounds[0][:2])
         self._size = np.maximum(np.array(mesh.bounds[1][:2]) - self._origin, 1e-300) / self._n
-        self._starts, self._listed = by_square(self._square(self._low), self._square(self._high), self._n)
+        self._starts, self._listed = by_square((self._corners[..., :2] - self._origin) / self._size, self._n)
 
     def _square(self, points: np.ndarray) -> np.ndarray:
         return np.clip(((points[:, :2] - self._origin) / self._size).astype(int), 0, self._n - 1)
